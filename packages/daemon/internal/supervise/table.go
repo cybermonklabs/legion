@@ -213,6 +213,9 @@ const (
 	// The hold lapses then, and the firing decides the adoption again (adoptionRetryDue) rather
 	// than leave the task to the next sweep.
 	TimerAdoptionRetry TimerKind = "adoption_retry"
+	// TimerHoldReread retries an unfinished recorded hold's read, write or notice in every
+	// state. It belongs to the claim, not a delivery id a take-back can rotate.
+	TimerHoldReread TimerKind = "hold_reread"
 	// TimerPause is the gate's own stop of a claim whose launch it held while the project is paused
 	// (pauseGate, pauseStopDue): armed at once by the decision that held the launch, so the stop is
 	// the claim's next decision, and again at the probe interval when that stop fails. A claim with
@@ -1051,6 +1054,8 @@ const (
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	// The grace deadline of an adoption hold that awaits a turn's report (armAdoptionRetry).
 	onAdoptionRetryTimer eventKind = timerPrefix + eventKind(TimerAdoptionRetry)
+	// A recorded hold's unfinished read, write or notice (armHoldReread).
+	onHoldRereadTimer eventKind = timerPrefix + eventKind(TimerHoldReread)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
 	onPauseTimer eventKind = timerPrefix + eventKind(TimerPause)
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod).
@@ -1432,6 +1437,11 @@ func fillTable(t *builder) {
 	t.ignore(onAdoptionRetryTimer, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
 	t.ignore(onAdoptionRetryTimer, noSend, unready...)
 	t.ignore(onAdoptionRetryTimer, noSend, gone...)
+
+	t.row(onHoldRereadTimer, "retry the recorded background hold and send only where the claim can send", holdRereadDue,
+		[]ClaimState{StateWorking}, prompted...)
+	t.row(onHoldRereadTimer, "retry the recorded background hold without sending", holdRereadDue,
+		nil, slices.Concat(unready, gone, []ClaimState{StateWorking})...)
 
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)

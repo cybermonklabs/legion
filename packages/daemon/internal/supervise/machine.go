@@ -1327,10 +1327,18 @@ type Deps struct {
 	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
-	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
-	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
-	// machine's own Clock, and is not answered at or after that moment.
-	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
+	// IssueBackgroundWork names a live claim holding adoption, preferring recorded while its
+	// launch still reports running work. Nil holds no delivery. A hold that awaits a turn's
+	// report lapses at RetryAt, read on the machine's own Clock.
+	IssueBackgroundWork func(ctx context.Context, issue string, recorded claim.Token) (AdoptionBackgroundHold, error)
+	// BackgroundHoldNotice queues the holder's notice under the episode's durable once-only
+	// key. It reads notice.Kinds synchronously without retaining or changing that shared
+	// immutable record slice. Nil asks for no notice.
+	BackgroundHoldNotice func(ctx context.Context, held Claim, notice BackgroundHoldNotice) (queued, written bool, err error)
+	// BackgroundLaunchEnded reports an accepted publish that ends a counted launch. It runs
+	// with this machine's mu held: the implementation must take no supervisor lock and no
+	// other machine's lock. Nil reports nothing.
+	BackgroundLaunchEnded func(holder claim.Token, generation uint64)
 	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
@@ -2352,6 +2360,12 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
+	// holdReadOwed keeps a recorded hold's unfinished read, write or notice alive through a
+	// rebuild or let-go, even in a state that sends nothing (armHoldReread).
+	holdReadOwed bool
+	// backgroundLaunch is the launch as the last accepted publish counted it. A rebuild
+	// keeps it so a refused decision cannot report an end that the store refused.
+	backgroundLaunch backgroundLaunch
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -2476,6 +2490,7 @@ func (p awaitedPrompts) LogValue() slog.Value { return slog.AnyValue(p.ids()) }
 // wake, for what that decision left of the claim (askPod, endPodPark).
 type armed struct {
 	seq        uint64
+	generation uint64
 	deliveryID string
 	cancel     Cancel
 	due        time.Time
@@ -2493,6 +2508,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c)
+	m.backgroundLaunch = backgroundLaunchOf(&m.view.Load().Claim)
 	return m, nil
 }
 
@@ -3629,12 +3645,21 @@ func (m *Machine) unlock() {
 		m.settleRefusal(m.worker())
 	}
 	m.armWindowEnd()
+	m.armHoldReread()
 	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
 	m.tellWakeQueue()
 	if m.rereadOwed == "" {
 		m.publish()
+		published := &m.view.Load().Claim
+		next := backgroundLaunchOf(published)
+		if before := m.backgroundLaunch; before.counted && (!next.counted || before.generation != next.generation) {
+			if ended := m.deps.BackgroundLaunchEnded; ended != nil {
+				ended(published.Token, before.generation)
+			}
+		}
+		m.backgroundLaunch = next
 	}
 	m.decide(nil)
 	m.mu.Unlock()
@@ -6425,14 +6450,14 @@ func (m *Machine) armRegistration() {
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
 	cancel := m.deps.Clock.AfterFunc(after, func() { m.fire(ev) })
-	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after)}
+	m.timers[kind] = armed{seq: ev.Seq, generation: ev.Generation, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after)}
 }
 
 // armAt is arm for a timer due at a moment (Clock.At).
 func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
 	cancel := m.deps.Clock.At(at, func() { m.fire(ev) })
-	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: at}
+	m.timers[kind] = armed{seq: ev.Seq, generation: ev.Generation, deliveryID: deliveryID, cancel: cancel, due: at}
 }
 
 // nextTimer disarms any timer of kind and answers the event the next one fires, under the next

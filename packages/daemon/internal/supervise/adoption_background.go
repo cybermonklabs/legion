@@ -2,7 +2,9 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -31,6 +33,31 @@ type AdoptionBackgroundStall struct {
 	Age        time.Duration
 }
 
+// BackgroundHoldNotice names the recorded episode the holder's worker is told of. Self says
+// that the held task belongs to that same claim.
+type BackgroundHoldNotice struct {
+	DeliveryID       string
+	Phase            phase.Phase
+	Holder           claim.Token
+	HolderGeneration uint64
+	Kinds            []string
+	Since            time.Time
+	Episode          string
+	Self             bool
+}
+
+// ErrHoldNoticeRefused says the notice names another project's issue. Retrying cannot queue it.
+var ErrHoldNoticeRefused = errors.New("the background hold notice names another project's issue")
+
+type backgroundLaunch struct {
+	generation uint64
+	counted    bool
+}
+
+func backgroundLaunchOf(c *Claim) backgroundLaunch {
+	return backgroundLaunch{generation: c.Generation, counted: !c.RunsNothing() && !c.ProcessGone && !c.DeathCharged}
+}
+
 // adoptionBackgroundHold deduplicates logs, notices and grace timers while the same holder and
 // cause stand. It carries no clock: a restored machine reads the same age from the store.
 // retryAt is the grace deadline TimerAdoptionRetry was last armed for (armAdoptionRetry).
@@ -41,6 +68,9 @@ type adoptionBackgroundHold struct {
 	awaitingReport   bool
 	warnedSince      time.Time
 	retryAt          time.Time
+	noticeEpisode    string
+	noticeErrors     map[string]bool
+	noticeRefused    bool
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -52,12 +82,12 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	if m.adoptionHeldByTurn(delivery.ID) {
 		return true, nil
 	}
-	hold, err := m.issueBackgroundWork(ctx)
+	hold, err := m.noteAdoptionBackgroundHold(ctx, delivery)
 	if err != nil {
 		return false, err
 	}
 	if hold.Holder != "" {
-		return true, m.noteAdoptionBackgroundHold(ctx, delivery, hold)
+		return true, nil
 	}
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}
 	m.disarm(TimerAdoptionRetry)
@@ -90,14 +120,22 @@ func (m *Machine) issueBackgroundWork(ctx context.Context) (AdoptionBackgroundHo
 	}
 	reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
 	defer cancel()
-	hold, err := m.deps.IssueBackgroundWork(reading, m.claim.Issue)
+	var recorded claim.Token
+	if p := m.claim.Pending; p != nil && p.BackgroundHold != nil {
+		recorded = p.BackgroundHold.Holder
+	}
+	hold, err := m.deps.IssueBackgroundWork(reading, m.claim.Issue, recorded)
 	if err != nil {
 		return AdoptionBackgroundHold{}, fmt.Errorf("read background activity of %s before %s adopts the working copy: %w", m.claim.Issue, m.claim.Token, err)
 	}
 	return hold, nil
 }
 
-func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, activity AdoptionBackgroundHold) error {
+func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery) (AdoptionBackgroundHold, error) {
+	activity, err := m.refreshBackgroundHold(ctx)
+	if err != nil || activity.Holder == "" {
+		return activity, err
+	}
 	reason := "background work reported running"
 	if activity.AwaitingReport {
 		reason = "waiting for activity after a turn"
@@ -106,14 +144,15 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 	if hold.delivery != p.ID || hold.holder != activity.Holder ||
 		hold.holderGeneration != activity.HolderGeneration || hold.awaitingReport != activity.AwaitingReport {
 		*hold = adoptionBackgroundHold{delivery: p.ID, holder: activity.Holder,
-			holderGeneration: activity.HolderGeneration, awaitingReport: activity.AwaitingReport}
+			holderGeneration: activity.HolderGeneration, awaitingReport: activity.AwaitingReport,
+			noticeEpisode: hold.noticeEpisode, noticeErrors: hold.noticeErrors, noticeRefused: hold.noticeRefused}
 		m.log.Info("supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share",
 			"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "kinds", activity.Kinds, "reason", reason)
 	}
 	m.armAdoptionRetry(p.ID, activity)
 	limit, age := m.deps.AdoptionBackgroundLimit, m.deps.Clock.Now().Sub(activity.Since)
 	if activity.AwaitingReport || hold.warnedSince.Equal(activity.Since) || activity.Since.IsZero() || limit <= 0 || age < limit {
-		return nil
+		return activity, nil
 	}
 	outcome := "not written"
 	if tell := m.deps.AdoptionBackgroundStalled; tell != nil {
@@ -123,7 +162,7 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 			AdoptionBackgroundHold: activity, DeliveryID: p.ID, Phase: p.Phase, Age: age,
 		})
 		if err != nil {
-			return fmt.Errorf("report the adoption hold for %s: %w", p.ID, err)
+			return activity, fmt.Errorf("report the adoption hold for %s: %w", p.ID, err)
 		}
 		if written {
 			outcome = "queued for architect"
@@ -132,6 +171,162 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 	hold.warnedSince = activity.Since
 	m.log.Warn("supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy",
 		"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "reason", reason, "age", age, "notice", outcome)
+	return activity, nil
+}
+
+// refreshBackgroundHold reconciles the pending task with the current background report. Each
+// new record is published before reading again, so a concurrent clear and this write cannot
+// both miss each other, including when the reread finds a different holder, launch or kinds.
+// Replacements share one claim-write deadline; if reports keep changing until it ends, the
+// error leaves the last record and an owed retry rather than holding mu indefinitely.
+// Every pointer installed here is immutable once published.
+func (m *Machine) refreshBackgroundHold(ctx context.Context) (AdoptionBackgroundHold, error) {
+	p := m.claim.Pending
+	if p == nil {
+		m.holdReadOwed = false
+		return AdoptionBackgroundHold{}, nil
+	}
+	activity, err := m.issueBackgroundWork(ctx)
+	if err != nil {
+		m.holdReadOwed = p.BackgroundHold != nil
+		return activity, err
+	}
+	reconciling := ctx
+	var cancel context.CancelFunc
+	for {
+		if err := reconciling.Err(); err != nil {
+			m.holdReadOwed = p.BackgroundHold != nil
+			return activity, fmt.Errorf("reconcile the background hold for %s: %w", p.ID, err)
+		}
+		prior := p.BackgroundHold
+		if activity.Holder == "" || activity.AwaitingReport {
+			if prior != nil {
+				p.BackgroundHold = nil
+				if err := m.putPending(reconciling); err != nil {
+					// Keep a record for the retry timer to find. The failed clear has not
+					// ended the stored hold, and the next read must decide it again.
+					p.BackgroundHold = prior
+					m.holdReadOwed = true
+					return activity, err
+				}
+			}
+			m.holdReadOwed = false
+			return activity, nil
+		}
+		// Only the three known kinds can enter the set. Keep its comparison storage on
+		// the stack; an owned slice is needed only for a newly stored episode.
+		var known [3]string
+		kinds := known[:0]
+		for _, kind := range activity.Kinds {
+			if claim.KnownBackgroundWorkKind(kind) && !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+		slices.Sort(kinds)
+		opened := prior == nil || prior.Holder != activity.Holder ||
+			prior.HolderGeneration != activity.HolderGeneration || !slices.Equal(prior.Kinds, kinds)
+		if opened {
+			p.BackgroundHold = &BackgroundHold{Holder: activity.Holder, HolderGeneration: activity.HolderGeneration,
+				Kinds: append([]string(nil), kinds...), Since: activity.Since, Episode: newBackgroundHoldEpisode()}
+		}
+		if !opened && !m.unsaved {
+			break
+		}
+		if cancel == nil {
+			reconciling, cancel = context.WithTimeout(ctx, m.deps.claimWrite())
+			defer cancel()
+		}
+		if err := m.putPending(reconciling); err != nil {
+			m.holdReadOwed = true
+			return activity, err
+		}
+		if m.refusal != nil {
+			break
+		}
+		m.publish()
+		activity, err = m.issueBackgroundWork(reconciling)
+		if err != nil {
+			m.holdReadOwed = true
+			return activity, err
+		}
+	}
+	m.holdReadOwed = false
+	record := p.BackgroundHold
+	tell := m.deps.BackgroundHoldNotice
+	if record.NoticeQueued || tell == nil {
+		return activity, nil
+	}
+	cache := &m.adoptionBackgroundHold
+	if cache.noticeEpisode != record.Episode {
+		cache.noticeEpisode, cache.noticeErrors, cache.noticeRefused = record.Episode, nil, false
+	}
+	if cache.noticeRefused {
+		return activity, nil
+	}
+	writing, cancelNotice := m.bounded(ctx)
+	queued, written, err := tell(writing, m.current(), BackgroundHoldNotice{
+		DeliveryID: p.ID, Phase: p.Phase, Holder: record.Holder, HolderGeneration: record.HolderGeneration,
+		Kinds: record.Kinds, Since: record.Since, Episode: record.Episode, Self: record.Holder == m.claim.Token,
+	})
+	cancelNotice()
+	if err != nil {
+		if cache.noticeErrors == nil {
+			cache.noticeErrors = map[string]bool{}
+		}
+		if text := err.Error(); !cache.noticeErrors[text] {
+			cache.noticeErrors[text] = true
+			m.log.Warn("supervise: could not queue the background hold notice", "delivery", p.ID,
+				"issue", m.claim.Issue, "holder", record.Holder, "episode", record.Episode, "error", err)
+		}
+		cache.noticeRefused = errors.Is(err, ErrHoldNoticeRefused)
+		m.holdReadOwed = !cache.noticeRefused
+		return activity, nil
+	}
+	if written {
+		m.log.Info("supervise: queued a notice to the claim whose background work holds this phase task",
+			"delivery", p.ID, "issue", m.claim.Issue, "holder", record.Holder, "kinds", record.Kinds,
+			"since", record.Since, "episode", record.Episode)
+	}
+	if queued {
+		next := *record
+		next.NoticeQueued = true
+		p.BackgroundHold = &next
+		err = m.putPending(ctx)
+	}
+	m.holdReadOwed = !queued || err != nil
+	return activity, err
+}
+
+// armHoldReread runs after refusal settlement and any let-go's disarmAll. A timer from an
+// earlier generation cannot satisfy this generation's retry, even if its stale entry remains.
+func (m *Machine) armHoldReread() {
+	if p := m.claim.Pending; p == nil || p.BackgroundHold == nil {
+		m.holdReadOwed = false
+	}
+	if !m.holdReadOwed || m.rereadOwed != "" {
+		return
+	}
+	if a, armed := m.timers[TimerHoldReread]; armed && a.generation == m.claim.Generation {
+		return
+	}
+	at, waits := m.writesWait()
+	if !waits {
+		at = m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)
+	}
+	m.armAt(TimerHoldReread, at, "")
+}
+
+func holdRereadDue(m *Machine, ctx context.Context, _ Event) error {
+	if p := m.claim.Pending; p == nil || p.BackgroundHold == nil {
+		m.holdReadOwed = false
+		return nil
+	}
+	if _, err := m.refreshBackgroundHold(ctx); err != nil {
+		return err
+	}
+	if m.claim.State == StateReady || m.claim.State == StateIdle {
+		return m.sendPending(ctx)
+	}
 	return nil
 }
 

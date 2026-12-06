@@ -149,27 +149,38 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
 // (RetryAt), where the waiting machine decides its adoption again (supervise's
 // TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
-func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (supervise.AdoptionBackgroundHold, error) {
+func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string, recorded claim.Token) (supervise.AdoptionBackgroundHold, error) {
 	var awaiting supervise.AdoptionBackgroundHold
 	if issue == "" || s.deps.ClaimActivity == nil {
 		return awaiting, nil
 	}
 	now := s.deps.Clock.Now()
-	for _, machine := range s.supervised() {
-		c := machine.Published()
-		if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+	machines := s.supervised()
+	// Read the recorded holder first without changing the supervised snapshot's order. A
+	// restart may restore the same running claims in another order, but not another episode.
+	for pass := 0; pass < 2; pass++ {
+		if pass == 0 && recorded == "" {
 			continue
 		}
-		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
-		if err != nil {
-			return supervise.AdoptionBackgroundHold{}, err
-		}
-		if held && report.Background {
-			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
-		}
-		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
-				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
+		for _, machine := range machines {
+			c := machine.Published()
+			if (c.Token == recorded) != (pass == 0) {
+				continue
+			}
+			if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+				continue
+			}
+			report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
+			if err != nil {
+				return supervise.AdoptionBackgroundHold{}, err
+			}
+			if held && report.Background {
+				return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
+			}
+			if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
+				awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+					AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
+			}
 		}
 	}
 	return awaiting, nil
