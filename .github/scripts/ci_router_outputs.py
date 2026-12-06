@@ -21,7 +21,7 @@ from the changes job. With --jobs it evaluates every top-level job of the workfl
 order and prints the id of each job that starts; with --run-name it evaluates the workflow's
 `run-name`; and with --step-limits it prints the changes job's timeout, each of its steps that
 runs with that step's own, and their sum
-(.github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
+(.github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
