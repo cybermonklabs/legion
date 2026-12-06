@@ -2,9 +2,8 @@ package legionfacts
 
 //ci:reads packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql TestAPassKeepsMainsOtherStatements os.ReadFile (mainStatementsDir, ../legion/metrics/testdata/main-6fe28d84)
 
-// This file holds main's pass under test (the plan's "Main's statements and main's pass under
-// test"). testdata/main-6fe28d84-pass.json is what main's own code, commit
-// 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
+// This file holds main's pass under test. testdata/main-6fe28d84-pass.json is what main's own code,
+// commit 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
 // and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
 // pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
@@ -78,7 +77,7 @@ var mainStatementFiles = []string{"read_session_issues.sql", "read_role_events.s
 // headStatements is this change's four statements in the place of main's four, normalized
 // (normalizedSQL): the narrow read of the sessions that wrote on the issues and the read of each
 // session's first event on them, both of issue_sessions, and the reads of the ask turns and of the
-// status marks, each of events through its partial index (the plan's "The four statements").
+// status marks, each of events through its partial index.
 var headStatements = []string{
 	`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`,
 	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
