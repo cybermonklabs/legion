@@ -451,22 +451,27 @@ Nothing below is a file here.
 
 - The annotations of a job that failed on the marker of a cancel from outside upstream (row R7) have the shape GitHub gives a failure annotation of a check run, the message `cancelled from outside, upstream: <producer>`.
 
-- A replacement of the work `changes` (rows R35, R35b to R35e, R35h, R35i's no-run-id upper-cap case, R35l, R38, N3b and N3c) follows `changes` of run 47251097814 cancelled from outside: its template holds that listing's `changes` and `test / test`, both ended `success` (for row R35b, every job of the listing, as a replacement of the whole work runs them again), and a `changes` cancelled from outside for the first attempt of row N3b.
+- A replacement of the work `changes` (rows R35, R35b to R35e, R35h, R35i's no-run-id upper-cap case, R35l, R35o, R38, N3b and N3c) follows `changes` of run 47251097814 cancelled from outside: its template holds that listing's `changes` and `test / test`, both ended `success` (for row R35b, every job of the listing, as a replacement of the whole work runs them again), and a `changes` cancelled from outside for the first attempt of row N3b.
   Its `changes-outputs` artifacts are listed in its artifact list from the moment they are created, a number of seconds after the dispatch that the row gives, inside the interval of its attempt 1's `changes` (or, for a row that needs one outside it, after); each is the artifact of `artifacts-47251097814.json` with the name `changes-outputs`, its own id, URLs and times, and the replacement run in `workflow_run`.
   Its zip is run 47251097814's built `changes-outputs.json` with `test` set to `"true"`, and the zip of that run's own artifact 900011 the same with `test` set to `"false"`, so a verdict that judges `test` selected read the replacement's outputs and no other run's.
 
 - The replacement of row N3c is run 47327695112 itself, re-run by a person: its attempt 1 is job 145030809140 of `jobs-47327695112-attempt1.json`, that attempt's `changes`, and its attempt 2 is job 145084454622 of `jobs-47327695112-latest.json`, the same job at the latest attempt, each with this run's `test / test` after it and times as above, so the two attempts' `changes` ran at different times.
   Its artifact list, one artifact a page with the `Link` header the stand-in GitHub writes in the shape of `artifacts-link-47251097814-p1.txt`, gives an artifact created during attempt 2's `changes` first and the one created during attempt 1's second, or, for the row whose list holds none in attempt 1's interval, two outside it.
 
-- Where a row's time depends on GitHub answering two readers differently, as its answers can trail one another, a rule of the stand-in GitHub gives one route the answer it would have given a number of seconds before (its `lag`): the stand-in script's read of the run list or of a replacement's attempt 1 (rows R35e, R35i, R35k, R35l, R35m and R35n), or both readers' (row R35j (b), whose replacement completes at second 1 and is answered running until second 90).
+- Where a row's time depends on GitHub answering two readers differently, as its answers can trail one another, a rule of the stand-in GitHub gives one route the answer it would have given a number of seconds before (its `lag`): the stand-in script's read of the run list or of a replacement's attempt 1 (rows R35e, R35i, R35k, R35l, R35m, R35n and R35o), or both readers' (row R35j (b), whose replacement completes at second 1 and is answered running until second 90).
   R35l's changes replacement was dispatched with no run id: the script learns it on the completed list at 30 but its attempt read lags by 130 seconds, so it stays replacing on that read and on the next three, at 60, 90 and 120, before first answering replaced on the read at 150.
   The wait prefetches that replacement's authoritative outputs at 33 and reuses them at 150, with one artifact list and download in all.
   R35n's test replacement was dispatched with its run id, its last job ending at 43 and its run completing at 45: the script's attempt read lags by 46 seconds, so calls at 60, 61 and 62 all answer replacing, then the new read at 90 answers replacing at 90 and replaced on its extra call at 91.
   That fixture gives the call at 0 and the third call at 62 no fake duration, and every other call one second, so its capped read ends at 62.
+  R35o reuses R35h's changes replacement: the script's list omits it at 60 and names it at 61, but its attempt read lags by 12 seconds behind the run's completion at 50.
+  Its calls at 60, 61 and 62 answer pending, replacing the run id, and replaced, with no sleep between them.
 
 - Row R35m cuts `ci.yaml` to `changes`, `test`, `daemon-go` and the verdict, so this run's listing is one page of 11 jobs, and counts the wait's own requests over ten fake minutes against one verdict's figure of the cadence.
 
 - In row R35j this run's `dispatch-browser / merge` runs from -15 to the second the row gives, so a job of the work in this run is still running when its replacement has completed.
+
+- In row R35p this run's `daemon-go / daemon-go (leg 3)` runs until 95, after test's replacement first answers replaced on full read 2 at 60.
+  Full read 3 at 120 answers replaced again and ends the wait at 121, so the log's bound must name the first deciding read rather than the last.
 
 ## The harness's clock and request log
 

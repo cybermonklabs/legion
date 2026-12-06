@@ -92,10 +92,10 @@
 #         this run's listing alone: that `replacing` is a stale read;
 #       - once, where a kept run of a work whose records say `replacing pending` has completed on
 #         the wait's own reads and no record names it.
-#     At most two calls after the first, and at most one while a record says `replacing pending` or
-#     once that one call was made. Past them the work waits for the next 30-second read, so a call
-#     that decides a work dispatched with no run id does so on a later full read than the one its
-#     run was missing from, and a run that never shows costs at most two calls a 30-second read.
+#     At most two calls after the first, and at most one while a record says `replacing pending`.
+#     Past them the work waits for the next 30-second read. Once an answer names the run, the
+#     stale-read rule above applies, up to two calls after the first in all; a run that never shows
+#     costs at most two calls a 30-second read.
 #
 #     A poll: one conditional request (gh_read_conditional: no retry, no wait, and GitHub counts no
 #     304 against the API budget) to each of commits/$HEAD_SHA/check-runs?status=queued and
@@ -552,12 +552,11 @@ call_end() {
 }
 
 read_calls() {
-  local extra='' more more_calls=0
+  local more more_calls=0
   while call_says replacing; do
-    more=$(calls_more "$extra" "$more_calls")
+    more=$(calls_more "$more_calls")
     case $more in
       extra:* | again:*)
-        [ "${more%%:*}" = again ] || extra=yes
         more_calls=$((more_calls + 1))
         mg_log "full read $read_n calls ci-ok-replace.sh again, with no sleep: ${more#*: }"
         call_again
@@ -570,16 +569,15 @@ read_calls() {
 
 call_again() { replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json"; call_end; }
 
-# calls_more <extra> <calls>: whether the header's calls on one full read make one more: prints
+# calls_more <calls>: whether the header's calls on one full read make one more: prints
 # `again: <why>`, `extra: <why>` (the one call for a work dispatched with no run id), `bound: <why>`
-# or `stop`. <extra> is `yes` once that one call was made on this full read, and <calls> counts the
-# calls after the first made on it.
+# or `stop`. <calls> counts the calls after the first made on this full read.
 calls_more() {
   kept_runs "$tmp/runs.json"
   [ -f "$tmp/raw.json" ] || (cmd_ended "$state/declared.json" "$state/jobs.json") > "$tmp/raw.json"
   jq -n -r --slurpfile records "$tmp/records.json" --rawfile nori "$state/nori" --slurpfile kept "$state/replacements.json" \
-    --slurpfile runs "$tmp/runs.json" --argjson top "$top" --slurpfile raw "$tmp/raw.json" --arg extra "$1" \
-    --argjson calls "$2" '
+    --slurpfile runs "$tmp/runs.json" --argjson top "$top" --slurpfile raw "$tmp/raw.json" \
+    --argjson calls "$1" '
     ($nori | split("\n") | map(select(. != ""))) as $nori
     | ($kept[0] // {}) as $k
     | ($runs[0] | map({key: (.id | tostring), value: .}) | from_entries) as $r
@@ -599,9 +597,8 @@ calls_more() {
        | "replacement run \(.id) of pending work \(.work)"] as $behind
     | if ($behind | length) + ($stale | length) == 0 then "stop"
       elif $calls >= 2 then "bound: two calls after the first"
-      elif $calls >= 1 and $extra != "" then "bound: the call for a work dispatched with no run id was made"
       elif $calls >= 1 and ($pending | length) > 0 then "bound: a work dispatched with no run id is pending"
-      elif ($behind | length) > 0 and $extra == "" then "extra: \($behind | join(", ")) completed"
+      elif ($behind | length) > 0 then "extra: \($behind | join(", ")) completed"
       elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")) is stale"
       else "stop" end'
 }
