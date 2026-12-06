@@ -1482,10 +1482,13 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261120122700_graph_edges_tuple_arm_filter, the last migration to restate graph_edges, keeps
-// that list and moves one filter of the tuple arm. Each of the four arms over a kind the store
-// now writes answers only the rows of its table that name no node, and the seed names the node of
-// every row it writes, so those four answer nothing here (armGatedPerRow).
+// 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate graph_edges,
+// keeps that list, with 20261120122700's filter of the tuple arm and 20261125163553's test of the
+// asks arms. Seven arms answer only the rows of their table that name no node (armGatedPerRow):
+// the four over comments, document blocks and block references, which answer nothing here, since
+// the seed names the node of every such row it writes, and the asks arms of anchored_to and
+// owned_by and the ask_followers arm of followed_by, which answer the seed's rows, since the seed
+// leaves those rows for a server's first boot to mark (the decisions step's first phase).
 const graphArmCount = 28
 
 var (
@@ -1493,17 +1496,17 @@ var (
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-// armGatedPerRow matches one of the four arms over a kind the node and tuple store writes: the
-// test that keeps it to the rows of its own table that name no node.
+// armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes
+// (graphArmCount): the test that keeps it to the rows of its own table that name no node.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
 // count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
 // list in this test and not from the seed's fixture: an arm a later migration adds is covered the
-// day it lands. One of the four arms the store answers for may hold no row of its own, since
-// every row the seed writes names its node; its pair is still held to a count in the view,
-// which is where the store's arm answers those rows.
+// day it lands. Each of the four arms the store answers for over comments, document blocks and
+// block references holds no row of its own, since every such row the seed writes names its node;
+// its pair is still held to a count in the view, which is where the store's arm answers those rows.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
