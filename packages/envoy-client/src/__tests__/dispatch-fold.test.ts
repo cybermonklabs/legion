@@ -414,4 +414,24 @@ describe("dispatch fold", () => {
     expect(stdout).toContain("FOLD_INPUT: DSP-2 cannot be folded into itself");
     expect(requests).toEqual([]);
   });
+
+  // A folded issue that is already closed released every open issue that waited on it when it
+  // closed: its done started them. Moving their waits to the carrier now would hold, on an open
+  // carrier, issues that were free to start, and the close the fold then sends is refused
+  // (ISSUE_CLOSED), so the command fails having made those writes. The fold refuses such an
+  // issue before any write, as issue-update refuses to close a closed issue before it posts.
+  test("an issue that is already closed is refused before any write", async () => {
+    (issues.get("DSP-2") as Held).status = "done";
+    const { code, stdout } = await run(FOLD);
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain("DSP-2");
+    expect(requests.filter((request) => request.method !== "GET")).toEqual([]);
+    expect(issues.get("DSP-1")).toMatchObject({
+      blocked_by: ["DSP-2"],
+      merge_after: ["DSP-7"],
+      last_seq: 10,
+    });
+    expect(issues.get("DSP-3")).toMatchObject({ blocked_by: ["DSP-2", "DSP-8"], last_seq: 30 });
+    expect(issues.get("DSP-4")).toMatchObject({ merge_after: ["DSP-2", "DSP-9"], last_seq: 40 });
+  });
 });
