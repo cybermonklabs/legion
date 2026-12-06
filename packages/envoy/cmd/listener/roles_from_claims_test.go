@@ -472,7 +472,8 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // heartbeats are the test's own timers, so a stall of the test past a whole check can still let
 // nats.go replace it; ConsumerHold.Replaced says whether it did, and the row requires an ask
 // during the read only where it did not. Where it did, the old watcher may read the new bucket
-// too, and the stand-in counts the entries of that read with the Rewatch's. The watcher arms no
+// too, outside any scan of its own, so the stand-in neither holds nor counts that read. The row
+// does not judge how many holds landed during the read. The watcher arms no
 // stream probe (kvwatch.WithStreamProbeInterval), which would find the recreated bucket within 2 s
 // and read it, and its scheduled read, due a minute after each read that completed
 // (kvwatch.WithScheduledRead), is kept on kvwatchtest.Waits and never fired
@@ -645,11 +646,10 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		return entryAnswered && listAnswered
 	}
 
-	// The Rewatch runs on a goroutine of its own, and the row learns that the read under test has
-	// begun from the stand-in alone, which the watcher calls for that read only once its watch has
-	// installed it. A Rewatch that failed ends the row at once, not at the give-up of a wait for a
-	// read that never began. The read's completion is the first completed read the registry records
-	// after the Rewatch began, and the Rewatch's error is read once the read has completed.
+	// The Rewatch returns once its watch has installed the read of the new bucket, after the server
+	// has answered the watch's create. The read's scan then runs on the watcher's own consume
+	// goroutine, where the stand-in holds it. The row learns that the read has begun from the stand-in
+	// alone. The read's completion is the first completed read the registry records after the Rewatch.
 	completed := registry.RoleClaimRepair().Completed
 	creates := testnats.FollowConsumerCreates(t, admin, roleStream)
 	t.Cleanup(func() {
@@ -670,21 +670,8 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 			t.Logf("no consumer create on %s replaced the consumer of the read of the new bucket", roleStream)
 		}
 	})
-	rewatched := make(chan error, 1)
-	go func() { rewatched <- registry.Rewatch(testwait.Context(t), rewatchConn) }()
-	returned := false
-	rewatchReturned := func() bool {
-		if !returned {
-			select {
-			case err := <-rewatched:
-				if err != nil {
-					t.Fatalf("Rewatch: %v", err)
-				}
-				returned = true
-			default:
-			}
-		}
-		return returned
+	if err := registry.Rewatch(testwait.Context(t), rewatchConn); err != nil {
+		t.Fatalf("Rewatch: %v", err)
 	}
 	readCompleted := func() bool { return registry.RoleClaimRepair().Completed > completed }
 	var heldAt []int
@@ -695,7 +682,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 			waitFor = fmt.Sprintf("the read of the new bucket, let go at entry %d, to reach entry %d of its %d at the stand-in, or to complete", applies.holds[i-1].entry, at.entry, entries)
 		}
 		got := testwait.Until(t, waitFor, func() (heldRead, bool) {
-			rewatchReturned()
 			got := heldRead{held: at.reached(), completed: readCompleted()}
 			return got, got.held || got.completed
 		})
@@ -715,11 +701,6 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		report := registry.RoleClaimRepair()
 		return fmt.Sprintf("%d reads of the role bucket completed, %d of them before the Rewatch", report.Completed, completed), report.Completed > completed
 	})
-	if !rewatchReturned() {
-		if err := testwait.Receive(t, "the Rewatch onto the new bucket to return", rewatched); err != nil {
-			t.Fatalf("Rewatch: %v", err)
-		}
-	}
 	testwait.Eventually(t, "both session routes to answer "+holder+" with its roles once the read of the new bucket completed", ask)
 	t.Logf("the read of the new bucket was held at entries %v of its %d; at %d of those holds, with the read still under way, the session routes answered the copy the view had, or the bus-unavailable 503", heldAt, entries, refilling)
 	switch {
