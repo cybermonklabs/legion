@@ -144,6 +144,17 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools), and PostgreSQL 18 with pgvector, which
+    # the TestPGDisk tests serve their clusters from with legion-testpg: its psql and pg_isready
+    # first on PATH, its server programs as PGBIN.
+    tools = [
+        "gh",
+        "jj",
+        "omp",
+        "postgresql",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",

@@ -59,14 +59,16 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# Job airlock-lean: its step "Build the Lean model" (`lake build`, then `test -x
-# .lake/build/bin/airlock-model`, in lean/), as a target, which the two Go targets above
-# hold: it runs that step from the checkout, outside the sandbox, with the elan and the toolchain
-# the job's install-elan put on PATH (lake downloads the toolchain lean-toolchain names when the
-# cache missed it). Its unit runs it before them, and AIRLOCK_MODEL names the binary it leaves in
+# Job airlock-lean: "Build the Lean model" (`lake build`, then `test -x
+# .lake/build/bin/airlock-model`, in lean/) and "Print the theorems' axioms"
+# (packages/envoy/scripts/airlock-lean-axioms.sh over lean/), as one target, which the two Go
+# targets above hold: it runs from the checkout, outside the sandbox, with the lake and lean of the
+# Lean toolchain lean-toolchain names, which the target holds from the lean-toolchain rows of
+# .github/ci-tools.yaml, first on its PATH (bazel/tools/defs.bzl), so nothing downloads a
+# toolchain. Its unit runs it before them, and AIRLOCK_MODEL names the binary it leaves in
 # lean/.lake, which REPO.bazel keeps out of this package. Its data are the Lean project: the
-# sources, lakefile.toml, lean-toolchain, and Axioms.lean, which the job's axioms step runs over
-# what this builds.
+# sources, lakefile.toml, lean-toolchain, and Axioms.lean, which the axioms script runs over what
+# this builds.
 # keep
 step_test(
     name = "airlock_model",
@@ -74,17 +76,18 @@ step_test(
     command = [
         "bash",
         "-c",
-        "lake build && test -x .lake/build/bin/airlock-model",
+        "lake build && test -x .lake/build/bin/airlock-model && bash ../../../../scripts/airlock-lean-axioms.sh .",
     ],
     data = glob(
         ["lean/**"],
         exclude = ["lean/lake-manifest.json"],
-    ),
+    ) + ["//packages/envoy/scripts:airlock-lean-axioms.sh"],
     directory = "packages/envoy/internal/cipher/proxyrules/lean",
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["lean"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

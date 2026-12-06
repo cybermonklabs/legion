@@ -26,6 +26,8 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    # The daemon it boots supervises under tmux and refuses to start without it.
+    tools = ["tmux"],
 )
 
 # The daemon's legion, which stage1-skeleton.sh builds.

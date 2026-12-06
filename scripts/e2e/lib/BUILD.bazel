@@ -82,7 +82,8 @@ bun_test(
 # reads the image's tar sources (packages/daemon/docker/tar) and its Dockerfile, and runs git grep
 # over the tracked files for every call of tar, so it runs in the checkout itself, outside the
 # sandbox, and reads the whole tree, on every change, as lint's own step runs the file, with the
-# checkout's node_modules, which lint's install fills (it imports @legion/test-fixtures).
+# checkout's node_modules, which the target places from @bun_deps where the checkout has none (it
+# imports @legion/test-fixtures; bun_checkout, bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
@@ -93,6 +94,7 @@ bun_test(
     install = False,
     script = None,
     tags = ["no-sandbox"],
+    tools = ["bun_checkout"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and

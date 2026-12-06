@@ -9,11 +9,21 @@
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
 
-# A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
+# A test finds the runner image's programs (git, bash, coreutils, docker, jq, strace, perl, curl,
+# python3) on the PATH it runs with. A tool the image does not carry is in the data of each target
+# that runs it (bazel/tools/defs.bzl), and its env names it by runfiles path. One run-under command
+# for every test, //bazel/tools:with_tools, makes those paths absolute and puts each tool's
+# directory first on PATH before it execs the test in its own process: rules_go's test binary
+# takes no wrapper of its own, and a go_test, a Bun target and a shell harness then find a tool the
+# same way. A CI step that runs its tests under a command of its own names that command after this
+# one (`--run_under='//bazel/tools:with_tools <command>'`, .github/actions/bazel-test's
+# go-cpu-exec and run-under), since a second --run_under replaces the first.
 test --test_env=PATH
+test --run_under=//bazel/tools:with_tools
 # In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
 # the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
-# tests). A bare --test_env passes it only where it is set; a CI runner's gh is the real one.
+# tests). A bare --test_env passes it only where it is set; in CI the gh first on PATH is the
+# pinned gh those tests hold.
 test --test_env=LEGION_GH_PATH
 # A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
@@ -51,12 +61,18 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
-# only where the job sets it.
+# only where the job sets it. The tools' own variables (LEGION_TEST_OMP, LEGION_TEST_CLAUDE,
+# LEGION_TEST_UV) are in the env of each target that holds the tool (bazel/tools/defs.bzl).
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
-test:ci --test_env=LEGION_TEST_OMP
-test:ci --test_env=LEGION_TEST_CLAUDE
-test:ci --test_env=LEGION_TEST_UV
+# The runner image's programs are no input Bazel sees: .github/actions/setup-bazel writes
+# LEGION_RUNNER_TOOLS, the SHA-256 of their version lines, so a runner image that changes one of
+# them is a new key for every test, and one that changes none keeps every key.
+test:ci --test_env=LEGION_RUNNER_TOOLS
+# The images of the services the jobs start for their tests, by digest (each job's `services:`,
+# rows of .github/ci-images.yaml), so a new service image is a new key for every test.
+# .github/scripts/check-ci-images.sh holds this list to those `services:` images.
+test:ci --test_env=LEGION_SERVICE_IMAGES=nats=ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a,postgres=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 test:ci --test_env=LEGION_TEST_PG_DSN
 test:ci --test_env=DISPATCH_TEST_DATABASE_URL
 test:ci --test_env=BROKER_TEST_DATABASE_URL

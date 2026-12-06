@@ -84,6 +84,8 @@ jobs:
         //packages/contracts:check_go
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
+        //.github/actions/architecture-check:action_run
+        //.github/actions/spec-check:action_run
         //.github/ci/jobs:envoy-go-build_steps
       BAZEL_UNIT_2: envoy-go-build/vet-darwin
       BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
@@ -112,84 +114,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The composite action other repositories call, run over this repository's own
-      # .dispatch/architecture (its default path), so every part of it is exercised here before
-      # another repository relies on it: its setup-go, its removal of setup-go's `go` problem
-      # matcher, its path resolved against the workspace, its cache restore, and its count output,
-      # which the next step reads. In a pull request and a merge group it restores its cache and
-      # saves nothing (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
-      # "Caches"). It runs right after the checkout, before this
-      # job's own setup-go, which adds setup-go's `go` problem matcher back for every later step
-      # of the job: the placement "before the Go setup of the job" of the action's README.md, "The
-      # Go toolchain". The checkout removes the problem matcher it adds before it ends, so no
-      # matcher of an earlier step reads the check's lines (README.md, "What the runner reads from
-      # the check's lines"). A refused note set fails the job before its other checks run.
-      - id: architecture-notes
-        name: Check this repository's architecture notes with the composite action
-        uses: ./.github/actions/architecture-check
-      # A caller reads the count through env, never inside run:, and so does this step. It runs
-      # only when the action succeeded, which without allow-empty means a valid set of one note or
-      # more, so a count that is missing or not a positive whole number is the action's fault.
-      - name: Read the note count the action hands to the job
-        env:
-          COUNT: ${{ steps.architecture-notes.outputs.count }}
-        run: |
-          if ! [[ $COUNT =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::the architecture-check action's count output is '$COUNT', not a positive whole number"
-            exit 1
-          fi
-          echo "The architecture-check action judged $COUNT notes."
-      # The spec-file action, run over this repository's own .dispatch/spec (its default path) for
-      # the reasons and in the place the architecture-note action above runs: every part of it is
-      # exercised here, and it runs before this job's own setup-go. Its own setup-go adds the `go`
-      # matcher again and it removes it again. Main holds no spec file yet, so the directory does
-      # not exist and allow-empty reads it as the empty tree; a pull request that adds a spec file
-      # is judged by every rule. A refused tree fails the job before its other checks run.
-      - id: spec-files
-        name: Check this repository's spec files with the composite action
-        uses: ./.github/actions/spec-check
-        with:
-          allow-empty: 'true'
-      # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
-      # 0 is a count, and a count that is missing or not a whole number is the action's fault.
-      - name: Read the statement count the spec-file action hands to the job
-        env:
-          COUNT: ${{ steps.spec-files.outputs.count }}
-        run: |
-          if ! [[ $COUNT =~ ^(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::the spec-check action's count output is '$COUNT', not a whole number"
-            exit 1
-          fi
-          echo "The spec-check action read $COUNT statements."
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # Restore darwin vet build cache before any Bazel step runs.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/go-build-darwin
-          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
+      # The composite actions other repositories call, architecture-check and spec-check, run
+      # over this repository's own .dispatch/architecture and .dispatch/spec as the first unit's
+      # targets (//.github/actions/architecture-check:action_run, //.github/actions/spec-check:action_run):
+      # each runs the action's check.sh as the action does, with the Go SDK the target holds, and
+      # checks the count it hands to the job. The Go SDK setup-bazel puts on PATH is go.work's
+      # release, the one rules_go's SDK is; gofmt below and the pack step read it.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-build
-      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
+      # The gofmt of the Go SDK setup-bazel puts on PATH: go.work's version, the one rules_go's SDK is.
       - name: Check Go formatting
         run: |
           unformatted=$(gofmt -l packages/envoy)
@@ -246,22 +181,20 @@ jobs:
           "$bin" --base "$base"
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
-      # editor's read-only engine. A nonzero GATE count fails the step.
-      # It runs in this job because Bun is installed here and the step above fetches the base
-      # and passes it as an output. It stays a step, not a Bazel target: it builds pmdoc at a
-      # second revision from git, with the host go. The job's targets reach every file it reads
-      # (pmdoc's sources and corpus, gen/, packages/proof-editor/src), so a change to any of them
-      # runs the job and this step.
-      # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
-      # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
-      # 3 minutes leaves room for the two cold compiles on a slower runner.
+      # editor's read-only engine. A nonzero GATE count fails the step. It runs as the target
+      # //packages/envoy/internal/dispatch/pmdoc/gen:differential, with the pinned Bun and Go it
+      # holds, and the base the step above fetched passed as CI_BASE_SHA. It builds pmdoc at a
+      # second revision from git with the host go, so it runs in the checkout. The job's targets
+      # reach every file it reads (pmdoc's sources and corpus, gen/, packages/proof-editor/src),
+      # so a change to any of them runs the job and this step. Both builds compile pmdoc and its
+      # dependencies cold: GOWORK=off uses the module's own versions, which differ from the
+      # workspace's. The differential took 48 s on two CPUs; 5 minutes leaves room for the two
+      # cold compiles on a slower runner and Bazel's analysis.
       - name: Compare pmdoc's reading with the browser editor's
-        timeout-minutes: 3
+        timeout-minutes: 5
         env:
           BASE: ${{ steps.edited-migrations.outputs.base }}
-        run: |
-          bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
-        working-directory: packages/envoy/internal/dispatch/pmdoc
+        run: bazel test --config=ci --test_output=errors --test_env=CI_BASE_SHA="$BASE" //packages/envoy/internal/dispatch/pmdoc/gen:differential
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:

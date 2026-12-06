@@ -284,6 +284,13 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The twobuild CLI rows run the current build's CLI from the tree (`bun
+    # packages/envoy-client/bin/dispatch.ts`) with the pinned Bun and @bun_deps' install in the
+    # checkout (bazel/tools/defs.bzl).
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

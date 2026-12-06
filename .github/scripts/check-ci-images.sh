@@ -89,6 +89,11 @@
 #      row nothing builds is refused where it is written rather than in the one job that
 #      reads the package. A second image this repository builds is a second build workflow,
 #      and this rule and rule 10 would then name the Dockerfile each of them builds.
+#  11. a .bazelrc whose `test:ci --test_env=LEGION_SERVICE_IMAGES=` line is missing, doubled, or
+#      other than each `name=image` of the workflows' `services:`, sorted and joined with commas.
+#      The ci configuration passes that fixed string to every test, so a new service image is a
+#      new key for every test (R8 of dispatch://INFRA-7803/spec); a string that fell behind the
+#      workflows would keep a test's key while the server it talks to changed.
 #
 # IN PACKAGE MODE:
 #
@@ -1189,9 +1194,15 @@ def scan_source(path: Path, lines: list[str]) -> None:
                 note(path, number, value, "this string")
 
 
+# Each (service name, image) of a workflow's `services:`, which rule 11 holds .bazelrc's
+# LEGION_SERVICE_IMAGES to.
+service_images: set[tuple[str, str]] = set()
+
+
 def scan_workflow(path: Path, lines: list[str]) -> None:
     """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
-    driver-opts image=, pull-test-images inputs, and run: scripts."""
+    driver-opts image=, pull-test-images inputs, and run: scripts; and each service's image for
+    rule 11."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1219,9 +1230,13 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             for name, service in services.items():
                 how = f"the {name} service's image"
                 if isinstance(service, dict):
-                    images.append((key_line(service, "image"), service.get("image"), how))
+                    image = service.get("image")
+                    images.append((key_line(service, "image"), image, how))
                 else:
+                    image = service
                     images.append((key_line(services, name), service, how))
+                if isinstance(image, str) and "${{" not in image:
+                    service_images.add((str(name), image))
         for line, image, how in images:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
@@ -1294,6 +1309,36 @@ for key, why in sorted(IMAGE_FROM.items()):
         problems.append(
             f"{key[0]}:1: IMAGE_FROM names {key[1]} here, but no docker command or pull-test-images "
             f"step input uses it ({one_line(why)}). Delete the entry."
+        )
+
+# ---------------------------------------------------------------- rule 11: LEGION_SERVICE_IMAGES
+# .bazelrc's ci configuration passes the services' images to every test as one fixed string, so a
+# new service image is a new key for every test. The string is each `name=image` of the
+# workflows' `services:`, sorted and joined with commas, and must be exactly that.
+BAZELRC = Path(".bazelrc")
+SERVICE_IMAGES_FLAG = "--test_env=LEGION_SERVICE_IMAGES="
+want_services = ",".join(sorted(f"{name}={image}" for name, image in service_images))
+bazelrc = read_text(BAZELRC)
+service_lines = [
+    (number, line)
+    for number, line in enumerate((bazelrc or "").splitlines(), 1)
+    if line.split()[:1] == ["test:ci"] and SERVICE_IMAGES_FLAG in line
+]
+if len(service_lines) != 1:
+    problems.append(
+        f"{BAZELRC}:1: this file holds {len(service_lines)} `test:ci {SERVICE_IMAGES_FLAG}` "
+        f"line(s), and one must pass the workflows' `services:` images to every test: write "
+        f"`test:ci {SERVICE_IMAGES_FLAG}{want_services}`."
+    )
+else:
+    number, line = service_lines[0]
+    have = line.split(SERVICE_IMAGES_FLAG, 1)[1].split()[0] if line.split(SERVICE_IMAGES_FLAG, 1)[1].split() else ""
+    if have != want_services:
+        problems.append(
+            f"{BAZELRC}:{number}: LEGION_SERVICE_IMAGES is {have or 'empty'}, and the workflows' "
+            f"`services:` images are {want_services or 'none'}: a service image this string does "
+            f"not name would change what a test talks to and keep its key. Write "
+            f"`test:ci {SERVICE_IMAGES_FLAG}{want_services}`."
         )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep

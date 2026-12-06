@@ -27,7 +27,8 @@ _LANE_DATA = glob(["**"]) + [
 ]
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's first command (`bun run test:main`:
-# every test file but src/jj-attribution.test.ts).
+# every test file but src/jj-attribution.test.ts). src/handoff-record.test.ts skips without jj, so
+# the target holds the pinned jj, first on its PATH (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
     srcs = glob(
@@ -37,12 +38,13 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:main",
+    tools = ["jj"],
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
 # src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
-# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
-# above that guard, so a hung row ends at the guard the note sizes.
+# It runs jj, refusing on GitHub Actions without one: the pinned jj, first on its PATH. Its Bazel
+# timeout is above that guard, so a hung row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
     timeout = "long",
@@ -50,6 +52,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tools = ["jj"],
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'

@@ -164,25 +164,9 @@ jobs:
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
+      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`),
+      # with the pinned Bun and @bun_deps' install each target holds (bazel/tools/defs.bzl), and
+      # setup-bazel puts the Go SDK on PATH for the steps below that run go.
       # A dispatch that names a previous build runs the two-build tests against that commit: this
       # step writes the commit and the sha256 of GitHub's archive of it, the one
       # dispatch_release_source downloads (bazel/dispatch/repositories.bzl), into this checkout's
@@ -275,32 +259,17 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800
-      # dispatch-browser.yaml's shard job's step of this name, for the reason
+      # dispatch-browser.yaml's shard job's builds, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-      # gives: Playwright's
-      # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
-      # config loads, and the entries Dispatch imports are all it needs. `build:dispatch` bundles
-      # those and so compiles no module outside what the browser suite needs. It is the
-      # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
-      # `e2e:multiprocess`, whose build:contracts would make it again
-      # (packages/dispatch/package.json).
-      - name: Build contracts for dispatch e2e
+      # gives: Playwright's Node runner reads `@legion/contracts` out of a build this checkout has
+      # to make before the config loads, and the entries Dispatch imports are all it needs.
+      # //packages/dispatch:e2e_builds runs `build:dispatch` in packages/contracts, the dashboard's
+      # `build:web` and the Dispatch server's go build, with the Bun, install and Go it holds. It is
+      # the job's one contracts build: the browser targets run `e2e:multiprocess:run`, not
+      # `e2e:multiprocess`, whose build:contracts would make it again (packages/dispatch/package.json).
+      - name: Build contracts, the dashboard and the Dispatch server for dispatch e2e
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      - name: Build the dashboard
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: bun run build:web
-        working-directory: packages/dispatch
-      - name: Build the Dispatch server
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
-        working-directory: packages/envoy
-      - name: Install Playwright Chromium
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
+        run: bazel test --config=ci --test_output=errors //packages/dispatch:e2e_builds
       - name: Read the connections the two-build stack's Postgres must allow
         id: connections
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
@@ -310,9 +279,8 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      # The Chromium the install step above put under the runner's HOME, which the test reads with
-      # --test_env=HOME, as dispatch-browser.yaml's multiprocess and embedder steps do. Each target
-      # holds the build it runs as Dispatch B.
+      # Each target holds the Chromium the pinned @playwright/test names
+      # (@playwright_chromium, PLAYWRIGHT_BROWSERS_PATH) and the build it runs as Dispatch B.
       - name: Browser-test each build's page against the other and first-rollout builds' servers
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
@@ -323,7 +291,7 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: browser
-          flags: --test_timeout=1800 --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
+          flags: --test_timeout=1800 --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -425,25 +393,8 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
+      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`),
+      # with the pinned Bun and @bun_deps' install dispatch_test holds (bazel/tools/defs.bzl).
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

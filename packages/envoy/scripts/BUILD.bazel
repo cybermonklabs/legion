@@ -292,6 +292,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["patch"],
 )
 
 # The packages forced-order.test.sh's cases run forced-order.sh on, with every package their tests
@@ -328,6 +329,45 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    # The pinned Bun first on PATH, and @bun_deps' install in the checkout where it has none, for
+    # its bun -e of the scripts workspace (bazel/tools/defs.bzl).
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
+)
+
+# Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the local end-to-end acceptance run,
+# `bash scripts/e2e-local.sh` in packages/envoy. It builds the listener and the NATS server with
+# the host go, imports nats with bun -e from the checkout's scripts workspace and writes its
+# evidence to packages/envoy/out/e2e, which the job uploads when it fails: it runs in the
+# checkout, outside the sandbox, alone, since it holds the ports the refusal test above also takes.
+step_test(
+    name = "e2e_local",
+    timeout = "long",
+    command = [
+        "bash",
+        "scripts/e2e-local.sh",
+    ],
+    data = [
+        ":e2e_local_go_srcs",
+        ":files",
+        "//:bun_frozen_install_inputs",
+        "//:go_work",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
@@ -440,12 +480,13 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and airlock-lean's step
-# target (//.github/ci/jobs:airlock-lean_steps).
+# The paths the model manifest names (tools/models/internal/manifest), airlock-lean's step target
+# (//.github/ci/jobs:airlock-lean_steps), and the airlock model's target, which runs it.
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -500,6 +541,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["patch"],
 )
 
 # keep
@@ -526,6 +568,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["patch"],
 )
 
 # keep
@@ -552,6 +595,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["patch"],
 )
 
 # keep
@@ -580,6 +624,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["patch"],
 )
 
 # keep
@@ -606,6 +651,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["patch"],
 )
 
 # The packages the forced-order runs compile, with every package their tests import.

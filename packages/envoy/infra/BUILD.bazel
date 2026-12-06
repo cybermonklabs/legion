@@ -108,3 +108,35 @@ go_vet_darwin(
     data = ["//packages/envoy:tree"],
     tags = ["exclusive"],
 )
+
+# Job envoy-smoke (unit envoy-smoke/pulumi-host): the envoy-infra plugin's schema carries the
+# version and the download URL the release build stamps into it, the download URL being the one
+# .github/scripts/repo-paths.sh derives from the repository (release-envoy-infra.yaml's "Derive the
+# plugin's download URL" and its build step). The host go builds the plugin, and the pinned Pulumi
+# CLI (bazel/tools/defs.bzl) reads its schema.
+# keep
+step_test(
+    name = "provider_schema_test",
+    command = [
+        "bash",
+        "-euo",
+        "pipefail",
+        "-c",
+        "url=$$(GITHUB_REPOSITORY=cybermonklabs/legion ../../../.github/scripts/repo-paths.sh plugin_download_url); " +
+        "out=$$(mktemp -d); " +
+        "go build -ldflags \"-X main.version=1.2.3 -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$$url'\" -o \"$$out/pr\" ./cmd/pulumi-resource-envoy-infra; " +
+        "pulumi package get-schema \"$$out/pr\" | jq -e '.version == \"1.2.3\" and .pluginDownloadURL == (\"https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v\" + \"$$\" + \"{VERSION}\")'",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:repo-paths.sh",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["pulumi"],
+)

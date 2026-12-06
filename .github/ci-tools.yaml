@@ -8,7 +8,7 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp and
+# the crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp and
 # bazelisk rows are their own pins. Their installers read the row and hold no version of their
 # own, and neither does the worker image: each build of packages/daemon/docker/worker.Dockerfile
 # passes its pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel from these rows, as the `pins:`
@@ -56,7 +56,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -133,8 +133,10 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 tools:
-  - # The row's key: what a call site names, and what every log line and refusal says.
-    name: crane
+  # The row's key, `name`: what a call site names, and what every log line and refusal says. It is
+  # each row's first line, `- name: <name>`, the line bazel/bun/repositories.bzl's reader finds a
+  # row by.
+  - name: crane
     # The version string, without the leading `v` its release tag carries.
     version: 0.22.1
     # The one 64-hex sha256 both paths check, written bare: no `sha256:` prefix, because this one
@@ -213,37 +215,6 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
-    mirror_member: ""
-
-  # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
-  - name: gotestsum
-    version: 1.13.0
-    digest: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
-    digest_of: the release tarball gotestsum_1.13.0_linux_amd64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
-    mirror_member: ""
-
-  # gotestsum for an arm64 runner: the release of the row above, built for aarch64. The
-  # release's gotestsum-1.13.0-checksums.txt gives the digest of each tarball.
-  - name: gotestsum-aarch64
-    version: 1.13.0
-    digest: 7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d
-    digest_of: the release tarball gotestsum_1.13.0_linux_arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
     mirror_member: ""
 
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
@@ -797,12 +768,16 @@ no_second_source:
 # Each tool the worker image and a CI job both use has its version, its address and its digest
 # in one place: a row of `tools:` above, the go line of go.work and MODULE.bazel.lock for Go,
 # .bun-version for Bun, or a row here. A row here pins a tool whose
-# CI reader is a check or a test rather than an install of its bytes, so it states no second
-# source, and .github/scripts/ci-tools.sh, .github/scripts/mirror-ci-tools.sh and the
-# `tool-fallback` job read none of these rows, while `ci_tools_field` answers a field of one.
+# CI reader is a check, a test, or a `ci_tool` repository of MODULE.bazel (bazel/tools/
+# repositories.bzl), which fetches its bytes from the row's one `url`, held to its `digest`, for
+# the targets that run it, rather than an install of its bytes, so it states no second source:
+# Bazel's repository cache, and the bucket a run reads, serve those bytes before that address.
+# .github/scripts/ci-tools.sh, .github/scripts/mirror-ci-tools.sh and the `tool-fallback` job
+# read none of these rows, while `ci_tools_field` answers a field of one.
 # A row keeps the line shape bazel/bun/repositories.bzl reads, one `- name:` line and then
 # `key: value` lines: `version`, and where the tool has bytes, the `url` they are fetched from and
-# their `digest`, with `digest_of` saying what that digest is of.
+# their `digest`, with `digest_of` saying what that digest is of. A row named `<tool>-aarch64` is
+# the arm64 build of the `<tool>` row beside it, at that row's version, as in `tools:`.
 # packages/daemon/docker/worker.Dockerfile declares each pin the image takes from these rows and
 # from `tools:` as an ARG with no default, but the defaults it keeps for readers outside this
 # repository (tools/bazelci/pins's OutsideReadArgs), and .github/workflows/worker-image.yaml,
@@ -856,17 +831,37 @@ pins:
   # from this row (`npm install --package-lock-only --ignore-scripts` in that directory, its
   # package.json naming this version), and tools/bazelci/pins holds the two to this row's version
   # and integrity. `integrity` is the npm registry's sha512 of the package's tarball, the one the
-  # lock records; the platform packages the lock records beside it are the release's own.
+  # lock records; the platform packages the lock records beside it are the release's own, and the
+  # two Linux ones are the claude-code-native rows below.
   - name: claude-code
     version: 2.1.311
     url: https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.311.tgz
     integrity: sha512-7SgBitii1ZscdbRJXLcub7Vv2pfvH3wo7RrCKg4vZpklIfz9HgigJFFJGIjCY6jzoPDvbQcwwugvm3A8PTejzw==
 
+  # The Claude Code binary of the release above for Linux x64: the platform package
+  # @anthropic-ai/claude-code-linux-x64, whose package/claude is the program the release's
+  # package runs. The `claude` ci_tool of MODULE.bazel fetches it for the tests that run Claude
+  # Code (LEGION_TEST_CLAUDE). Its version is the claude-code row's, and its tarball is the one
+  # packages/daemon/docker/claude-code/package-lock.json records, whose integrity, the npm
+  # registry's sha512, this tarball gives too; the digest is the sha256 of that tarball.
+  - name: claude-code-native
+    version: 2.1.311
+    url: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.311.tgz
+    digest: 4353c611f9a33063c5525348a15f1212bdc0085e4a7a81b8370b790003df1b56
+    digest_of: the npm tarball claude-code-linux-x64-2.1.311.tgz, whole
+
+  # The Claude Code binary for Linux arm64: @anthropic-ai/claude-code-linux-arm64, as above.
+  - name: claude-code-native-aarch64
+    version: 2.1.311
+    url: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.311.tgz
+    digest: 804f385122f395d382cf3dec51e1bec1dd8e5c07078222781a1a251d46d236e5
+    digest_of: the npm tarball claude-code-linux-arm64-2.1.311.tgz, whole
+
   # The signing key of apt.postgresql.org, RSA-4096 key B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46
   # ACCC 4CF8, uid "PostgreSQL Debian Repository", whose armored export the worker image's
   # runtime-base stage holds to this digest (PGDG_KEY_SHA256) before apt reads one index signed by
-  # it, as ci-job-daemon-go.yaml's PostgreSQL install does on a runner. The version is the key's
-  # id; a rotated or re-exported key fails both reads and gets read by a person.
+  # it. The version is the key's id; a rotated or re-exported key fails that read and gets read by
+  # a person.
   # .github/docker/browser.Dockerfile's ARG PGDG_KEY_SHA256 repeats this digest as its default,
   # since that image's build reads no row; a bump writes it in the same commit, and
   # tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow fails while it holds another digest.
@@ -903,3 +898,42 @@ pins:
     debian_url: https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/1.35+dfsg-4ubuntu0.4/tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz
     debian_digest: 25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
     debian_digest_of: Ubuntu's tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz, whole
+
+  # The Lean toolchain the airlock's model is built with, which its lean-toolchain file names
+  # (packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, `leanprover/lean4:v` and this
+  # version): the `lean_toolchain` ci_tool of MODULE.bazel fetches it for
+  # //packages/envoy/internal/cipher/proxyrules:airlock_model, whose lake and lean come from it,
+  # and refuses a row whose version is not the file's. elan, which fetched it from the same
+  # release before, is the elan rows' tool. The digest is the one GitHub records for the release
+  # asset.
+  - name: lean-toolchain
+    version: 4.35.0
+    url: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    digest: 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
+    digest_of: the release tarball lean-4.35.0-linux.tar.zst, whole
+
+  # The Lean toolchain for an arm64 runner, which the airlock-lean job runs on: the release of the
+  # row above, built for aarch64. The digest is the one GitHub records for the release asset.
+  - name: lean-toolchain-aarch64
+    version: 4.35.0
+    url: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    digest: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
+    digest_of: the release tarball lean-4.35.0-linux_aarch64.tar.zst, whole
+
+  # ShellCheck, the release the shellcheck CI image of .github/ci-images.yaml carries (0.11.0):
+  # the `shellcheck` ci_tool of MODULE.bazel fetches it for the lint job's error-severity check of
+  # each shell file a change adds or edits, which runs it in that image's container for the
+  # container's memory bound. The digest is the one GitHub records for the release asset.
+  - name: shellcheck
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+    digest: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+    digest_of: the release tarball shellcheck-v0.11.0.linux.x86_64.tar.xz, whole
+
+  # ShellCheck for an arm64 runner, which the lint job runs on: the release of the row above,
+  # built for aarch64. The digest is the one GitHub records for the release asset.
+  - name: shellcheck-aarch64
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
+    digest: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+    digest_of: the release tarball shellcheck-v0.11.0.linux.aarch64.tar.xz, whole

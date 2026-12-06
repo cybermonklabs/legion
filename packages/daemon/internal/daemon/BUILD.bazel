@@ -961,10 +961,24 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//skills:tree",
 ]
 
+# The tools of the two parts below: the daemon's (bazel/tools/defs.bzl, go_tools), the pinned Bun
+# and @bun_deps' install in the checkout.
+_PLUGIN_PACK_TOOLS = [
+    "bun",
+    "bun_checkout",
+    "gh",
+    "jj",
+    "omp",
+    "tmux",
+    "uv",
+]
+
 # The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
 # packed plugins (`packedPlugin` in promptreferences_omp_test.go and `shippedPromptPlugin` in
 # agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs.
+# daemon-go's three 75-minute race legs. Beside the daemon's tools (bazel/tools/defs.bzl,
+# go_tools), it holds the pinned Bun, first on its PATH, and @bun_deps' install, placed in the
+# checkout where it has none: `bun pm pack` runs each plugin's prepack over the installed workspace.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -974,10 +988,12 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    tools = _PLUGIN_PACK_TOOLS,
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
 # and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
+# It also holds the pinned Claude Code its tester panes run (LEGION_TEST_CLAUDE).
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -995,6 +1011,7 @@ go_test_part(
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    tools = _PLUGIN_PACK_TOOLS + ["claude"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

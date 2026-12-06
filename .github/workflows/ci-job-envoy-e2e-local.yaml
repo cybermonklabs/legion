@@ -54,52 +54,29 @@ jobs:
       BAZEL_UNIT: envoy-e2e-local/envoy-e2e-local
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:e2e_local_test
+        //packages/envoy/scripts:e2e_local
         //.github/ci/jobs:envoy-e2e-local_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The refusal test and the acceptance run both run in the checkout and import nats from
-      # the node_modules this install writes there.
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy: the listener and natsd e2e-local.sh builds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-e2e-local
-      # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run below
-      # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
+      # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run never
+      # reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
       # another process already holds, which the driver uses as given and fails on rather than
-      # replacing it or running against a server it did not start. It needs the bun and go this job
-      # already has, and it runs first because it is seconds (INFRA-250).
-      - name: Refusal test for e2e-local.sh
+      # replacing it or running against a server it did not start. The acceptance run
+      # (//packages/envoy/scripts:e2e_local, `bash scripts/e2e-local.sh`) runs alone (it is
+      # exclusive). Both run in the checkout with the pinned Bun their targets hold, @bun_deps'
+      # install placed there for their import of nats, and the Go SDK setup-bazel puts on PATH.
+      - name: Refusal test and local end-to-end acceptance for e2e-local.sh
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-e2e-local
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-e2e-local
-      # The acceptance run stays a step: the refusal test's target holds every file it reads
-      # (e2e-local.sh and the Go and Bun sources it builds and imports), so a change that reaches
-      # those starts this job and this step with it.
-      - name: Local end-to-end acceptance
-        run: bash scripts/e2e-local.sh
-        working-directory: packages/envoy
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -135,29 +112,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy: the listener and natsd e2e-refill.sh builds, as envoy-e2e-local's e2e-local.sh
-      # does.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # The listener and natsd e2e-refill.sh builds, with the Go SDK setup-bazel puts on PATH.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-refill
       # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
-      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each
+      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-bazel adds. Each
       # scenario's listener and NATS logs, polls and judge commands, less the binaries the script
       # built, are the target's undeclared outputs, which this step uploads beside its BEP file.
       - name: Refill live proof

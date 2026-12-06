@@ -115,6 +115,9 @@ fixture() {
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
   echo "1.3.14" > "$root/.bun-version"
+  # Rule 11: the ci configuration's one string of the workflows' `services:` images, which the
+  # fixture's ci.yaml below holds one of.
+  printf 'test:ci --test_env=LEGION_SERVICE_IMAGES=nats=%s@%s\n' "$REGISTRY" "$NATS" > "$root/.bazelrc"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -376,6 +379,29 @@ set -e
 check "the package mode passes the same tree" "$(is "$status" 0)"
 check "naming that reference nowhere" "$(is "$(contains "$out" 'docker.io/pgvector')" false)"
 check "and reads the package once per row" "$(is "$(wc -l < "$spy_log")" 4)"
+
+echo "case: rule 11 — .bazelrc's LEGION_SERVICE_IMAGES and the workflows' services: images"
+root=$(fixture service-images-behind)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  store:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $REGISTRY@$NATS
+    steps:
+      - run: echo a second service
+YAML
+run_check tree "$root"
+check "a services: image the string does not name fails" "$(is "$status" 1)"
+check "names the line and the string to write" \
+  "$(contains "$out" "^.bazelrc:1: LEGION_SERVICE_IMAGES is nats=$REGISTRY@$NATS, and the workflows' \`services:\` images are nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS")"
+
+root=$(fixture service-images-missing)
+: > "$root/.bazelrc"
+run_check tree "$root"
+check "a .bazelrc with no such line fails" "$(is "$status" 1)"
+check "says what to write" \
+  "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_IMAGES=\` line(s)")"
 
 echo "case: rule 1 — a row this check cannot read"
 root=$(fixture row-no-tag)

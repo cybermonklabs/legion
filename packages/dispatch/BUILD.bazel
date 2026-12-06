@@ -102,16 +102,18 @@ bun_test(
 # e2e/__tests__`), eight workers in random order. e2e/__tests__/row-configurations.test.ts spawns
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
 # its copy first (`bun run build:contracts`, the first command of the test script). Two files run
-# a row under zsh, which skips where zsh is missing from PATH; the database cases of
-# psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
-# LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
-# reads the web lane's test files as text (each reading surface's proof is a test one declares).
-# e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
-# it ignores, so the copy is a repository whose index holds what the checkout's does, with the
-# root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
-# manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does;
-# catalog-inventory.test.ts reads the root manifest's catalog and the dependency fields of the
-# root's and every workspace's manifest, all install fields (//:bun_workspace_fields).
+# a row under zsh, which skips where zsh is missing from PATH, and psql-session.test.ts skips
+# without psql: the target holds Ubuntu's zsh and PostgreSQL 18's psql, first on its PATH
+# (bazel/tools/defs.bzl). The database cases of psql-session.test.ts, harness-stacks.test.ts and
+# replace-blocks-guard.test.ts skip where LEGION_TEST_PG_DSN names no server, as they do in that
+# job. e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
+# surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
+# files of the package it tracks and which it ignores, so the copy is a repository whose index
+# holds what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts copies
+# biome.json into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's
+# tsconfig.json as tsc does; catalog-inventory.test.ts reads the root manifest's catalog and the
+# dependency fields of the root's and every workspace's manifest, all install fields
+# (//:bun_workspace_fields).
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
@@ -142,6 +144,10 @@ bun_test(
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
+    tools = [
+        "postgresql",
+        "zsh",
+    ],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run
@@ -218,6 +224,15 @@ filegroup(
         "//packages/envoy/scripts:__pkg__",
     ],
 )
+
+# The tools of the browser suite's targets (bazel/tools/defs.bzl): the pinned Bun, @bun_deps'
+# install placed in the checkout where it has none, and the Go SDK. The legs that run Chromium add
+# it (PLAYWRIGHT_BROWSERS_PATH); Firefox and WebKit run in the pinned Playwright image.
+_E2E_TOOLS = [
+    "bun",
+    "bun_checkout",
+    "go",
+]
 
 # The browser suite's legs (dispatch-browser.yaml), as targets: one a leg of each of
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
@@ -356,6 +371,32 @@ step_test(
     ],
 )
 
+# What the browser targets read from the checkout before they run, as the jobs that run them built
+# it: `bun run build:dispatch` in packages/contracts (the entries Dispatch imports, which
+# Playwright's Node runner reads out of the contracts' dist/), `bun run build:web` here (the
+# dashboard) and the Dispatch server (`go build -o ./dispatch-e2e ./cmd/dispatch` in packages/envoy).
+# A job's step runs it (`bazel test`) before its browser unit, so no browser target builds what
+# another reads mid-run; it is manual, since no wildcard run names one. It holds the pinned Bun and
+# @bun_deps' install in the checkout, and the Go SDK (bazel/tools/defs.bzl).
+step_test(
+    name = "e2e_builds",
+    timeout = "moderate",
+    command = [
+        "bash",
+        "-c",
+        "(cd ../contracts && bun run build:dispatch) && bun run build:web && " +
+        "(cd ../envoy && go build -o ./dispatch-e2e ./cmd/dispatch)",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = _E2E_TOOLS,
+)
+
 # Job dispatch-two-builds (unit dispatch-two-builds/browser): its two browser targets, which run
 # cross-build.multiprocess against the earlier builds: //packages/envoy/scripts:dispatch_previous_build
 # and :dispatch_first_rollout_build, each the directory build-dispatch-build.sh writes, which each
@@ -368,7 +409,8 @@ step_test(
 # (e2e/playwright.config.ts's outputDir, e2e/test-results), which would delete the other run's
 # trace files mid-row: so each writes under a directory of its own beneath it (--output, which
 # Playwright resolves from this package, the target's working directory), and the job's upload of
-# e2e/test-results holds both.
+# e2e/test-results holds both. Each holds the Chromium the pinned @playwright/test names
+# (PLAYWRIGHT_BROWSERS_PATH), the pinned Bun and @bun_deps' install (bazel/tools/defs.bzl).
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
@@ -390,6 +432,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _E2E_TOOLS + ["chromium"],
 )
 
 step_test(
@@ -416,6 +459,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _E2E_TOOLS + ["chromium"],
 )
 
 # The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a

@@ -60,7 +60,6 @@ jobs:
     uses: ./.github/workflows/docs-site.yaml
     with:
       upload-pages-artifact: true
-      save-cache: true
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.

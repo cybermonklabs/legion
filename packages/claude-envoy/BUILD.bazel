@@ -94,8 +94,9 @@ bun_script_test(
 # build its tests read (_BUILT), with LEGION_E2E on, which runs
 # tests/agent-stream-reply-grant.test.ts's NATS image
 # under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
-# (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
-# zsh, each refusing on GitHub Actions without it. The script runs every test file, so
+# (LEGION_TEST_CLAUDE) and tests/send-arguments.test.ts a row under zsh (LEGION_TEST_ZSH), each
+# refusing on GitHub Actions without it, and tests/session-title.test.ts skips without tmux: the
+# target holds the three (bazel/tools/defs.bzl). The script runs every test file, so
 # tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
 # root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
 # links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
@@ -111,6 +112,11 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "claude",
+        "tmux",
+        "zsh",
     ],
 )
 

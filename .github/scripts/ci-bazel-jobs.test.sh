@@ -912,9 +912,9 @@ def pin_inputs():
 # itself, each with that job and the file its step names: lint runs them on every change, so no
 # unit needs to.
 ALWAYS_RUN_STEPS = {
-    "//.github/scripts:ci_citations_test": ("lint", ".github/scripts/ci-citations.test.sh"),
-    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
-    "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
+    "//.github/scripts:ci_citations_test": ("lint", "//.github/scripts:ci_citations_test"),
+    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "//scripts/e2e/lib:bun_test_nats_image"),
+    "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "//scripts/e2e/lib:bun_test_worker_tar"),
 }
 
 
@@ -942,7 +942,7 @@ def every_test_target_in_a_unit():
 
 # The directories a step of envoy-go-build reads whole, each with the step that reads it.
 STEP_DIRECTORIES = {
-    ".dispatch/architecture/": "its architecture-check step judges the action's default path, .dispatch/architecture",
+    ".dispatch/architecture/": "its architecture-check target (//.github/actions/architecture-check:action_run) judges the action's default path, .dispatch/architecture",
     ".github/workflows/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
     ".github/actions/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
     ".github/scripts/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",

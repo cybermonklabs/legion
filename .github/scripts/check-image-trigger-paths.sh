@@ -1914,11 +1914,13 @@ for workflow, job_name, *_ in builds:
     building_jobs.setdefault(workflow, set()).add(job_name)
 
 # The steps a job may run and still have an image build as its only purpose: the build itself,
-# and steps that prepare or publish it and read no file of the tree. The exception is the
+# and steps that prepare or publish it and read no file of the tree. The exceptions are the
 # router's own report step, which every job ci.yaml runs ends with
 # (.github/actions/ci-ok-report): it reports the job's result rather than doing work of the
 # job's, and the files it reads are its own action and ci.yaml, which is the origin of every
-# trigger that could owe a pattern for it.
+# trigger that could owe a pattern for it; and .github/actions/setup-bazel, which installs Bazel
+# and puts the Go SDK on PATH for the pins step's go run: the files it reads (.bazelversion,
+# .github/ci-tools.yaml, MODULE.bazel.lock) decide no file of the build's context.
 BUILD_PLUMBING = {
     "actions/checkout",
     "docker/build-push-action",
@@ -1927,6 +1929,7 @@ BUILD_PLUMBING = {
     "docker/setup-buildx-action",
     "docker/setup-qemu-action",
     "./.github/actions/ci-ok-report",
+    "./.github/actions/setup-bazel",
 }
 
 # The `run:` steps such a job may hold too: plumbing of that same image build, which a step's

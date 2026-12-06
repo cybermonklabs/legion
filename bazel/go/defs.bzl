@@ -12,7 +12,9 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test. A go_test or go_test_part that bazel/fetch/targets.json lists, one
 that fetches at its own run time, also holds its own marker of @cache_fetch_drill
-(bazel/fetch/defs.bzl).
+(bazel/fetch/defs.bzl). A go_test holds the tools it runs (bazel/tools/defs.bzl): its `tools`, or
+where it names none, its module's (go_tools: every test of packages/daemon holds the gh, jj, tmux,
+Oh My Pi and uv it drives).
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -24,6 +26,7 @@ load(
     _go_test = "go_test",
 )
 load("//bazel/fetch:defs.bzl", "fetch_marker")
+load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
 load("//bazel/sh:defs.bzl", "step_test")
 
 def all_files():
@@ -43,11 +46,13 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], **kwargs):
+def go_test(name, data = [], tools = None, env = {}, **kwargs):
     all_files()
+    held = tool_attributes(go_tools(native.package_name()) if tools == None else tools)
     _go_test(
         name = name,
-        data = data + [":all_files", "//:bazel_pins"] + fetch_marker(name),
+        data = data + [":all_files", "//:bazel_pins"] + held.data + fetch_marker(name),
+        env = env | held.env if held.env else env,
         **kwargs
     )
 

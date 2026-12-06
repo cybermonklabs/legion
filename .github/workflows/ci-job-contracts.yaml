@@ -47,8 +47,8 @@ jobs:
         with:
           persist-credentials: false
       # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
-      # refuses on GitHub Actions without one.
-      - uses: ./.github/actions/install-jj
+      # refuses on GitHub Actions without one: its target holds the pinned jj, first on its PATH
+      # (bazel/tools/defs.bzl).
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

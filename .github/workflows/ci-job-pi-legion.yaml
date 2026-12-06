@@ -115,32 +115,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/install-jj
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
-      # Actions without one. The pin is read from the omp row of .github/ci-tools.yaml
-      # (.github/actions/install-omp).
-      - uses: ./.github/actions/install-omp
-      # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
-      # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-      # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
-      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-daemon, shared with typecheck, daemon-go, plugin-pack and step-models-chain.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # Actions without one, extensions/legion.test.ts runs jj, and
+      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside
+      # packages/daemon: both lanes hold the pinned Oh My Pi (LEGION_TEST_OMP), jj and the Go SDK,
+      # the last two first on their PATH (bazel/tools/defs.bzl). scripts/skill-scenarios/rig.test.ts
+      # runs rig.sh judge-omp's container with the runner's own Docker. Every image a CI job fetches
+      # is a copy in ghcr.io/cybermonklabs/legion/ci, named by digest, which ci.yaml's ci-images job
+      # publishes from .github/ci-images.yaml.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

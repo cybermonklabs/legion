@@ -1855,7 +1855,7 @@ The `tool_fallback` output selects this job as it selects `tool-fallback`: both 
 actions over the same manifest through the same helper, and both declare their units under the
 same output so neither can drift from the other.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once
+changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once
 from its release asset and once under the fault, where each must read its ghcr copy and each
 install's own 504 is read after a probe of its own (the called file's comments say how). Those
 faulted installs read the copies the ci-images job fills, so this job needs that job for order and
@@ -3557,3 +3557,35 @@ What stays the same: a branch's test code still runs in the job that writes the 
 still print a false verdict, as it could when the job wrote its results through the broker. The
 commit, the job and the check of each result are read from GitHub's record of the run and from
 the files at its commit, never from the job.
+
+## Where a job's tools come from, and the steps that became targets
+
+A job that builds, tests or lints prepares its runner with the checkout, `.github/actions/setup-bazel`
+and the service containers its tests reach, and no other step installs a tool (R8 of
+dispatch://INFRA-7803/spec). Each tool a test runs that the runner image does not carry is in the
+data of the target that runs it: a `ci_tool` repository of a `.github/ci-tools.yaml` row
+(`bazel/tools/repositories.bzl`), a `deb_package` of `bazel/deb/packages.lock.json`, the
+`playwright_chromium` of `bazel/playwright/browsers.lock.json`, or the Go SDK Bazel fetched for
+go.work. A target names them in `tools` (`bazel/tools/defs.bzl`), and `.bazelrc`'s run-under
+command, `//bazel/tools:with_tools`, puts each one's directory first on PATH, makes its
+variables absolute (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_UV, PGBIN,
+PLAYWRIGHT_BROWSERS_PATH and the rest), and places `@bun_deps`' install in the checkout for a
+target that runs there and holds `bun_checkout`. A step that runs its tests under a command of its
+own (`.github/actions/bazel-test`'s go-cpu-exec and run-under inputs) names that command after
+`//bazel/tools:with_tools`, since a second `--run_under` replaces the first. `setup-bazel` puts the
+Go SDK on PATH for the host go of the steps and targets that run one, and writes
+LEGION_RUNNER_TOOLS, the SHA-256 of the runner image's version lines, which `.bazelrc`'s ci
+configuration passes to every test beside LEGION_SERVICE_IMAGES, the workflows' service images
+(`.github/scripts/check-ci-images.sh`'s rule 11 holds that string to them).
+
+The steps that ran a tool a job installed became targets, and stay targets:
+`//.github/actions/architecture-check:action_run` and `//.github/actions/spec-check:action_run`
+(envoy-go-build's composite-action runs and their count checks),
+`//packages/envoy/internal/dispatch/pmdoc/gen:differential` (envoy-go-build's pmdoc differential,
+run by its step with CI_BASE_SHA), `//packages/envoy/scripts:e2e_local` (envoy-e2e-local's
+acceptance run), `//packages/envoy/infra:provider_schema_test` (envoy-smoke's provider schema
+check), `//packages/envoy/internal/cipher/proxyrules:airlock_model` (airlock-lean's model build
+and its axioms), `//packages/dispatch:e2e_builds` (dispatch-two-builds' contracts, dashboard and
+server builds), and lint's `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
+`:biome_tree_check` and `:image_build_inputs_check`. The manual ones (`differential`,
+`e2e_builds` and lint's four) are run by name, by the step that ran them before.

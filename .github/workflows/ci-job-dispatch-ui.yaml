@@ -127,10 +127,8 @@ jobs:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
-      # (dash, the other shell they run under, is Ubuntu's /bin/sh).
-      - name: Install zsh
-        timeout-minutes: 1
-        uses: ./.github/actions/install-zsh
+      # (dash, the other shell they run under, is Ubuntu's /bin/sh), so bun_test_harness holds
+      # Ubuntu's zsh, first on its PATH (bazel/tools/defs.bzl).
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

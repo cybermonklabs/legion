@@ -623,11 +623,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     sh /tmp/retry-fetch.sh apk add --no-cache git
 
 # ------------------------------------------------------------------------------------------------
-# go-licenses (pinned in go-third-party-notices.sh), for the go-notices stage, and gopls, for the
-# runtime stage, each in a stage of its own: neither reads this checkout's source or module files,
-# so neither a source change nor a dependency bump rebuilds them, and the two build beside each
-# other and beside go-modules, where one stage built them one after the other before the download.
+# go-licenses (the tools module's tool, pinned by tools/go.mod and tools/go.sum, which this stage
+# copies alone, go-third-party-notices.sh's GO_LICENSES_MODULE), for the go-notices stage, and
+# gopls, for the runtime stage, each in a stage of its own: neither reads this checkout's source
+# or the other modules' files, so neither a source change nor a dependency bump of another module
+# rebuilds them, and the two build beside each other and beside go-modules, where one stage built
+# them one after the other before the download.
 FROM go-base AS go-licenses
+ENV GO_LICENSES_MODULE=/usr/local/share/legion-go-licenses
+COPY tools/go.mod tools/go.sum /usr/local/share/legion-go-licenses/
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
@@ -707,6 +711,8 @@ WORKDIR /src/packages/daemon
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
 FROM go-source AS go-notices
+ENV GO_LICENSES_MODULE=/usr/local/share/legion-go-licenses
+COPY tools/go.mod tools/go.sum /usr/local/share/legion-go-licenses/
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \

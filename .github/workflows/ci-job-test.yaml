@@ -113,18 +113,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # check-biome-tree.test.sh runs in the checkout itself and reads the node_modules this
-      # install writes there (its Biome); every other Bun target runs on Bazel's own Bun and
-      # install.
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
-      # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
-      - uses: ./.github/actions/install-changie
+      # check-biome-tree.test.sh runs in the checkout itself and reads node_modules there (its
+      # Biome), which its target places from Bazel's own install (bazel/tools/defs.bzl,
+      # bun_checkout); every other Bun target runs on Bazel's own Bun and install. release-push.test.sh
+      # renders its fold-notes cases with the pinned changie its target holds.
 
       # The machine watch's test runs as the first process of its own unprivileged user, mount and
       # PID namespaces, so no sampler it starts outlives it, and its falling-least case watches a
@@ -138,19 +130,6 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           unshare --user --map-root-user --mount --pid --fork --mount-proc true
-
-      # Go, but no Actions cache: what runs go here is the harnesses' own go over scratch modules
-      # and fixture workspaces, the held-port build of the envoy listener, and the go.work.sum
-      # check's download of the root workspace, none of which the go-daemon entry is filled for.
-      # The daemon's go.mod is the one Go pin of this repository's workspace modules that a job
-      # without one of its own reads.
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -214,8 +193,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # The fragment fold renders this checkout's own fragments with changie.
-      - uses: ./.github/actions/install-changie
+      # The fragment fold renders this checkout's own fragments with the pinned changie its target
+      # holds (bazel/tools/defs.bzl).
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel

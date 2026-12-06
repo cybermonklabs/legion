@@ -104,9 +104,18 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/pi-envoy:package.json",
 ]
 
+# The tools both lanes run (bazel/tools/defs.bzl).
+_LANE_TOOLS = [
+    "go",
+    "jj",
+    "omp",
+]
+
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
-# test-timings.json; timeouts and preloads from bunfig.toml).
+# test-timings.json; timeouts and preloads from bunfig.toml). Its *-omp.test.ts files run the
+# pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the host
+# go: the lane holds the three (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -123,6 +132,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _LANE_TOOLS,
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
@@ -140,6 +150,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _LANE_TOOLS,
 )
 
 # Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:

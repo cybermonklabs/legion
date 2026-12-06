@@ -162,25 +162,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
-      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
-      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
-      # and the builds its tests start (cmdtest, counted test binaries, go list -export).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: envoy-go
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -212,16 +197,6 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # Installed in every leg because modelreplay can land in any leg of the Bazel split.
-      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
-      - name: Install pinned Quint for model replay
-        uses: ./.github/actions/install-model-tools
-        with:
-          java: 'false'
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -346,25 +321,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
-      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
-      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
-      # and the builds its tests start.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: envoy-go
       # No sampler: nothing but the rows that a load on the runner can fail may load this runner.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
@@ -394,10 +354,6 @@ jobs:
         with:
           consts: |
             packages/envoy/internal/tests3/seaweedfs.go Image
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -487,25 +443,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
-      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
-      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
-      # and the builds its tests start (counted test binaries).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: envoy-go
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -526,10 +467,6 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
       # The priorities read's four tests need a Postgres that preloads pg_stat_statements. The
       # service above is held to postgres-service-settings.sh --command (check-workflow-files.sh
       # rule 7), which preloads nothing, so start a second container on port 5433 for
@@ -606,8 +543,8 @@ jobs:
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
     # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
-    # seconds, the CPU record's 3 and the round-trip probe's 7 (5+2), so 45.
+    # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5, the CPU record's 3
+    # and the round-trip probe's 7 (5+2), so 45.
     timeout-minutes: 45
     services:
       postgres:
@@ -647,26 +584,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
-      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
-      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
-      # and the builds its tests start (go vet targets, cmdtest), and the test binaries of the five
-      # packages database-skips.test.sh runs a go test on.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: envoy-go
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -687,12 +608,6 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # The route adopter's rows need jj on PATH.
-      - uses: ./.github/actions/install-jj
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -810,25 +725,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
-      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
-      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
-      # and the builds its tests start (dev-stack.sh's eight commands, cmdtest).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: envoy-go
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -864,10 +764,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go LegacyImage
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
       # Only what the natslive tag adds across the five packages
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the natslive-tagged tests to run
@@ -945,8 +841,8 @@ jobs:
     name: envoy-go (legs' database skips)
     needs: envoy-go-legs
     runs-on: ubuntu-24.04
-    # 5 minutes: setup-go (8 s), the legs' BEP artifacts (0.2 to 0.7 MB each) and one test2json
-    # pass over their logs are seconds of work.
+    # 5 minutes: Bazel's setup, the Go SDK Bazel fetched (its repository cache's), the legs' BEP
+    # artifacts (0.2 to 0.7 MB each) and one test2json pass over their logs are seconds of work.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -955,12 +851,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      # The go of the Go SDK Bazel fetched for go.work's go line, for its test2json: no step
+      # installs Go.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          restore-disk-cache: 'false'
 
       - name: Download the legs' Bazel test logs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -973,6 +869,7 @@ jobs:
       - name: Count database skips of envoy-go's legs
         run: |
           set -euo pipefail
+          go="$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)/bin/go"
           events="$RUNNER_TEMP/database-skips-events.jsonl"
           : > "$events"
           pkgs=()
@@ -981,7 +878,7 @@ jobs:
             pkg_dir=$(dirname "$dir")
             case "$pkg_dir" in
               internal/cipher | internal/cipher/* | cmd/cipherd | internal/holdrecord)
-                go tool test2json -p "github.com/sjawhar/envoy/$pkg_dir" < "$log" >> "$events"
+                "$go" tool test2json -p "github.com/sjawhar/envoy/$pkg_dir" < "$log" >> "$events"
                 pkgs+=("./$pkg_dir")
                 ;;
             esac

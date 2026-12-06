@@ -479,6 +479,8 @@ step_test(
         "//:.dockerignore",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",
@@ -525,6 +527,8 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",

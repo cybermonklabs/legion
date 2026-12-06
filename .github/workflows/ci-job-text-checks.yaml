@@ -43,8 +43,9 @@ name: CI job text-checks
 # from a cache.
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
-# cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
-# (`cache: false`), as in every job of ci.yaml.
+# cache its bazel job fills for this job's units (bazel/cache-fill.sh), and puts the Go SDK Bazel
+# fetched on PATH for the targets that run the host go: no step installs Go, as in every job of
+# ci.yaml.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -104,22 +105,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # All three modules pin the same Go in their go.mod, so one install serves the three
-      # directories below; packages/envoy's is the one this reads.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: text-checks
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
-      # so jj is installed first; .bazelrc passes the runner's PATH to every test
-      # (`test --test_env=PATH`).
+      # so their targets hold the pinned jj, first on their PATH (bazel/tools/defs.bzl).
       # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over
       # origin/main and fails when it cannot read origin/main or the merge base. It runs in the
       # checkout (its target is tagged no-sandbox), which is one commit deep and holds no
@@ -130,7 +122,6 @@ jobs:
       # On a manual main run the registry test checks each changed registry commit against its
       # own first parent, so an unrelated later commit does not become part of a move; its target
       # inherits GITHUB_EVENT_NAME and GITHUB_REF, which tell it which run this is.
-      - uses: ./.github/actions/install-jj
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}

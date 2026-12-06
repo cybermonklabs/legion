@@ -55,28 +55,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # elan and the Lean toolchain it installs, under the ELAN_HOME
-      # .github/actions/install-elan sets ($RUNNER_TEMP/elan, under the runner's work directory),
-      # keyed on the runner's architecture, since elan and the toolchain are binaries of it, and on
-      # the content of the lean-toolchain the model is built with. No restore-keys: an
-      # entry of another toolchain is exactly what this key keeps out, and `lake` would download
-      # the named one anyway. .github/workflows/ci-caches.yaml fills it on a push to main, as it
-      # fills every family this file restores.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: elan-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
-      - uses: ./.github/actions/install-elan
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: airlock-lean
-      # Build the Lean model before the axioms step and the Go tests that read AIRLOCK_MODEL.
-      # When the model target itself was reached, run it through bazel-test (recording its BEP);
-      # when only the Go targets were reached on a fresh runner, still build the model so
-      # AIRLOCK_MODEL exists.
+      # Build the Lean model, with the Lean toolchain its target holds (lean-toolchain's release,
+      # from the lean-toolchain rows of .github/ci-tools.yaml), and print its theorems' axioms,
+      # before the Go tests that read AIRLOCK_MODEL. What the three axioms are, and why fewer
+      # theorems printed than the model has is a failure, is in
+      # packages/envoy/scripts/airlock-lean-axioms.sh, which check k15 of
+      # packages/envoy/scripts/airlock-check.sh runs too. When the model target itself was reached,
+      # run it through bazel-test (recording its BEP); when only the Go targets were reached on a
+      # fresh runner, still build the model so AIRLOCK_MODEL exists.
       - name: Build the Lean model
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['airlock-lean']['model'] != null
         uses: ./.github/actions/bazel-test
@@ -88,11 +78,6 @@ jobs:
       - name: Build the Lean model for the reached Go tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['airlock-lean']['model'] == null
         run: bazel test --config=ci --test_timeout=600 //packages/envoy/internal/cipher/proxyrules:airlock_model
-      # What the three axioms are, and why fewer theorems printed than the model has is a
-      # failure, is in the script. Check k15 of packages/envoy/scripts/airlock-check.sh runs the
-      # same one, so the rule and the count it holds are written once.
-      - name: Print the theorems' axioms
-        run: bash packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
       # The committed seed corpus and 120 s fuzz of the Go airlock against the Lean model.
       - name: Compare and fuzz the Go airlock against the model
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['airlock-lean']['airlock-lean'] != null

@@ -46,8 +46,8 @@ bun_test(
 # notices it writes), in that order, from the checkout, outside the sandbox. The job's uploads
 # read what it writes there. Its data are what those commands read, each as a label: this
 # directory (its own outputs left out: dist, .astro, media/.work), the install, the web app's build
-# inputs (not its target, whose data would fetch Bazel's Bun and install: this target builds it
-# with the job's own), the six commands' go_srcs (each command's whole Go closure, with no binary
+# inputs (not its target: this one builds it, with the pinned Bun and install it holds), the six
+# commands' go_srcs (each command's whole Go closure, with no binary
 # compiled, since Bazel runs none), and the files of other packages the generator and the
 # screenshot harness read.
 step_test(
@@ -87,6 +87,15 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    # Node.js for Astro, the pinned Bun and @bun_deps' install in the checkout, the Go SDK for the
+    # generator's builds, and the Chromium the screenshots run in (bazel/tools/defs.bzl).
+    tools = [
+        "bun",
+        "bun_checkout",
+        "chromium",
+        "go",
+        "node",
     ],
 )
 

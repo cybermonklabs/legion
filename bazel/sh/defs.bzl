@@ -6,7 +6,9 @@ in the BUILD.bazel of the harness's own directory. It holds //:bazel_pins in its
 target does; data holds the scripts and fixtures the harness reads.
 
 A harness_test or step_test that bazel/fetch/targets.json lists, one that fetches at its own run
-time, also holds its own marker of @cache_fetch_drill in its data (bazel/fetch/defs.bzl).
+time, also holds its own marker of @cache_fetch_drill in its data (bazel/fetch/defs.bzl). Each
+takes `tools`, the tools of bazel/tools/defs.bzl it runs, which it holds in its data and finds
+through the variables that file's tool_attributes adds to its env.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
@@ -33,8 +35,16 @@ passes bash -n, a Python script compiles.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
+load("//bazel/tools:defs.bzl", "tool_attributes")
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], **kwargs):
+def _with_tools(tools, data, kwargs):
+    """data and the data of tools, after the tools' variables join kwargs' env."""
+    held = tool_attributes(tools)
+    if held.env:
+        kwargs["env"] = kwargs.get("env", {}) | held.env
+    return data + held.data
+
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], tools = [], **kwargs):
     """The harness src.
 
     Args:
@@ -48,6 +58,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
       deadline: with parts, the variable each part reads its deadline from (harness.sh --deadline).
       args: the harness's arguments.
       tags: the target's tags.
+      tools: the tools of bazel/tools/defs.bzl the harness runs.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
@@ -56,6 +67,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         fail("%s: deadline is a part's, so it takes parts" % name)
     if parts and args:
         fail("%s: a harness run in parts takes no argument but its part" % name)
+    data = _with_tools(tools, data, kwargs)
     if src.startswith("//"):
         if checkout or parts:
             fail("%s: checkout and parts take src as a file of this package" % name)
@@ -87,7 +99,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         **kwargs
     )
 
-def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], tools = [], **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -101,10 +113,12 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
       directory: the step's working-directory, from the root.
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
+      tools: the tools of bazel/tools/defs.bzl the command runs.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    data = _with_tools(tools, data, kwargs)
     sh_test(
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],

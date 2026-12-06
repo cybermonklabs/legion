@@ -66,7 +66,7 @@ jobs:
     # a stand-in curl shortens that job's arranged refusals, and this job, whose measured runs
     # drive no such ladder, must not move.
     # That paragraph is about the two Bun halves, which run first, behind no stand-in curl.
-    # The other cases are the arm64 installs of crane, changie, gotestsum, jj and elan, once
+    # The other cases are the arm64 installs of crane, changie, jj and elan, once
     # from their release assets and once more under the fault, from their ghcr copies;
     # those faulted installs try their primary first, as every install action does, so they run
     # behind the stand-in curl the tool-fallback job uses, which ends each arranged refusal in
@@ -143,9 +143,6 @@ jobs:
         uses: ./.github/actions/install-changie
 
       - timeout-minutes: 11
-        uses: ./.github/actions/install-gotestsum
-
-      - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
       - timeout-minutes: 11
@@ -162,7 +159,6 @@ jobs:
           wrong=""
           "$proof" version-answers crane-aarch64 "$(crane version)" || wrong="$wrong crane-aarch64"
           "$proof" version-answers changie-aarch64 "$(changie --version)" || wrong="$wrong changie-aarch64"
-          "$proof" version-answers gotestsum-aarch64 "$(gotestsum --version)" || wrong="$wrong gotestsum-aarch64"
           "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
@@ -236,20 +232,6 @@ jobs:
           proof=.github/scripts/ci-tools-proof.sh
           "$proof" version-answers changie-aarch64 "$(changie --version)" ||
             { echo "::error::the changie the copy served does not answer the changie-aarch64 row's version" >&2; exit 1; }
-          "$proof" refusals github.com
-
-      - name: Mark the fault's log before the faulted gotestsum install
-        run: .github/scripts/ci-tools-proof.sh probe github.com
-
-      - timeout-minutes: 11
-        uses: ./.github/actions/install-gotestsum
-
-      - name: Read the gotestsum the copy served
-        run: |
-          set -euo pipefail
-          proof=.github/scripts/ci-tools-proof.sh
-          "$proof" version-answers gotestsum-aarch64 "$(gotestsum --version)" ||
-            { echo "::error::the gotestsum the copy served does not answer the gotestsum-aarch64 row's version" >&2; exit 1; }
           "$proof" refusals github.com
 
       - name: Mark the fault's log before the faulted jj install

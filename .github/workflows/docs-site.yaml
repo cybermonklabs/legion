@@ -37,10 +37,6 @@ on:
         description: Upload docs/site/dist as the run's github-pages artifact, for a deploy job to publish.
         type: boolean
         default: false
-      save-cache:
-        description: Save the go-docs cache entry, on a push to main whose restore missed the exact key.
-        type: boolean
-        default: false
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -99,61 +95,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: ./.github/actions/setup-bun
-      # Astro runs on Node.js (22.12 or newer).
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-      # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
-      # the screenshots step builds the Dispatch server; both modules name the same Go.
-      - id: setup-go
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-docs is a cache family of its own. This build compiles the daemon's legion command and
-      # envoy's dispatch, broker and agent-secrets commands. envoy-e2e-local's go-envoy entry
-      # holds the listener and natsd alone, so one key for both let whichever job saved first own
-      # it. .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs says
-      # how every family is kept. This step restores go-docs off main by the prefix too, and on
-      # main by the exact key alone. The save-cache input names the one caller that writes the
-      # entry, and that caller is docs-pages.yaml.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-cache
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        run: bun install --frozen-lockfile
-      # The screenshots' Chromium, under the runner's HOME, which the site's target reads
-      # (--test_env=HOME below).
-      - name: Install Playwright Chromium
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
-        # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
-        # Playwright's `tools` list: the CJK, Thai and Cyrillic font packages and xvfb. Measured
-        # for that same install in job 127214381394, which the `multiprocess` job's section of
-        # .github/ci-notes/dispatch-browser.md records against its step of this name, that
-        # was `0 upgraded, 9 newly installed`, `Need to get 21.1 MB of archives`, plus 12.8 MB of
-        # package indexes in `apt-get update`. The shots want none of it: they are taken in a
-        # headless Chromium (`docs/site/media/shots.ts#chromium.launch()` and
-        # `docs/site/media/walkthrough.ts#chromium.launch()` call
-        # `chromium.launch()` with no options) and compared against no committed baseline
-        # (docs/site/media/README.md), and fonts-liberation and fonts-noto-color-emoji are on
-        # the image already. With the apt call goes this step's removal of the runner image's
-        # chrome-stable apt source, which it carried only because that source's index
-        # intermittently failed `apt-get update` and took `--with-deps` down with it.
-        run: bunx playwright install chromium
-        working-directory: docs/site
+      # The site's target holds what it runs (bazel/tools/defs.bzl): the pinned Node.js Astro runs
+      # on (the node row of .github/ci-tools.yaml), the pinned Bun and @bun_deps' install, which it
+      # places in the checkout, the Go SDK that docs/site/scripts/build-binaries.sh and the
+      # screenshots' Dispatch build with, and the Chromium the pinned @playwright/test names
+      # (PLAYWRIGHT_BROWSERS_PATH), which takes the screenshots headless
+      # (`docs/site/media/shots.ts#chromium.launch()`), so no step installs any of them.
       # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
       # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
       # waits for the runner's disk. With it on, a write a closed page left in flight can hold a
@@ -193,12 +140,12 @@ jobs:
           job: docs
           changes: ${{ inputs.ci-ok-changes }}
           unit: site
-          flags: --test_env=HOME --test_env=DATABASE_URL
+          flags: --test_env=DATABASE_URL
       # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it
       # runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
         if: inputs.ci-ok-changes == ''
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: bazel test --config=ci --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -247,13 +194,6 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/site/dist
-      - if: inputs.save-cache && github.event_name == 'push' && success() && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).

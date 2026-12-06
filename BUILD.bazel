@@ -562,18 +562,21 @@ filegroup(
     ],
 )
 
-# Every architecture note, which envoy-go-build's architecture-check step judges whole
-# (.github/actions/architecture-check/action.yml, inputs.path.default).
+# Every architecture note, which envoy-go-build's architecture-check target judges whole
+# (//.github/actions/architecture-check:action_run, the action's inputs.path.default).
 # keep
 filegroup(
     name = "dispatch_architecture",
     srcs = glob([".dispatch/architecture/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/actions/architecture-check:__pkg__",
+        "//.github/ci/jobs:__pkg__",
+    ],
 )
 
-# Every spec file, which envoy-go-build's spec-check step judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# Every spec file, which envoy-go-build's spec-check target judges whole
+# (//.github/actions/spec-check:action_run, the action's inputs.path.default; allow_empty until
+# main holds one), and whose program checks rule 19 (m) of check-workflow-files.sh reads.
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -582,6 +585,7 @@ filegroup(
         allow_empty = True,
     ),
     visibility = [
+        "//.github/actions/spec-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
@@ -609,7 +613,6 @@ filegroup(
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",
-        "//.github/actions/install-gotestsum:all_files",
         "//.github/actions/install-helm:all_files",
         "//.github/actions/install-jj:all_files",
         "//.github/actions/install-model-tools:all_files",
@@ -628,10 +631,13 @@ filegroup(
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
+        "//bazel/deb:all_files",
         "//bazel/dispatch:all_files",
         "//bazel/fetch:all_files",
         "//bazel/go:all_files",
+        "//bazel/playwright:all_files",
         "//bazel/sh:all_files",
+        "//bazel/tools:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
         "//packages/claude-envoy:all_files",

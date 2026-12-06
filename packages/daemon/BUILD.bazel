@@ -78,6 +78,8 @@ step_test(
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",

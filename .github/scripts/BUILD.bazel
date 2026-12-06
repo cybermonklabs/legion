@@ -12,6 +12,14 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs;
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
+# The tools of the lint job's whole-tree checks that run Bun (ci_citations_test and the checks
+# beside it): the pinned Bun and Go, and @bun_deps' install in the checkout (bazel/tools/defs.bzl).
+_LINT_TOOLS = [
+    "bun",
+    "bun_checkout",
+    "go",
+]
+
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
 # 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
@@ -87,6 +95,7 @@ harness_test(
         "//.github/actions/install-changie:all_files",
         "//packages/pi-legion:.changie.yaml",
     ],
+    tools = ["changie"],
 )
 
 # Job test: the release version bump.
@@ -475,9 +484,10 @@ harness_test(
     ],
 )
 
-# Job test: the whole-tree Biome check. Each fixture links this repository's node_modules,
-# which the job's bun install writes into the checkout, and runs its Biome: the harness runs in the
-# checkout, outside the sandbox, and the install's inputs decide which Biome that is.
+# Job test: the whole-tree Biome check. Each fixture links this repository's node_modules, which
+# the target places in the checkout from @bun_deps where the checkout has none (bun_checkout,
+# bazel/tools/defs.bzl), and runs its Biome with the pinned Bun: the harness runs in the checkout,
+# outside the sandbox, and the install's inputs decide which Biome that is.
 harness_test(
     name = "check_biome_tree_test",
     src = "check-biome-tree.test.sh",
@@ -488,6 +498,10 @@ harness_test(
         "//:bun_frozen_install_inputs",
     ],
     tags = ["no-sandbox"],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 # Job test: the daemon API contract number check.
@@ -989,7 +1003,9 @@ harness_test(
 
 # Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
 # tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so
-# it runs in the checkout and reads the whole tree, on every change, as lint runs it.
+# it runs in the checkout and reads the whole tree, on every change, as lint runs it. It holds the
+# pinned Bun and Go, first on its PATH, and @bun_deps' install in the checkout, whose typescript
+# package the Bun scanner reads (bazel/tools/defs.bzl).
 harness_test(
     name = "ci_citations_test",
     src = "ci-citations.test.sh",
@@ -999,12 +1015,76 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _LINT_TOOLS,
+)
+
+# The lint job's checks over the whole tree that run Bun (bazel/tools/defs.bzl): each runs in the
+# checkout, outside the sandbox, with the pinned Bun and Go first on its PATH and @bun_deps'
+# install placed in the checkout where it has none, so no step of the job installs either. Each is
+# manual, since lint's step names it (`bazel test`), and holds the whole tree, as it reads it.
+#
+# "Check every citation under .github is a token whose file holds its name".
+step_test(
+    name = "ci_citations_check",
+    command = [".github/scripts/ci_citations.py"],
+    data = ["//:tree"],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = _LINT_TOOLS,
+)
+
+# "Check bun.lock agrees with the workspace manifests": `bun install --lockfile-only` writes the
+# lockfile the manifests imply and installs nothing, so a difference is what a reader's own `bun
+# install` would write.
+step_test(
+    name = "bun_lock_check",
+    command = [
+        "bash",
+        "-c",
+        "bun install --lockfile-only && git diff --exit-code bun.lock || { " +
+        "echo \"::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, " +
+        "and after a forward merge of main take one side's bun.lock whole before installing\" >&2; exit 1; }",
+    ],
+    data = ["//:bun_frozen_install_inputs"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["bun"],
+)
+
+# "Check the whole tree with Biome": check-biome-tree.sh, with the Biome of @bun_deps' install.
+step_test(
+    name = "biome_tree_check",
+    command = [".github/scripts/check-biome-tree.sh"],
+    data = ["//:tree"],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = _LINT_TOOLS,
+)
+
+# "Check each image stage copies every file its Bun builds read": check-image-build-inputs.sh,
+# whose builds resolve their packages through @bun_deps' install.
+step_test(
+    name = "image_build_inputs_check",
+    command = [".github/scripts/check-image-build-inputs.sh"],
+    data = ["//:tree"],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = _LINT_TOOLS,
 )
 
 # Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
 # packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
 # listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
-# with the changie the job's install-changie step puts on PATH.
+# with the pinned changie the target holds, first on its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "release_push_fold_check",
     src = "release-push.sh",
@@ -1027,13 +1107,15 @@ harness_test(
         "//packages/pi-legion:changelog",
     ],
     tags = ["no-sandbox"],
+    tools = ["changie"],
 )
 
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
-# package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# package (ghcr.io) for each row with crane, the pinned one the target holds, first on its PATH
+# (bazel/tools/defs.bzl), and holds the built row to the recipe ci_images.recipe_sha256 hashes:
+# every file of .github/docker and the browser image's workflow. The job's other two steps copy
+# into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
@@ -1046,6 +1128,7 @@ harness_test(
         "//:github_docker",
     ],
     tags = ["requires-network"],
+    tools = ["crane"],
 )
 
 # Job ci-filters: every workflow file GitHub can read and its size, the first of the job's four
@@ -1245,6 +1328,8 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/spec-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",

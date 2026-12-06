@@ -131,14 +131,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_install_gotestsum",
-    srcs = [
-        ":ci_tools",
-        "//.github/actions/install-gotestsum:all_files",
-    ],
-)
-
-filegroup(
     name = "action_install_helm",
     srcs = [
         ":ci_tools",
@@ -639,7 +631,6 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":pg_connection_ceiling",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:go-tagged-tests.sh",
@@ -681,11 +672,9 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":postgres_service_settings",
         "//:.github/workflows/private-names.yaml",
         "//.github/scripts:check-private-names.sh",
-        "//packages/daemon:go.mod",
     ],
 )
 
@@ -707,9 +696,6 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
-        "//packages/envoy:go.mod",
-        "//packages/envoy/scripts:e2e-local.sh",
     ],
 )
 
@@ -751,23 +737,17 @@ job_steps_test(
 
 # envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
-# reads the two committed documents from the checkout; its architecture-check and spec-check steps
-# judge the actions' default directories (.dispatch/architecture and .dispatch/spec); and its
-# spec-check guard step reads every regular file under .github/workflows, .github/actions,
-# .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not reach those
-# directories or OpenAPI documents, so they are named here.
+# reads the two committed documents from the checkout; and its spec-check guard step reads every
+# regular file under .github/workflows, .github/actions, .github/scripts and scripts
+# (spec-check/guard.go, ciDirs). The walk does not reach those directories or OpenAPI documents,
+# so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
-        ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
-        ":action_spec_check",
         "//:.github/go-release-targets.json",
-        "//:dispatch_architecture",
-        "//:dispatch_spec",
         "//.github/actions:tree",
         "//.github/scripts:all_files",
         "//.github/scripts:edited-migrations-base.sh",
@@ -775,7 +755,6 @@ job_steps_test(
         "//:github_workflows",
         "//packages/contracts:schemas/dispatch-openapi.json",
         "//packages/contracts:schemas/dispatch-openapi-v2.json",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
     ],
@@ -789,10 +768,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
-        ":action_install_helm",
         ":action_setup_bazel",
-        ":action_setup_bun",
-        "//packages/envoy:go.mod",
         "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
     ],
 )
@@ -893,7 +869,6 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        "//packages/envoy:go.mod",
     ],
 )
 
@@ -904,9 +879,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":pg_connection_ceiling",
-        "//packages/envoy:go.mod",
     ],
 )
 
@@ -916,14 +889,10 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_install_docker_plugin",
-        ":action_install_pulumi",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//.github/scripts:disk_watch.py",
-        "//.github/scripts:repo-paths.sh",
         "//packages/envoy:docker/Dockerfile",
-        "//packages/envoy:go.mod",
         "//packages/envoy/internal/testnats:nats.go",
     ],
 )
@@ -996,21 +965,13 @@ job_steps_test(
     ],
 )
 
-# plugin-pack: .github/workflows/ci-job-plugin-pack.yaml. Its install step (bun install
-# --frozen-lockfile) reads //:bun_frozen_install_inputs, of which its unit's test target holds only
-# some (the lock, the manifests' read fields, the patches and the trees of the
-# workspaces it packs): this one holds all of them, so a change to the manifest of any workspace,
-# the proof editor's tarball or the Bun version runs the job.
+# plugin-pack: .github/workflows/ci-job-plugin-pack.yaml.
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_install_omp",
         ":action_setup_bazel",
-        ":action_setup_bun",
-        "//:bun_frozen_install_inputs",
-        "//packages/daemon:go.mod",
     ],
 )
 
@@ -1021,7 +982,6 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        "//packages/daemon:go.mod",
     ],
 )
 
@@ -1052,23 +1012,15 @@ job_steps_test(
     ],
 )
 
-# step-models-chain: .github/workflows/ci-job-plugin-pack.yaml. Its install step reads
-# //:bun_frozen_install_inputs, as plugin-pack's does, and this target holds them for the same
-# reason.
+# step-models-chain: .github/workflows/ci-job-plugin-pack.yaml.
 job_steps_test(
     name = "step-models-chain_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_install_claude_code",
-        ":action_install_jj",
-        ":action_install_omp",
         ":action_pull_test_images",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":pg_connection_ceiling",
-        "//:bun_frozen_install_inputs",
-        "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
     ],
 )
@@ -1118,10 +1070,10 @@ job_steps_test(
 # reads every file under .github/actions for each row's readers, so this target holds that
 # directory whole (//.github/actions:tree): a change to any action starts the job, one its steps do
 # not use among them (install-model-tools, the only reader of the quint, quint-evaluator,
-# temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
-# each other action that names a file outside its own directory (architecture-check, bazel-test,
-# go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of the target to
-# the files it names.
+# temurin-jre and apalache rows). It reads MODULE.bazel's ci_tool repositories too. It also holds
+# the filegroup of each action its steps use, and of each other action that names a file outside
+# its own directory (architecture-check, bazel-test, go-cpu-report, go-cpu-start, spec-check),
+# since job-steps.sh holds every action of the target to the files it names.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
@@ -1134,7 +1086,6 @@ job_steps_test(
         ":action_install_crane",
         ":action_install_docker_plugin",
         ":action_install_elan",
-        ":action_install_gotestsum",
         ":action_install_helm",
         ":action_install_jj",
         ":action_install_pulumi",
@@ -1143,6 +1094,7 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         ":ci_tools_proof",
+        "//:MODULE.bazel",
         "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",
@@ -1164,7 +1116,6 @@ job_steps_test(
         ":action_install_changie",
         ":action_install_crane",
         ":action_install_elan",
-        ":action_install_gotestsum",
         ":action_install_jj",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -1278,15 +1229,13 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild, which holds the two earlier builds), and this target holds the files
-# the step reads beside it: the tagged-test lister, the service checks, and the install the
-# twobuild CLI rows run bun from.
+# the step reads beside it: the tagged-test lister and the service checks.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
         ":action_bazel_test",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//:bun_frozen_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
     ],
@@ -1295,15 +1244,13 @@ job_steps_test(
 # dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the files its steps
 # read beside its test target, //packages/envoy/cmd/dispatch:dispatch_test under
 # --config=twobuild-same, which holds this tree's own build (//packages/envoy/scripts:dispatch_head_build)
-# and so every file that build reads: the tagged-test lister, the service checks, and the install
-# the twobuild CLI rows run bun from.
+# and so every file that build reads: the tagged-test lister and the service checks.
 job_steps_test(
     name = "dispatch-two-builds-same_steps",
     data = [
         ":action_bazel_test",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//:bun_frozen_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
     ],

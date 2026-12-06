@@ -14,9 +14,11 @@ _GO_READS = [
 ]
 
 # Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
-# of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
-# modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
+# of scripts/adopt-api-layout.test.ts run jj, and refuse on GitHub Actions without one, and
+# scripts/gen-go.test.ts skips without gofmt: the target holds the pinned jj and the Go SDK, first
+# on its PATH (bazel/tools/defs.bzl). scripts/gen-api.test.ts asks git whether this checkout
+# tracks the generated API modules (git ls-files), so the copy is a repository whose index holds
+# what the checkout's does.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -32,6 +34,10 @@ bun_test(
         "//skills:tree",
     ],
     git_index = True,
+    tools = [
+        "go",
+        "jj",
+    ],
 )
 
 # Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then

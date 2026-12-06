@@ -168,8 +168,9 @@ readyz_200() {
 # So when the first tmux is a script or mise itself, the run's PATH, and so the daemon's, starts
 # with the real binary (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no
 # tmux, the first real tmux on PATH; any other failure of mise, and no real tmux, fail loudly.
-# CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
-# trusted under XDG_STATE_HOME, so this runs before the run moves that.
+# Under Bazel the first tmux is the compiled one the target holds (bazel/tools/defs.bzl), which
+# this leaves alone. mise reads which configs are trusted under XDG_STATE_HOME, so this runs before
+# the run moves that.
 first_tmux=$(command -v tmux || true)
 mise_bin=$(command -v mise || true)
 if [ -n "$first_tmux" ] && {
