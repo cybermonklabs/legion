@@ -321,7 +321,13 @@ func parameters(sql string) int {
 // seededBeforeClaimsReads is a database of the release before this change holding seed, a store on
 // it, and how many claims it holds and how many of those are live. The pages of claims keep the
 // free room a production table's updates leave, so a claim's write stays HOT as a turn's does
-// there, before the migration and after it alike.
+// there, before the migration and after it alike. analyze reads every claim, as it reads
+// production's 14,052 at the default target: it samples 300 rows for each unit of the largest
+// statistics target of a table's columns, and failure, which no statement filters on, takes 1000,
+// so 300,000 rows, while token keeps the default. So main's copy and the migrated one, which the
+// migration's analyze reads again, plan from the same statistics; from a sample of 30,000 rows the
+// read of every claim planned an index scan on one copy, 37,700 shared blocks a call, and a
+// sequential scan on the other, 18,000 (builds Job infra-7786-cd-measured-gv8vm).
 func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int) {
 	t.Helper()
 	ctx := context.Background()
@@ -329,7 +335,8 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	if _, err := st.pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
-	for _, statement := range []string{"alter table claims set (fillfactor = 70)", "vacuum full claims", "analyze claims"} {
+	for _, statement := range []string{"alter table claims set (fillfactor = 70)", "vacuum full claims",
+		"alter table claims alter column failure set statistics 1000", "analyze claims"} {
 		if _, err := st.pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
