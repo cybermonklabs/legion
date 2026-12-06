@@ -1049,7 +1049,8 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 }
 
 // asWritten is doc as its markdown writes it: without the marks the rendering does not write
-// (renderedMarkTypes) and with adjacent text runs under equal marks merged (writtenTree, which is
+// (renderedMarkTypes), with each inline formula's source in its canonical form
+// (CanonicalInlineSource) and with adjacent text runs under equal marks merged (writtenTree, which is
 // what StripAnchorMarks copies), with each line break its textblocks hold in the one form markdown
 // carries, and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
@@ -1066,17 +1067,18 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // document with no anchor mark, no line break to rewrite and no U+0000 is doc itself. What it
 // returns is only read.
 func asWritten(doc *Node) *Node {
-	return nulsWrittenTree(writtenTree(doc, true))
+	return nulsWrittenTree(writtenTree(doc, true, false))
 }
 
 // writtenTree is node as asWritten writes it but for the U+0000s under it, which nulsWrittenTree
 // writes after every merge is decided (childrenAsWritten); node itself where nothing under it is
 // written otherwise. lineBreaks is whether a paragraph or heading at or under node has its line
 // breaks written (writtenLineBreaks): not under a textblock or a code block, and under none of
-// them for StripAnchorMarks, which copies what it gives with lineBreaks false.
-func writtenTree(node *Node, lineBreaks bool) *Node {
+// them for StripAnchorMarks, which copies what it gives with lineBreaks false. cell is whether node
+// stands in a table cell, where an inline formula's canonical source is a cell's.
+func writtenTree(node *Node, lineBreaks, cell bool) *Node {
 	marks, marksKept := renderedMarks(node.Marks)
-	children, childrenKept := childrenAsWritten(node, lineBreaks)
+	children, childrenKept := childrenAsWritten(node, lineBreaks, cell)
 	if marksKept && childrenKept {
 		return node
 	}
@@ -1112,9 +1114,14 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
 // taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
 // and a U+FFFD stay two runs.
-func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
+func childrenAsWritten(node *Node, lineBreaks, cell bool) ([]*Node, bool) {
+	if node.Type == "math_inline" {
+		// A formula is written with its canonical source, which reads back as itself.
+		children, changed := canonicalFormula(node, cell)
+		return children, !changed
+	}
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
-	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block" && node.Type != "math_block" && node.Type != "math_inline"
+	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block" && node.Type != "math_block"
 	children := node.Children
 	// out is nil while the children written so far are node's own; merged is whether its last
 	// node is a merge of runs this pass made, whose text a later run may extend.
@@ -1128,7 +1135,7 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 			}
 			continue
 		}
-		clean := writtenTree(child, childLineBreaks)
+		clean := writtenTree(child, childLineBreaks, cell || tableCellNode(node.Type))
 		var previous *Node
 		if len(out) > 0 {
 			previous = out[len(out)-1]

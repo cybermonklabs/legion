@@ -2814,9 +2814,13 @@ func codeReplacement(text string) *pmdoc.Node {
 // formulaSourceSplice writes text over a match r that reaches into an inline formula's source.
 // A formula holds its source literally, as a code or display-math block holds its own
 // (codeReplacement), so text goes into the source as it was sent, never read as markdown, and the
-// formula's marks and the text on each side of it stay as they are. A source edit makes no new
-// element, so a build that may only read math writes it too. A match that holds a formula's whole
-// source and reaches past it holds the formula whole, as the mark writer reads a mark's range
+// formula's marks and the text on each side of it stay as they are. The source is stored in its
+// canonical form (pmdoc.CanonicalInlineSource), the one every writer writes and Go's read gives,
+// so ` q` is stored `q`, `p$q` is stored `p\$q`, a line feed is stored as a space and, in a table
+// cell, `p\|q` is stored `p\Vert q`; one whose canonical form is empty leaves the
+// formula empty, which the document writes as no formula. A source edit makes no new element, so
+// a build that may only read math writes it too. A match that holds a formula's whole source and
+// reaches past it holds the formula whole, as the mark writer reads a mark's range
 // (formulaReach): match is r widened over each such formula, which the caller writes as a match
 // over text and whole formulas, edited false. A match that takes in part of a formula's source
 // and text outside it, or reaches from one formula into another, has no source of one formula to
@@ -2837,20 +2841,21 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 		)}
 	}
 	start := position + 1
-	written := source[:byteOffset16(source, r.From-start)] + text + source[byteOffset16(source, r.To-start):]
+	written := pmdoc.CanonicalInlineSource(source[:byteOffset16(source, r.From-start)]+text+source[byteOffset16(source, r.To-start):], at.InTableCell())
 	var children []*pmdoc.Node
 	if written != "" {
 		children = []*pmdoc.Node{{Type: "text", Text: written}}
 	}
 	next = withTextblockChild(at, formula, withChildren(formula, children))
-	// What is stored is the document's rendering, which writes the source between two dollars as
-	// it is: a source that does not read back so would store another formula, or none.
+	// What is stored is the document's rendering, which writes the canonical source between two
+	// dollars, which reads back as itself: a write that still reads back otherwise would store
+	// another document.
 	if err := pmdoc.RefuseMisreadWrite(tree, next); err != nil {
 		if !errors.Is(err, pmdoc.ErrSchema) {
 			return nil, match, false, err
 		}
 		return nil, match, false, &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
-			"%s %q leaves the inline formula %q the source %q, which the document reads back otherwise (%v); keep the source on one line, with no whitespace at either end and a backslash before each `$` in it",
+			"%s %q leaves the inline formula %q the source %q, which the document reads back otherwise (%v)",
 			opening, value, source, written, err,
 		)}
 	}

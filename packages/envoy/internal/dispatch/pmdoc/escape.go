@@ -58,9 +58,6 @@ type escapeContext struct {
 	// beforeLabel reports whether a `[` is written right after the text, a link's or a footnote
 	// reference's, which a `!` ending the text would open an image with.
 	beforeLabel bool
-	// beforeFormula reports whether a formula's `$` follows the text with no intervening syntax.
-	// A text dollar there needs a reference: even `\$` keeps the following `$` from opening math.
-	beforeFormula bool
 	// afterFormula reports whether the node before the text is a formula, on a rendering that
 	// reads math: its closing `$`, written right before a digit, would not close it.
 	afterFormula bool

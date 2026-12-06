@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -21,7 +22,9 @@ import (
 type lazyAwareTable struct{}
 
 // unescapeTablePipes takes the backslash out of every escaped pipe in a table cell's code span, as
-// goldmark's table AST transformer does (extension/table.go:299-342 at v1.8.6). pmdoc does not
+// goldmark's table AST transformer does (extension/table.go:299-342 at v1.8.6), and in a cell's
+// inline formula's source, as GFM reads a cell's content and as the browser editor's parser reads
+// both (mdast-util-gfm-table's exitCodeText, and math.ts for a formula). pmdoc does not
 // register that transformer: goldmark runs it inside its parse, before parseSource checks the
 // nesting bounds, and it recurses through every cell holding a backtick before an escaped pipe and
 // checks each code span text it meets against every escaped pipe in the document, time quadratic
@@ -39,9 +42,13 @@ func unescapeTablePipes(root ast.Node, source []byte) {
 			return ast.WalkContinue, nil
 		case node.Kind() == extensionast.KindTableCell:
 			_ = ast.Walk(node, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-				if entering && node.Kind() == ast.KindCodeSpan {
+				switch {
+				case entering && node.Kind() == ast.KindCodeSpan:
 					unescapeCodeSpanPipes(node, source)
 					return ast.WalkSkipChildren, nil
+				case entering && node.Kind() == kindMathInline:
+					formula := node.(*mathInline)
+					formula.value = strings.ReplaceAll(formula.value, `\|`, "|")
 				}
 				return ast.WalkContinue, nil
 			})

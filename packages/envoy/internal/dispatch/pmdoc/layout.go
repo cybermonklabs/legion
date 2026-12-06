@@ -1,6 +1,9 @@
 package pmdoc
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
 // writes, valid only with that markdown. The render writes the document's top-level blocks
@@ -18,6 +21,9 @@ type Layout struct {
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
 	incremental bool
+	// math is whether the render wrote the document as one whose read-back reads math
+	// (renderer.math): a build that creates math, or a document holding a formula.
+	math bool
 }
 
 // blockFlags is what a layout records of one top-level block.
@@ -40,6 +46,9 @@ const (
 	blockBulletList
 	blockOrderedList
 	blockOtherListMarker
+	// blockHoldsMath: the block holds a formula anywhere in it, as holdsMath reads one, which
+	// makes every block's rendering one whose read-back reads math (renderer.math).
+	blockHoldsMath
 )
 
 // blockMarkerClass is the flags otherListMarkers reads of a block: whether it is an empty
@@ -125,6 +134,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 //   - every record kept it incremental.
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
+	l.math = r.math
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0
 	for index, block := range written.Children {
@@ -224,10 +234,11 @@ func HoldsAskBlock(node *Node) bool {
 	return false
 }
 
-// holdsFlags reports whether block holds a credited block or a footnote definition, itself
-// included. It walks as WalkCreditedBlocks walks (holdsBlocks), so the credited blocks of a block
-// this flags are the ones that walk finds. asWritten keeps every node that is not inline, so the
-// tree as read and as written answer alike.
+// holdsFlags reports whether block holds a credited block, a footnote definition or a formula,
+// itself included. It walks as WalkCreditedBlocks walks (holdsBlocks), so the credited blocks of a
+// block this flags are the ones that walk finds. asWritten keeps every node that is not inline,
+// and drops only the inline formulas holdsMath does not count, so the tree as read and as written
+// answer alike.
 func holdsFlags(block *Node) blockFlags {
 	var flags blockFlags
 	switch {
@@ -235,6 +246,8 @@ func holdsFlags(block *Node) blockFlags {
 		flags |= blockHoldsCredited
 	case block.Type == "footnote_definition":
 		flags |= blockHoldsFootnoteDefinition
+	case block.Type == "math_block" || block.Type == "math_inline" && !emptyMathInline(block):
+		flags |= blockHoldsMath
 	}
 	for _, child := range block.Children {
 		if holdsBlocks(child) {
@@ -295,7 +308,11 @@ func (l *Layout) start(index int) int {
 //     document takes no second pass (render);
 //   - G8 block k reads, is a block, validates as Validate validates it under the document (depth 1;
 //     Validate checks nothing across blocks), and renders without error or panic, leaving the
-//     renderer carrying nothing past it (carriesNothingPastABlock).
+//     renderer carrying nothing past it (carriesNothingPastABlock);
+//   - G9 the changed document is written as one whose read-back reads math exactly where l's was
+//     (renderer.math: createsMath, or a block holding a formula, blockHoldsMath), which every
+//     block's escapes read, so block k is written with it, and a change of it, which rewrites
+//     blocks outside touched, is a whole render.
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block after k do not depend on block k's bytes: every read back of the markdown
@@ -347,13 +364,12 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 	if !ok {
 		return nil, nil
 	}
-	r := &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells}
-	r.b.Grow(len(markdown) + len(markdown)/16)
 	next := &Layout{ends: make([]uint32, len(l.ends)), flags: make([]blockFlags, len(l.flags)), spanCells: l.spanCells, incremental: true}
 	copy(next.flags, l.flags)
-	copied := 0
-	for _, index := range touched {
-		r.b.WriteString(markdown[copied:l.start(index)])
+	// Every touched block is read before any is written: whether the changed document reads math
+	// (G9), which a touched block may decide, is how each of them is written.
+	nodes := make([]*Node, len(touched))
+	for position, index := range touched {
 		node, err := read(index)
 		if err != nil || node == nil || !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
 			return nil, nil
@@ -362,7 +378,19 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 		if holds&blockHoldsFootnoteDefinition != 0 {
 			return nil, nil
 		}
-		written := asWritten(node)
+		nodes[position] = node
+		next.flags[index] = l.flags[index]&(blockMarkerClass|blockOtherListMarker) | holds
+	}
+	next.math = createsMath() || slices.ContainsFunc(next.flags, func(flags blockFlags) bool { return flags&blockHoldsMath != 0 })
+	if next.math != l.math {
+		return nil, nil
+	}
+	r := &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, math: next.math}
+	r.b.Grow(len(markdown) + len(markdown)/16)
+	copied := 0
+	for position, index := range touched {
+		r.b.WriteString(markdown[copied:l.start(index)])
+		written := asWritten(nodes[position])
 		old := l.flags[index]
 		if markerClass(written) != old&blockMarkerClass {
 			return nil, nil
@@ -373,12 +401,10 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 		if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 			return nil, nil
 		}
-		flags := old&(blockMarkerClass|blockOtherListMarker) | holds
 		if r.spanBudget != spans {
-			flags |= blockChargesSpanCells
+			next.flags[index] |= blockChargesSpanCells
 			next.spanCells += spans - r.spanBudget
 		}
-		next.flags[index] = flags
 		next.ends[index] = uint32(r.b.Len())
 		copied = int(l.ends[index])
 	}

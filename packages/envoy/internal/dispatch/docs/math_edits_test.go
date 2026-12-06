@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestApplyOperationReplacesDisplayMathAsLiteralSource(t *testing.T) {
@@ -136,9 +137,11 @@ func requireFormulaRefusal(t *testing.T, err error, field, source string) {
 // A find inside an inline formula's source matches the formula's own text, which it holds
 // literally, as a display formula holds its own: the replace writes `with` into the source as it
 // was sent, never read as markdown, on a build that may only read math as on one that creates it,
-// and the formula keeps the link or strong mark around it. A find that takes in part of a source
-// and text outside it, or reaches from one formula into another, is refused naming the formula,
-// as is a source the document would read back otherwise.
+// and the formula keeps the link or strong mark around it. A source the dollars cannot hold as
+// written is stored in its canonical form (pmdoc.CanonicalInlineSource), which reads back as
+// itself, a line feed as a space and, in a table cell, a `|` after an odd run of backslashes as
+// `\Vert`. A find that takes in part of a source and text outside it, or reaches from one formula
+// into another, is refused naming the formula.
 func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
 	const whole = `a \, b + x_1`
@@ -150,6 +153,12 @@ func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 		{"the whole source with asterisks", model.EditOp{Op: "replace", Find: whole, With: `x*y*z`}, whole, `x*y*z`, true},
 		{"a formula in a link", model.EditOp{Op: "replace", Find: "u_1", With: `\{y\}`}, "u_1", `\{y\}`, true},
 		{"a formula in strong text", model.EditOp{Op: "replace", Find: "v^2", With: `x*y*z`}, "v^2", `x*y*z`, true},
+		// Each source below the dollars cannot hold as written is stored in its canonical form.
+		{"the whole source with a space before it", model.EditOp{Op: "replace", Find: whole, With: " q"}, whole, "q", true},
+		{"the whole source with a dollar no backslash escapes", model.EditOp{Op: "replace", Find: whole, With: "p$q"}, whole, `p\$q`, true},
+		{"the end of a source with a backslash that escapes nothing", model.EditOp{Op: "replace", Find: "x_1", With: `x\`}, whole, `a \, b + x`, true},
+		{"the whole source with whitespace alone", model.EditOp{Op: "replace", Find: whole, With: " "}, whole, "", false},
+		{"the whole source with a line feed", model.EditOp{Op: "replace", Find: whole, With: "q\nr"}, whole, "q r", true},
 	})
 	for _, refused := range []struct {
 		name, find, with, field, formula string
@@ -159,7 +168,6 @@ func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 		{"part of one formula's source into another's", "_1 sum and bold v", "q", "find", "u_1"},
 		// A quote holding u_1's whole source holds that formula; it still takes part of v^2's.
 		{"one formula whole into part of another's source", "u_1 sum and bold v", "q", "find", "v^2"},
-		{"a source that reads back otherwise", whole, " q", "with", whole},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			tree := parseInlineMathDocument(t)
@@ -170,6 +178,34 @@ func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a source in a table cell", func(t *testing.T) {
+		restore := pmdoc.CreateStagedForTest()
+		defer restore()
+		tree, err := parseInput("| h |\n| --- |\n| Before $q_1$ after |\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct{ with, stored string }{{`p\|q`, `p\Vert q`}, {"|x|", "|x|"}, {`a\\|b`, `a\\|b`}} {
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "q_1", With: row.with})
+			if err != nil {
+				t.Fatalf("replace with %q: %v", row.with, err)
+			}
+			var stored []string
+			pmdoc.Walk(next, func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" {
+					stored = append(stored, pmdoc.TextContent(node))
+				}
+				return true
+			})
+			if len(stored) != 1 || stored[0] != row.stored {
+				t.Fatalf("replace with %q stored the sources %q, want %q", row.with, stored, row.stored)
+			}
+			if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+				rendered, _ := pmdoc.Render(next)
+				t.Fatalf("the cell does not read back from %q: %v", rendered, err)
+			}
+		}
+	})
 }
 
 // A delete's quote inside an inline formula's source takes that text out of the source alone,
@@ -317,7 +353,7 @@ var mathBuilds = []struct {
 func onMathBuild(t *testing.T, creating bool) {
 	t.Helper()
 	if creating {
-		t.Cleanup(pmdoc.CreateStagedForTest())
+		testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	}
 }
 

@@ -32,9 +32,84 @@ declare module "micromark-util-types" {
   }
 }
 
+// The White_Space characters, which the dollar rules refuse right after an opening `$` and right
+// before a closing one, as Go's (unicode.IsSpace) do. Each is one UTF-16 unit.
+const whiteSpace = /\p{White_Space}/u;
 const whitespace = (code: Code): boolean =>
-  code !== null && (code < 0 || /\p{White_Space}/u.test(String.fromCodePoint(code)));
+  code !== null && (code < 0 || whiteSpace.test(String.fromCodePoint(code)));
 const ending = (code: Code): boolean => code === null || code === -3 || code === -4 || code === -5;
+
+/**
+ * The one form of an inline formula's source: what the Markdown writer writes between its
+ * dollars, and what Go's read of a document gives (pmdoc's CanonicalInlineSource holds the same
+ * rule); `cell` is whether the formula stands in a table cell. White_Space at either end is
+ * dropped, which the dollar rules refuse beside a dollar; a backslash that ends the source and
+ * escapes nothing, the last of an odd run, is dropped, since it would escape the closing `$`; a
+ * line ending inside it, LF or CR (a CRLF is both), the line endings both parsers read, is written
+ * with the whitespace around it as one space, since an inline formula's dollars hold one line; and
+ * a `$` no backslash escapes, after an even run of them or none, is written `\$`, since it would
+ * close the formula. In a table cell a `|` that ends an odd run of backslashes is written, with
+ * that last backslash, `\Vert`, and a space after it where a letter or `@` follows, which KaTeX
+ * reads into a control word: a cell writes each `|` of a source `\|` and reads one backslash off
+ * each again, and `\\|` ends the cell in both parsers, so `\|` has no other spelling there, and
+ * KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed point, and a source whose
+ * canonical form is empty is an empty formula. The live editor keeps a source as typed.
+ */
+export function canonicalInlineSource(source: string, cell = false): string {
+  const trimmed = trimInlineSource(source);
+  // One pass, so that no run of backslashes or of whitespace is read twice.
+  let canonical = "";
+  let written = 0;
+  let backslashes = 0;
+  for (let index = 0; index < trimmed.length; ) {
+    const char = trimmed.charAt(index);
+    if (whiteSpace.test(char)) {
+      let end = index;
+      let breaks = false;
+      while (end < trimmed.length && whiteSpace.test(trimmed.charAt(end))) {
+        breaks ||= trimmed.charAt(end) === "\n" || trimmed.charAt(end) === "\r";
+        end++;
+      }
+      if (breaks) {
+        canonical += `${trimmed.slice(written, index)} `;
+        written = end;
+      }
+      backslashes = 0;
+      index = end;
+      continue;
+    }
+    if (char === "$" && backslashes % 2 === 0) {
+      canonical += `${trimmed.slice(written, index)}\\`;
+      written = index;
+    } else if (char === "|" && cell && backslashes % 2 === 1) {
+      const space = /[A-Za-z@]/.test(trimmed.charAt(index + 1)) ? " " : "";
+      canonical += `${trimmed.slice(written, index - 1)}\\Vert${space}`;
+      written = index + 1;
+    }
+    backslashes = char === "\\" ? backslashes + 1 : 0;
+    index++;
+  }
+  return canonical === "" ? trimmed : canonical + trimmed.slice(written);
+}
+
+/** `source` without edge whitespace and an ending backslash that escapes nothing, until neither. */
+function trimInlineSource(source: string): string {
+  let start = 0;
+  let end = source.length;
+  for (;;) {
+    while (start < end && whiteSpace.test(source.charAt(start))) start++;
+    while (end > start && whiteSpace.test(source.charAt(end - 1))) end--;
+    let run = 0;
+    while (run < end - start && source.charCodeAt(end - 1 - run) === 92) run++;
+    if (run % 2 === 0) return source.slice(start, end);
+    end--;
+  }
+}
+
+/** Whether `node` is an inline formula whose canonical source is empty, which no writer writes. */
+export function emptyInlineFormula(node: ProseMirrorNode): boolean {
+  return node.type.name === "math_inline" && trimInlineSource(node.textContent) === "";
+}
 
 export function mathCreatable(schema: BlockSchema | undefined): boolean {
   return (
@@ -46,16 +121,16 @@ export function mathCreatable(schema: BlockSchema | undefined): boolean {
   );
 }
 
-/** Omits erased inline formulas from a Markdown write without changing the live source editor. */
+/**
+ * Omits erased inline formulas, and those whose canonical source is empty, from a Markdown write
+ * without changing the live source editor.
+ */
 export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf) return doc;
   let children: ProseMirrorNode[] | undefined;
   for (let index = 0; index < doc.childCount; index++) {
     const child = doc.child(index);
-    const next =
-      child.type.name === "math_inline" && child.content.size === 0
-        ? null
-        : withoutEmptyInlineMath(child);
+    const next = emptyInlineFormula(child) ? null : withoutEmptyInlineMath(child);
     if (next === child) {
       children?.push(child);
       continue;
@@ -73,7 +148,12 @@ const unclosedMathInline = new WeakMap<TokenizeContext, { from: number; to: numb
 
 // The token owns its source. Markdown never interprets escapes, marks or HTML inside it.
 const inline: Tokenizer = function (effects, ok, nok) {
-  if (this.previous === 36) return nok;
+  // A `$` written as a backslash escape is text, as one written as a character reference is, and
+  // keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text `a$`
+  // and the formula `y`. Only a `$` written bare keeps it from opening.
+  const last = this.events[this.events.length - 1];
+  if (this.previous === 36 && !(last?.[0] === "exit" && last[1].type === "characterEscape"))
+    return nok;
   const context = this;
   const from = context.now().offset;
   const failed = unclosedMathInline.get(context);
@@ -171,7 +251,12 @@ const fromMarkdown: FromMarkdownExtension = {
   exit: {
     dispatchMathInline(token) {
       const node = this.stack[this.stack.length - 1] as MathLiteral;
-      node.value = this.sliceSerialize(token).slice(1, -1);
+      const value = this.sliceSerialize(token).slice(1, -1);
+      // A cell's reader takes one backslash off each `\|` of a formula's source, as
+      // mdast-util-gfm-table's exitCodeText does for code and GFM does for a cell's content.
+      node.value = this.data.inTable
+        ? value.replace(/\\([\\|])/g, (pair, char: string) => (char === "|" ? char : pair))
+        : value;
       this.exit(token);
     },
   },
@@ -191,9 +276,13 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
   data.toMarkdownExtensions ??= [];
   data.toMarkdownExtensions.push({
     handlers: {
-      math_inline: (node) => {
-        const value = (node as MathLiteral).value ?? "";
-        return value === "" ? "" : `$${value}$`;
+      math_inline: (node, _parent, state) => {
+        // The canonical source reads back as itself; the live editor keeps the source as typed.
+        // In a table cell each `|` left in it is written `\|`, as GFM writes one in code, which
+        // the cell's reader takes off again.
+        const cell = state.stack.includes("tableCell");
+        const value = canonicalInlineSource((node as MathLiteral).value ?? "", cell);
+        return value === "" ? "" : `$${cell ? value.replace(/\|/g, "\\|") : value}$`;
       },
       math_block: (node) => {
         const value = (node as MathLiteral).value ?? "";
@@ -246,7 +335,7 @@ function mathSchema(name: "math_inline" | "math_block") {
       toMarkdown: {
         match: (node: { type: { name: string } }) => node.type.name === name,
         runner: (state, node) => {
-          if (inline && node.content.size === 0) return;
+          if (inline && emptyInlineFormula(node)) return;
           state.addNode(name, undefined, node.textContent);
         },
       },

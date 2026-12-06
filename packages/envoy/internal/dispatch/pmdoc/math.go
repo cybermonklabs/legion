@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,6 +27,9 @@ func (n *mathInline) Dump(source []byte, level int) { ast.DumpHelper(n, source, 
 type mathBlock struct {
 	ast.BaseBlock
 	fence, indent int
+	// closed is whether a closing fence closed the block, as fenceClosedAttr records it of a code
+	// fence: one no fence closed takes every line after it while its containers go on.
+	closed bool
 }
 
 func (n *mathBlock) Kind() ast.NodeKind            { return kindMathBlock }
@@ -96,7 +100,10 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 		return nil
 	}
 	line, segment := reader.PeekLine()
-	if len(line) < 3 || line[1] == '$' || reader.PrecendingCharacter() == '$' {
+	// A `$` written as a backslash escape is text, as one written as a character reference is,
+	// and keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text
+	// `a$` and the formula `y`. Only a `$` written bare keeps it from opening.
+	if len(line) < 3 || line[1] == '$' || reader.PrecendingCharacter() == '$' && !oddBackslashesBefore(reader.Source(), segment.Start-1) {
 		return nil
 	}
 	next, _ := utf8.DecodeRune(line[1:])
@@ -151,12 +158,13 @@ func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Co
 	line, segment := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
 	fence := bytes.Trim(line[offset:], " \t\n")
-	if indent < 4 && len(fence) >= node.(*mathBlock).fence && bytes.Count(fence, []byte("$")) == len(fence) {
+	block := node.(*mathBlock)
+	if indent < 4 && len(fence) >= block.fence && bytes.Count(fence, []byte("$")) == len(fence) {
+		block.closed = true
 		reader.AdvanceToEOL()
 		return parser.Close
 	}
 	// As with a code fence, remove up to the opening fence's indentation.
-	block := node.(*mathBlock)
 	pos, padding := util.IndentPositionPadding(line, reader.LineOffset(), segment.Padding, block.indent)
 	if pos < 0 {
 		pos = max(0, util.FirstNonSpacePosition(line)) - segment.Padding
@@ -199,6 +207,165 @@ func mathSource(node *Node) string {
 	return source.String()
 }
 
+// emptyMathInline reports whether node is an inline formula whose canonical source
+// (CanonicalInlineSource) is empty: every reader and writer here leaves such a formula out, as it
+// does one with no source at all.
 func emptyMathInline(node *Node) bool {
-	return node.Type == "math_inline" && len(node.Children) == 0
+	return node.Type == "math_inline" && trimInlineSource(mathSource(node)) == ""
+}
+
+// CanonicalInlineSource is the one form of an inline formula's source: what every writer writes
+// between its dollars and what Go's read of a document gives, so that it reads back as itself;
+// cell is whether the formula stands in a table cell. The browser editor's math.ts holds the same
+// rule (canonicalInlineSource). Whitespace at either end is dropped: the White_Space characters
+// (unicode.IsSpace) that both parsers' dollar rules refuse right after an opening `$` and right
+// before a closing one. A backslash that ends the source and escapes nothing, the last of an odd
+// run, is dropped: it would escape the closing `$`. A line ending inside it, LF or CR (a CRLF is
+// both), the line endings both parsers read, is written with the whitespace around it as one
+// space: an inline formula's dollars hold one line. A `$` that no backslash escapes, after an even
+// run of them or none, is written `\$`: it would close the formula. In a table cell a `|` that
+// ends an odd run of backslashes is written, with that last backslash, `\Vert`, and a space after
+// it where a letter or `@` follows, which KaTeX reads into a control word: a cell writes each `|`
+// of a source `\|` and reads one backslash off each again (unescapeTablePipes), and `\\|` ends the
+// cell in both parsers, so `\|` has no other spelling there, and KaTeX draws `\Vert` as it draws
+// `\|`. The rule is its own fixed point, and a source whose canonical form is empty is an empty
+// formula (emptyMathInline).
+func CanonicalInlineSource(source string, cell bool) string {
+	source = canonicalLineSource(source)
+	if cell && strings.Contains(source, "|") {
+		source = cellVerts(source)
+	}
+	return source
+}
+
+// cellVerts is source with each `|` that ends an odd run of backslashes written, with that last
+// backslash, `\Vert`, and a space after it where a letter or `@` follows (CanonicalInlineSource).
+func cellVerts(source string) string {
+	var out strings.Builder
+	written := 0
+	for index := range len(source) {
+		if source[index] != '|' || !oddBackslashesBefore(source, index) {
+			continue
+		}
+		if written == 0 {
+			out.Grow(len(source) + 8)
+		}
+		out.WriteString(source[written : index-1])
+		out.WriteString(`\Vert`)
+		if next := index + 1; next < len(source) && ('a' <= source[next] && source[next] <= 'z' || 'A' <= source[next] && source[next] <= 'Z' || source[next] == '@') {
+			out.WriteByte(' ')
+		}
+		written = index + 1
+	}
+	if written == 0 {
+		return source
+	}
+	out.WriteString(source[written:])
+	return out.String()
+}
+
+// canonicalLineSource is CanonicalInlineSource outside a table cell.
+func canonicalLineSource(source string) string {
+	source = trimInlineSource(source)
+	var out strings.Builder
+	changed := false
+	written, backslashes := 0, 0
+	for index := 0; index < len(source); {
+		char, width := utf8.DecodeRuneInString(source[index:])
+		if unicode.IsSpace(char) {
+			end, breaks := index, false
+			for end < len(source) {
+				space, size := utf8.DecodeRuneInString(source[end:])
+				if !unicode.IsSpace(space) {
+					break
+				}
+				breaks = breaks || space == '\n' || space == '\r'
+				end += size
+			}
+			if breaks {
+				if !changed {
+					changed = true
+					out.Grow(len(source))
+				}
+				out.WriteString(source[written:index])
+				out.WriteByte(' ')
+				written = end
+			}
+			index, backslashes = end, 0
+			continue
+		}
+		if char == '$' && backslashes%2 == 0 {
+			if !changed {
+				changed = true
+				out.Grow(len(source) + 1)
+			}
+			out.WriteString(source[written:index])
+			out.WriteByte('\\')
+			written = index
+		}
+		if char == '\\' {
+			backslashes++
+		} else {
+			backslashes = 0
+		}
+		index += width
+	}
+	if !changed {
+		return source
+	}
+	out.WriteString(source[written:])
+	return out.String()
+}
+
+// trimInlineSource is source with the whitespace at either end and an ending backslash that
+// escapes nothing taken off, until neither is left: `x \` loses its backslash, then its space.
+// Escaping a dollar adds neither, so the canonical form's ends are these.
+func trimInlineSource(source string) string {
+	for {
+		source = strings.TrimFunc(source, unicode.IsSpace)
+		if !oddBackslashesBefore(source, len(source)) {
+			return source
+		}
+		source = source[:len(source)-1]
+	}
+}
+
+// oddBackslashesBefore reports whether an odd run of backslashes ends right before text[at], so
+// that the last of them escapes what stands at at.
+func oddBackslashesBefore[T string | []byte](text T, at int) bool {
+	run := 0
+	for at-run > 0 && text[at-run-1] == '\\' {
+		run++
+	}
+	return run%2 == 1
+}
+
+// canonicalFormula is an inline formula's children holding its canonical source
+// (CanonicalInlineSource; cell is whether it stands in a table cell), and whether that differs
+// from its own children. A source a child of which is no unmarked text is left as it is, for
+// validateNode to refuse.
+func canonicalFormula(node *Node, cell bool) ([]*Node, bool) {
+	for _, child := range node.Children {
+		if child.Type != "text" || len(child.Marks) != 0 {
+			return node.Children, false
+		}
+	}
+	source := mathSource(node)
+	canonical := CanonicalInlineSource(source, cell)
+	if canonical == source && len(node.Children) <= 1 {
+		return node.Children, false
+	}
+	return mathText(canonical), true
+}
+
+// tableCellNode reports whether a node of nodeType is a table cell, where an inline formula's
+// canonical source is a cell's (CanonicalInlineSource).
+func tableCellNode(nodeType string) bool {
+	return nodeType == "table_cell" || nodeType == "table_header"
+}
+
+// InTableCell reports whether the textblock stands in a table cell, where an inline formula's
+// canonical source is a cell's (CanonicalInlineSource).
+func (at TextblockAt) InTableCell() bool {
+	return slices.ContainsFunc(at.Ancestors, func(node *Node) bool { return tableCellNode(node.Type) })
 }

@@ -35,6 +35,666 @@
     "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcRZGlzcGF0Y2g6Ly9DT1JFLTEoAAEBA2FsdAF3BmBgYGAKJIcBAQMLbWF0aF9pbmxpbmUHAAEEBgQAAQUBeCgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA=="
   },
   {
+    "name": "math-canonical",
+    "markdown": "A dollar written as an escape or a reference before a formula: a\\$$y$ and &#36;$x$.\n\nIn a link [&#36;$x$](https://example.com/a), and in strong text **\\$$z$**.\n\n| Escaped | Reference |\n| --- | --- |\n| a\\$$y$ | &#36;$x$ |\n\nCanonical sources: $a\\$b$, $x\\\\$, $\\$$, $a\\\\\\$b$ and $\\$1$.\n\nAn escaped backslash before a dollar leaves it bare: a\\\\$$y$ stays text.\n\n| Pipes | In a formula |\n| --- | --- |\n| bare pipes | $\\|x\\|$ |\n| pipes after a backslash | $\\Vert x\\Vert$ and $a\\Vert b$ |\n| a pipe after two backslashes | $a\\\\\\|b$ |\n\nBefore $a\nb$ after.\n\n- Before $a\n  b$ after.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A dollar written as an escape or a reference before a formula: a$"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "y"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and $"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "In a link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "$"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and in strong text "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "$"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "z"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Escaped"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000008"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Reference"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a$"
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "y"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000013"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$"
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "x"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Canonical sources: "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a\\$b"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x\\\\"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\$"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a\\\\\\$b"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\$1"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "An escaped backslash before a dollar leaves it bare: a\\$$y$ stays text."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000016"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000017"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000018"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000019"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Pipes"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000020"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000021"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "In a formula"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000022"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000023"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000024"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "bare pipes"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000025"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000026"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "|x|"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000027"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000028"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000029"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "pipes after a backslash"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000030"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000031"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\Vert x\\Vert"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " and "
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "a\\Vert b"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000032"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000033"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000034"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a pipe after two backslashes"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000035"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000036"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "a\\\\|b"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000037"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before $a b$ after."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000038"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000039"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000040"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Before $a b$ after."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AdMBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBQUEgZG9sbGFyIHdyaXR0ZW4gYXMgYW4gZXNjYXBlIG9yIGEgcmVmZXJlbmNlIGJlZm9yZSBhIGZvcm11bGE6IGEkhwEBAwttYXRoX2lubGluZQcAAUMGBAABRAF5hwFDBgQAAUYGIGFuZCAkhwFGAwttYXRoX2lubGluZQcAAU0GBAABTgF4hwFNBgQAAVABLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAFTBgQAAVQKSW4gYSBsaW5rIIYBXgRsaW5rLXsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYSIsInRpdGxlIjpudWxsfYQBXwEkhgFgBGxpbmsEbnVsbIcBVAMLbWF0aF9pbmxpbmUHAAFiBgQAAWMBeCgAAWIMX19tYXRoX21hcmtzAXYBBGxpbmt2AgRocmVmdxVodHRwczovL2V4YW1wbGUuY29tL2EFdGl0bGV+hwFiBgQAAWYVLCBhbmQgaW4gc3Ryb25nIHRleHQghgF7BnN0cm9uZw57Im1hcmtlciI6IioifYQBfAEkhgF9BnN0cm9uZwRudWxshwFmAwttYXRoX2lubGluZQcAAX8GBAABgAEBeigAAX8MX19tYXRoX21hcmtzAXYBBnN0cm9uZ3YBBm1hcmtlcncBKocBfwYEAAGDAQEuKAABUwdibG9ja0lkAXcIYi0wMDAwMDKHAVMDBXRhYmxlBwABhgEDEHRhYmxlX2hlYWRlcl9yb3cHAAGHAQMMdGFibGVfaGVhZGVyBwABiAEDCXBhcmFncmFwaAcAAYkBBgQAAYoBB0VzY2FwZWQoAAGJAQdibG9ja0lkAXcIYi0wMDAwMDYoAAGIAQdjb2xzcGFuAX0BKAABiAEHcm93c3BhbgF9ASgAAYgBB2Jsb2NrSWQBdwhiLTAwMDAwNYcBiAEDDHRhYmxlX2hlYWRlcgcAAZYBAwlwYXJhZ3JhcGgHAAGXAQYEAAGYAQlSZWZlcmVuY2UoAAGXAQdibG9ja0lkAXcIYi0wMDAwMDgoAAGWAQdjb2xzcGFuAX0BKAABlgEHcm93c3BhbgF9ASgAAZYBB2Jsb2NrSWQBdwhiLTAwMDAwNygAAYcBB2Jsb2NrSWQBdwhiLTAwMDAwNIcBhwEDCXRhYmxlX3JvdwcAAacBAwp0YWJsZV9jZWxsBwABqAEDCXBhcmFncmFwaAcAAakBBgQAAaoBAmEkhwGqAQMLbWF0aF9pbmxpbmUHAAGtAQYEAAGuAQF5KAABqQEHYmxvY2tJZAF3CGItMDAwMDExKAABqAEHY29sc3BhbgF9ASgAAagBB3Jvd3NwYW4BfQEoAAGoAQdibG9ja0lkAXcIYi0wMDAwMTCHAagBAwp0YWJsZV9jZWxsBwABtAEDCXBhcmFncmFwaAcAAbUBBgQAAbYBASSHAbYBAwttYXRoX2lubGluZQcAAbgBBgQAAbkBAXgoAAG1AQdibG9ja0lkAXcIYi0wMDAwMTMoAAG0AQdjb2xzcGFuAX0BKAABtAEHcm93c3BhbgF9ASgAAbQBB2Jsb2NrSWQBdwhiLTAwMDAxMigAAacBB2Jsb2NrSWQBdwhiLTAwMDAwOSgAAYYBB2Jsb2NrSWQBdwhiLTAwMDAwM4cBhgEDCXBhcmFncmFwaAcAAcEBBgQAAcIBE0Nhbm9uaWNhbCBzb3VyY2VzOiCHAcIBAwttYXRoX2lubGluZQcAAdYBBgQAAdcBBGFcJGKHAdYBBgQAAdwBAiwghwHcAQMLbWF0aF9pbmxpbmUHAAHfAQYEAAHgAQN4XFyHAd8BBgQAAeQBAiwghwHkAQMLbWF0aF9pbmxpbmUHAAHnAQYEAAHoAQJcJIcB5wEGBAAB6wECLCCHAesBAwttYXRoX2lubGluZQcAAe4BBgQAAe8BBmFcXFwkYocB7gEGBAAB9gEFIGFuZCCHAfYBAwttYXRoX2lubGluZQcAAfwBBgQAAf0BA1wkMYcB/AEGBAABgQIBLigAAcEBB2Jsb2NrSWQBdwhiLTAwMDAxNIcBwQEDCXBhcmFncmFwaAcAAYQCBgQAAYUCR0FuIGVzY2FwZWQgYmFja3NsYXNoIGJlZm9yZSBhIGRvbGxhciBsZWF2ZXMgaXQgYmFyZTogYVwkJHkkIHN0YXlzIHRleHQuKAABhAIHYmxvY2tJZAF3CGItMDAwMDE1hwGEAgMFdGFibGUHAAHOAgMQdGFibGVfaGVhZGVyX3JvdwcAAc8CAwx0YWJsZV9oZWFkZXIHAAHQAgMJcGFyYWdyYXBoBwAB0QIGBAAB0gIFUGlwZXMoAAHRAgdibG9ja0lkAXcIYi0wMDAwMTkoAAHQAgdjb2xzcGFuAX0BKAAB0AIHcm93c3BhbgF9ASgAAdACB2Jsb2NrSWQBdwhiLTAwMDAxOIcB0AIDDHRhYmxlX2hlYWRlcgcAAdwCAwlwYXJhZ3JhcGgHAAHdAgYEAAHeAgxJbiBhIGZvcm11bGEoAAHdAgdibG9ja0lkAXcIYi0wMDAwMjEoAAHcAgdjb2xzcGFuAX0BKAAB3AIHcm93c3BhbgF9ASgAAdwCB2Jsb2NrSWQBdwhiLTAwMDAyMCgAAc8CB2Jsb2NrSWQBdwhiLTAwMDAxN4cBzwIDCXRhYmxlX3JvdwcAAfACAwp0YWJsZV9jZWxsBwAB8QIDCXBhcmFncmFwaAcAAfICBgQAAfMCCmJhcmUgcGlwZXMoAAHyAgdibG9ja0lkAXcIYi0wMDAwMjQoAAHxAgdjb2xzcGFuAX0BKAAB8QIHcm93c3BhbgF9ASgAAfECB2Jsb2NrSWQBdwhiLTAwMDAyM4cB8QIDCnRhYmxlX2NlbGwHAAGCAwMJcGFyYWdyYXBoBwABgwMDC21hdGhfaW5saW5lBwABhAMGBAABhQMDfHh8KAABgwMHYmxvY2tJZAF3CGItMDAwMDI2KAABggMHY29sc3BhbgF9ASgAAYIDB3Jvd3NwYW4BfQEoAAGCAwdibG9ja0lkAXcIYi0wMDAwMjUoAAHwAgdibG9ja0lkAXcIYi0wMDAwMjKHAfACAwl0YWJsZV9yb3cHAAGOAwMKdGFibGVfY2VsbAcAAY8DAwlwYXJhZ3JhcGgHAAGQAwYEAAGRAxdwaXBlcyBhZnRlciBhIGJhY2tzbGFzaCgAAZADB2Jsb2NrSWQBdwhiLTAwMDAyOSgAAY8DB2NvbHNwYW4BfQEoAAGPAwdyb3dzcGFuAX0BKAABjwMHYmxvY2tJZAF3CGItMDAwMDI4hwGPAwMKdGFibGVfY2VsbAcAAa0DAwlwYXJhZ3JhcGgHAAGuAwMLbWF0aF9pbmxpbmUHAAGvAwYEAAGwAwxcVmVydCB4XFZlcnSHAa8DBgQAAb0DBSBhbmQghwG9AwMLbWF0aF9pbmxpbmUHAAHDAwYEAAHEAwhhXFZlcnQgYigAAa4DB2Jsb2NrSWQBdwhiLTAwMDAzMSgAAa0DB2NvbHNwYW4BfQEoAAGtAwdyb3dzcGFuAX0BKAABrQMHYmxvY2tJZAF3CGItMDAwMDMwKAABjgMHYmxvY2tJZAF3CGItMDAwMDI3hwGOAwMJdGFibGVfcm93BwAB0gMDCnRhYmxlX2NlbGwHAAHTAwMJcGFyYWdyYXBoBwAB1AMGBAAB1QMcYSBwaXBlIGFmdGVyIHR3byBiYWNrc2xhc2hlcygAAdQDB2Jsb2NrSWQBdwhiLTAwMDAzNCgAAdMDB2NvbHNwYW4BfQEoAAHTAwdyb3dzcGFuAX0BKAAB0wMHYmxvY2tJZAF3CGItMDAwMDMzhwHTAwMKdGFibGVfY2VsbAcAAfYDAwlwYXJhZ3JhcGgHAAH3AwMLbWF0aF9pbmxpbmUHAAH4AwYEAAH5AwVhXFx8YigAAfcDB2Jsb2NrSWQBdwhiLTAwMDAzNigAAfYDB2NvbHNwYW4BfQEoAAH2Awdyb3dzcGFuAX0BKAAB9gMHYmxvY2tJZAF3CGItMDAwMDM1KAAB0gMHYmxvY2tJZAF3CGItMDAwMDMyKAABzgIHYmxvY2tJZAF3CGItMDAwMDE2hwHOAgMJcGFyYWdyYXBoBwABhQQGBAABhgQTQmVmb3JlICRhIGIkIGFmdGVyLigAAYUEB2Jsb2NrSWQBdwhiLTAwMDAzN4cBhQQDC2J1bGxldF9saXN0BwABmwQDCWxpc3RfaXRlbQcAAZwEAwlwYXJhZ3JhcGgHAAGdBAYEAAGeBBNCZWZvcmUgJGEgYiQgYWZ0ZXIuKAABnQQHYmxvY2tJZAF3CGItMDAwMDQwKAABnAQFbGFiZWwBdwPigKIoAAGcBAhsaXN0VHlwZQF3BmJ1bGxldCgAAZwEBnNwcmVhZAF5KAABnAQHYmxvY2tJZAF3CGItMDAwMDM5KAABmwQGc3ByZWFkAXkoAAGbBAdibG9ja0lkAXcIYi0wMDAwMzgA"
+  },
+  {
     "name": "math-containers",
     "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
     "pm_json": {

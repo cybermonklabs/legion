@@ -125,11 +125,6 @@ func opensLabel(marks, following []Mark, after *Node) bool {
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
 }
 
-// opensFormula reports whether a formula's `$` follows the text with no intervening mark syntax.
-func opensFormula(marks, following []Mark, after *Node) bool {
-	return after.Type == "math_inline" && len(following) == len(marks) && sharedMarks(marks, following) == len(marks)
-}
-
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
 // and Go with it, reads a www URL from bare text: at a line's head or after whitespace,
 // punctuation or a symbol, where its tokenizer begins one (literalURLFollows) or its transform finds
@@ -396,7 +391,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			hasLink := containsMark(marks, "link") && !(spelling.bareEmails && isBareEmailLink(n, marks))
 			active = next
 			if n.Type == "math_inline" {
-				r.writeSyntax("$" + mathSource(n) + "$")
+				// In a table cell each `|` of the source is written `\|`, as GFM writes one in a code
+				// span, and the cell's reader takes that backslash out again (unescapeTablePipes).
+				r.writeSyntax("$" + escapeTablePipes(mathSource(n), escapePipes) + "$")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
@@ -438,7 +435,6 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				label:          label,
 				followed:       index+1 < len(nodes) || len(next) > 0,
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
-				beforeFormula:  r.math && index+1 < len(nodes) && opensFormula(next, following, nodes[index+1]),
 				afterFormula:   r.math && index > 0 && nodes[index-1].Type == "math_inline",
 				delimiters:     spelling.escapes,
 				heading:        context.heading,
@@ -713,10 +709,10 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		}
 		// A formula's closing `$` followed by a digit does not close it, so a text written right
 		// after a formula's closing `$`, no mark syntax between, writes its first digit as a
-		// reference. An escaped `$` still prevents a following formula from opening, so the text's
-		// final dollar is written as a reference when the formula's opener follows it directly.
+		// reference. A text dollar right before a formula's opener is escaped as any other is
+		// (`\$$x$`): a dollar written as an escape keeps no following `$` from opening a formula.
 		flank := byteOffset == 0 && (context.flankFirst || context.afterFormula && r.endsWith('$') && char >= '0' && char <= '9') ||
-			byteOffset+width == len(value) && (context.flankLast || char == '$' && context.beforeFormula)
+			byteOffset+width == len(value) && context.flankLast
 		if flank {
 			// A character reference is punctuation to the flanking rules, where the letter or
 			// digit it stands for keeps the delimiter run beside it from opening or closing. A

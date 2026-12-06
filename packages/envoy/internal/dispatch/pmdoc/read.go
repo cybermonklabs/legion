@@ -29,7 +29,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false)
+	return readElement(e, readLiveText, 1, false, false)
 }
 
 // ReadInView is ReadForRendering of frag as a remote apply has left it, read through view, the
@@ -100,7 +100,7 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 // ReadUnshared, ReadInTransaction, ReadInView, and a write's read of the document it starts from
 // (heldInFragment).
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	children, err := readChildren(frag, readText, 1, copyAttrs)
+	children, err := readChildren(frag, readText, 1, copyAttrs, false)
 	if err != nil {
 		return nil, err
 	}
@@ -111,13 +111,15 @@ func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) 
 	return doc, nil
 }
 
-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
+// readChildren reads frag's children; cell is whether they stand in a table cell, where an inline
+// formula reads with a cell's canonical source (CanonicalInlineSource).
+func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs, cell bool) ([]*Node, error) {
 	var out []*Node
 	droppedMath := false
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
-			n, err := readElement(c, readText, depth, copyAttrs)
+			n, err := readElement(c, readText, depth, copyAttrs, cell)
 			if err != nil {
 				return nil, err
 			}
@@ -142,7 +144,7 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 	return out, nil
 }
 
-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
+func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs, cell bool) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
@@ -171,11 +173,17 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if typ, typed := typedBlock(e.NodeName); typed {
 		n.Attrs = withWrittenDefaults(typ, n.Attrs)
 	}
-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
+	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, cell || tableCellNode(e.NodeName))
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
+	if n.Type == "math_inline" {
+		// An inline formula reads with its canonical source, the one every writer writes, so a
+		// source the editor holds as typed (`a `, `x\`) reads as the formula its rendering reads
+		// back as; one whose canonical source is empty reads as no formula (readChildren).
+		n.Children, _ = canonicalFormula(n, cell)
+	}
 	return n, nil
 }
 

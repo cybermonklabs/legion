@@ -7,6 +7,7 @@ import {
 } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { emptyInlineFormula } from "./math";
 import { drawFormula } from "./math-dom";
 
 export class MathView implements NodeView {
@@ -125,7 +126,7 @@ export class MathView implements NodeView {
   }
 }
 
-/** Removes the inline formula the caret has just left with an empty source. */
+/** Removes the inline formula the caret has just left with an empty canonical source. */
 function removeLeftEmptyFormula(
   transactions: readonly Transaction[],
   oldState: EditorState,
@@ -136,7 +137,7 @@ function removeLeftEmptyFormula(
   let pos = before.before();
   for (const tr of transactions) pos = tr.mapping.map(pos);
   const node = state.doc.nodeAt(pos);
-  if (node?.type.name !== "math_inline" || node.content.size !== 0) return null;
+  if (node === null || !emptyInlineFormula(node)) return null;
   if (state.selection.from > pos && state.selection.to < pos + node.nodeSize) return null;
   return state.tr.delete(pos, pos + node.nodeSize);
 }
