@@ -7,6 +7,8 @@
     "listener": true,
     "measure": false,
     "operator": false,
+    "ossv-find": false,
+    "ossv-find-consumers": false,
     "probe": false,
     "stepdown": false,
     "webhook-listener": true
