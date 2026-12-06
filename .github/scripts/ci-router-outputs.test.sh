@@ -1376,9 +1376,9 @@ for row in "${image_rows[@]}"; do
   fi
   if [ "$change" != - ]; then
     verdict=${image_verdicts[$change]-}
-    check "$label, $change: the filter's verdict is $want_verdict" "$(is "$verdict" "$want_verdict")"
+    check "$label ($change): the filter's verdict is $want_verdict" "$(is "$verdict" "$want_verdict")"
     args+=(--verdict "worker_image=$verdict")
-    label+=", $change"
+    label+=" ($change)"
   else
     label+=", every job selected"
   fi
