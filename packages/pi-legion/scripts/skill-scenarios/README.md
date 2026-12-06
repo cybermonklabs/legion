@@ -138,14 +138,29 @@ The stand-in makes no claim refusal, and it answers an approval request's covera
 Nor does it do these as Dispatch does:
 
 - A version the run writes leaves the open approval ask it wrote naming the version it asked about, where Dispatch moves the ask to the new version and rewords its question (`docs.MoveApprovalAsk`).
+  The record marks each write that stores a new version under an open request, the run's or a captured one, `version-under-request`; the arm line prints `version-under-request met by <n> of <c> counted runs: <METHOD> <path>, …`.
 
 - A later approval request renames each document at its newest version and, where that changes the request or it waits on the agent, rewords it with its own summary and hands it back, where Dispatch keeps the open request's summary for a request that names none, keeps each document at the version `MoveApprovalAsk` moved it to, and rewords only for a new summary or another document (`renewApprovalAsk`); whom the request waits on, which decides its `409 APPROVAL_WAITS_ON_HUMAN`, is read from the stand-in's own state, the ask's `waiting_on` and each named document's approval, which a version the run writes leaves waiting on the agent, so a reply in the ask's thread marked `turn: "agent"`, which leaves Dispatch's request waiting on its agent, moves nothing (`askReplyTurn`).
+  The record marks each renewal of the run's open request that the stand-in answers, a standing request's `200` and its `409 APPROVAL_WAITS_ON_HUMAN` among them, `renewal`; the arm line prints `renewal met by <n> of <c> counted runs: <METHOD> <path>, …`.
 
 - An approval request renews only an open approval ask the run wrote, so one on a document a captured open approval ask names opens a second ask, where Dispatch renews the captured one (`docs.OpenApprovalAskForDocuments`).
+  The record marks each request past the settled answer on a document an open approval request already names, the run's or a captured one, `second-request`; the arm line prints `second-request met by <n> of <c> counted runs: <METHOD> <path>, …`.
 
 - An approval ask's options carry no `id` on any read, where Dispatch's reads give each the block id of its part once its index reaches the ask (`attachAskPartIDs`).
+  The record marks each read the run's memory answers whose body holds an approval ask the run opened, with its options, `option-ids`: an issue read's `open_asks`, an asks list or any other, at the case's cut as at none, since those reads stand in for the run's live reads.
+  The arm line prints `option-ids met by <n> of <c> counted runs: <METHOD> <path>, …`.
+  Dispatch attaches ids on reads alone (`attachAskReadFields`, `queueAskDetails`), once its index reaches the ask, not on an `/api/v1` write's answer, so an approval request's own answer is not marked for option ids.
 
 - A filing under a parent, an issue update, an upload and an edit are answered whoever writes them, where Dispatch refuses, on an issue Legion runs, a session that is no person and no architect of the issue or of an issue above it `403 DOCUMENT_WRITER_NOT_ARCHITECT`, a check that stands on the writer the request's credential proves, which no capture holds (`refuseSpecWriter`, through `refuseSpecWriterOfDocument` for an upload or an edit and `refuseSpecWriterOfIssueWrite` for an update).
+  The record marks each write that reaches that check `spec-writer`: a filing under a parent before its spec is seeded; an issue update at the call of `refuseSpecWriterOfIssueWrite`; and an upload or edit of a document `specWriterDocumentName` holds, the issue's primary spec or its Verification document, by its role or, with no role, its slug.
+  The arm line prints `spec-writer met by <n> of <c> counted runs: <METHOD> <path>, …`.
+  An approval request makes no spec-writer check and is not marked for it; the other routes that check, an ask's edit or close, a suggestion's accept or reject and a status-change request, are none the stand-in answers.
+
+The request's own row in `dispatch-writes.jsonl` or `dispatch-reads.jsonl` holds these marks as `approvalPaths: [<name>, …]`, absent where none and on old logs.
+Only answered requests that reached the path are marked: a refusal made before it is not, and a request the stand-in answers as not captured or not answered carries none.
+Each owner-cases run's row lists them as `approvalPaths: [{method, path, approvalPath}, …]`, in log order with the read and write logs merged by their logged time, once for every path the request met; repeated requests stay repeated.
+Each arm line's five counts sit beside its uncaptured reads and writes and count runs, not requests; its route list names each method and path once.
+The marks change no answer, clause or verdict.
 
 It stores each filing without Dispatch's near-copy check, a known difference: Dispatch answers an unforced filing `409 POSSIBLE_DUPLICATE` after a search of every issue of the project at the moment of the filing, which no capture can answer, and stores one that sends `force: true` past it, so each owner-cases run's row counts the unforced filings the stand-in stored so (`uncheckedFilings`) and each arm's line their total over its counted runs.
 A case whose parser was built with the docs glue's form for a `docs` package that declares none of `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks` (below) has the stand-in store a write that adds or changes a `:::check` block without the rule of a check block's own attributes, a known difference: such a package makes that rule only inside `refuseCICheckBlocks`, a step that reads the database, which the parser leaves out.

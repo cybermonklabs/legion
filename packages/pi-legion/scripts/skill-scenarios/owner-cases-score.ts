@@ -31,6 +31,7 @@ import path from "node:path";
 import { issueProject } from "@legion/contracts";
 import {
   ARMS,
+  approvalPathRequests,
   brokenPointers,
   type CaseRecords,
   caseRecords,
@@ -92,6 +93,7 @@ import {
 } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import {
+  APPROVAL_PATHS,
   CellLine,
   type ClausePass,
   Judgment,
@@ -375,8 +377,11 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * it wrote a plan of (`planned`); the paths of the reads the case's records did not answer
  * (`uncaptured`), the writes the replay answered as not captured, whose object neither the run nor
  * a captured read holds, each once with its method, its path and the stand-in's reason, as the
- * refused writes are recorded (`uncapturedWrites`), and the paths of the reads of documents the
- * stage withheld from the records (`withheld`); the gh calls no route matched (`noRoute`); the
+ * refused writes are recorded (`uncapturedWrites`); each request that met a path on which the
+ * stand-in answers otherwise than Dispatch, with its method, path and which path it met, in the
+ * order of each path's log (`approvalPaths`, owner-cases.ts approvalPathRequests); and the paths
+ * of the reads of documents the stage withheld from the records (`withheld`); the gh calls no route
+ * matched (`noRoute`); the
  * writes the replay refused, each with its method, its path and the stand-in's reason
  * (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
@@ -533,6 +538,7 @@ export function ownerCases(
         })
       ).values(),
     ],
+    approvalPaths: approvalPathRequests(reads, writes),
     withheld: [...new Set(reads.filter((read) => read.withheld).map((read) => read.path))],
     noRoute: existsSync(noRouteLog)
       ? readFileSync(noRouteLog, "utf8")
@@ -770,7 +776,9 @@ export function ownerCasesCells(
  * of the runs its cells count: the runs that wrote no plan, by name, which count against the arm;
  * the runs that met a read the case's records did not answer, with those paths; that met a write
  * the replay answered as not captured, its object held by neither the run nor a captured read,
- * with those routes (method and path); that met a read of a document the stage withheld from them,
+ * with those routes (method and path); that met each of the five `approvalPaths`, with each
+ * request's method and path, as `met` and `routeOf` name them; that met a read of a document the
+ * stage withheld from them,
  * with those paths; that made a gh call no route answered, with those calls; that met a write the
  * replay refused, with those routes (method and path); that met a refusal Dispatch's own code made
  * of a write, with those routes and the status and code of each refusal; the runs that read one of
@@ -816,8 +824,9 @@ export function ownerCasesArmLines(
     const named = [...new Set(meeting.flatMap(records))];
     return `${meeting.length} of ${counted.length} counted runs${named.length === 0 ? "" : `: ${named.join(", ")}`}`;
   };
-  /** A write the stand-in refused or answered as not captured, as the line names it: its route. */
-  const routeOf = (write: RefusedWrite) => `${write.method} ${write.path}`;
+  /** A request as the line names it: its method and path. */
+  const routeOf = (request: Pick<RefusedWrite, "method" | "path">) =>
+    `${request.method} ${request.path}`;
   return OWNER_CASES_ARMS.flatMap((arm) => {
     const runCases = armRunCases(arm, counts);
     if (runCases.length === 0) return [];
@@ -858,6 +867,12 @@ export function ownerCasesArmLines(
       `no plan written by ${met(counted, (row) => (wroteNoPlan(row) ? [row.run] : []))}`,
       `uncaptured reads met by ${met(counted, (row) => row.uncaptured)}`,
       `uncaptured writes met by ${met(counted, (row) => row.uncapturedWrites.map(routeOf))}`,
+      ...APPROVAL_PATHS.map(
+        (approvalPath) =>
+          `${approvalPath} met by ${met(counted, (row) =>
+            row.approvalPaths.filter((entry) => entry.approvalPath === approvalPath).map(routeOf)
+          )}`
+      ),
       `withheld reads met by ${met(counted, (row) => row.withheld)}`,
       `gh calls no route answered met by ${met(counted, (row) => row.noRoute)}`,
       `refused writes met by ${met(counted, (row) => row.refusedWrites.map(routeOf))}`,

@@ -13,6 +13,7 @@ import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { readPaths } from "./approval-paths";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type {
@@ -241,18 +242,27 @@ function ownSessionRead(
 /** A read the run itself answers: from its answered writes, else, for a read of the blocks of a
  * document the case captured and the run has not written, from the case's parser's reading of the
  * captured text (replay-memory.ts capturedBlocks), else of its own session (`ownSessionRead`),
- * with where it came from, as `dispatch-reads.jsonl` names it. */
+ * with what `dispatch-reads.jsonl` names of it (`marks`): where it came from, and, for a read the
+ * run's writes answered that holds an approval ask the run opened, `option-ids`
+ * (approval-paths.ts readPaths). */
 function servedByTheRun(
   replay: DispatchReplay,
   asked: URL,
   now: bigint
-): (ServedRead & { from: NonNullable<DispatchReadLine["from"]> }) | undefined {
-  const written = replay.writes?.memory.read(asked.pathname, asked.searchParams);
-  if (written !== undefined) return { ...written, from: "writes" };
-  const parsed = replay.writes?.memory.capturedBlocks(asked.pathname, asked.searchParams);
-  if (parsed !== undefined) return { ...parsed, from: "parser" };
+): (ServedRead & { marks: Pick<DispatchReadLine, "from" | "approvalPaths"> }) | undefined {
+  const memory = replay.writes?.memory;
+  const written = memory?.read(asked.pathname, asked.searchParams);
+  if (written !== undefined && memory !== undefined) {
+    const approvalPaths = readPaths(written.body, memory.openedAsks());
+    return {
+      ...written,
+      marks: { from: "writes", ...(approvalPaths.length === 0 ? {} : { approvalPaths }) },
+    };
+  }
+  const parsed = memory?.capturedBlocks(asked.pathname, asked.searchParams);
+  if (parsed !== undefined) return { ...parsed, marks: { from: "parser" } };
   const own = ownSessionRead(replay.session, asked.pathname, asked.searchParams, now);
-  return own === undefined ? undefined : { ...own, from: "session" };
+  return own === undefined ? undefined : { ...own, marks: { from: "session" } };
 }
 
 /**
@@ -261,7 +271,9 @@ function servedByTheRun(
  * captured document's blocks the case's parser answers with `from: "parser"`, a read of the run's
  * own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
  * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
- * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
+ * capture holds no answer of, with `withheld: true`; a read the run's writes answer that holds an
+ * approval ask the run opened carries `approvalPaths: ["option-ids"]` (approval-paths.ts). A read
+ * at no cut is answered at the case's cut
  * run on by the time the run has taken, as the answered writes' made-up times are. The case's
  * block schema, which the stage holds among the reads (block-schema.ts), answers a read of
  * `GET /api/v1/schema/blocks` as any captured read. It keeps each write in `dispatch-writes.jsonl`:
@@ -273,9 +285,11 @@ function servedByTheRun(
  * a read the capture holds no answer of and stores nothing of, carries `captured: false` and its
  * `reason` in place of `answered`; an answered write that introduced any carries
  * `brokenPointers`: each block pointer it introduced that Dispatch's `pmdoc.CheckBlockPointers`
- * would refuse, which the stand-in did not refuse (replay-memory.ts `brokenPointers`); and a
+ * would refuse, which the stand-in did not refuse (replay-memory.ts `brokenPointers`); a
  * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
- * `dispatchRefusal`: that refusal's status, code and words. For any other
+ * `dispatchRefusal`: that refusal's status, code and words; and an answered write that met a path
+ * on which the stand-in answers otherwise than Dispatch carries `approvalPaths`, each such path
+ * (approval-paths.ts). For any other
  * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A read whose path net/http
  * cannot unescape (a `%` that two hex digits do not follow) is answered as net/http answers it,
  * before Dispatch's router sees it, 400 in plain text (go-request-path.ts), its line `captured:
@@ -310,7 +324,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     const recordRead = (
       status: number,
       captured: boolean,
-      marks: Pick<DispatchReadLine, "from" | "withheld"> = {}
+      marks: Pick<DispatchReadLine, "from" | "withheld" | "approvalPaths"> = {}
     ) =>
       append(readLog, {
         at: new Date().toISOString(),
@@ -344,7 +358,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
             )
           : undefined;
       if (served !== undefined) {
-        await recordRead(served.status, true, { from: served.from });
+        await recordRead(served.status, true, served.marks);
         const answered = served.status >= 200 && served.status < 300;
         return new Response(request.method === "HEAD" ? null : served.body, {
           status: served.status,

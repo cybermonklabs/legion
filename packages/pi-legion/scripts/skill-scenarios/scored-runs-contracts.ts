@@ -226,6 +226,25 @@ export const DispatchCodeRefusedWrite = z.strictObject({
   refusal: DispatchCodeRefusal,
 });
 export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
+/** The five paths on which the replay stand-in answers otherwise than Dispatch and does not fix
+ * (approval-paths.ts names where it meets each), as it marks a request that met one on its line of
+ * `case/dispatch-reads.jsonl` or `case/dispatch-writes.jsonl` (`approvalPaths`). */
+export const APPROVAL_PATHS = [
+  "version-under-request",
+  "second-request",
+  "renewal",
+  "option-ids",
+  "spec-writer",
+] as const;
+export const approvalPath = z.enum(APPROVAL_PATHS);
+export type ApprovalPath = z.infer<typeof approvalPath>;
+/** A request that met one of them (`approvalPath`): its method and its path with its query. */
+export const ApprovalPathRequest = z.strictObject({
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  approvalPath,
+});
+export type ApprovalPathRequest = z.infer<typeof ApprovalPathRequest>;
 /** The forms of the glue through which the replay's Dispatch parser answers a refusal as
  * Dispatch's routes answer it (dispatch-blocks.ts GLUE_SOURCES): each the call of Dispatch's own
  * mapping, `writeHandlerError`, as the api package of the commit the parser is built at declares
@@ -263,9 +282,12 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * withheld), each once in the order first read; `uncapturedWrites`, each Dispatch write the
  * stand-in answered `REBUILD_NOT_CAPTURED` because neither the run nor a captured read holds its
  * object (the `captured: false` rows of `case/dispatch-writes.jsonl`), as `refusedWrites` records
- * a write (RefusedWrite), each once in log order; `withheld`, likewise the path of each read of a
- * document the stage held out of the records (the `withheld: true` rows); `noRoute`, each line of
- * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
+ * a write (RefusedWrite), each once in log order; `approvalPaths`, each request the stand-in
+ * marked as one that met one of APPROVAL_PATHS (ApprovalPathRequest), in log order, the two logs
+ * merged by their logged time, once for each path it met; `withheld`, the path of each read of a
+ * document the stage held out of the records (the `withheld: true` rows), each once in the order
+ * first read; `noRoute`, each line of the gh stand-in's `case/no-route.log` as gh-standin.ts
+ * writes it, one a call no route matched;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
  * `case/dispatch-writes.jsonl`), in log order; `dispatchRefusals`, each write the stand-in
  * answered with a refusal Dispatch's own code made (the rows of `case/dispatch-writes.jsonl` that
@@ -298,6 +320,7 @@ const ReplayRecords = z.strictObject({
   planned: count,
   uncaptured: z.array(nonEmpty),
   uncapturedWrites: z.array(RefusedWrite),
+  approvalPaths: z.array(ApprovalPathRequest),
   withheld: z.array(nonEmpty),
   noRoute: z.array(nonEmpty),
   refusedWrites: z.array(RefusedWrite),

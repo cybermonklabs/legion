@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { issueProject } from "@legion/contracts";
+import { capturedApprovalAsks, type MetPaths, underOpenRequest } from "./approval-paths";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
 import { blocksOf, capturedAnchoredComments, capturedListed } from "./captured-reads";
@@ -109,6 +110,7 @@ type IssueState = {
  *  parser's build under that schema (dispatch-blocks.ts). */
 export class RunMemory {
   readonly #byPath: ReadonlyMap<string, CapturedRead>;
+  readonly #capturedApprovalAsks: readonly Json[];
   readonly #schema: CaseBlockSchema;
   readonly #parser: DispatchParser;
   readonly #at: number;
@@ -126,6 +128,7 @@ export class RunMemory {
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
+    this.#capturedApprovalAsks = capturedApprovalAsks(reads);
     this.#schema = stagedBlockSchema(reads);
     this.#parser = build.under(this.#schema.staged);
     this.#at = Date.parse(world.at);
@@ -147,6 +150,20 @@ export class RunMemory {
     const read = this.#byPath.get(path);
     if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
     return parsedJson(read.body);
+  }
+
+  /** The id of each approval ask the run opened (approval-request.ts), which a read that holds one
+   *  is marked for (approval-paths.ts readPaths). */
+  openedAsks(): Set<unknown> {
+    return new Set([...this.#issues.values()].flatMap((state) => state.asks.map((ask) => ask.id)));
+  }
+
+  /** Whether the run or a captured read holds an open approval request naming a document. */
+  hasOpenApprovalRequest(documents: readonly HeldDocument[]): boolean {
+    return underOpenRequest(
+      [...this.#capturedApprovalAsks, ...[...this.#issues.values()].flatMap((state) => state.asks)],
+      documents
+    );
   }
 
   state(key: string): IssueState {
@@ -570,12 +587,15 @@ export class RunMemory {
    *  api/artifacts.go queueFileVersion): `named` where it stores a summary, its `size`, the bytes
    *  it stores (a text's markdown, a file's bytes), and a file's type, sha256 and token
    *  (model.FileVersionToken). A document's version carries no token, as Dispatch gives none
-   *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds. */
+   *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds.
+   *  `met` takes the path the write meets on which the stand-in answers otherwise than Dispatch
+   *  (approval-paths.ts): `version-under-request`. */
   writeVersion(
     doc: HeldDocument,
     actor: Json,
     content: ParsedText | { readonly bytes: Uint8Array; readonly mime: string },
-    summary: string | null
+    summary: string | null,
+    met: MetPaths
   ): HeldVersion {
     const number = (doc.versions.at(-1)?.number ?? 0) + 1;
     const token = tokenOf("bytes" in content ? content.bytes : content.markdown);
@@ -616,6 +636,9 @@ export class RunMemory {
     // document to this version (docs.MoveApprovalAsk: that document's `version` in the ask's
     // documents, and its question reworded, edited_at stamped); the stand-in leaves the ask it
     // wrote naming the version it asked about, and a later request renames it (`requestApproval`).
+    // A write of a document an open approval request names, the run's or a captured one, is
+    // marked `version-under-request` (approval-paths.ts).
+    if (this.hasOpenApprovalRequest([doc])) met.add("version-under-request");
     if (doc.approval?.state === "approved") doc.approval = { ...doc.approval, state: "stale" };
     else if (doc.approval?.state === "awaiting")
       doc.approval = { ...doc.approval, waiting_on: "agent" };

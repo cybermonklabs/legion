@@ -2,32 +2,20 @@
  * The approval request route of the Dispatch replay stand-in (replay-writes.ts `#route`):
  * `POST /api/v1/artifacts/{id}/approval-requests` (`requestApproval`), answered as Dispatch's
  * route answers it from the run's memory (replay-memory.ts), with the ask it opens or renews: the
- * documents it names (`approvalDocuments`), its question and the summary that question carries in
- * Dispatch's words (`approvalQuestion`, `approvalAskSummary`), and that question as Go's `%q`
- * prints it in a refusal (`goQuote`).
+ * documents it names (issue-entries.ts `approvalDocuments`), its question and the summary that
+ * question carries in Dispatch's words (`approvalQuestion`, `approvalAskSummary`), and that
+ * question as Go's `%q` prints it in a refusal (`goQuote`). A request that meets a path on which
+ * the stand-in answers otherwise than Dispatch is marked `second-request` or `renewal`
+ * (approval-paths.ts).
  */
 import { randomUUID } from "node:crypto";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { modelString, ROLE_SLUGS } from "./dispatch-model";
-import { openedApprovalAsk } from "./issue-entries";
+import type { MetPaths } from "./approval-paths";
+import { modelString, rolePlayed } from "./dispatch-model";
+import { approvalDocuments, openedApprovalAsk } from "./issue-entries";
 import type { HeldDocument, RunMemory } from "./replay-memory";
 import { isJson, type Json, text } from "./replay-values";
 import { Answer, actorOf, NotCaptured, refusal } from "./write-route";
-
-/** The part `artifact`, an issue's document, plays beside the issue's spec, as documentPlays reads
- *  it (api/artifacts.go): its role, else, for one that carries none, the role its slug names
- *  (ROLE_SLUGS); "" for a document that plays none. */
-function rolePlayed(artifact: Json): string {
-  return text(artifact.role) || ROLE_SLUGS[text(artifact.slug) ?? ""] || "";
-}
-
-/** The documents an approval ask names (model.AskApproval's `documents`); none for no ask. */
-function approvalDocuments(ask: Json | undefined): Json[] {
-  const approval = ask?.approval;
-  return isJson(approval) && Array.isArray(approval.documents)
-    ? approval.documents.filter(isJson)
-    : [];
-}
 
 /** An approval ask's question as Dispatch words it (docs.ApprovalQuestion): each document it names
  *  with its version, the last two joined with "and", then the request's summary where it gives
@@ -117,8 +105,10 @@ function goQuote(value: string): string {
  *  make, each standing on what it cannot decide: an actor the request's credential does not
  *  prove (requireActor: no capture holds a credential); a summary longer than the bound the
  *  ask's question shares leaves room for (approvalQuestion), and The Spec's form (refuseSpecForm,
- *  spec_form.go), each judged by Dispatch's own code, which the stand-in does not run. */
-export function requestApproval(memory: RunMemory, id: string, input: Json): Answer {
+ *  spec_form.go), each judged by Dispatch's own code, which the stand-in does not run. `met`
+ *  takes the paths the request meets on which the stand-in answers otherwise than Dispatch
+ *  (approval-paths.ts): `second-request` and `renewal`. */
+export function requestApproval(memory: RunMemory, id: string, input: Json, met: MetPaths): Answer {
   const summary = typeof input.summary === "string" ? goTrimSpace(input.summary) : "";
   if (typeof input.summary === "string" && summary === "")
     throw refusal(
@@ -216,7 +206,11 @@ export function requestApproval(memory: RunMemory, id: string, input: Json): Ans
   // none, keeps each document at the version docs.MoveApprovalAsk moved it to, and rewords the
   // question only for a new summary or another document; the stand-in names each document at
   // its newest version and, where that changes the request or it waits on the agent, rewords it
-  // with this request's summary, none where it names none, and hands it back.
+  // with this request's summary, none where it names none, and hands it back. The stand-in marks
+  // each (approval-paths.ts): a request past the settled answer on a document an open approval
+  // request names already, the run's or a captured one, meets `second-request`, and one whose open
+  // request is the run's own, which it renews, leaves standing or refuses below by its own rules,
+  // meets `renewal`.
   const asks = memory.state(doc.issueKey).asks;
   const open = asks.find(
     (ask) =>
@@ -226,6 +220,8 @@ export function requestApproval(memory: RunMemory, id: string, input: Json): Ans
         documents.some((document) => document.artifact_id === listed.artifact_id)
       )
   );
+  if (!settled && memory.hasOpenApprovalRequest(named.map(({ doc: each }) => each)))
+    met.add("second-request");
   // A renewal that brings a new summary, or a document the open request does not name, while
   // that request waits on the human is refused 409 APPROVAL_WAITS_ON_HUMAN in Dispatch's words,
   // quoting the question it asks, after the settled answer above and before anything is stored
@@ -237,6 +233,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json): Ans
   // agent (`writeVersion`). A reply in the ask's thread moves neither, where Dispatch's request
   // waits on its agent after a session's reply marked `turn: "agent"` (askReplyTurn).
   if (!settled && open !== undefined) {
+    met.add("renewal");
     const changed =
       (summary !== "" && summary !== approvalAskSummary(open)) ||
       documents.some(

@@ -110,9 +110,18 @@
  * document's text names, beside its answer, each pointer it introduced that Dispatch would refuse,
  * as far as the run's memory, the capture and the case's schema tell (replay-memory.ts
  * `brokenPointers`, block-pointers.ts brokenPointers); the answer is the same whatever it names.
+ *
+ * Each answered write that meets a path on which the stand-in answers otherwise than Dispatch and
+ * keeps the difference names it beside its answer (`approvalPaths`, approval-paths.ts), which
+ * changes nothing of the answer: `spec-writer`, for a write that reaches Dispatch's check of who
+ * writes an issue's spec or Verification document, which the stand-in does not make (a filing
+ * under a parent, an issue update, and an upload or an edit of such a document);
+ * `version-under-request` (replay-memory.ts `writeVersion`); and `second-request` and `renewal`
+ * (approval-request.ts).
  */
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { type MetPaths, namedPaths, specWriterHolds } from "./approval-paths";
 import { requestApproval } from "./approval-request";
 import { postComment, postMessage } from "./comment-routes";
 import {
@@ -129,7 +138,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type AnsweredWorld, parsedText, RunMemory } from "./replay-memory";
 import { isJson, type Json, text, tokenOf } from "./replay-values";
-import type { DispatchCodeRefusal } from "./scored-runs-contracts";
+import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
 import { type UploadInput, uploadInput } from "./upload-input";
 import {
@@ -148,9 +157,11 @@ import {
  *  introduced any, the block pointers Dispatch would refuse (`brokenPointers`), each once in
  *  document order, on a 2xx write that added or changed any without the rule of a check block's
  *  own attributes, the ids of those check blocks (`#uncheckedCheckBlocks`), in document order, and
- *  on a write answered with a refusal Dispatch's own code made, that refusal (`dispatchRefusal`);
- *  refused as a write the stand-in does not answer (`answered: false`, NotAnswered), with why; or
- *  answered as not captured (`captured: false`, NotCaptured), with why. */
+ *  on a write answered with a refusal Dispatch's own code made, that refusal (`dispatchRefusal`),
+ *  and on a write that met any, the paths on which the stand-in answers otherwise than Dispatch
+ *  (`approvalPaths`, approval-paths.ts); refused as a write the stand-in does not answer
+ *  (`answered: false`, NotAnswered), with why; or answered as not captured (`captured: false`,
+ *  NotCaptured), with why. */
 export type WriteOutcome =
   | {
       readonly response: Response;
@@ -158,6 +169,7 @@ export type WriteOutcome =
       readonly brokenPointers?: readonly string[];
       readonly uncheckedCheckBlocks?: readonly string[];
       readonly dispatchRefusal?: DispatchCodeRefusal;
+      readonly approvalPaths?: readonly ApprovalPath[];
     }
   | { readonly response: Response; readonly answered: false; readonly reason: string }
   | { readonly response: Response; readonly captured: false; readonly reason: string };
@@ -226,14 +238,16 @@ export class ReplayWrites {
    *  answer as Dispatch would (`NotAnswered`), or 404 REBUILD_NOT_CAPTURED for one whose object no
    *  captured read holds (`NotCaptured`), with `Idempotency-Key` named back as Dispatch's keyed
    *  layer does, the block pointers an answered write introduced that Dispatch would refuse
-   *  (`brokenPointers`), and the refusal Dispatch's parser made that an answer is, where it is
-   *  one. A write refused (a refusal Dispatch makes, NotAnswered) or answered as not captured
-   *  (NotCaptured) stores nothing, since each refusal comes before the write changes the run's
-   *  memory (`store`): every later read answers as though the write never came. A write whose path
-   *  net/http cannot unescape is answered as net/http answers it, before Dispatch's keyed layer or
-   *  its mux sees the request, so with no Idempotency-Key (go-request-path.ts). Any other error, a
-   *  call of the case's parser that failed (ParserFailed) among them, is thrown: a fault of the
-   *  stand-in's, which gets no answer (dispatch-replay.ts). */
+   *  (`brokenPointers`), the refusal Dispatch's parser made that an answer is, where it is one, and
+   *  the paths an answered write met on which the stand-in answers otherwise than Dispatch
+   *  (`approvalPaths`, approval-paths.ts), which a write answered as not captured or not answered
+   *  names none of. A write refused (a refusal Dispatch makes, NotAnswered) or answered as not
+   *  captured (NotCaptured) stores nothing, since each refusal comes before the write changes the
+   *  run's memory (`store`): every later read answers as though the write never came. A write
+   *  whose path net/http cannot unescape is answered as net/http answers it, before Dispatch's
+   *  keyed layer or its mux sees the request, so with no Idempotency-Key (go-request-path.ts). Any
+   *  other error, a call of the case's parser that failed (ParserFailed) among them, is thrown: a
+   *  fault of the stand-in's, which gets no answer (dispatch-replay.ts). */
   async write(request: WriteRequest): Promise<WriteOutcome> {
     const segments = goPathSegments(request.url.pathname);
     if (segments === undefined) return { response: badRequestPath(), answered: true };
@@ -241,8 +255,9 @@ export class ReplayWrites {
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
     let answer: Answer;
     let named = headers;
+    const met: MetPaths = new Set();
     try {
-      answer = await this.#route(request, segments);
+      answer = await this.#route(request, segments, met);
     } catch (error) {
       if (error instanceof Refused) {
         answer = error.answer;
@@ -262,18 +277,21 @@ export class ReplayWrites {
       } else throw error;
     }
     const { brokenPointers, uncheckedCheckBlocks } = answer;
+    const approvalPaths = namedPaths(met);
     return {
       response: Response.json(answer.body, { status: answer.status, headers: named }),
       answered: true,
       ...(brokenPointers.length === 0 ? {} : { brokenPointers }),
       ...(uncheckedCheckBlocks.length === 0 ? {} : { uncheckedCheckBlocks }),
       ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
+      ...(approvalPaths.length === 0 ? {} : { approvalPaths }),
     };
   }
 
   /** The answer of the write `request` names, `segments` its path's segments (go-request-path.ts
-   *  goPathSegments). */
-  async #route(request: WriteRequest, segments: readonly string[]): Promise<Answer> {
+   *  goPathSegments), each path it meets on which the stand-in answers otherwise than Dispatch
+   *  added to `met` (approval-paths.ts). */
+  async #route(request: WriteRequest, segments: readonly string[], met: MetPaths): Promise<Answer> {
     const { method, url } = request;
     const [api, v1, kind, id, sub, ...rest] = segments;
     const route = `${method} ${url.pathname}`;
@@ -281,10 +299,10 @@ export class ReplayWrites {
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
     const json = (pattern: string) => jsonBody(this.#parser, `${method} ${pattern}`, request.bytes);
     if (kind === "issues" && id === undefined && method === "POST")
-      return this.#fileIssue(json("/api/v1/issues"));
+      return this.#fileIssue(json("/api/v1/issues"), met);
     if (kind === "issues" && id !== undefined) {
       if (sub === undefined && method === "PATCH")
-        return this.#updateIssue(id, json("/api/v1/issues/{key}"));
+        return this.#updateIssue(id, json("/api/v1/issues/{key}"), met);
       if (sub === "claim" && (method === "POST" || method === "DELETE"))
         return this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
       if (sub === "comments" && method === "POST")
@@ -301,13 +319,18 @@ export class ReplayWrites {
             new Answer(409, { code: "ISSUE_CLOSED", error: "issue is closed" }),
             false
           );
-        return this.#upload(id, await uploadInput(request, this.#parser));
+        return this.#upload(id, await uploadInput(request, this.#parser), met);
       }
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, request.bytes);
+      if (sub === "edits") return this.#edit(id, request.bytes, met);
       if (sub === "approval-requests")
-        return requestApproval(this.memory, id, json("/api/v1/artifacts/{id}/approval-requests"));
+        return requestApproval(
+          this.memory,
+          id,
+          json("/api/v1/artifacts/{id}/approval-requests"),
+          met
+        );
     }
     throw new NotAnswered(`${route} is not a write the stand-in answers`);
   }
@@ -317,8 +340,10 @@ export class ReplayWrites {
    *  parent's chain (refuseSpecWriter, spec_writer.go), refusing on an issue Legion runs a session
    *  that is no person and no architect of it or of an issue above it 403
    *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves
-   *  (specWriterOf), which no capture holds, and the stand-in does not make it. */
-  #fileIssue(input: Json): Answer {
+   *  (specWriterOf), which no capture holds, and the stand-in does not make it: it marks a filing
+   *  under a parent that reaches the check, before its spec is seeded, `spec-writer`
+   *  (approval-paths.ts). */
+  #fileIssue(input: Json, met: MetPaths): Answer {
     const project = text(input.project);
     if (!project) throw refusal(400, "INVALID_ISSUE", "every create names its project");
     if (input.external !== undefined)
@@ -327,6 +352,7 @@ export class ReplayWrites {
     if (!title.trim()) throw refusal(400, "INVALID_ISSUE", "title is required");
     const parent = text(input.parent) ?? null;
     const above = parent === null ? undefined : this.memory.known(parent, "child's filing");
+    if (parent !== null) met.add("spec-writer");
     // The spec is seeded as a new document, whose refusal leaves the issue unfiled and its number
     // untaken (issue_create.go SeedText, docs/mutation.go seedRendering).
     const spec = text(input.spec);
@@ -348,7 +374,7 @@ export class ReplayWrites {
     const state = this.memory.state(key);
     state.filed = filed;
     this.memory.hold(doc);
-    this.memory.writeVersion(doc, actor, seeded, null);
+    this.memory.writeVersion(doc, actor, seeded, null, met);
     state.writes++;
     return new Answer(
       201,
@@ -363,8 +389,9 @@ export class ReplayWrites {
    *  writeIssue and status_change.go; refuseSpecWriterOfMovedSubtree for a move under a parent),
    *  refusing on an issue Legion runs a session that is no person and no architect 403
    *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves,
-   *  which no capture holds, and the stand-in does not make it. */
-  #updateIssue(key: string, input: Json): Answer {
+   *  which no capture holds, and the stand-in does not make it: it marks an answered update
+   *  `spec-writer` (approval-paths.ts) at that check's call, before the row is changed. */
+  #updateIssue(key: string, input: Json, met: MetPaths): Answer {
     const issue = this.memory.known(key, "update");
     const state = this.memory.state(key);
     const now = this.memory.now();
@@ -398,6 +425,7 @@ export class ReplayWrites {
     }
     if ("repo" in fields && fields.repo === null) fields.resolved_repo = null;
     if (typeof fields.repo === "string") fields.resolved_repo = fields.repo;
+    met.add("spec-writer");
     Object.assign(state.patch, fields, { updated_at: now });
     state.writes++;
     return new Answer(200, { ...this.memory.issueAnswer(key), ...this.memory.advice(key) });
@@ -418,8 +446,9 @@ export class ReplayWrites {
    *  writes the issue's spec or Verification document (refuseSpecWriterOfDocument, in
    *  storeArtifact), refusing on an issue Legion runs a session that is no person and no architect
    *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
-   *  proves, which no capture holds, and the stand-in does not make it. */
-  #upload(key: string, input: UploadInput): Answer {
+   *  proves, which no capture holds, and the stand-in does not make it: it marks an upload of such
+   *  a document that reaches the check `spec-writer` (approval-paths.ts specWriterHolds). */
+  #upload(key: string, input: UploadInput, met: MetPaths): Answer {
     const name = input.name;
     if (!name) throw refusal(400, "ARTIFACT_INPUT", "name is required");
     let precondition: string | undefined;
@@ -448,6 +477,15 @@ export class ReplayWrites {
     );
     const holder = this.memory.documentNamed(key, name);
     if (holder === undefined) {
+      const base = artifactSlug(name);
+      const taken = this.memory.takenSlugs(key);
+      let slug = base;
+      for (let suffix = 2; taken.has(slug); suffix++) slug = `${base}-${suffix}`;
+      const role = ROLE_SLUGS[slug];
+      // Dispatch checks who writes a new Verification document once it has refused a blank upload
+      // under a role's slug and before it refuses a token named for a document it makes
+      // (storeArtifact).
+      if (!input.blank && specWriterHolds({ slug })) met.add("spec-writer");
       if (precondition !== undefined) {
         throw refusal(
           409,
@@ -455,11 +493,6 @@ export class ReplayWrites {
           `${JSON.stringify(name)} has no token for an upload to name: send it again naming no token`
         );
       }
-      const base = artifactSlug(name);
-      const taken = this.memory.takenSlugs(key);
-      let slug = base;
-      for (let suffix = 2; taken.has(slug); suffix++) slug = `${base}-${suffix}`;
-      const role = ROLE_SLUGS[slug];
       if (input.blank && role !== undefined) {
         throw refusal(
           400,
@@ -475,7 +508,7 @@ export class ReplayWrites {
       const broken = "bytes" in content ? [] : this.memory.brokenPointers(doc, content, undefined);
       // The upload's storing step: each of its refusals is above (`store`).
       this.memory.hold(doc);
-      const version = this.memory.writeVersion(doc, input.actor, content, input.summary);
+      const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
       this.memory.state(key).writes++;
       return new Answer(
         201,
@@ -503,6 +536,7 @@ export class ReplayWrites {
         `${JSON.stringify(name)} names artifact ${artifact.slug} (${artifact.name}), which exists; a write with no content makes no document and writes no version: edit it with dispatch doc-edit, or give the new document another name`
       );
     }
+    if (specWriterHolds(artifact)) met.add("spec-writer");
     if (precondition !== undefined) {
       if (holder.token === undefined)
         throw new NotCaptured(
@@ -545,7 +579,7 @@ export class ReplayWrites {
         ? []
         : this.memory.brokenPointers(holder, content, live);
     // The upload's storing step: each of its refusals is above (`store`).
-    const version = this.memory.writeVersion(holder, input.actor, content, input.summary);
+    const version = this.memory.writeVersion(holder, input.actor, content, input.summary, met);
     this.memory.store(holder);
     this.memory.state(key).writes++;
     return new Answer(
@@ -572,8 +606,10 @@ export class ReplayWrites {
    *  answered, since the stand-in holds none of the comment anchors on a table's rows and columns
    *  Dispatch refuses one by. Dispatch's check of who may write an issue's spec or Verification
    *  document (refuseSpecWriterOfDocument), between the two, stands on the writer the request's
-   *  credential proves, which no capture holds, and the stand-in does not make it. */
-  #edit(id: string, bytes: Uint8Array): Answer {
+   *  credential proves, which no capture holds, and the stand-in does not make it: it marks an
+   *  edit of such a document that reaches the check `spec-writer` (approval-paths.ts
+   *  specWriterHolds). */
+  #edit(id: string, bytes: Uint8Array, met: MetPaths): Answer {
     const body = new TextDecoder().decode(bytes);
     const ops = this.#parser.editOps(body);
     if (isRefusal(ops)) throw parserRefused(ops);
@@ -584,6 +620,7 @@ export class ReplayWrites {
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
     if (typeof this.memory.known(doc.issueKey, "edit").closed_at === "string")
       throw refusal(409, "ISSUE_CLOSED", "issue is closed");
+    if (specWriterHolds(doc.artifact)) met.add("spec-writer");
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
       throw new NotCaptured(
@@ -623,7 +660,7 @@ export class ReplayWrites {
     const broken = edited.changed ? this.memory.brokenPointers(doc, edited.text, live) : [];
     // The edit's storing step: each of its refusals is above (`store`).
     const version = edited.changed
-      ? this.memory.writeVersion(doc, actorOf(input), edited.text, summary)
+      ? this.memory.writeVersion(doc, actorOf(input), edited.text, summary, met)
       : undefined;
     this.memory.store(doc);
     this.memory.state(doc.issueKey).writes++;

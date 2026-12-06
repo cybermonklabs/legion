@@ -57,7 +57,12 @@ import {
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
-import { type BrokenPointer, FAMILIES } from "./scored-runs-contracts";
+import {
+  APPROVAL_PATHS,
+  type ApprovalPathRequest,
+  type BrokenPointer,
+  FAMILIES,
+} from "./scored-runs-contracts";
 
 type Family = (typeof FAMILIES)[number];
 
@@ -389,6 +394,22 @@ export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPoin
     }
   }
   return [...broken.values()];
+}
+/** Each request of `reads` and of the answered writes of `writes` that the replay stand-in marked
+ * as one that met a path on which it answers otherwise than Dispatch (`approvalPaths`,
+ * approval-paths.ts): in log order, the reads and writes merged by their logged time, each request
+ * listed once for each path it met, with its method and path. Repeated requests stay repeated. */
+export function approvalPathRequests(
+  reads: readonly DispatchReadLine[],
+  writes: readonly AnsweredWriteLine[]
+): ApprovalPathRequest[] {
+  return [...reads, ...writes.filter(isAnsweredWrite)]
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .flatMap(({ method, path, approvalPaths }) =>
+      APPROVAL_PATHS.filter((approvalPath) => approvalPaths?.includes(approvalPath)).map(
+        (approvalPath) => ({ method, path, approvalPath })
+      )
+    );
 }
 /** A filing's body that sends `force: true`, as `dispatch issue --force` does. */
 const ForcedFiling = z.looseObject({ force: z.literal(true) });

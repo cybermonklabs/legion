@@ -77,6 +77,13 @@ export const ROLE_SLUGS: Readonly<Record<string, string>> = {
   "decisions-md": "decisions",
 };
 
+/** The part `artifact`, an issue's document, plays beside the issue's spec, as documentPlays reads
+ *  it (api/artifacts.go): its role, else, for one that carries none, the role its slug names
+ *  (ROLE_SLUGS); "" for a document that plays none. */
+export function rolePlayed(artifact: Json): string {
+  return text(artifact.role) || ROLE_SLUGS[text(artifact.slug) ?? ""] || "";
+}
+
 /** The issue member naming each role's document. */
 export const ROLE_MEMBERS: Readonly<Record<string, string>> = {
   plan: "plan_artifact_id",

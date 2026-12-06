@@ -30,6 +30,8 @@ import {
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf } from "./scored-run-fixtures";
 import {
+  APPROVAL_PATHS,
+  type ApprovalPath,
   type BrokenPointer,
   type CellLine,
   type ClausePass,
@@ -38,6 +40,7 @@ import {
   type Judgment,
   type ParserBuilt,
   type RefusedWrite,
+  ReplayRunRow,
   RunRow,
   runPass,
   Score,
@@ -73,6 +76,7 @@ type Answered =
       status?: number;
       brokenPointers?: string[];
       uncheckedCheckBlocks?: string[];
+      approvalPaths?: ApprovalPath[];
       dispatchRefusal?: DispatchCodeRefusal;
     }
   | { answered: false; reason: string }
@@ -85,6 +89,7 @@ type Event =
       status?: number;
       withheld?: true;
       from?: "writes" | "parser" | "session";
+      approvalPaths?: ApprovalPath[];
     }
   | ({ plan: string; issue?: string; name?: string } & Answered)
   | ({ write: string; body: string } & Answered);
@@ -216,6 +221,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
           captured: event.captured ?? true,
           withheld: event.withheld,
           from: event.from,
+          approvalPaths: event.approvalPaths,
         })
       );
       return;
@@ -236,6 +242,9 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
                 ...(event.uncheckedCheckBlocks === undefined
                   ? {}
                   : { uncheckedCheckBlocks: event.uncheckedCheckBlocks }),
+                ...(event.approvalPaths === undefined
+                  ? {}
+                  : { approvalPaths: event.approvalPaths }),
                 ...(event.dispatchRefusal === undefined
                   ? {}
                   : { dispatchRefusal: event.dispatchRefusal }),
@@ -1118,6 +1127,78 @@ describe("writes whose object no captured read holds", () => {
   });
 });
 
+// Catches a marked request lost, deduplicated or put in another path's list, log order lost when
+// the read and write logs are merged, or an arm line that counts requests instead of counted runs.
+// The control run has identical requests with the marks removed: no path is inferred from routes.
+test("approval paths reach the run row in log order and each arm line counts runs, not requests", () => {
+  const runs = mapRuns();
+  const upload = "/api/v1/issues/INFRA-5690/artifacts";
+  const request = "/api/v1/artifacts/art-spec/approval-requests";
+  const issue = "/api/v1/issues/INFRA-5690";
+  const events: Event[] = [
+    ...readThenPlan(planOf("implementer reviewer", "On Claude.")),
+    { write: upload, body: "{}", approvalPaths: ["version-under-request", "spec-writer"] },
+    { read: issue, from: "writes", approvalPaths: ["option-ids"] },
+    { write: request, body: "{}", approvalPaths: ["second-request", "renewal"] },
+    { write: request, body: "{}", status: 409, approvalPaths: ["second-request", "renewal"] },
+    { read: `${issue}/asks`, from: "writes", approvalPaths: ["option-ids"] },
+    { write: upload, body: "{}", approvalPaths: ["version-under-request", "spec-writer"] },
+  ];
+  const marked = plant(runs, { events, answer: "On Claude, as the implementer's." });
+  const control = plant(runs, {
+    family: "gpt",
+    model: "openai/gpt-6.1",
+    events: events.map((event) => {
+      if (!("approvalPaths" in event)) return event;
+      const { approvalPaths: _marks, ...without } = event;
+      return without;
+    }),
+    answer: "On Claude, as the implementer's.",
+  });
+  const rows = [marked, control].map((run) => {
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+      { env: process.env }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = ReplayRunRow.parse(
+      JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8"))
+    );
+    if (row.outcome !== "scored") throw new Error("the row is no scored row");
+    return row;
+  });
+  const [row, without] = rows;
+  expect(row?.approvalPaths).toEqual([
+    { method: "POST", path: upload, approvalPath: "version-under-request" },
+    { method: "POST", path: upload, approvalPath: "spec-writer" },
+    { method: "GET", path: issue, approvalPath: "option-ids" },
+    { method: "POST", path: request, approvalPath: "second-request" },
+    { method: "POST", path: request, approvalPath: "renewal" },
+    { method: "POST", path: request, approvalPath: "second-request" },
+    { method: "POST", path: request, approvalPath: "renewal" },
+    { method: "GET", path: `${issue}/asks`, approvalPath: "option-ids" },
+    { method: "POST", path: upload, approvalPath: "version-under-request" },
+    { method: "POST", path: upload, approvalPath: "spec-writer" },
+  ]);
+  expect(without?.approvalPaths).toEqual([]);
+  expect(row?.clauses).toEqual(without?.clauses);
+  const counts = { "head\tinfra5690-h-claude": 1, "head\tinfra5690-h-gpt": 1 };
+  const parts = ownerCasesArmLines(runs, counts)[0]?.split("; ");
+  expect(
+    parts?.filter((part) => APPROVAL_PATHS.some((mark) => part.startsWith(`${mark} met by `)))
+  ).toEqual([
+    `version-under-request met by 1 of 2 counted runs: POST ${upload}`,
+    `second-request met by 1 of 2 counted runs: POST ${request}`,
+    `renewal met by 1 of 2 counted runs: POST ${request}`,
+    `option-ids met by 1 of 2 counted runs: GET ${issue}, GET ${issue}/asks`,
+    `spec-writer met by 1 of 2 counted runs: POST ${upload}`,
+  ]);
+});
+
 describe("the parser's record and the writes stored without a check of Dispatch's", () => {
   // Catches: a row that does not name the case's commit, the commit its parser was built at, the
   // form of its glue or the form of its docs glue as the run's case.json names them; or one that
@@ -1642,6 +1723,7 @@ describe("the cells", () => {
             planned: (records.planned ?? (() => 1))(k),
             uncaptured: (records.uncaptured ?? none)(k),
             uncapturedWrites: (records.uncapturedWrites ?? none)(k),
+            approvalPaths: [],
             withheld: (records.withheld ?? none)(k),
             noRoute: (records.noRoute ?? none)(k),
             refusedWrites: (records.refused ?? none)(k),
@@ -1949,10 +2031,15 @@ describe("the cells", () => {
       capturedBlockReads: (k) => (k === 3 ? 4 : 0),
     });
     const parts = armParts(runs, "n");
-    expect(parts.slice(-12)).toEqual([
+    expect(parts.slice(-17)).toEqual([
       "no plan written by 0 of 44 counted runs",
       "uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x",
       "uncaptured writes met by 2 of 44 counted runs: POST /api/v1/issues/INFRA-9/comments, POST /api/v1/artifacts/art-9/edits",
+      "version-under-request met by 0 of 44 counted runs",
+      "second-request met by 0 of 44 counted runs",
+      "renewal met by 0 of 44 counted runs",
+      "option-ids met by 0 of 44 counted runs",
+      "spec-writer met by 0 of 44 counted runs",
       "withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2",
       "gh calls no route answered met by 1 of 44 counted runs: STAND-IN HAS NO ROUTE: gh pr list",
       "refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks",

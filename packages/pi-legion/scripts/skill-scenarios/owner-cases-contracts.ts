@@ -8,6 +8,7 @@
 import { z } from "zod";
 import {
   absolutePath,
+  approvalPath,
   commitId,
   DispatchCodeRefusal,
   family,
@@ -116,8 +117,10 @@ export const ROUND_TRIP_PATHS = [
  * run's own session, which the stand-in answers as Dispatch answers a session that has asked
  * nothing and been answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a
  * read the stage held out of the case's records under the rule bet-992 (bet-992.ts withheldRead),
- * which the stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the
- * request sent it. */
+ * which the stand-in answers `REBUILD_NOT_CAPTURED` as well. `approvalPaths` names each path of
+ * APPROVAL_PATHS (scored-runs-contracts.ts) a read the run's writes served met (approval-paths.ts),
+ * absent where it met none, as on a line written before the stand-in marked any. `path` holds the
+ * query, as the request sent it. */
 export const DispatchReadLine = z
   .strictObject({
     at: instant,
@@ -127,6 +130,7 @@ export const DispatchReadLine = z
     captured: z.boolean(),
     from: z.enum(["writes", "parser", "session"]).optional(),
     withheld: z.literal(true).optional(),
+    approvalPaths: z.array(approvalPath).min(1).optional(),
   })
   .refine(
     (line) =>
@@ -165,8 +169,8 @@ const writeLine = {
 /** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
  * the block pointers it introduced that Dispatch would refuse where it introduced any, the
  * `:::check` blocks it added or changed without the rule of a check block's own attributes where
- * it stored any, and the refusal Dispatch's own code made of it where the stand-in answered it with
- * one. */
+ * it stored any, the refusal Dispatch's own code made of it where the stand-in answered it with
+ * one, and each path of APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
 export const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
@@ -174,6 +178,7 @@ export const AnsweredReplayWrite = z.strictObject({
   brokenPointers: z.array(nonEmpty).min(1).optional(),
   uncheckedCheckBlocks: z.array(nonEmpty).min(1).optional(),
   dispatchRefusal: DispatchCodeRefusal.optional(),
+  approvalPaths: z.array(approvalPath).min(1).optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
 export const RefusedReplayWrite = z.strictObject({
@@ -209,9 +214,12 @@ export const UncapturedReplayWrite = z.strictObject({
  * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
  * document order (replay-writes.ts uncheckedCheckBlocks). An answered write the stand-in answered
  * with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal in
- * `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). Any other case's rows carry
- * none of these, each write answered 403. A write the Dispatch stand-in faulted on, which it
- * answered nothing, gets a line of another shape in `dispatch-writes.jsonl` (StandInFault).
+ * `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write that met
+ * one of the paths on which the stand-in answers otherwise than Dispatch and does not fix names
+ * each in `approvalPaths` (APPROVAL_PATHS, approval-paths.ts); a line written before the stand-in
+ * marked any names none. Any other case's rows carry none of these, each write answered 403. A
+ * write the Dispatch stand-in faulted on, which it answered nothing, gets a line of another shape
+ * in `dispatch-writes.jsonl` (StandInFault).
  */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),

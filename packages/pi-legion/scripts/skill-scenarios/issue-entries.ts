@@ -2,7 +2,8 @@
  * The comment, the message and the approval ask a write of the Dispatch replay stand-in stores on
  * an issue, as the write's answer and the run's later reads give each: `postedComment`
  * (comment-routes.ts `postComment`), `postedMessage` (`postMessage`) and `openedApprovalAsk`
- * (approval-request.ts `requestApproval`). Each builds its entry from what it is given alone.
+ * (approval-request.ts `requestApproval`), with the documents an approval ask names
+ * (`approvalDocuments`). Each builds its entry from what it is given alone.
  */
 import { isJson, type Json } from "./replay-values";
 
@@ -10,11 +11,21 @@ import { isJson, type Json } from "./replay-values";
  *  approvalAskOptions; docs ApprovalOptionApprove and ApprovalOptionRequestChanges). An option's
  *  `id` is the block id of the part Dispatch indexes it as, which no write's answer carries and a
  *  read gives once the index reaches the ask (model.AskOption, attachAskPartIDs); the stand-in
- *  indexes no part, so its reads give none, as Dispatch's do before the index reaches the ask. */
+ *  indexes no part, so its reads give none, as Dispatch's do before the index reaches the ask. A
+ *  read the run's writes serve that holds an approval ask the run opened is marked `option-ids`
+ *  on its line of `dispatch-reads.jsonl` (approval-paths.ts readPaths). */
 const APPROVAL_ASK_OPTIONS: readonly Json[] = [
   { label: "Approve", description: "Approve this version of the document." },
   { label: "Request changes", description: "Say what must change before it can be approved." },
 ];
+
+/** The documents an approval ask names (model.AskApproval's `documents`); none for no ask. */
+export function approvalDocuments(ask: Json | undefined): Json[] {
+  const approval = ask?.approval;
+  return isJson(approval) && Array.isArray(approval.documents)
+    ? approval.documents.filter(isJson)
+    : [];
+}
 
 /** The comment `POST /api/v1/issues/{key}/comments` stores of `input`, its body
  *  (comment-routes.ts `postComment`), as its answer and the run's later reads give it: `id`, by
