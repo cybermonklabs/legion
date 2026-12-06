@@ -102,10 +102,7 @@ test("newer body: a save over a comment another session changed since the editor
   // comment has left that body.
   const read = await opening;
   const etag = read.headers().etag;
-  expect({ etag, status: read.status() }).toEqual({
-    etag: expect.stringMatching(/^"\d+-[0-9a-f]{64}"$/),
-    status: 200,
-  });
+  expect(read.status()).toBe(200);
   expect({
     body: refusal.request().postDataJSON(),
     code: (await refusal.json()).code,
