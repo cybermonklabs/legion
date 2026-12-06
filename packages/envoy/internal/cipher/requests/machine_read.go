@@ -1348,16 +1348,22 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 	return state, nil
 }
 
+// getRequestQuery is Get's read of request $1 with its record's approver and its unrevoked grant,
+// which it reads by request_id through grants_request. A request has at most one grant (insertGrant
+// writes one, once, for the request it decides), so `limit 1` picks among at most that one.
+const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
+		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
+
 // Get reads one request by id. Its Approver is the approver column of its credential-request
 // record, the column PendingForApprover lists the record by, so the request names exactly the
 // person whose list shows it; a request with no record has none. JudgeDeciding is whether the
-// judge holds it now: pending, with its judge_until ahead.
+// judge holds it now: pending, with its judge_until ahead. Its GrantID is the request's unrevoked
+// grant (getRequestQuery).
 func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var enrollmentID string
-	err := m.Store.Pool.QueryRow(ctx, `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
-		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`, id).
+	err := m.Store.Pool.QueryRow(ctx, getRequestQuery, id).
 		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding)
 	if err != nil {
 		return Request{}, err
@@ -1466,14 +1472,17 @@ type Grant struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 }
 
+// liveGrantsQuery is LiveGrants' statement: enrollment $1's live grants (grantUnexpiredIndexed).
+var liveGrantsQuery = `select id, request_id, approver, expires_at from grants g
+		where enrollment_id=$1 and revoked_at is null and ` + grantUnexpiredIndexed("g") + ` order by expires_at nulls last, created_at`
+
 // LiveGrants lists this enrollment's own live (not revoked, not expired) grants, soonest to
 // expire first and those that last until the session ends last.
 // The lookup is the grants row's own enrollment_id, which an adoption rewrites, so a grant that
 // followed its session to another box is listed under the enrollment the session proves now and
 // under no other.
 func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant, error) {
-	rows, err := m.Store.Pool.Query(ctx, `select id, request_id, approver, expires_at from grants g
-		where enrollment_id=$1 and revoked_at is null and `+grantUnexpired("g")+` order by expires_at nulls last, created_at`, enrollmentID)
+	rows, err := m.Store.Pool.Query(ctx, liveGrantsQuery, enrollmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1489,18 +1498,30 @@ func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant,
 	return grants, rows.Err()
 }
 
-// grantUnexpired is the SQL predicate that grant alias's expiry has not passed: true for a grant
-// with no expiry, which lasts until its session ends. Every read and state transition that asks
-// whether a grant is live uses it beside revoked_at is null.
-func grantUnexpired(alias string) string {
-	return "(" + alias + ".expires_at is null or " + alias + ".expires_at > now())"
+// grantUnexpiredIndexed is the SQL predicate that grant alias's expiry has not passed, written as
+// grants_enrollment_live_expiry (store/migrations/0056_grants_live_expiry.up.sql) keys a grant's
+// expiry: a grant with no expiry, which lasts until its session ends, reads as expiring at
+// infinity. Every read and state transition that asks whether a grant is live now writes it beside
+// revoked_at is null, but the read of the broker's live grants (grantsForApproverQuery). The
+// planner matches an expression index only to the same expression, so this text and the
+// migration's are the same, and an enrollment's live grants are one range of that index, where
+// `expires_at is null or expires_at > now()` cannot be one index condition.
+//
+// The broker's live grants are read through grants_live_expiry
+// (store/migrations/0057_grants_request_and_live_expiry.up.sql), which keys the plain column so
+// that no read writing this text can match it: an index on this expression alone is one the
+// planner took to read every live grant of the broker and filter it by enrollment (the migration
+// says when).
+func grantUnexpiredIndexed(alias string) string {
+	return "coalesce(" + alias + ".expires_at, 'infinity'::timestamptz) > now()"
 }
 
 // grantAndEnrollmentLive is the SQL predicate that grant alias g and its enrollment alias e are
-// both live: the grant not revoked and unexpired (grantUnexpired), and the enrollment not revoked
-// and its lease not lapsed. A grant's release and every read of the proxy port ask it alike.
+// both live: the grant not revoked and unexpired (grantUnexpiredIndexed), and the enrollment not
+// revoked and its lease not lapsed. A grant's release and every read of the proxy port ask it
+// alike.
 func grantAndEnrollmentLive(g, e string) string {
-	return g + ".revoked_at is null and " + grantUnexpired(g) + " and " + e + ".revoked_at is null and enrollment_lease_live(" + e + ".lease_expires_at)"
+	return g + ".revoked_at is null and " + grantUnexpiredIndexed(g) + " and " + e + ".revoked_at is null and enrollment_lease_live(" + e + ".lease_expires_at)"
 }
 
 // insertGrant writes a grant that lasts lifetimeSeconds from now, or, when nil, until its session
@@ -1623,8 +1644,8 @@ type liveMatch struct {
 // reuseLiveGrant ends exactly the grant this row matched when the policy no longer allows it.
 // It reads every row and closes them before it returns, so no connection is held open while the
 // caller checks each match, which reads and writes on connections of its own.
-// Which column $1 is compared against is the query's own; every query here names the requests
-// row's own enrollment_id, the column an adoption rewrites.
+// Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
+// row's and the requests row's own enrollment_id, the columns an adoption rewrites.
 func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
 	rows, err := q.Query(ctx, query, enrollmentID, lifetime)
 	if err != nil {
@@ -1659,6 +1680,31 @@ func writtenBeforeMigration13(alias string) string {
 	return "(" + alias + ".lifetime_seconds = 43200 and " + alias +
 		".created_at < (select applied_at from broker_schema_migrations where version = 13))"
 }
+
+// reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
+// revoked, not expired) of enrollment $1, newest first, each with its request, where that request
+// is $1's too, is granted and asked for the lifetime $2 (or, asking for none, was written before
+// migration 0013: writtenBeforeMigration13), and with that request's secret names. It reads the
+// live grants alone (grantUnexpiredIndexed), then each grant's request by requests' primary key,
+// and that request's names by request_secrets'. A request with no request_secrets row answers no
+// row (n.names is not null), as a join of request_secrets would. It is built once, rather than on
+// each call, since writtenBeforeMigration13 is spliced into it.
+//
+// The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
+// plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
+// every request of the enrollment through requests_enrollment and hashes them against the
+// grants, which is the read of every request this statement exists to avoid.
+var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
+	cross join lateral (
+		select r.id from requests r
+		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
+			r.lifetime_seconds is not distinct from $2 or ($2::int is null and ` + writtenBeforeMigration13("r") + `)
+		)
+		offset 0
+	) r
+	cross join lateral (select array_agg(s.name) names from request_secrets s where s.request_id=r.id) n
+	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
+	order by g.created_at desc`
 
 // reuseLiveGrant answers Create's own "request (or reuse the live grant)" contract: an exact
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
@@ -1720,18 +1766,17 @@ func writtenBeforeMigration13(alias string) string {
 // afresh under the entry served now, and putting the old entry back does not revive the grant.
 // No live grant holds a withheld name, or a profile of a withheld source, nobody approved: the
 // withhold ended each one (withhold).
-// The lookup reads the requests row's own enrollment_id, which an adoption rewrites, so a session
-// that enrolled on another box gets back the grant that moved with it instead of asking a person
-// a second time for names it already holds
-// (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack).
+// The lookup (reuseLookupQuery) keeps a grant only where both its grants row and its requests row
+// name the caller's enrollment. An adoption rewrites both rows in one transaction (enroll's
+// moveHeld), so a session that enrolled on another box gets back the grant that moved with it
+// instead of asking a person a second time for names it already holds
+// (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack). No writer leaves the two rows naming
+// different enrollments: insertGrant is given the request's own enrollment (Create, and
+// ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
+// row names another enrollment than the caller's is one its release refuses the caller anyway
+// (checkRelease, ErrNotYours).
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
-	matches, err := matchingRequests(ctx, m.Store.Pool, `select r.id, g.id::text, array_agg(s.name) from requests r
-		join request_secrets s on s.request_id=r.id
-		join grants g on g.request_id=r.id
-		where r.enrollment_id=$1 and (
-			r.lifetime_seconds is not distinct from $2 or ($2::int is null and `+writtenBeforeMigration13("r")+`)
-		) and r.state='granted' and g.revoked_at is null and `+grantUnexpired("g")+`
-		group by r.id, g.id order by g.created_at desc`, enr.ID, lifetime, sorted)
+	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -2797,6 +2842,29 @@ type ApproverGrant struct {
 	CreatedAt  time.Time
 }
 
+// grantsForApproverQuery is GrantsForApprover's statement. Who sees a grant is decided by its
+// approver, its enrollment's operator and the session's credential, which no index of grants
+// keys, so it reads the broker's live grants rather than all of grants. Its expiry test is the
+// plain-column form, which grants_live_expiry (migration 0057) serves as two ranges; an
+// enrollment-keyed read writes grantUnexpiredIndexed instead, so it can never match that
+// broker-wide index.
+const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
+		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
+		coalesce(e.projects, '{}'), e.subject, r.reason, ` + credentialColumns + `
+		from grants g
+		join requests r on r.id=g.request_id
+		join enrollments e on e.id=g.enrollment_id
+		join launcher_credentials c on c.id=e.launcher_credential_id
+		left join credential_requests cr on cr.id=r.record_id
+		left join enrollments enr on enr.id=cr.enrollment_id
+		where g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+		and (g.approver=$1 or e.operator=$1 or g.approver=$2 or g.approver = any($5::text[])
+			or (g.approver is null and c.service is not null and (e.operator is null
+				or (e.kind='pod' and not exists (select 1 from unnest($3::text[], $4::text[]) as mapped(account, person)
+					where mapped.account=e.subject
+					and mapped.person=translate(e.operator, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))))))
+		order by g.created_at desc`
+
 // GrantsForApprover lists every live grant approver may revoke, newest first: each grant of a
 // session approver operates, approved or automatic, each grant approver approved on anyone's
 // session, and each grant a group approver approved whose group's last good read lists approver,
@@ -2873,22 +2941,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 			mappedPersons = append(mappedPersons, person)
 		}
 	}
-	rows, err := m.Store.Pool.Query(ctx, `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
-		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, r.reason, `+credentialColumns+`
-		from grants g
-		join requests r on r.id=g.request_id
-		join enrollments e on e.id=g.enrollment_id
-		join launcher_credentials c on c.id=e.launcher_credential_id
-		left join credential_requests cr on cr.id=r.record_id
-		left join enrollments enr on enr.id=cr.enrollment_id
-		where g.revoked_at is null and `+grantUnexpired("g")+`
-		and (g.approver=$1 or e.operator=$1 or g.approver=$2 or g.approver = any($5::text[])
-			or (g.approver is null and c.service is not null and (e.operator is null
-				or (e.kind='pod' and not exists (select 1 from unnest($3::text[], $4::text[]) as mapped(account, person)
-					where mapped.account=e.subject
-					and mapped.person=translate(e.operator, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))))))
-		order by g.created_at desc`, login, record.AnyoneApprover, mappedAccounts, mappedPersons, m.groupApprovers(login, false))
+	rows, err := m.Store.Pool.Query(ctx, grantsForApproverQuery, login, record.AnyoneApprover, mappedAccounts, mappedPersons, m.groupApprovers(login, false))
 	if err != nil {
 		return nil, err
 	}

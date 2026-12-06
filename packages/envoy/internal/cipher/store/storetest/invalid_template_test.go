@@ -17,9 +17,9 @@ import (
 // pg_database (ownServer itself skips outside CI through testdb.SkipOutsideCI when no local
 // server can start).
 //
-// Control: remove "and datconnlimit <> -2" from makeTemplate's find, and urlOn tries to copy
-// the invalid template, which Postgres refuses ("cannot use invalid database") before the test
-// checks the catalog again.
+// Control: remove "and datconnlimit <> -2" from makeTemplate's find, and testdb.DatabaseOn tries
+// to copy the invalid template, which Postgres refuses ("cannot use invalid database") before the
+// test checks the catalog again.
 func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +58,9 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 		t.Fatalf("mark template %s invalid: updated %d rows, want 1", name, tag.RowsAffected())
 	}
 
+	raw := server.String()
 	t.Cleanup(func() { templates.Delete(testdb.ServerKey(server.String())) })
-	dsn := urlOn(t, server.String())
+	dsn := testdb.DatabaseOn(t, raw, template(t, raw), "broker_test", "search_path="+testSchema)
 
 	var valid bool
 	if err := admin.QueryRow(ctx, "select datconnlimit <> -2 from pg_database where datname = $1", name).Scan(&valid); err != nil {

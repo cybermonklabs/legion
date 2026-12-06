@@ -29,7 +29,7 @@ var (
 // directory ownServer copies for each server it starts, in a directory of the binary's own under
 // TMPDIR (storetest-pristine-<digits>), and it removes that directory once every test has run,
 // before the binary exits. The tests that call ownServer run in parallel from the binary's
-// start, so an initdb of each one's own, or a lazy one the first of them ran for both, would be
+// start, so an initdb of each one's own, or a lazy one run by the first test to ask, would be
 // paid inside a test; here it is paid once for the binary, outside every test.
 //
 // The child TestABuilderBehindAHeldTemplateLockGivesUpNamingIt runs (testwait.RunChild, with
