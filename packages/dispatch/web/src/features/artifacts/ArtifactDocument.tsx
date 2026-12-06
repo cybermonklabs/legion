@@ -212,10 +212,12 @@ export function ArtifactDocument({
         freshness={freshness}
         highlight={highlight}
         highlightTerm={highlightTerm}
+        insertMenus
         isClosed={isClosed}
         onBlockLanded={onBlockLanded}
         onToolbarChange={onToolbarChange}
         owner={owner}
+        sharedUndo
         showDiff={showDiff}
         key={artifact.id}
         onVersionChange={onVersionChange}
