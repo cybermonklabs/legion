@@ -3,8 +3,8 @@
  * that draws it, and one entry for each redirect. app.tsx maps over `ROUTES` to draw its
  * routes, and route-table.tsx holds the component the router draws for each entry. Scripts, e2e
  * modules and the build's checks read the routes here without loading React, React Router or a
- * page, so this module imports nothing and each path is a literal. Five of the paths are also
- * constants of features/refs/page-routes.ts, which loads React Router; route-table.test.ts holds
+ * page, so this module imports nothing and each path is a literal. Nine of the paths are also
+ * constants of app-route-paths.ts, which the app's other modules import; route-table.test.ts holds
  * each of those literals to its constant.
  *
  * The entries are in the order of each one's first path. React Router 6 ranks sibling routes by
@@ -31,6 +31,10 @@ export interface RouteEntry {
   readonly load: "lazy" | "eager";
   /** The path a redirect replaces its own with; only redirects have it. */
   readonly redirectTo?: string;
+  /** The screen the expert-path timing times a visit of the route as (`BrowserScreen` of
+   *  lib/browser-timings.ts, which app.tsx holds this value to); a route with none is not timed
+   *  as a screen. */
+  readonly screen?: string;
 }
 
 export const ROUTES = [
@@ -40,6 +44,7 @@ export const ROUTES = [
     module: "inbox-page.tsx",
     component: "InboxPage",
     load: "eager",
+    screen: "inbox",
   },
   {
     id: "answers",
@@ -55,6 +60,9 @@ export const ROUTES = [
     component: "RouteRedirect",
     load: "eager",
     redirectTo: "/?type=reply",
+    // The Replies page is the Inbox's Reply rows now, and an old link lands on them. Its screen
+    // is the Inbox's, so its visit keeps the start the Inbox is timed from (`visitStart`).
+    screen: "inbox",
   },
   {
     id: "agents",
@@ -83,6 +91,7 @@ export const ROUTES = [
     module: "features/agent-view/MountedLiveViews.tsx",
     component: "LiveViewRoute",
     load: "eager",
+    screen: "live",
   },
   {
     id: "agent-artifact",
@@ -111,6 +120,7 @@ export const ROUTES = [
     module: "features/issue-page/IssuePage.tsx",
     component: "IssuePage",
     load: "lazy",
+    screen: "issue",
   },
   {
     id: "priorities",

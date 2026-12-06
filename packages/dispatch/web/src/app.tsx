@@ -5,11 +5,22 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import {
+  createRoutesFromElements,
+  Link,
+  matchRoutes,
+  NavigationType,
+  Route,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useRoutes,
+} from "react-router-dom";
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
@@ -17,6 +28,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -49,7 +61,6 @@ import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
-  AGENT_WORKSPACE_PATH,
   buildPersonPath,
   buildProjectPath,
   parseIssuePath,
@@ -99,6 +110,8 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
@@ -139,6 +152,25 @@ import {
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
+
+type ScreenHandle = { screen: BrowserScreen };
+
+/**
+ * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
+ * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
+ * `route`. The same route objects give the shell its page and give timing the route's name and,
+ * where the entry names one, the screen it times the visit as (`handle`).
+ */
+export const DASHBOARD_ROUTES = createRoutesFromElements(
+  ROUTES.flatMap((route) => {
+    const Page = ROUTE_COMPONENTS[route.id];
+    const handle =
+      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
+    return route.paths.map((path) => (
+      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
+    ));
+  })
+);
 
 function IssuePageFallback(): ReactNode {
   return (
@@ -621,6 +653,22 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     : fillsViewport
       ? shellMainInset
       : `${shellMainInset} pb-32 xl:pb-6`;
+  const { pathname } = location;
+  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
+  const replaced = useNavigationType() === NavigationType.Replace;
+  useLayoutEffect(() => {
+    if (!rumTracking()) return;
+    const route = matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route;
+    if (route?.path === undefined) return;
+    const screen: BrowserScreen | undefined = route.handle?.screen;
+    startBrowserVisit(
+      pathname,
+      route.path,
+      screen,
+      screen === "issue" ? parseIssuePath(pathname)?.key : undefined,
+      replaced
+    );
+  }, [pathname, replaced]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
@@ -838,6 +886,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     // other tab lets their writes go on, as this one's store does (`Writes.release`).
     onError: (_error, signingOut) => signIns.stillSignedIn(signingOut),
     onSuccess: (_answer, signingOut) => {
+      identifyBrowserUser(undefined, signingOut);
       // `resetQueries` (not `clear`) forces the active `["whoami"]` observer in AuthGate to
       // refetch immediately — a signed-out user must land on sign-in without a manual reload.
       void queryClient.resetQueries({ queryKey: ["whoami"] });
@@ -1161,14 +1210,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <Routes>
-                {ROUTES.flatMap((route) => {
-                  const Page = ROUTE_COMPONENTS[route.id];
-                  return route.paths.map((path) => (
-                    <Route element={<Page route={route} />} key={path} path={path} />
-                  ));
-                })}
-              </Routes>
+              {dashboardPage}
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and
@@ -1344,6 +1386,9 @@ export function AuthGate(): ReactNode {
   // of a page that loaded takes up only the drafts that person kept (`DraftStore.signedIn`).
   const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
+  useLayoutEffect(() => {
+    if (known) identifyBrowserUser(login);
+  }, [known, login]);
   // A new shell waits for the stores to load the named person's drafts before any composer
   // mounts. Forget the previous readiness in the render that takes that shell away, so even
   // the same person signing back in waits for the sign-in effect to replace any closed registry.
@@ -1365,7 +1410,10 @@ export function AuthGate(): ReactNode {
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       // The person signed out in another tab: every write they pressed goes here too, its file
       // with it, so no tab holds a write whose file another tab let go of.
-      signedOut: (signedOut) => writes.dropLogin(signedOut),
+      signedOut: (signedOut) => {
+        writes.dropLogin(signedOut);
+        identifyBrowserUser(undefined, signedOut);
+      },
       // Their sign-out there is out: nothing of theirs goes out here until Dispatch answers it.
       signingOut: (signingOut) => writes.holdFor(signingOut),
       stillSignedIn: (still) => writes.release(still),

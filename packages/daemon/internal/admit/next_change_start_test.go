@@ -239,10 +239,10 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			starts := taskedStarts(t, pool, row.key)
 			// The retry's start is the one start of a phase worker that hands the entry its row
-			// already names, at a person's request (workflow's restart): marked a resend and decided.
-			if len(starts) != 1 || !starts[0].ResendEntry || !starts[0].Decided ||
+			// already names, at a person's request (workflow's restart): marked a resend.
+			if len(starts) != 1 || !starts[0].ResendEntry ||
 				starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
-				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a decided resend of the entry %d its row names in generation %d",
+				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its row names in generation %d",
 					row.key, starts, seededEntry, changeGeneration)
 			}
 			got := starts[0].StartAt
@@ -358,8 +358,8 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			starts := taskedStarts(t, pool, row.key)
 			if len(starts) != 1 || starts[0].Entry != seededEntry+1 || starts[0].Generation != changeGeneration ||
-				starts[0].ResendEntry != row.retried || starts[0].Decided != row.retried {
-				t.Fatalf("the worker starts of %s = %+v, want one of the second entry %d in generation %d, a decided resend %t",
+				starts[0].ResendEntry != row.retried {
+				t.Fatalf("the worker starts of %s = %+v, want one of the second entry %d in generation %d, a resend %t",
 					row.key, starts, seededEntry+1, changeGeneration, row.retried)
 			}
 			if !row.retried && starts[0].Task != laterEntryTask(row.key) {

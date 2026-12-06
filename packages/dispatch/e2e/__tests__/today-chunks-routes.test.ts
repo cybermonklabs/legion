@@ -4,10 +4,11 @@ import { type ManifestChunk, routeChunkRule } from "../../web/scripts/today-chun
 import type { RouteEntry } from "../../web/src/route-data";
 
 // Rule (5) of web/scripts/today-chunks.ts, which CI's step "Check Dispatch chunk rules" runs on
-// the build: each route of ROUTES loads as its entry says. A lazy route's module is in a chunk
-// that the entry chunks reach only through a dynamic import, a chunk of its own or one it shares,
-// so the first load does not download its page; an eager route's module is no dynamic entry and
-// is in a chunk that the entry chunks import statically, so its page is there at the first load.
+// the build: each route of ROUTES loads as its entry says, judged from the HTML entry chunk, the
+// one the first load runs. A lazy route's module is in a chunk that the HTML entry chunk reaches
+// only through a dynamic import, a chunk of its own or one it shares, so the first load does not
+// download its page; an eager route's module is no dynamic entry and is in a chunk that the HTML
+// entry chunk imports statically, so its page is there at the first load.
 // The rows hand the rule small manifests of the shape `readManifest` parses and, for each key of
 // the manifest, the modules of its chunk below the repository's root, as `readChunk` lists them,
 // written by hand, so each break is held without a build.
@@ -244,4 +245,33 @@ test("C6: an empty route list breaks: a rule that reads no route fails", () => {
     0
   );
   expect(result.lines).toEqual([]);
+});
+
+test("C7: a second entry chunk, such as the RUM SDK's, counts for no route: an eager route whose module only it imports statically breaks, naming the route, and a lazy route's module in its static closure gives no break", () => {
+  const rumSrc = "src/lib/dispatch-rum-sdk.ts";
+  const manifest = new Map([
+    ["index.html", entryChunk()],
+    [ANSWERS_SRC, answersChunk()],
+    [
+      rumSrc,
+      chunk("assets/dispatch-rum-sdk-d4.js", {
+        imports: ["_shared-f6.js"],
+        isEntry: true,
+        src: rumSrc,
+      }),
+    ],
+    ["_shared-f6.js", chunk("assets/shared-f6.js")],
+  ]);
+  const result = routeChunkRule(
+    manifest,
+    [ANSWERS, INBOX],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      [rumSrc]: ["packages/dispatch/web/src/lib/dispatch-rum-sdk.ts"],
+      "_shared-f6.js": [INBOX_SOURCE, ANSWERS_SOURCE],
+      "index.html": [MAIN_SOURCE],
+    })
+  );
+  expectBreaksOf(result, "inbox");
+  expect(result.lines).toEqual([ANSWERS_LINE]);
 });

@@ -1,7 +1,7 @@
 /**
  * The composer census (INFRA-1503), its walk up: from a mount, or from a place a component above
- * mounts is drawn, up through what draws it in its component to the top of that component's code,
- * into the body of each component it is handed to in a slot, through each helper
+ * mounts is drawn, up through what draws it in its component to the top of that component's code
+ * or to a route, into the body of each component it is handed to in a slot, through each helper
  * it is drawn through, and into each function a page registers for a call it is handed to
  * (`CALL_WRAPPERS`). `readTrees` (`trees.ts`) walks up from each mount and each place once and
  * keeps the walk on it (`Mount.walked`, `Edge.walked`): the trees read its branches, keys, routes
@@ -59,8 +59,9 @@ export interface Item {
   /** Whether the walk reached it inside a component it does not climb out of, whose props its
    *  callers decide: a slot's receiver, or the component registering a function it followed. */
   readonly inside: boolean;
-  /** Whether the item is a route line, where a climb stops: the walk makes none, and `readTrees`
-   *  gives the place of a page of `ROUTES` one for each path of its entry (`routeWalk`). */
+  /** Whether the item is a route line, where a climb stops: the walk makes one where it reaches
+   *  the element of a `<Route>`, and `readTrees` gives the place of a page of `ROUTES` one for
+   *  each path of its entry (`routeWalk`). */
   readonly route?: boolean;
   /** The expression the item turns on, which the forms read for the layout. */
   readonly node?: ts.Node;
@@ -104,6 +105,27 @@ export function containsReturn(node: ts.Node): boolean {
   };
   visit(node);
   return found;
+}
+
+/** Keys a route by its path, even where the router imports a literal from another module. */
+function routePath(program: Program, path: ts.JsxAttribute | undefined): string {
+  if (path === undefined) return "(no path)";
+  const initializer = path.initializer;
+  if (initializer !== undefined && ts.isJsxExpression(initializer)) {
+    const value = initializer.expression;
+    if (value !== undefined && ts.isIdentifier(value)) {
+      const declaration = declOf(program, resolveLocal(program, modOf(program, value), value.text));
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined &&
+        ts.isStringLiteralLike(declaration.initializer)
+      ) {
+        return `path=${JSON.stringify(declaration.initializer.text)}`;
+      }
+    }
+  }
+  return text(path);
 }
 
 /** Walks up from `start`, a mount or a place a component is drawn, in `comp`. */
@@ -221,6 +243,17 @@ function walkFrom(
       const element = current.parent.parent;
       const tag = text(tagOf(element) as ts.Node);
       const name = current.name.getText();
+      if (name === "element" && tag === "Route") {
+        const path = routePath(walk.program, attribute(element, "path"));
+        push({
+          at: where(element),
+          deps: [],
+          expression: `<Route ${path}>`,
+          kind: "route",
+          route: true,
+        });
+        return;
+      }
       push({
         at: where(current),
         deps: [],

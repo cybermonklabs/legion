@@ -13,15 +13,19 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { buildInboxPath } from "./features/inbox/inbox-route";
 import {
   AGENT_ARTIFACT_PATH,
   // biome-ignore lint/style/noRestrictedImports: the route table's test holds the router's literal path to this constant
   AGENT_LIVE_PATH,
   AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  ISSUE_PATH,
+  MACHINE_LOGIN_PATH,
   PERSON_PATH,
-} from "./features/refs/page-routes";
+} from "./app-route-paths";
+import { buildInboxPath } from "./features/inbox/inbox-route";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 import { ROUTE_COMPONENTS, ROUTE_LOADERS } from "./route-table";
@@ -176,17 +180,23 @@ test("T8: no two page entries share a module and a component: one entry for each
   ).toEqual([]);
 });
 
-test("T9: the literal paths equal the constants of features/refs/page-routes.ts that app.tsx named", () => {
+test("T9: the literal paths equal the constants of app-route-paths.ts that app.tsx named", () => {
   const pathsOf = (id: RouteId) => entries.find((entry) => entry.id === id)?.paths;
   expect({
     "agent-artifact": pathsOf("agent-artifact"),
     "agent-live": pathsOf("agent-live"),
     answers: pathsOf("answers"),
+    inbox: pathsOf("inbox"),
+    issue: pathsOf("issue"),
+    "machine-login": pathsOf("machine-login"),
     person: pathsOf("person"),
   }).toEqual({
     "agent-artifact": [AGENT_ARTIFACT_PATH],
     "agent-live": [AGENT_LIVE_PATH, AGENT_WORKSPACE_PATH],
     answers: [ANSWERS_PATH],
+    inbox: [INBOX_PATH, CREDENTIALS_PATH],
+    issue: [ISSUE_PATH],
+    "machine-login": [MACHINE_LOGIN_PATH],
     person: [PERSON_PATH],
   });
 });

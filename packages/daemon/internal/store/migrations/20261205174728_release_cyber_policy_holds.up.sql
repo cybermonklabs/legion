@@ -1,0 +1,50 @@
+-- 20261205174728_release_cyber_policy_holds.up.sql — every claim an earlier daemon held for
+-- OpenAI's cyber-policy refusal is released, and no supervise row carries the `decided` mark any more
+-- (dispatch://LINUX-2309).
+--
+-- One rule now holds for every model fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+-- a refusal or an error moves the session to the next model of its chain, the failed model waits out
+-- a cooldown that only its time ends, and the daemon sends a cyber-policy refusal's task again on
+-- the provider-error ladder like every error that clears (supervise's classifyProviderError). A
+-- daemon before this one failed such a claim instead and held it: it recorded `cyber_policy` in
+-- claims.held_for beside the `provider_error` of the cause column (20261125223008_claim_held_for),
+-- refused every start of its own of that claim, and launched its agent again only for a start
+-- someone decided, in a new session. That hold is gone from the daemon, and this file releases the
+-- claims it held.
+--
+-- The update below clears held_for on every row. It moves no row and drops none: a held claim keeps
+-- its state (failed, or retired where an operator stopped it after it failed), its cause column
+-- (`provider_error`, the word it already held), its failure sentence, which names the
+-- cyber_policy refusal, its recorded session and its pending task. It reads back as a claim failed
+-- under a provider error that cannot clear, and every start that retries such a claim retries it,
+-- resuming its recorded session: the daemon's own starts (a phase's next start, a re-admission, a
+-- production check's look), the held phase's retry, the operator's retry and the controller keeper.
+-- The issue that claim's failure held stays held for its architect, whose retry now resumes the
+-- session; the refused model's cooldown in that session's transcript decides when it goes back to
+-- that model. A claim no release ever held has held_for '' already, and the update leaves it as it
+-- is.
+--
+-- The second update takes the `decided` key off every supervise row's payload. Only the hold read
+-- it (a start someone decided was the one start that launched a held claim's agent), so this
+-- release's record.SuperviseRequest has no such field, and its decoder refuses a key it does not
+-- know (DisallowUnknownFields): a pending start the release before wrote with the key would be
+-- refused at its next run without this. The rows keep every other key.
+--
+-- The column stays. The release before names held_for in each read and write of a claim (the claim
+-- store's claimSelect and upsertClaim), so a rollback onto it needs the column; it reads '' there,
+-- and holds nothing, which is the state this release leaves. A later release drops it once no
+-- release it can roll back to names it.
+--
+-- The way back changes no row: the release before boots on this database as it stands, reads the
+-- released claims as failed under `provider_error`, and treats a start row without `decided` as
+-- one that names no decision. It deletes the version row alone, so the roll-forward runs this file
+-- again over what that release wrote meanwhile: a held_for it recorded, and a `decided` it wrote
+-- on a start someone decided, which this release's decoder would refuse
+-- (docs/rollbacks/20261205174728_release_cyber_policy_holds.md).
+--
+-- begin;
+-- delete from schema_version where version = 20261205174728;
+-- commit;
+update claims set held_for = '' where held_for <> '';
+
+update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';
