@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/display";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 
 import { installResizeObserver } from "../../__tests__/scroll-box";

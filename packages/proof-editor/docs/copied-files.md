@@ -212,11 +212,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 67. `src/lib.ts` installs `outlinerFoldsPlugin` from `./outliner-folds`, `outlinerActionsPlugin` from `./outliner-actions` and `outlinerControlsPlugin` from `./outliner-controls` after `listTabPlugin`.
     It builds `gfmPreset` from `outlinerGfm` of `./outliner-actions` in place of `@milkdown/preset-gfm`'s `gfm`, which it no longer imports, so the `gfm` that 58, 59 and 60 name is `outlinerGfm`.
-    It imports `foldAnchor` from `./fold-anchor`, re-exports it with `OUTLINE_HIDDEN_ATTR`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
+    It imports `foldAnchor` from `./fold-anchor`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
     `@legion/proof-editor/fold-anchor` exports that DOM-only helper and attribute directly from `src/fold-anchor.ts`, without loading the display schema or editor modules.
     It imports `revealFoldsAt` from `./outliner-folds`, and `focusMark` and `focusBlock` call it on their element before scrolling, so selecting a margin card opens every fold that hides its text.
     `src/lib.css` imports `./outliner.css`.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
+
+68. `src/lib.ts` calls `readThePage(view)` from `./progressive-build` in its direct `handleKeyDown`, before the menus, ask guard and preset keymaps.
+    It skips this read during view composition and for events with `isComposing` or key code 229.
+    A formatting command therefore reads a native selection move before it acts.
 
 ## The two micromark copies
 

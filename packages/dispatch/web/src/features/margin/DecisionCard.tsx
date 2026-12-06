@@ -1,4 +1,4 @@
-import { foldAnchor } from "@legion/proof-editor/display";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 

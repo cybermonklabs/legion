@@ -40,7 +40,6 @@ export {
   blockIdOf,
   isIdentifiedBlock,
 } from "./editor/schema/block-ids";
-export { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 export type { RawHtml, SoftBreaks } from "./markdown-policies";
 export {
   createDisplaySchema,

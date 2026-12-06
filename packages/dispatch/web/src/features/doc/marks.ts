@@ -1,8 +1,5 @@
-import {
-  foldAnchor,
-  OUTLINE_HIDDEN_ATTR,
-  type ProseMirrorNode,
-} from "@legion/proof-editor/display";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
 import type { MarkPlacement } from "../margin/useMarginItems";
 

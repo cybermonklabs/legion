@@ -8,7 +8,7 @@
  * placement problem, and the same pane.
  */
 
-import { foldAnchor } from "@legion/proof-editor/display";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 

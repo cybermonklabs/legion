@@ -1,5 +1,6 @@
 import { beforeAll, expect, mock, test } from "bun:test";
-import { OUTLINE_HIDDEN_ATTR, Schema } from "@legion/proof-editor/display";
+import { Schema } from "@legion/proof-editor/display";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockOffsets, blockPlacements, composerKindFor, markPlacements } from "./marks";
 

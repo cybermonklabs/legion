@@ -1,4 +1,4 @@
-import { foldAnchor } from "@legion/proof-editor/display";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";

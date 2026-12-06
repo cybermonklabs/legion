@@ -49,6 +49,8 @@ In an issue-page row editor, a move or a drop that would change anything outside
 Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
 So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
 
+Formatting shortcuts such as Mod+B use the text selected by Shift+Home or Shift+Arrow, even when pressed immediately after the selection key.
+
 One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
 Click its arrow to fold or unfold a block.
 Drag the same control to move it.
