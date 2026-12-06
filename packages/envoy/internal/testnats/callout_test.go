@@ -90,8 +90,11 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	_, err = js.AddStream(&natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
-	require.NoError(t, err)
+	// The fixture exception dispatch://INFRA-6469/ask/721b76d3-e2c0-4381-8a11-88223fbe5e9b#b-b5
+	// approves: nats-server v2.15.1 can leave a replicated stream create unanswered, so this test's
+	// setup create alone may be sent again, and only when a send drew no answer (CreateStreamOn); a
+	// refusal fails the test at once.
+	testnats.CreateStreamOn(t, static, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
 	info := testnats.AwaitSettledStream(t, js, "THREE")
 	require.Equal(t, 3, testnats.Copies(info.Cluster))
 }
