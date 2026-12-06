@@ -1,0 +1,810 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { rowLimit, runBounded } from "./bounded-subprocess";
+import { committed, json, type Tree } from "./committed-tree";
+
+// Every row runs the real census command over its own committed source tree. The small tables
+// retain the eleven definitions and four views, but name only the members and exceptions the
+// row needs. The ledger row also exercises every production-table destination and consumer.
+const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
+const scratch = temporaryDirectories("census-list-parts");
+const prefix = "packages/dispatch/web/src/";
+const tableFile = `${prefix}components/list/parts.json`;
+const ids = [
+  "controls",
+  "list-frame",
+  "inbox-row-frame",
+  "issue-row",
+  "issue-card",
+  "status",
+  "priority",
+  "urgency",
+  "holder",
+  "labels",
+  "age",
+];
+type Part = {
+  part: string;
+  files: string[];
+  names: string[];
+  retiredNames: string[];
+  forms: string[];
+  signals: { module: string; names: string[] | "*" }[];
+  privateNames?: string[];
+  drawing?: string[];
+};
+type Exception = {
+  file: string;
+  part: string;
+  rule: string;
+  reason: string;
+  elements: { kind: string; text: string; within?: string }[];
+};
+type Table = {
+  parts: Part[];
+  views: { view: string; files: string[]; expected: string[] }[];
+  inventory: { file: string; parts: string[] }[];
+  exceptions: Exception[];
+};
+type Fixture = { table: Table; files: Record<string, string> };
+const productionTable: Table = JSON.parse(
+  readFileSync(new URL("../../web/src/components/list/parts.json", import.meta.url), "utf8")
+);
+
+function imports(table: Table, file: string, parts: string[]): string {
+  return parts
+    .map((id) => {
+      const part = table.parts.find((part) => part.part === id);
+      if (!part) throw new Error(`unknown fixture part ${id}`);
+      const target = posix.relative(posix.dirname(file), part.files[0]).replace(/\.tsx?$/, "");
+      return `import { ${part.names[0]} } from "${target.startsWith(".") ? target : `./${target}`}";\nvoid ${part.names[0]};\n`;
+    })
+    .join("");
+}
+
+/** A fixture owns its table and every source string; no row mutates another row's tree. */
+function fixture(ledger = false): Fixture {
+  const table = structuredClone(productionTable);
+  if (!ledger) {
+    table.inventory = [{ file: "features/consumer/Consumer.tsx", parts: ["status"] }];
+    table.exceptions = [];
+  }
+  const files: Record<string, string> = {};
+  for (const part of table.parts) {
+    for (const [index, file] of part.files.entries()) {
+      files[file] = part.names
+        .filter((_, name) => name % part.files.length === index)
+        .map((name) => `export const ${name} = 1;\n`)
+        .join("");
+    }
+    files[part.files[0]] +=
+      `export const Root${ids.indexOf(part.part)} = () => <span data-list-part="${part.part}" data-list-form="${part.forms[0]}"/>;\n`;
+  }
+  for (const member of table.inventory)
+    files[member.file] = imports(table, member.file, member.parts);
+  const viewRoots = [
+    "features/project/IssuesTable.tsx",
+    "features/project/IssueBoard.tsx",
+    "features/inbox/Inbox.tsx",
+  ];
+  table.views.slice(0, 3).forEach((view, index) => {
+    const file = viewRoots[index];
+    files[file] = imports(table, file, [
+      ...new Set([
+        ...view.expected,
+        ...(table.inventory.find((member) => member.file === file)?.parts ?? []),
+      ]),
+    ]);
+  });
+  if (ledger) {
+    files["components/Chip.tsx"] =
+      'import { askBlockPill } from "../theme/classes";\ntype ChipTone = "neutral" | keyof typeof askBlockPill;\nconst chipColours = {\n' +
+      table.exceptions[0].elements
+        .slice(2)
+        .map((element) => `${element.text},`)
+        .join("\n") +
+      "\n};\n";
+    files["components/Pill.tsx"] =
+      `import { statusPill } from "../theme/classes";\nconst pillTones = { status: \`\${statusPill.bg} \${statusPill.text}\` };\n`;
+    files["features/inbox/BlockedOnYou.tsx"] =
+      `import { compactAgeWords } from "../../components/list/relative-time";\nexport function blockedOnYouText(oldest) { return \`Blocked on you: \${compactAgeWords(oldest)}\`; }\n`;
+    for (const exception of table.exceptions.slice(3, 7))
+      files[exception.file] =
+        `export const Surface = () => <div ${exception.elements[0].text}/>;\n`;
+    files["features/ask-body/EarlierApproval.tsx"] =
+      `export const Approval = () => ${table.exceptions[7].elements[0].text}date</time>;\n`;
+    files["features/steps/StepsTab.tsx"] =
+      "export function Time({at}) { if (!at) return <time>{at}</time>; return <time dateTime={at} title={date.toLocaleString()}>date</time>; }\n";
+    files["components/list/holder.tsx"] +=
+      `const takeableInstant = ${table.exceptions[9].elements[0].text}date</time>;\n`;
+    // The ledger's compliant migrated shapes, not merely imports with no drawing.
+    files["features/issue/IssueLabels.tsx"] +=
+      '\nimport { EditorLabels } from "../../components/list/labels";\nexport const IssueLabels = ({page}) => page === null ? <EditorLabels chip="default"/> : <EditorLabels chip="details"/>;\n';
+    files["features/issue-page/IssueMargin.tsx"] +=
+      '\nimport { IssueLabels } from "../issue/IssueLabels";\nexport const Details = () => <IssueLabels chip="details" variant="rail"/>;\n';
+    files["features/issue-page/IssuePropertiesRow.tsx"] +=
+      '\nimport { HeaderLabelChip } from "../../components/list/labels";\nconst selector = "[data-header-label]";\nexport const Header = ({labels}) => labels.slice(0, 3).map(label => <HeaderLabelChip key={label} label={label}/>);\n';
+    files["features/doc/typed-block-drawing.ts"] +=
+      '\nimport { urgencyAccent, urgencyTint, urgencyMarks } from "../../components/list/urgency";\nexport const askBlockShell = urgency => ({ class: urgencyAccent(urgency, "main") + urgencyTint(urgency), stamps: {...urgencyMarks("accent")} });\n';
+    files["features/inbox/Inbox.tsx"] +=
+      '\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame className="overflow-y-auto"><ShortRowFrame/></ListFrame>;\n';
+    files["components/list/status.tsx"] +=
+      'import {statusPill, statusPillDot} from "../../theme/classes"; export const statusDrawing = () => <span className={statusPill.bg}><i className={statusPillDot}/></span>;\n';
+    files["components/list/priority.tsx"] +=
+      'import {priorityBadge} from "../../theme/classes"; export const priorityDrawing = () => <span className={priorityBadge[1]}/>;\n';
+    files["components/list/urgency.tsx"] +=
+      'import {askBlockPill, askUrgencyAccent, askBlockTint} from "../../theme/classes"; export const urgencyDrawing = () => <article className={askUrgencyAccent.high + askBlockTint.high}><span className={askBlockPill.high.bg}/></article>;\n';
+    files["components/list/ListFrame.tsx"] +=
+      'import {useVirtualizer} from "@tanstack/react-virtual"; import {ViewportAnchor} from "../../features/shell/ViewportAnchor"; export const frameDrawing = () => <section className="overflow-y-auto"><ViewportAnchor><ul/></ViewportAnchor></section>; const windowRows = useVirtualizer({});\n';
+    files["components/list/age.tsx"] +=
+      'import {ageText} from "@legion/contracts/elapsed-text"; export const ageDrawing = () => <time>{ageText(elapsed)}</time>;\n';
+    files["components/list/holder.tsx"] +=
+      'import {AgentName} from "../../features/refs/AgentName"; import {Timestamp} from "./age"; export const holderDrawing = () => <><AgentName actor={claim.actor}/><Timestamp at={at}/></>;\n';
+    files["components/list/labels.tsx"] +=
+      'import {CappedGroup} from "../CappedGroup"; import {LabelPill} from "../Pill"; export const labelsDrawing = ({labels}) => <CappedGroup name="labels">{labels.map(label => <LabelPill data-header-label="">{label}</LabelPill>)}</CappedGroup>;\n';
+    files["components/list/InboxRowFrame.tsx"] +=
+      'import {Timestamp, CompactAge} from "./age"; import {PriorityTag} from "./priority"; import {UrgencyBadge} from "./urgency"; export const rowDrawing = () => <article><PriorityTag/><UrgencyBadge/><CompactAge/><Timestamp/></article>;\n';
+  }
+  return { table, files };
+}
+function treeOf({ table, files }: Fixture): Tree {
+  return {
+    ...Object.fromEntries(Object.entries(files).map(([file, text]) => [prefix + file, text])),
+    [tableFile]: json(table),
+  };
+}
+async function census(tree: Tree): Promise<{ code: number; output: string; hits: string[] }> {
+  const repo = committed(scratch, tree);
+  const { code, stdout, stderr } = await runBounded({
+    argv: [process.execPath, script, "--group", "list-parts"],
+    bound: "short",
+    cwd: join(repo, "packages/dispatch"),
+    from: import.meta.url,
+  });
+  expect(stderr).toBe("");
+  return {
+    code,
+    output: stdout,
+    hits: stdout.split("\n").filter((line) => line.startsWith("hit ")),
+  };
+}
+
+test(
+  "a clean tree lists all eleven parts",
+  async () => {
+    const built = fixture(true);
+    expect(built.table.parts.map((part) => part.part)).toEqual(ids);
+    const result = await census(treeOf(built));
+    expect(result.hits).toEqual([]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.split("\n").filter((line) => line.startsWith("definition "))).toHaveLength(
+      11
+    );
+    for (const id of ids) expect(result.output).toContain(`definition ${id}: components/list/`);
+    for (const member of built.table.inventory)
+      expect(result.output).toContain(`member ${member.file} takes `);
+    expect(result.output).toContain("count list parts defined: 11");
+    expect(result.output).toContain(`count inventory members: ${built.table.inventory.length}`);
+    expect(result.output).toContain("count exceptions used: 10");
+    expect(result.output).toContain("view issues-list: not at this head");
+  },
+  rowLimit("short")
+);
+
+const cases: { name: string; file?: string; source: string; hits?: string[] }[] = [
+  {
+    name: "canonical helpers are allowed and their consumers are listed",
+    source:
+      'import {statusGlyph, statusGlyphElement, MOVING_STATUSES} from "../../components/list/status-glyph"; import {relativeTimeLabel} from "../../components/list/relative-time"; void [statusGlyph, statusGlyphElement, MOVING_STATUSES, relativeTimeLabel];',
+  },
+  {
+    name: "aliased raw drawing tokens outside their owner fail",
+    source:
+      'import {priorityBadge as tone} from "../../theme/classes"; export const Renamed = () => <span className={tone[1]}/>;',
+    hits: ["outside-the-set priority"],
+  },
+  {
+    name: "durationText is not an age mark",
+    source:
+      'import {durationText} from "@legion/contracts/elapsed-text"; export const duration = durationText(100);',
+  },
+  {
+    name: "canonical compact words in an Inbox row still fail",
+    file: "features/inbox/TextRow.tsx",
+    source:
+      'import {compactAgeWords as words} from "../../components/list/relative-time"; export const Row = () => <span>{words(at)}</span>;',
+    hits: ["view-draws-age-words age"],
+  },
+  {
+    name: "the migrated editor labels group is a use of the set",
+    file: "features/issue/IssueLabels.tsx",
+    source:
+      'import {EditorLabels} from "../../components/list/labels"; export const IssueLabels = ({page}) => page === null ? <EditorLabels chip="default"/> : <EditorLabels chip="details"/>;',
+  },
+  {
+    name: "a map of canonical header chips and its measurement selector are no hit",
+    source:
+      'import {HeaderLabelChip as Chip} from "../../components/list/labels"; const selector = "[data-header-label]"; export const Header = ({labels}) => labels.slice(0, 2).map(label => <Chip key={label} label={label}/>);',
+  },
+  {
+    name: "the canonical Details chip variant is a use of the set",
+    source:
+      'import {IssueLabels} from "../issue/IssueLabels"; export const Details = () => <IssueLabels chip="details" variant="rail"/>;',
+  },
+  {
+    name: "a private labels chip map fails",
+    source:
+      "export const Chips = ({issue}) => (issue.labels ?? []).filter(Boolean).concat([]).slice(0, 2).map(label => <span key={label}>{label}</span>);",
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a labels map that returns objects is no hit",
+    source: "export const active = labels.map(label => ({key: label, text: label}));",
+  },
+  {
+    name: "a private capped labels group fails",
+    source:
+      'import {CappedGroup as Cap} from "../../components/CappedGroup"; export const Chips = () => <Cap name="labels"/>;',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a private data-header-label chip fails",
+    source: 'export const Chip = () => <span data-header-label=""/>;',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a chip shape passed from a feature fails",
+    source:
+      'import {IssueLabels} from "../issue/IssueLabels"; export const Details = () => <IssueLabels chipClassName="rounded"/>;',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a className passed to a labels part other than LabelsGroup fails",
+    source:
+      'import {HeaderLabelChip} from "../../components/list/labels"; export const Chip = () => <HeaderLabelChip className="rounded"/>;',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a restored chipClassName prop fails",
+    source: "export interface Props { chipClassName?: string }",
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a callback that mixes a canonical chip with private label markup fails",
+    source:
+      'import {HeaderLabelChip} from "../../components/list/labels"; export const Header = ({labels}) => labels.map(label => <><HeaderLabelChip label={label}/><span>{label}</span></>);',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a canonical labels import does not excuse private label markup elsewhere in the file",
+    source:
+      'import {LabelsGroup} from "../../components/list/labels"; export const Good = () => <LabelsGroup/>; export const Bad = ({labels}) => labels.map(label => <span>{label}</span>);',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a part marker outside its canonical definition fails",
+    source: 'export const Copy = () => <span data-list-part="status" data-list-form="pill"/>;',
+    hits: ["marker-outside-part status"],
+  },
+  {
+    name: "a part marker written as an object-literal key fails",
+    source: 'export const stamps = {"data-list-part": "urgency", "data-list-form": "accent"};',
+    hits: ["marker-outside-part urgency"],
+  },
+  {
+    name: "a spread of urgencyMarks is no hit",
+    source:
+      'import {urgencyMarks} from "../../components/list/urgency"; export const Frame = () => <article {...urgencyMarks("accent")}/>;',
+  },
+  {
+    name: "urgencyAccent and urgencyTint consumers pass",
+    file: "features/doc/typed-block-drawing.ts",
+    source:
+      'import {urgencyAccent, urgencyTint, urgencyMarks} from "../../components/list/urgency"; export const frame = u => ({class: urgencyAccent(u, "main") + urgencyTint(u), stamps: {...urgencyMarks("accent")}});',
+  },
+  {
+    name: "an aliased askUrgencyAccent outside the urgency part fails",
+    source:
+      'import {askUrgencyAccent as accent} from "../../theme/classes"; export const Renamed = () => <article className={accent.high}/>;',
+    hits: ["outside-the-set urgency"],
+  },
+  {
+    name: "a private askBlockTint use fails",
+    source:
+      'import * as tones from "../../theme/classes"; export const tint = tones.askBlockTint.high;',
+    hits: ["outside-the-set urgency"],
+  },
+  {
+    name: "a private urgency map declared outside the urgency part fails",
+    source:
+      'const PAGE_URGENCY_ACCENT = {high: "border-red"}; export const colour = PAGE_URGENCY_ACCENT.high;',
+    hits: ["second-definition urgency", "outside-the-set urgency"],
+  },
+  {
+    name: "the Inbox list section drawn by ListFrame with the Inbox's className is no hit",
+    file: "features/inbox/PrivateProbe.tsx",
+    source:
+      'import {ListFrame} from "../../components/list/ListFrame"; export const Frame = () => <ListFrame className="overflow-y-auto"/>;',
+  },
+  {
+    name: "a frame-window name declared outside ListFrame.tsx fails",
+    source: "export function useFrameWindow() { return null; }",
+    hits: ["second-definition list-frame"],
+  },
+  {
+    name: "a part's name declared as an interface or type outside its part fails",
+    source: "export interface FrameWindow { rows: number } export type ControlRowProps = {};",
+    hits: ["second-definition list-frame", "second-definition controls"],
+  },
+  {
+    name: "fault (a): the board's raw column head status pill fails",
+    file: "features/project/IssueBoard.tsx",
+    source: `import {statusPill} from "../../theme/classes"; export const Head = () => <span className={\`\${statusPill.bg} \${statusPill.text} rounded-full px-2 py-1\`}>{statusLabel(column.status)}</span>;`,
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "fault (a) variant: a local StatusPill fails",
+    file: "features/project/IssueBoard.tsx",
+    source: "function StatusPill() {return <span/>;}",
+    hits: ["second-definition status"],
+  },
+  {
+    name: "fault (b): a private Inbox scroll frame and anchor fail",
+    file: "features/inbox/PrivateProbe.tsx",
+    source:
+      'import {ViewportAnchor as Anchor} from "../shell/ViewportAnchor"; export const Frame = () => <section className="overflow-y-auto"><Anchor><ul/></Anchor></section>;',
+    hits: ["view-draws-frame list-frame", "outside-the-set list-frame"],
+  },
+  {
+    name: "fault (b) variant: a raw virtualizer fails",
+    source:
+      'import {useVirtualizer as windowRows} from "@tanstack/react-virtual"; export const windowed = windowRows({count: 1});',
+    hits: ["outside-the-set list-frame"],
+  },
+  {
+    name: "fault (c): the Issues tab's own search input fails",
+    file: "features/project/issues-table-page.tsx",
+    source: 'export const Filter = () => <input aria-label="Filter issues" type="search"/>;',
+    hits: ["view-draws-control controls"],
+  },
+  {
+    name: "fault (d): a second PriorityTag and raw priority badge fail",
+    file: "components/PriorityTag.tsx",
+    source:
+      'import {priorityBadge} from "../theme/classes"; export function PriorityTag({level}) {return <span className={priorityBadge[level]}/>;}',
+    hits: ["second-definition priority", "outside-the-set priority"],
+  },
+  {
+    name: "fault (e): a restored formatAskAge fails",
+    file: "features/inbox/ask-age.ts",
+    source:
+      'import {ageText} from "@legion/contracts/elapsed-text"; export function formatAskAge(at) {return ageText(Date.now() - at, "short");}',
+    hits: ["second-definition age", "outside-the-set age"],
+  },
+  {
+    name: "fault (f): a private ShortRowFrame in Inbox fails",
+    file: "features/inbox/Inbox.tsx",
+    source: "function ShortRowFrame() {return <article/>;}",
+    hits: ["second-definition inbox-row-frame"],
+  },
+  {
+    name: "a wrapper of a set part is no hit",
+    source:
+      'import {PriorityTag as Tag} from "../../components/list/priority"; export const LocalPriority = props => <Tag {...props}/>;',
+  },
+  {
+    name: "a namespace raw status import fails",
+    source:
+      'import * as theme from "../../theme/classes"; export const Wrong = theme.statusPillDot;',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a require destructuring alias resolves its source",
+    source:
+      'const {priorityBadge: tone} = require("../../theme/classes"); export const Wrong = tone[1];',
+    hits: ["outside-the-set priority"],
+  },
+  {
+    name: "an import-equals raw binding resolves its source",
+    source:
+      'import theme = require("../../theme/classes"); export const Wrong = theme.priorityBadge[1];',
+    hits: ["outside-the-set priority"],
+  },
+  {
+    name: "a dynamic import raw binding resolves its source",
+    source:
+      'const theme = await import("../../theme/classes"); export const Wrong = theme["priorityBadge"][1];',
+    hits: ["outside-the-set priority"],
+  },
+  {
+    name: "an unrelated local spelling is no raw signal",
+    source: 'const priorityBadge = "plain data"; export const datum = priorityBadge;',
+  },
+  {
+    name: "a raw import does not capture a shadowing parameter",
+    source:
+      'import * as theme from "../../theme/classes"; export function datum(theme) {return theme.priorityBadge;}',
+  },
+  {
+    name: "an intrinsic time outside the age part fails",
+    source: "export const Wrong = () => <time dateTime={at}>{at}</time>;",
+    hits: ["outside-the-set age"],
+  },
+  {
+    name: "a claim actor drawn through AgentName fails",
+    source:
+      'import {AgentName as Name} from "../refs/AgentName"; export const Wrong = () => <Name actor={child.claim.actor}/>;',
+    hits: ["outside-the-set holder"],
+  },
+  {
+    name: "claim liveness data is no holder drawing",
+    source: "export const holding = claim => claim.actor && claim.live;",
+  },
+  {
+    name: "a LabelPill labels map resolves aliases",
+    source:
+      'import {LabelPill as Pill} from "../../components/Pill"; export const Wrong = ({labels}) => labels.map(label => <Pill>{label}</Pill>);',
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "a block callback returning private labels JSX fails",
+    source:
+      "export const Wrong = ({labels}) => labels.map(label => {const value = label.trim(); return <span>{value}</span>;});",
+    hits: ["outside-the-set labels"],
+  },
+  {
+    name: "LabelsGroup keeps its group layout className",
+    source:
+      'import {LabelsGroup} from "../../components/list/labels"; export const Good = () => <LabelsGroup className="flex"/>;',
+  },
+  {
+    name: "a controls view checkbox is no control hit",
+    file: "features/project/issues-table-page.tsx",
+    source: 'export const Pick = () => <input type="checkbox"/>;',
+  },
+  ...["select", "combobox", "listbox", "searchbox", "menu"].map((role) => ({
+    name: `view-draws-control refuses ${role}`,
+    file: "features/inbox/PrivateProbe.tsx",
+    source: `export const Wrong = () => ${role === "select" ? "<select/>" : `<Picker role="${role}"/>`};`,
+    hits: ["view-draws-control controls"],
+  })),
+  ...["relativeTimeLabel", "ageWords"].map((name) => ({
+    name: `view-draws-age-words resolves ${name}`,
+    file: "features/inbox/PrivateProbe.tsx",
+    source: `import * as age from "../../components/list/relative-time"; export const Wrong = () => <span>{age.${name}(at)}</span>;`,
+    hits: ["view-draws-age-words age"],
+  })),
+  ...["StatusGlyph", "status-glyph"].map((module) => ({
+    name: `the legacy ${module} module fails`,
+    source: `import old from "../../components/${module}"; void old;`,
+    hits: ["outside-the-set status"],
+  })),
+  {
+    name: "a legacy relative-time module fails",
+    source: 'import {relativeTimeLabel as words} from "../refs/relative-time"; void words;',
+    hits: ["outside-the-set age"],
+  },
+  {
+    name: "an enum part name outside its files fails",
+    source: "export enum StatusPill {wrong}",
+    hits: ["second-definition status"],
+  },
+  {
+    name: "a class part name outside its files fails",
+    source: "export class PriorityTag {}",
+    hits: ["second-definition priority"],
+  },
+  {
+    name: "a direct dynamic-import drawing resolves its source",
+    source: 'export const wrong = (await import("../../theme/classes")).priorityBadge[1];',
+    hits: ["outside-the-set priority"],
+  },
+  {
+    name: "a destructured variable still declares a part name",
+    source: "const {wrong: PriorityTag} = values;",
+    hits: ["second-definition priority"],
+  },
+];
+for (const row of cases)
+  test(
+    row.name,
+    async () => {
+      const built = fixture();
+      const file = row.file ?? "features/consumer/PrivateProbe.tsx";
+      built.files[file] = `${built.files[file] ?? ""}${row.source}\n`;
+      const result = await census(treeOf(built));
+      if (row.hits) {
+        expect(result.code, result.output).toBe(1);
+        for (const hit of row.hits)
+          expect(
+            result.hits.some((line) => line.includes(`: ${hit}:`)),
+            result.output
+          ).toBe(true);
+      } else {
+        expect(result.hits).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+      if (row.name === "canonical helpers are allowed and their consumers are listed")
+        expect(result.output).toContain(`consumer ${file} takes status:`);
+      if (row.name.startsWith("fault (b):"))
+        expect(result.hits.some((line) => line.includes("view-misses-part list-frame"))).toBe(
+          false
+        );
+    },
+    rowLimit("short")
+  );
+
+for (const [name, change, expected] of [
+  [
+    "duplicate-definition",
+    (built: Fixture) => {
+      built.files["components/list/status-glyph.ts"] += "export function StatusPill() {}\n";
+    },
+    "duplicate-definition status",
+  ],
+  [
+    "missing-part",
+    (built: Fixture) => {
+      delete built.files["components/list/priority.tsx"];
+    },
+    "missing-part priority",
+  ],
+  [
+    "a missing declared name is a missing-part",
+    (built: Fixture) => {
+      built.files["components/list/priority.tsx"] = built.files[
+        "components/list/priority.tsx"
+      ].replace("export const PriorityTag = 1;", "");
+    },
+    "missing-part priority",
+  ],
+  [
+    "a missing required view part fails",
+    (built: Fixture) => {
+      built.files["features/project/IssuesTable.tsx"] = "export const Page = () => null;";
+    },
+    "view-misses-part issue-row",
+  ],
+  [
+    "view-misses-part",
+    (built: Fixture) => {
+      built.files["features/project/IssueBoard.tsx"] = "export const Page = () => null;";
+    },
+    "view-misses-part issue-card",
+  ],
+  [
+    "member-misses-part",
+    (built: Fixture) => {
+      built.files["features/consumer/Consumer.tsx"] = "export const Consumer = () => null;";
+    },
+    "member-misses-part status",
+  ],
+  [
+    "stale-member",
+    (built: Fixture) => {
+      delete built.files["features/consumer/Consumer.tsx"];
+    },
+    "stale-member status",
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      change(built);
+      const result = await census(treeOf(built));
+      expect(result.code, result.output).toBe(1);
+      expect(
+        result.hits.some((line) => line.includes(`: ${expected}:`)),
+        result.output
+      ).toBe(true);
+    },
+    rowLimit("short")
+  );
+
+for (const [index, exception] of productionTable.exceptions.entries())
+  test(
+    `stale-exception: ${exception.file}`,
+    async () => {
+      const built = fixture(true);
+      built.files[exception.file] = built.files[exception.file].replace(
+        exception.elements[0].text,
+        ""
+      );
+      // The TypeScript tree, not a failed parse check, must expose the now-absent exact exception.
+      if (exception.elements[0].kind === "JsxAttribute")
+        built.files[exception.file] = "export const Surface = () => <div/>;";
+      if (index === 9)
+        built.files[exception.file] = built.files[exception.file].replace("date</time>", "");
+      const result = await census(treeOf(built));
+      expect(result.code, result.output).toBe(1);
+      expect(
+        result.hits.some((line) =>
+          line.startsWith(`hit ${exception.file}: stale-exception ${exception.part}:`)
+        ),
+        result.output
+      ).toBe(true);
+    },
+    rowLimit("short")
+  );
+
+test(
+  "a stale exception fails",
+  async () => {
+    const built = fixture(true);
+    built.files["components/Pill.tsx"] = built.files["components/Pill.tsx"].replace(
+      "statusPill.text",
+      "statusPill.changed"
+    );
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain("stale-exception status");
+  },
+  rowLimit("short")
+);
+
+for (const [name, extra, expected] of [
+  ["the shared Pill status tone exception passes", "", 0],
+  [
+    "a second raw statusPill use in Pill.tsx fails",
+    "\nexport const privatePill = statusPill.bg;\n",
+    1,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture(true);
+      built.files["components/Pill.tsx"] += extra;
+      const result = await census(treeOf(built));
+      expect(result.code, result.output).toBe(expected);
+      if (expected) expect(result.output).toContain("outside-the-set status");
+      else expect(result.hits).toEqual([]);
+    },
+    rowLimit("short")
+  );
+
+for (const [name, tableText] of [
+  ["missing", undefined],
+  ["invalid JSON", "{"],
+  ["wrong shape", "{}"],
+] as const)
+  test(
+    name === "missing"
+      ? "a missing or malformed table fails"
+      : `a missing or malformed table fails: ${name}`,
+    async () => {
+      const tree = { ...treeOf(fixture()) };
+      if (tableText === undefined) delete tree[tableFile];
+      else tree[tableFile] = tableText;
+      const result = await census(tree);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("UNKNOWN:");
+    },
+    rowLimit("short")
+  );
+
+for (const kind of ["unknown", "duplicate"] as const)
+  test(
+    kind === "unknown"
+      ? "an unknown or duplicate part fails"
+      : `an unknown or duplicate part fails: ${kind}`,
+    async () => {
+      const built = fixture();
+      if (kind === "unknown") built.table.parts[0].part = "unknown";
+      else built.table.parts.push(structuredClone(built.table.parts[0]));
+      const result = await census(treeOf(built));
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("UNKNOWN:");
+      expect(result.output).toContain("unknown or duplicate part");
+    },
+    rowLimit("short")
+  );
+
+test(
+  "a mark whose two files export six forms prints one definition and no hit",
+  async () => {
+    const built = fixture();
+    const age = built.table.parts.find((part) => part.part === "age");
+    if (!age) throw new Error("fixture needs age");
+    age.forms = ["one", "two", "three", "four", "five", "six"];
+    for (const [index, form] of age.forms.entries())
+      built.files[age.files[index % 2]] +=
+        `export const Form${index} = () => <time data-list-part="age" data-list-form="${form}"/>;\n`;
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(0);
+    expect(result.hits).toEqual([]);
+    expect(
+      result.output.split("\n").filter((line) => line.startsWith("definition age:"))
+    ).toHaveLength(1);
+    expect(result.output).toContain(
+      "definition age: components/list/age.tsx, components/list/relative-time.ts"
+    );
+  },
+  rowLimit("short")
+);
+
+test(
+  "a tree with features/issues-list prints its view chains",
+  async () => {
+    const built = fixture();
+    built.files["features/issues-list/IssuesList.tsx"] =
+      'import {IssuesTable} from "../project/IssuesTable"; export const Page = () => <IssuesTable/>;';
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "view issues-list takes issue-row: features/issues-list/IssuesList.tsx -> features/project/IssuesTable.tsx -> components/list/IssueRow.tsx"
+    );
+    expect(result.output).not.toContain("not at this head");
+  },
+  rowLimit("short")
+);
+
+test(
+  "view chains pass through components but not unrelated feature helpers",
+  async () => {
+    const built = fixture();
+    built.files["features/project/IssuesTable.tsx"] =
+      'import {Bridge} from "../../components/Bridge"; void Bridge;';
+    built.files["components/Bridge.tsx"] = imports(
+      built.table,
+      "components/Bridge.tsx",
+      built.table.views[0].expected
+    );
+    built.files["features/hidden/Helper.tsx"] = imports(built.table, "features/hidden/Helper.tsx", [
+      "issue-card",
+    ]);
+    built.files["features/project/IssueBoard.tsx"] =
+      'import {Helper} from "../hidden/Helper"; void Helper;';
+    const result = await census(treeOf(built));
+    expect(result.output).toContain(
+      "view issues-tab takes issue-row: features/project/IssuesTable.tsx -> components/Bridge.tsx -> components/list/IssueRow.tsx"
+    );
+    expect(result.output).toContain("view-misses-part issue-card: view board");
+  },
+  rowLimit("short")
+);
+
+test(
+  "non-production files cannot define parts or drawing signals",
+  async () => {
+    const built = fixture();
+    for (const file of [
+      "Copy.test.tsx",
+      "Copy.spec.tsx",
+      "Copy.e2e.tsx",
+      "Copy.fixture.tsx",
+      "Copy.coverage.tsx",
+      "__tests__/Copy.tsx",
+    ])
+      built.files[`features/inbox/${file}`] = "export function ShortRowFrame() {return <input/>;}";
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(0);
+    expect(result.hits).toEqual([]);
+  },
+  rowLimit("short")
+);
+
+test(
+  "a raw binding resolves through a renamed re-export",
+  async () => {
+    const built = fixture();
+    built.files["components/tones.ts"] = 'export {priorityBadge as tone} from "../theme/classes";';
+    built.files["features/consumer/PrivateProbe.tsx"] =
+      'import {tone as colour} from "../../components/tones"; export const wrong = colour[1];';
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(
+      result.hits.some(
+        (line) =>
+          line.startsWith("hit features/consumer/PrivateProbe.tsx:") &&
+          line.includes("outside-the-set priority")
+      ),
+      result.output
+    ).toBe(true);
+  },
+  rowLimit("short")
+);

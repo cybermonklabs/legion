@@ -1,0 +1,487 @@
+{
+  "parts": [
+    {
+      "part": "controls",
+      "files": ["components/list/ControlRow.tsx"],
+      "names": ["ControlRow", "ControlRowPhone", "ControlRowProps", "PhoneRowParts"],
+      "retiredNames": [],
+      "forms": ["one"],
+      "signals": []
+    },
+    {
+      "part": "list-frame",
+      "files": ["components/list/ListFrame.tsx"],
+      "names": [
+        "ListFrame",
+        "ListGroupRow",
+        "useFrameWindow",
+        "FrameWindow",
+        "HAND_OFF_CONTAINER",
+        "HAND_OFF_CONTAINER_ATTRIBUTE"
+      ],
+      "retiredNames": ["DataTableGroupRow"],
+      "forms": ["table", "list"],
+      "signals": [{ "module": "@tanstack/react-virtual", "names": "*" }]
+    },
+    {
+      "part": "inbox-row-frame",
+      "files": ["components/list/InboxRowFrame.tsx"],
+      "names": ["InboxRowShell", "ShortRowFrame"],
+      "retiredNames": [],
+      "forms": ["one"],
+      "signals": []
+    },
+    {
+      "part": "issue-row",
+      "files": ["components/list/IssueRow.tsx"],
+      "names": ["IssueRow"],
+      "retiredNames": [],
+      "forms": ["one"],
+      "signals": []
+    },
+    {
+      "part": "issue-card",
+      "files": ["components/list/IssueCard.tsx"],
+      "names": ["IssueCard"],
+      "retiredNames": [],
+      "forms": ["one"],
+      "signals": []
+    },
+    {
+      "part": "status",
+      "files": ["components/list/status.tsx", "components/list/status-glyph.ts"],
+      "names": [
+        "StatusPill",
+        "StatusGlyph",
+        "StatusOutline",
+        "StatusSelectPill",
+        "StatusDetails",
+        "StatusWord",
+        "StatusRail",
+        "StatusBadge",
+        "statusGlyphElement",
+        "statusGlyph",
+        "statusTone",
+        "statusGlyphClassName",
+        "eachMark",
+        "MOVING_STATUSES"
+      ],
+      "retiredNames": [],
+      "forms": [
+        "pill",
+        "glyph",
+        "outline",
+        "select-pill",
+        "details",
+        "word",
+        "rail",
+        "badge",
+        "dom-glyph"
+      ],
+      "signals": [
+        { "module": "theme/classes", "names": ["statusPill", "statusPillDot"] },
+        { "module": "components/StatusGlyph", "names": "*" },
+        { "module": "components/status-glyph", "names": "*" }
+      ]
+    },
+    {
+      "part": "priority",
+      "files": ["components/list/priority.tsx"],
+      "names": [
+        "PriorityControl",
+        "PriorityEditor",
+        "PriorityBars",
+        "PrioritySource",
+        "PriorityTag",
+        "PriorityBadge",
+        "PriorityDetails",
+        "PRIORITY_TRIGGER_SELECTOR"
+      ],
+      "retiredNames": ["RowPriorityTag"],
+      "forms": ["control", "header", "tag", "badge", "details"],
+      "signals": [{ "module": "theme/classes", "names": ["priorityBadge"] }]
+    },
+    {
+      "part": "urgency",
+      "files": ["components/list/urgency.tsx", "components/list/urgency-words.ts"],
+      "names": [
+        "UrgencyBadge",
+        "UrgencyBlockPill",
+        "UrgencyNotch",
+        "UrgencyWord",
+        "urgencyAccent",
+        "urgencyTint",
+        "urgencyMarks",
+        "hasUrgencyNotch",
+        "URGENCY_LABELS",
+        "ASK_URGENCIES_ASCENDING",
+        "askUrgency",
+        "URGENCY_BADGES",
+        "URGENCY_NOTCH_TEXT",
+        "PAGE_URGENCY_NOTCH_TEXT",
+        "PAGE_URGENCY_ACCENT"
+      ],
+      "retiredNames": ["RowUrgencyMark", "AskUrgencyNotch"],
+      "forms": ["badge", "block-pill", "notch", "word", "accent"],
+      "privateNames": [
+        "URGENCY_BADGES",
+        "URGENCY_NOTCH_TEXT",
+        "PAGE_URGENCY_NOTCH_TEXT",
+        "PAGE_URGENCY_ACCENT"
+      ],
+      "signals": [
+        { "module": "theme/classes", "names": ["askBlockPill", "askUrgencyAccent", "askBlockTint"] }
+      ]
+    },
+    {
+      "part": "holder",
+      "files": ["components/list/holder.tsx"],
+      "names": [
+        "ClaimChip",
+        "HolderLine",
+        "claimHolding",
+        "claimHoldingFromRead",
+        "claimIsTakeable"
+      ],
+      "retiredNames": [],
+      "forms": ["chip", "line"],
+      "signals": [],
+      "drawing": ["claim-actor"]
+    },
+    {
+      "part": "labels",
+      "files": ["components/list/labels.tsx"],
+      "names": [
+        "LabelsGroup",
+        "OpenedLabelsContext",
+        "LabelsInline",
+        "EditorLabels",
+        "LabelChipShape",
+        "HeaderLabelChip"
+      ],
+      "retiredNames": [],
+      "forms": ["group", "inline", "editor", "details", "header"],
+      "signals": [],
+      "drawing": ["labels-map", "capped-labels", "data-header-label", "chip-shape"]
+    },
+    {
+      "part": "age",
+      "files": ["components/list/age.tsx", "components/list/relative-time.ts"],
+      "names": [
+        "Timestamp",
+        "CompactAge",
+        "compactAgeWords",
+        "ageWords",
+        "relativeTimeLabel",
+        "useRelativeTimeTick",
+        "resetTimestampTick",
+        "exactTimeLabel",
+        "TICK_INTERVAL_MS"
+      ],
+      "retiredNames": ["formatAskAge"],
+      "forms": ["relative", "compact"],
+      "signals": [
+        { "module": "@legion/contracts/elapsed-text", "names": ["ageText"] },
+        { "module": "features/refs/relative-time", "names": "*" },
+        { "module": "features/refs/Timestamp", "names": "*" },
+        { "module": "features/inbox/ask-age", "names": "*" }
+      ],
+      "drawing": ["time"]
+    }
+  ],
+  "views": [
+    {
+      "view": "issues-tab",
+      "files": [
+        "features/project/IssuesTable.tsx",
+        "features/project/issues-table-*.ts",
+        "features/project/issues-table-*.tsx"
+      ],
+      "expected": [
+        "controls",
+        "list-frame",
+        "issue-row",
+        "status",
+        "priority",
+        "holder",
+        "labels",
+        "age"
+      ]
+    },
+    {
+      "view": "board",
+      "files": [
+        "features/project/IssueBoard.tsx",
+        "features/project/CollapsedColumn.tsx",
+        "features/project/IssueFlags.tsx",
+        "features/project/board-*.ts",
+        "features/project/board-*.tsx"
+      ],
+      "expected": ["controls", "issue-card", "status", "priority", "holder", "labels"]
+    },
+    {
+      "view": "inbox",
+      "files": ["features/inbox/**"],
+      "expected": ["controls", "list-frame", "inbox-row-frame", "priority", "urgency", "age"]
+    },
+    { "view": "issues-list", "files": ["features/issues-list/**"], "expected": [] }
+  ],
+  "inventory": [
+    { "file": "features/architecture/AttachmentLists.tsx", "parts": ["status"] },
+    { "file": "features/architecture/ComponentDetails.tsx", "parts": ["status", "age"] },
+    { "file": "features/issue/ChildrenTab.tsx", "parts": ["status", "age"] },
+    {
+      "file": "features/project/IssueBoard.tsx",
+      "parts": ["status", "priority", "holder", "labels", "controls", "issue-card"]
+    },
+    { "file": "features/project/CollapsedColumn.tsx", "parts": ["status"] },
+    {
+      "file": "features/project/issues-table-columns.tsx",
+      "parts": ["status", "priority", "holder", "labels", "age"]
+    },
+    { "file": "features/refs/RefPreview.tsx", "parts": ["status", "priority", "labels"] },
+    { "file": "features/refs/RefLink.tsx", "parts": ["status"] },
+    { "file": "features/issue-page/IssueMargin.tsx", "parts": ["status", "priority", "labels"] },
+    {
+      "file": "features/issue-page/IssuePropertiesRow.tsx",
+      "parts": ["status", "priority", "labels"]
+    },
+    { "file": "features/issue/IssueHeader.tsx", "parts": ["status", "priority", "holder"] },
+    { "file": "features/issue-page/details-leaves.tsx", "parts": ["status"] },
+    { "file": "features/issue-page/IssueChildren.tsx", "parts": ["status", "holder"] },
+    { "file": "features/issue/RelatedItems.tsx", "parts": ["status"] },
+    { "file": "features/search/SearchPalette.tsx", "parts": ["status", "controls"] },
+    { "file": "features/doc/document-references.tsx", "parts": ["status"] },
+    { "file": "features/issue-page/row-references.ts", "parts": ["status"] },
+    { "file": "features/dashboard/ProgressTiles.tsx", "parts": ["status"] },
+    {
+      "file": "features/inbox/Inbox.tsx",
+      "parts": ["priority", "urgency", "age", "controls", "list-frame", "inbox-row-frame"]
+    },
+    { "file": "features/inbox/ReadingPaneHead.tsx", "parts": ["priority"] },
+    { "file": "features/inbox/ThreadRowCard.tsx", "parts": ["priority", "age"] },
+    { "file": "features/ask-body/AskHeader.tsx", "parts": ["urgency", "age"] },
+    { "file": "features/inbox/AskCard.tsx", "parts": ["urgency"] },
+    { "file": "features/ask-body/AskBody.tsx", "parts": ["urgency"] },
+    { "file": "features/doc/typed-block-drawing.ts", "parts": ["urgency"] },
+    { "file": "features/inbox/grouping.ts", "parts": ["urgency"] },
+    { "file": "features/inbox/list-row.ts", "parts": ["urgency"] },
+    { "file": "features/conversation/ComposerAskSettings.tsx", "parts": ["urgency"] },
+    { "file": "features/ask-body/ask-body-words.ts", "parts": ["urgency"] },
+    { "file": "features/issue-page/IssueClaimControl.tsx", "parts": ["holder"] },
+    { "file": "features/project/issue-filters.ts", "parts": ["holder"] },
+    { "file": "features/project/issues-table-data.ts", "parts": ["holder"] },
+    { "file": "features/search/SendToAgentOffer.tsx", "parts": ["holder"] },
+    { "file": "features/issue/IssueLabels.tsx", "parts": ["labels"] },
+    { "file": "features/project/IssuesTable.tsx", "parts": ["labels", "issue-row", "list-frame"] },
+    { "file": "features/inbox/BlockedOnYou.tsx", "parts": ["age"] },
+    { "file": "features/refs/SessionName.tsx", "parts": ["age"] },
+    { "file": "features/refs/RefPickerList.tsx", "parts": ["age"] },
+    { "file": "features/machines/MachinePage.tsx", "parts": ["age"] },
+    { "file": "features/delivery/PipelinePage.tsx", "parts": ["age"] },
+    { "file": "features/delivery/lib/freshness.ts", "parts": ["age"] },
+    { "file": "features/activity/ActivityTab.tsx", "parts": ["age"] },
+    { "file": "features/activity/EventBody.tsx", "parts": ["age"] },
+    { "file": "features/agents/AgentsPage.tsx", "parts": ["age", "controls"] },
+    { "file": "features/agents/BroadcastPage.tsx", "parts": ["age"] },
+    { "file": "features/agents/BroadcastsPage.tsx", "parts": ["age"] },
+    { "file": "features/answers/AnswersPage.tsx", "parts": ["age"] },
+    { "file": "features/architecture/ArchitecturePage.tsx", "parts": ["age"] },
+    { "file": "features/artifacts/ArtifactDetails.tsx", "parts": ["age"] },
+    { "file": "features/artifacts/ArtifactHeader.tsx", "parts": ["age"] },
+    { "file": "features/artifacts/ArtifactsTab.tsx", "parts": ["age", "controls"] },
+    { "file": "features/ask-body/AskCompletionCard.tsx", "parts": ["age"] },
+    { "file": "features/ask-body/AskHandOn.tsx", "parts": ["age"] },
+    { "file": "features/conversation/ConversationTab.tsx", "parts": ["age"] },
+    { "file": "features/conversation/ReplyTurn.tsx", "parts": ["age"] },
+    { "file": "features/conversation/TargetedMessageCard.tsx", "parts": ["age"] },
+    { "file": "features/credentials/CredentialRecordFacts.tsx", "parts": ["age"] },
+    { "file": "features/credentials/CredentialRequestsSection.tsx", "parts": ["age"] },
+    { "file": "features/credentials/GrantsSection.tsx", "parts": ["age"] },
+    { "file": "features/credentials/MachineLoginsSection.tsx", "parts": ["age"] },
+    { "file": "features/credentials/SignInsSection.tsx", "parts": ["age"] },
+    { "file": "features/dashboard/ThreadItem.tsx", "parts": ["age"] },
+    { "file": "features/decision-card/DecisionCard.tsx", "parts": ["age"] },
+    { "file": "features/doc/ApprovalChip.tsx", "parts": ["age"] },
+    { "file": "features/doc/AskBlockCard.tsx", "parts": ["age"] },
+    { "file": "features/doc/VersionView.tsx", "parts": ["age"] },
+    { "file": "features/inbox/AskThread.tsx", "parts": ["age"] },
+    { "file": "features/inbox/SnoozeControl.tsx", "parts": ["age"] },
+    { "file": "features/inbox/ThreadBody.tsx", "parts": ["age"] },
+    { "file": "features/issue-page/IssueCollaboratorList.tsx", "parts": ["age"] },
+    { "file": "features/issue-page/history-entries.tsx", "parts": ["age"] },
+    { "file": "features/issue-page/threads/RecordEntry.tsx", "parts": ["age"] },
+    { "file": "features/issue-page/threads/ThreadRow.tsx", "parts": ["age"] },
+    { "file": "features/issue/ClaimChip.tsx", "parts": ["age"] },
+    { "file": "features/issue/CollaboratorsTab.tsx", "parts": ["age"] },
+    { "file": "features/issue/SubscribedAgents.tsx", "parts": ["age"] },
+    { "file": "features/margin/PinnedTab.tsx", "parts": ["age"] },
+    { "file": "features/margin/ThreadCard.tsx", "parts": ["age"] },
+    { "file": "features/people/PersonPage.tsx", "parts": ["age"] },
+    { "file": "features/priorities/PriorityMargin.tsx", "parts": ["age"] },
+    { "file": "features/priorities/priorities-columns.tsx", "parts": ["age"] },
+    { "file": "features/project/DocumentList.tsx", "parts": ["age"] },
+    { "file": "features/refs/AgentName.tsx", "parts": ["age"] },
+    { "file": "features/refs/PostMarks.tsx", "parts": ["age"] },
+    { "file": "features/refs/ReferencedBy.tsx", "parts": ["age"] },
+    { "file": "features/search/AskHitStatus.tsx", "parts": ["age"] },
+    { "file": "features/settings/AgentTokensSection.tsx", "parts": ["age"] },
+    { "file": "features/settings/ArchitectureSourcesSection.tsx", "parts": ["age"] },
+    { "file": "features/settings/LegionDaemonsSection.tsx", "parts": ["age"] },
+    { "file": "features/settings/ProjectsSection.tsx", "parts": ["age"] },
+    { "file": "features/verification/VerificationTab.tsx", "parts": ["age"] },
+    { "file": "features/delivery/DeliveryPage.tsx", "parts": ["controls"] },
+    { "file": "features/inbox/PhoneInboxBar.tsx", "parts": ["controls"] },
+    { "file": "features/priorities/priority-table-controls.tsx", "parts": ["controls"] },
+    { "file": "features/project/issues-table-page.tsx", "parts": ["controls"] },
+    { "file": "components/DataTable.tsx", "parts": ["list-frame"] },
+    { "file": "features/project/issues-table-rows.tsx", "parts": ["list-frame"] },
+    { "file": "features/priorities/PrioritiesTable.tsx", "parts": ["list-frame"] },
+    { "file": "features/inbox/InboxGroups.tsx", "parts": ["list-frame"] }
+  ],
+  "exceptions": [
+    {
+      "file": "components/Chip.tsx",
+      "part": "urgency",
+      "rule": "outside-the-set",
+      "reason": "The urgency picker's choice chip, not an item's urgency mark.",
+      "elements": [
+        { "kind": "ImportSpecifier", "text": "askBlockPill" },
+        { "kind": "TypeQuery", "text": "typeof askBlockPill", "within": "ChipTone" },
+        {
+          "kind": "PropertyAssignment",
+          "text": "blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`",
+          "within": "chipColours"
+        },
+        {
+          "kind": "PropertyAssignment",
+          "text": "high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`",
+          "within": "chipColours"
+        },
+        {
+          "kind": "PropertyAssignment",
+          "text": "low: `${borderTransparent} ${askBlockPill.low.bg} ${askBlockPill.low.text}`",
+          "within": "chipColours"
+        },
+        {
+          "kind": "PropertyAssignment",
+          "text": "med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`",
+          "within": "chipColours"
+        }
+      ]
+    },
+    {
+      "file": "components/Pill.tsx",
+      "part": "status",
+      "rule": "outside-the-set",
+      "reason": "The shared Pill's status tone is the primitive the canonical status mark builds on.",
+      "elements": [
+        { "kind": "ImportSpecifier", "text": "statusPill" },
+        {
+          "kind": "PropertyAssignment",
+          "text": "status: `${statusPill.bg} ${statusPill.text}`",
+          "within": "pillTones"
+        }
+      ]
+    },
+    {
+      "file": "features/inbox/BlockedOnYou.tsx",
+      "part": "age",
+      "rule": "view-draws-age-words",
+      "reason": "The switch's title sentence, not a row age.",
+      "elements": [
+        {
+          "kind": "CallExpression",
+          "text": "compactAgeWords(oldest)",
+          "within": "blockedOnYouText"
+        }
+      ]
+    },
+    {
+      "file": "features/inbox/ComposeDialog.tsx",
+      "part": "list-frame",
+      "rule": "view-draws-frame",
+      "reason": "The compose dialog, not the Inbox list frame.",
+      "elements": [
+        {
+          "kind": "JsxAttribute",
+          "text": "className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}"
+        }
+      ]
+    },
+    {
+      "file": "features/inbox/InboxDrawer.tsx",
+      "part": "list-frame",
+      "rule": "view-draws-frame",
+      "reason": "The drawer's dialog shell, not its list frame.",
+      "elements": [
+        {
+          "kind": "JsxAttribute",
+          "text": "className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-md ${card} ${borderDefault}`}"
+        }
+      ]
+    },
+    {
+      "file": "features/inbox/PaneDocument.tsx",
+      "part": "list-frame",
+      "rule": "view-draws-frame",
+      "reason": "The question's reading pane.",
+      "elements": [
+        {
+          "kind": "JsxAttribute",
+          "text": "className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}"
+        }
+      ]
+    },
+    {
+      "file": "features/inbox/PhoneReadingView.tsx",
+      "part": "list-frame",
+      "rule": "view-draws-frame",
+      "reason": "The phone's More menu.",
+      "elements": [
+        {
+          "kind": "JsxAttribute",
+          "text": "className={`absolute inset-x-0 ${selectionShown ? \"top-0\" : \"top-11\"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}"
+        }
+      ]
+    },
+    {
+      "file": "features/ask-body/EarlierApproval.tsx",
+      "part": "age",
+      "rule": "outside-the-set",
+      "reason": "An absolute approval date, not an age.",
+      "elements": [
+        {
+          "kind": "JsxOpeningElement",
+          "text": "<time dateTime={approved.at} title={tooltips ? approved.at : undefined} {...marks?.authorText}>"
+        }
+      ]
+    },
+    {
+      "file": "features/steps/StepsTab.tsx",
+      "part": "age",
+      "rule": "outside-the-set",
+      "reason": "Absolute start and end instants, not ages.",
+      "elements": [
+        { "kind": "JsxOpeningElement", "text": "<time>", "within": "Time" },
+        {
+          "kind": "JsxOpeningElement",
+          "text": "<time dateTime={at} title={date.toLocaleString()}>",
+          "within": "Time"
+        }
+      ]
+    },
+    {
+      "file": "components/list/holder.tsx",
+      "part": "age",
+      "rule": "outside-the-set",
+      "reason": "The absolute instant when a claim becomes takeable, not its age.",
+      "elements": [
+        {
+          "kind": "JsxOpeningElement",
+          "text": "<time className={part} dateTime={takeableAt} {...page.authorText}>"
+        }
+      ]
+    }
+  ]
+}
