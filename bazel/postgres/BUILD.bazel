@@ -1,0 +1,131 @@
+load("@rules_itest//:itest.bzl", "itest_service", "service_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
+# cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type.
+
+# The tree of the host's CPU type, which pg_server.sh runs and a test that starts a server itself
+# takes into its runfiles; and the two programs of it whose runfiles paths the scripts are given
+# (initdb is beside postgres).
+alias(
+    name = "postgres",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/postgres",
+    }),
+)
+
+alias(
+    name = "bin_pg_isready",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
+    }),
+)
+
+sh_binary(
+    name = "pg_server",
+    srcs = ["pg_server.sh"],
+    data = [":postgres"],
+)
+
+sh_binary(
+    name = "pg_ready",
+    srcs = ["pg_ready.sh"],
+    data = [":postgres"],
+)
+
+# The settings of CI's job services (pg_server.sh says which). The port is svcinit's choice, not a
+# fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not in use. SIGTERM
+# is a smart shutdown, which waits for every client, and svcinit sends it after the test process
+# ended, so none is left; 10 seconds leaves the checkpoint of a shutdown room before the SIGKILL.
+# No hygiene test: //bazel/postgres:server_test starts both servers.
+itest_service(
+    name = "server",
+    autoassign_port = True,
+    data = [
+        ":bin_pg_isready",
+        ":bin_postgres",
+    ],
+    env = {
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath :bin_postgres)",
+    },
+    exe = ":pg_server",
+    health_check = ":pg_ready",
+    health_check_args = [
+        "$${PORT}",
+        "$(rlocationpath :bin_pg_isready)",
+    ],
+    health_check_timeout = "60s",
+    hygienic = False,
+    shutdown_timeout = "10s",
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# The server of the pg_stat tests, with pg_stat_statements preloaded and 200 connections, as
+# ci-job-envoy-go.yaml's pg_stat job service starts.
+itest_service(
+    name = "server_pg_stat",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_stat_statements",
+        "-c",
+        "max_connections=200",
+    ],
+    autoassign_port = True,
+    data = [
+        ":bin_pg_isready",
+        ":bin_postgres",
+    ],
+    env = {
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath :bin_postgres)",
+    },
+    exe = ":pg_server",
+    health_check = ":pg_ready",
+    health_check_args = [
+        "$${PORT}",
+        "$(rlocationpath :bin_pg_isready)",
+    ],
+    health_check_timeout = "60s",
+    hygienic = False,
+    shutdown_timeout = "10s",
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# The servers' own test (tools/testservices), on both servers, with the URLs a test moved onto them
+# reads. It runs in the test job (arm64) and in daemon-go's legs (x86-64), so each CPU type's tree
+# serves it.
+service_test(
+    name = "server_test",
+    size = "small",
+    env = {
+        "DISPATCH_PG_STAT_DATABASE_URL": "postgres://postgres:ci@127.0.0.1:$${@@//bazel/postgres:server_pg_stat}/postgres?sslmode=disable",
+        "LEGION_TEST_PG_DSN": "postgres://postgres:ci@127.0.0.1:$${@@//bazel/postgres:server}/postgres?sslmode=disable",
+    },
+    services = [
+        ":server",
+        ":server_pg_stat",
+    ],
+    tags = ["block-network"],
+    test = "//tools/testservices:testservices_test",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

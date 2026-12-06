@@ -153,12 +153,17 @@ jobs:
       # reaching the states the property is about. internal/daemon's property count, which
       # follows the lane the same way, is daemon-go-race's.
       LEGION_RUN_FUZZ_ITERS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '2000' || '' }}
+      # //bazel/postgres:server_test is the PostgreSQL services' own test, which starts its
+      # servers itself: here it proves the x86-64 tree (the test job runs it on arm64), and its
+      # TestTheURLNamesTheAssignedPort holds its URL to its own server, not this job's on 5432,
+      # whose LEGION_TEST_PG_DSN --config=ci passes on.
       BAZEL_UNIT: daemon-go/legs[3]
       BAZEL_TARGETS: >-
         //packages/daemon/...
         //packages/envoy/scripts:forced_order_daemon_test
         //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
         //scripts:stage1_skeleton_test
+        //bazel/postgres:server_test
         -//packages/daemon/internal/daemon:all
         -//packages/daemon/internal/intake:all
         -//packages/daemon/internal/sessionproxy:all

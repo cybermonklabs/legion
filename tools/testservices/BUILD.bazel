@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "testservices_test",
+    srcs = ["server_test.go"],
+    # It runs under //bazel/postgres:server_test, which starts the servers it tests; alone it has
+    # none.
+    tags = ["manual"],  # keep
+    visibility = ["//bazel/postgres:__pkg__"],  # keep
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

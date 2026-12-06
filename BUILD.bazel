@@ -584,6 +584,8 @@ filegroup(
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
@@ -1111,6 +1113,7 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices:all_files",
     ],
     visibility = ["//visibility:public"],
 )

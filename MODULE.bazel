@@ -5,6 +5,22 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
+# The CPU types //bazel/postgres picks its PostgreSQL tree by; the version the graph already
+# resolves.
+bazel_dep(name = "platforms", version = "1.1.0")
+
+# The services a Go test target starts before its tests (bazel/postgres).
+bazel_dep(name = "rules_itest", version = "0.0.61")
+
+# --config=race builds rules_itest's svcinit with the race detector too, and 0.0.61 reads a
+# service's exit state while another goroutine writes it, a race the detector fails the test on
+# (hermeticbuild/rules_itest#71); the patch is the fix of its open pull request #75.
+single_version_override(
+    module_name = "rules_itest",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_itest-processstate-race.patch"],
+)
+
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
@@ -70,3 +86,7 @@ bun_install(
     bun = "@bun//:bun",
     package_json = "//:package.json",
 )
+
+# PostgreSQL 18 with pgvector, one tree for each CPU type (bazel/postgres/extensions.bzl).
+postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
+use_repo(postgres, "postgresql_aarch64", "postgresql_x86_64")
