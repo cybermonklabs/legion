@@ -554,12 +554,12 @@ func TestListIssuesSortsByClosedAt(t *testing.T) {
 
 // A priority's list sorted by closed_at, newest first (Done's order, sort=-closed_at), answers its
 // done issues newest close first, a done issue with no closed_at last, unpaged and a page at a
-// time, from the walking text before the fill of priority_members is done and from the stored
-// text after it: a listing that names an `advances` key sends the stored text once the fill is
-// done (server.storedListing), written in the order its request asks for as the walking text is
-// (issueListTextsOrderedBy). Four issues advancing one priority are created, and so ranked, in an
-// order that is not their close order; an issue of the project that advances nothing, closed
-// after them all, is in neither answer.
+// time, from each text a listing that names an `advances` key sends (server.listingSource): the
+// walking text before the fill of priority_members is done, the stored text once it is, and the
+// resolved text once the fill of issue_resolved is done too, each written in the order its request
+// asks for as the walking text is (issueListTextsOrderedBy). Four issues advancing one priority
+// are created, and so ranked, in an order that is not their close order; an issue of the project
+// that advances nothing, closed after them all, is in no answer.
 func TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -595,23 +595,33 @@ func TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill(t
 	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = false`); err != nil {
 		t.Fatalf("write the fill of priority_members not done: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `update issue_resolved_fill set done = false`); err != nil {
+		t.Fatalf("write the fill of issue_resolved not done: %v", err)
+	}
 
 	texts := issueListTextsBySort[issueSortClosedAtDescending]
 	listing := "/api/v1/issues?advances=" + priority + "&status=done&sort=-closed_at"
-	for _, filled := range []bool{false, true} {
+	for _, source := range []issueListingSource{listingWalk, listingStored, listingResolved} {
 		path := "walking"
-		if filled {
+		switch source {
+		case listingStored:
 			path = "stored"
 			fillPriorityMembers(t, database)
+		case listingResolved:
+			path = "resolved"
+			fillIssueResolved(t, database)
 		}
-		// A server of its own for each side of the fill, which reads the fill's record at its first
-		// read (priorityMembersFilled).
+		// A server of its own for each state of the fills, which reads each fill's record at its
+		// first read (priorityMembersFilled, issueResolvedFilled).
 		trace := &speedTrace{}
 		traced, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-		requirePriorityMembersRead(t, served, filled, "the "+path+" text's database")
+		requirePriorityMembersRead(t, served, source != listingWalk, "the "+path+" text's database")
+		if got, want := served.issueResolvedFilled(ctx), source == listingResolved; got != want {
+			t.Fatalf("the server over the %s text's database reads the fill of issue_resolved done = %t, want %t", path, got, want)
+		}
 
 		response, sent := listingRequest(t, traced, trace, listing)
-		if sent.sql != texts.selectText(false, false, filled) {
+		if sent.sql != texts.selectText(false, false, source) {
 			t.Fatalf("%s sent a statement that is not the %s text of sort=-closed_at", listing, path)
 		}
 		if got := summaryKeys(decodeBody[[]model.IssueSummary](t, response)); !slices.Equal(got, newestFirst) {
@@ -620,7 +630,7 @@ func TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill(t
 		for offset := 0; offset < len(newestFirst); offset += 2 {
 			target := listing + "&limit=2&offset=" + strconv.Itoa(offset)
 			response, sent := listingRequest(t, traced, trace, target)
-			if sent.sql != texts.selectText(false, true, filled) {
+			if sent.sql != texts.selectText(false, true, source) {
 				t.Fatalf("%s sent a statement that is not the paged %s text of sort=-closed_at", target, path)
 			}
 			page := decodeBody[model.IssueSummaryPage](t, response)

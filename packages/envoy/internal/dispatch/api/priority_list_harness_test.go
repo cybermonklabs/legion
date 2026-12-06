@@ -19,30 +19,35 @@ import (
 
 // The harness the listing's tests share: the request that reads back the listing statement it
 // sent, a server whose one connection runs every statement under a forced plan, and that
-// statement's plan and counts on that connection. Its readers are the eight tests
+// statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText,
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart and
 // TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill.
 
-// listingStatements are the statement texts the issue listings send that these tests read: the
-// four of the listing's own order listIssues sends (issueSummaryQuery) and the four GET
-// /api/v2/issues sends over the filters of /api/v2 (listIssuesV2Query and the three beside it),
-// which issueListingQuery writes as it writes the others, each of them as walked and as read from
-// priority_members (the stored texts, which the server sends once the fill is done, and only for
-// a request that names an `advances` key), and the paged and the unpaged text of Done's order,
-// newest close first (issueListTextsBySort[issueSortClosedAtDescending], which the Issues tab's
-// Done reads a page of), each walked and stored.
-var listingStatements = []string{
-	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
-	issueListTextsBySort[issueSortClosedAtDescending].paged, issueListTextsBySort[issueSortClosedAtDescending].unpaged,
-	issueListTextsBySort[issueSortClosedAtDescending].pagedStored, issueListTextsBySort[issueSortClosedAtDescending].unpagedStored,
-	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
-	listIssuesStoredQuery, listPinnedIssuesStoredQuery, listIssuesPageStoredQuery, listPinnedIssuesPageStoredQuery,
-	listIssuesV2StoredQuery, listPinnedIssuesV2StoredQuery, listIssuesV2PageStoredQuery, listPinnedIssuesV2PageStoredQuery,
+// listingStatements are the statement texts the issue listings of the present send that these
+// tests read: each version's twelve of the listing's own order (listingTextsV1, listingTextsV2),
+// the four shapes walked, as read from priority_members (the stored texts, which the server sends
+// once that fill is done, and only for a request that names an `advances` key), and as read from
+// priority_members and issue_resolved (the resolved texts, which it sends in their place once the
+// fill of issue_resolved is done too), and the twelve of /api/v1's Done order, newest close first
+// (issueListTextsBySort[issueSortClosedAtDescending], which the Issues tab's Done reads a page
+// of).
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(),
+	issueListTextsBySort[issueSortClosedAtDescending].statements())
+
+// statements are texts' twelve texts, the four shapes of each source.
+func (texts listingTexts) statements() []string {
+	var all []string
+	for _, shapes := range []listingShapes{texts.walk, texts.stored, texts.resolved} {
+		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
+	}
+	return all
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
