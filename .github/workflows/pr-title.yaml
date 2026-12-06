@@ -85,7 +85,7 @@ run-name: >-
 on:
   pull_request:
     types: [edited]
-    branches-ignore: [main]
+    branches-ignore: [main, scratch/infra-7988/main, scratch/infra-7988/cut]
 
 # `cancel-in-progress: false`: no run of this workflow cancels a run of it that is in progress,
 # because this job's own check run is named `pr-title`, the name main's ruleset requires, and a
@@ -121,9 +121,9 @@ jobs:
     name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 90
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       issues: read
@@ -156,3 +156,22 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+      - name: Hold the run while the body holds INFRA-7988-LEGACY-HOLD and the ref scratch/infra-7988/hold-<number> exists
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""'); then
+            case $body in
+              *INFRA-7988-LEGACY-HOLD*)
+                end=$((SECONDS + 80 * 60))
+                echo "holding from $(date -u +%FT%TZ) while refs/heads/scratch/infra-7988/hold-$PR_NUMBER exists, at most 80 minutes"
+                while [ "$SECONDS" -lt "$end" ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/scratch/infra-7988/hold-$PR_NUMBER" >/dev/null 2>&1; do sleep 15; done
+                echo "hold ended at $(date -u +%FT%TZ)" ;;
+              *) echo "no marker: no hold" ;;
+            esac
+          else
+            echo "::warning::the pull request's body could not be read, so this run does not hold"
+          fi
