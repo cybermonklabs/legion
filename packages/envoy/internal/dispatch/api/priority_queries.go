@@ -29,14 +29,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -550,53 +547,20 @@ func backlogMoveLateral(issue, gate string) string {
 		) moved on true`
 }
 
-// priorityMembersReread is how long a server keeps an answer that the fill of priority_members has
-// not recorded itself done before it reads the fill's record again (priorityMembersFilled).
-const priorityMembersReread = time.Second
-
-// priorityMembersRead is what a server has read of the fill of priority_members
-// (store.FillPriorityMembers): whether the fill's record reads done, which it keeps once read for
-// the life of the process, since nothing sets a finished fill's record back; and the moment, on the
-// server's clock in nanoseconds, before which it reads the record no more after it read it not done.
-type priorityMembersRead struct {
-	filled   atomic.Bool
-	rereadAt atomic.Int64
-}
-
 // priorityMembersFilled answers whether a read may take the stored membership as far as the fill
 // goes (readsPriorityMembers): whether the fill of priority_members has recorded itself done
 // (store.PriorityMembersFillDone) and the read is of the present. A read at a cut keeps the walk,
 // since priority_members holds the membership now and no shadow gives it at a cut (asof). The
 // server reads the fill's record once and keeps a true answer for the life of the process, so a
 // filled deployment pays no read of it per request. A false answer it reads again at most once a
-// priorityMembersReread, on the first request after that, so a process started before the fill
+// fillRecordReread, on the first request after that, so a process started before the fill
 // finished turns to the stored membership within a second of the finish. A read of the record that
 // fails answers false, since the walk answers right on any store, and the next read after
-// priorityMembersReread tries again. The record is the deployment's machinery, read as the
-// server's own work on the system store whatever viewer ctx carries.
+// fillRecordReread tries again (fillRecordRead.done). The record is the deployment's machinery,
+// read as the server's own work on the system store whatever viewer ctx carries.
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return false
-	}
-	if s.priorityMembers.filled.Load() {
-		return true
-	}
-	now := s.clock().Now().UnixNano()
-	at := s.priorityMembers.rereadAt.Load()
-	if now < at || !s.priorityMembers.rereadAt.CompareAndSwap(at, now+int64(priorityMembersReread)) {
-		return false
-	}
-	done, err := s.deps.System.PriorityMembersFillDone(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers", "error", err)
-		}
-		return false
-	}
-	if done {
-		s.priorityMembers.filled.Store(true)
-	}
-	return done
+	return s.priorityMembers.done(ctx, s.clock(), s.deps.System.PriorityMembersFillDone,
+		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
 }
 
 // priorityMembersSeen answers whether every row of priority_members is the read's to take: ctx
@@ -615,13 +579,15 @@ func priorityMembersSeen(ctx context.Context) bool {
 }
 
 // readsPriorityMembers answers whether a read of the present takes the `advances` membership from
-// priority_members, the one switch readPriorities and the issue listings (storedListing) read: its
+// priority_members, the one switch readPriorities and the issue listings (listingSource) read: its
 // reader sees every row of the table (priorityMembersSeen) and the fill has recorded itself done
 // (priorityMembersFilled). That reader is an open viewer while no project is private, or the
 // server's own work, since priority_members' policy passes its rows to the request role only on the
 // fast path: every other viewer reads no row of it, so the stored membership would tell it that no
 // issue advances a priority. Such a viewer, and every read at a cut, walks the issues and relations
-// it sees instead.
+// it sees instead. The listings read issue_resolved only where this holds too (listingSource), since
+// a stored row of an issue the viewer sees can hold a priority and its source from an issue above
+// it that the viewer does not see.
 func (s *server) readsPriorityMembers(ctx context.Context) bool {
 	return priorityMembersSeen(ctx) && s.priorityMembersFilled(ctx)
 }

@@ -537,6 +537,16 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"events_issue_sessions_updated":   definer("events' constraint trigger on an update of issue_key, actor or created_at, deferred to the commit: it calls recompute_issue_session for the old and the new (issue_key, session_id) pair of the updated event row, keyed only by that row's own values, and reads no table itself; it returns nothing"),
 	"events_issue_sessions_deleted":   definer("events' constraint trigger on delete, deferred to the commit: it calls recompute_issue_session for the deleted event row's own (issue_key, session_id) pair, keyed only by that row's own values, and reads no table itself; it returns nothing"),
 	"events_issue_sessions_truncated": definer("events' truncate trigger: it deletes every row of issue_sessions, each derived from the events the truncate removed, and reads no table; dispatch_app holds no TRUNCATE on events, so only the owner fires it, as before; it returns nothing"),
+
+	// main's stored projection of what each issue resolves by its chain (20261205103100,
+	// 20261205103101), whose writer and trigger functions 20261205103150 replaces as security
+	// definer. The deferred constraint triggers on issues and on issue_components run the two
+	// trigger functions at the commit of each write that fires them, a request's among them, and
+	// each calls issue_resolved_recompute, whose walk and climb along issues.parent_key read issues,
+	// and whose owners read issue_components, under the writer's row security as its invoker.
+	"issue_resolved_recompute":        definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update) and on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved) reach it at the commit of each write, a request's among them, and as its invoker its walk down the subtree and its climb along issues.parent_key read issues, and its owners issue_components, under row security, so for a writer who does not see a parent in another project it stored a child's row without the priority and source that parent gives; it reads every issue and attachment as the owner (20261205103150), writes only issue_resolved and returns nothing"),
+	"issues_issue_resolved":           definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update), at the commit: it calls issue_resolved_recompute for the inserted or updated issue row's own key, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+	"issue_components_issue_resolved": definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
 }
 
 // heldFunction is one function of schema public as the catalog holds it.

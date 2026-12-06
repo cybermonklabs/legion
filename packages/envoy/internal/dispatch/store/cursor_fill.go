@@ -1,0 +1,203 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+)
+
+// cursorFill is one boot fill of a projection that its triggers keep from then on: a pass in
+// keyset order over issues that recomputes each issue's rows through the projection's one writer,
+// recorded in a singleton progress row whose migration_xid the pass first waits past. The fills of
+// priority_members (FillPriorityMembers) and issue_resolved (FillIssueResolved) are the two
+// instances; each SQL text, log line and error text of the pass is built here from the instance's
+// fields, so the two cannot come to differ in anything but what those fields name.
+//
+// It takes no lease: each batch is a short transaction on the shared pool that takes
+// lockPriorityMembersQuery, the advisory transaction lock both projections' triggers take, and
+// then locks the progress row for update, so two processes booting together serialize batch by
+// batch, share the remaining cursor range without repeating work, and stop as soon as done reads
+// true.
+type cursorFill struct {
+	// name is the projection's table, as every line and error names it, and table the progress
+	// row's table; article is the one the name takes in an error ("a priority_members fill
+	// batch", "an issue_resolved fill batch").
+	name, table, article string
+	// gone is the sentinel every read of the progress row wraps an absent row or table in
+	// (progressRowGone).
+	gone error
+	// recompute recomputes the projection for $1, a batch of issue keys, and nothing below them.
+	recompute string
+	// The pass's five log lines.
+	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
+	// batchSize and progressEvery point at the package variables a test may set
+	// (setCursorFillPace): how many issues one batch recomputes, and how often a running pass logs
+	// where it has got to.
+	batchSize     *int
+	progressEvery *time.Duration
+}
+
+// cursorFillXidPoll is how often a fill checks whether every transaction older than its progress
+// row's migration has ended before running its first batch.
+const cursorFillXidPoll = 50 * time.Millisecond
+
+// lockPriorityMembersQuery takes the one transaction-scoped advisory lock shared by the triggers
+// of priority_members and issue_resolved and by both boot fills' batches, so every recompute runs
+// serially after every writer committed before it. Migration 20261203101732's
+// priority_members_lock spells the key, which both recompute functions take through the same
+// function.
+const lockPriorityMembersQuery = `select public.priority_members_lock()`
+
+// fillNextKeysQuery reads the next keyset page of issues above the cursor.
+const fillNextKeysQuery = `
+	select key
+	from issues
+	where key > $1
+	order by key
+	limit $2`
+
+// cursorQuery locks the progress row for the length of one batch transaction, after
+// lockPriorityMembersQuery.
+func (f *cursorFill) cursorQuery() string {
+	return `select cursor, done from ` + f.table + ` for update`
+}
+
+// done answers whether the fill has recorded itself finished. It reads the table's one row and
+// takes no lock.
+func (f *cursorFill) done(ctx context.Context, s *Store) (bool, error) {
+	var done bool
+	if err := s.Pool.QueryRow(ctx, "select done from "+f.table).Scan(&done); err != nil {
+		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, progressRowGone(f.gone, err))
+	}
+	return done, nil
+}
+
+// run writes the projection for every issue stored before its trigger migrations installed their
+// triggers, and answers how many issues its own batches processed. Before its first batch it waits
+// until pg_snapshot_xmin(pg_current_snapshot()) is past the progress row's migration_xid, recorded
+// strictly after the trigger migrations committed, so every transaction that could have written a
+// source row without firing the triggers has ended and its rows are visible to the fill.
+func (f *cursorFill) run(ctx context.Context, s *Store) (int64, error) {
+	fromKey, alreadyDone, err := f.waitForMigrationXid(ctx, s)
+	if err != nil {
+		return 0, err
+	}
+	if alreadyDone {
+		slog.Info(f.nothingLine)
+		return 0, nil
+	}
+
+	started := time.Now()
+	batchSize := *f.batchSize
+	slog.Info(f.beganLine, "from_key", fromKey, "batch", batchSize)
+	var processed, batches int64
+	said := started
+	for {
+		rows, finished, err := f.batch(ctx, s, batchSize)
+		if err != nil {
+			return processed, err
+		}
+		processed += rows
+		batches++
+		if finished {
+			slog.Info(f.finishedLine, "issues", processed, "batches", batches, "duration", time.Since(started))
+			return processed, nil
+		}
+		if now := time.Now(); now.Sub(said) >= *f.progressEvery {
+			said = now
+			slog.Info(f.fillingLine, "issues", processed, "batches", batches, "elapsed", now.Sub(started))
+		}
+	}
+}
+
+// waitForMigrationXid waits until every transaction with an xid at or below the progress row's
+// migration_xid has ended (pg_snapshot_xmin(pg_current_snapshot()) > migration_xid), or until
+// another process records done = true. It answers the cursor its last read of the row found, which
+// is where the first batch starts unless another process's batch moves it first.
+func (f *cursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor string, alreadyDone bool, err error) {
+	loggedWait := false
+	for {
+		var past, done bool
+		if err := s.Pool.QueryRow(ctx, `
+			select cursor, pg_snapshot_xmin(pg_current_snapshot()) > migration_xid, done
+			from `+f.table+`
+		`).Scan(&cursor, &past, &done); err != nil {
+			return "", false, fmt.Errorf("check whether transactions older than the %s migration have ended: %w",
+				f.name, progressRowGone(f.gone, err))
+		}
+		if done {
+			return cursor, true, nil
+		}
+		if past {
+			return cursor, false, nil
+		}
+		if !loggedWait {
+			loggedWait = true
+			slog.Info(f.waitingLine)
+		}
+		if err := clock.Real().Sleep(ctx, cursorFillXidPoll); err != nil {
+			return "", false, err
+		}
+	}
+}
+
+// batch runs one batch in a short transaction on the shared pool and commits it, answering how
+// many issues it recomputed and whether the fill is finished.
+func (f *cursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64, bool, error) {
+	ctx = WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return 0, false, fmt.Errorf("begin %s %s fill batch: %w", f.article, f.name, err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, lockPriorityMembersQuery); err != nil {
+		return 0, false, fmt.Errorf("take the priority_members lock: %w", err)
+	}
+	var cursor string
+	var done bool
+	if err := tx.QueryRow(ctx, f.cursorQuery()).Scan(&cursor, &done); err != nil {
+		return 0, false, fmt.Errorf("take the %s fill's cursor: %w", f.name, progressRowGone(f.gone, err))
+	}
+	if done {
+		if err := tx.Commit(ctx); err != nil {
+			return 0, false, fmt.Errorf("commit an already-finished %s fill batch: %w", f.name, err)
+		}
+		return 0, true, nil
+	}
+
+	rows, err := tx.Query(ctx, fillNextKeysQuery, cursor, batchSize)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the next batch of issues for %s: %w", f.name, err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, false, fmt.Errorf("read the issue keys for %s: %w", f.name, err)
+	}
+
+	finished := len(keys) == 0
+	nextCursor := cursor
+	if len(keys) > 0 {
+		if _, err := tx.Exec(ctx, f.recompute, keys); err != nil {
+			return 0, false, fmt.Errorf("recompute %s for a batch of %d issues: %w", f.name, len(keys), err)
+		}
+		nextCursor = keys[len(keys)-1]
+	}
+	if _, err := tx.Exec(ctx, `
+		update `+f.table+`
+		set cursor = $1,
+		    done = $2,
+		    completed_at = case when $2 then now() end
+	`, nextCursor, finished); err != nil {
+		return 0, false, fmt.Errorf("advance the %s fill's cursor: %w", f.name, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, fmt.Errorf("commit %s %s fill batch: %w", f.article, f.name, err)
+	}
+	return int64(len(keys)), finished, nil
+}

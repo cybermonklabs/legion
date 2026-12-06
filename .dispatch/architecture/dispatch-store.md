@@ -134,7 +134,7 @@ The index stays with the table `repo_projects`, which this release still holds: 
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261204150515_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261205103200_dispatch_app_role` makes `NOLOGIN`.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
@@ -152,6 +152,7 @@ A session group write reads its actor session's own membership and title as the 
 A project's create appends its `project.created` event as the owner.
 The delivery change log's function (`delivery_change_log`) runs as its owner and writes only the log row of the write that fired its trigger.
 The five functions that keep `issue_sessions` in step with `events` (`recompute_issue_session` and the functions of `events`' triggers, `20261204124955_row_security_issue_sessions`) run as their owner: each writes only the pair of the event row that fired it (a truncate of `events`, which only the owner may run, every pair) and reads `events` only by that row's issue and session, so a write whose issue turns hidden from its writer before its deferred triggers run at the commit still commits, and the pair is the owner's `group by` over `events`.
+The three functions that keep `issue_resolved` in step with `issues` and `issue_components` (`issue_resolved_recompute` and the functions of their deferred triggers, `20261205103150_row_security_issue_resolved`) run as their owner, so a request's write stores the row the walks up the parent chain give over every issue, its viewer's hidden ones too; `issue_resolved` takes the policy of the issue it names, and the listings read it only on the fast path, as they read `priority_members`.
 `projects`' policy also admits a project whose owner is the viewer's person where it is public or met through the person's browser, as the list formula does, so the create's `INSERT … RETURNING` reads the row it made.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
