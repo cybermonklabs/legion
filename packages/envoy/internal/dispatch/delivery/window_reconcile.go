@@ -702,8 +702,9 @@ const windowReviewArgs = `first:20,writersOnly:true`
 const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}`
 
 // windowPullSelection is what the search and the direct read ask of each pull request.
-// GraphQL provides the stack membership, so no per-pull-request REST read is needed.
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+// GraphQL provides the stack membership, so no per-pull-request REST read is needed, and the
+// mergeable answer, whether the pull request's merge conflicts with its base (writePull).
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 type windowPage struct {
 	HasNextPage bool   `json:"hasNextPage"`
@@ -747,7 +748,8 @@ type windowStack struct {
 
 // windowGitHubPull is one pull request as windowPullSelection reads it. StackUnread is set when
 // GitHub refused its stack fields (acceptWindowErrors), where a null stack means no stack, or
-// answered a stack without its number or trunk (readPull).
+// answered a stack without its number or trunk (readPull). Mergeable is GitHub's MergeableState:
+// CONFLICTING, MERGEABLE or UNKNOWN, "" where the answer holds none.
 type windowGitHubPull struct {
 	Number      int           `json:"number"`
 	State       string        `json:"state"`
@@ -757,6 +759,7 @@ type windowGitHubPull struct {
 	BaseRef     string        `json:"baseRefName"`
 	Cross       *bool         `json:"isCrossRepository"`
 	Draft       bool          `json:"isDraft"`
+	Mergeable   string        `json:"mergeable"`
 	Reviews     windowReviews `json:"latestOpinionatedReviews"`
 	Stack       *windowStack  `json:"stack"`
 	StackUnread bool          `json:"-"`
@@ -1009,6 +1012,12 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 // window's own record, for the case where the read of the pull request that would close its head
 // row does not settle it (headRow): it writes nothing in pull_request_heads, and says nothing of
 // a merge.
+//
+// The read's mergeable answer goes in the same fenced write: CONFLICTING records the head and the
+// base branch it was answered at (conflicting_head, conflicting_base_ref), MERGEABLE clears them,
+// and UNKNOWN, or no answer, leaves them as they are, so GitHub's last answer for a head and base
+// stands while GitHub computes the next one. The window reads the pair only at the head row's
+// head and base (readWindowPullRequests), so an answer at one head or base never holds another.
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time) (wrote bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1077,9 +1086,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			queue_request = case when $13 then nextval('merge_window_queue_requests') else queue_request end,
 			cross_repository = coalesce($10, cross_repository),
 			closed_head = case when $14 then null else $3 end,
+			conflicting_head = case $15::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
+			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
 			unread = `+unreadEdit("$11", "$12")+`
 		where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open); err != nil {
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable); err != nil {
 		return false, err
 	}
 	// A refresh may have checked for queue work before it saw the new base.
