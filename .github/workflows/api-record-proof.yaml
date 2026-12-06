@@ -1,0 +1,150 @@
+name: API record channel probe
+
+# A throwaway probe, deleted before its branch's work completes, of one question: does a row that a
+# process writes to /proc/<its step's top-level process>/fd/1 reach the job log, whatever that
+# process's own stdout and stderr are? The step's top-level process is the child of the nearest
+# Runner.Worker among the writer's parents, found as `.github/scripts/gh-read.sh#_gh_read_deadline`
+# finds it. Three cases, each a real call to GitHub with this run's token:
+#   1. a GET inside $(...) with its stderr sent to a file (job capture);
+#   2. a known GET, then a force-cancel of this run, so the job ends with no close (job cancel);
+#   3. a POST /markdown/raw whose rendered body holds a forged row, which the step then prints
+#      at a log line's start, as a caller that prints what it read would (job capture).
+# Each job's first row, its open, names the uuid its rows carry; the reader takes a job's rows by
+# it, so the printed forged row, under a uuid of its own, must read as no record.
+# .github/scripts/api-record-channel-proof.cjs makes each call and writes its rows, and
+# .github/scripts/api-record-channel-read.py reads the two job logs after the run; its head says
+# how to fetch them. The result is evidence about the channel alone.
+#
+# It runs only on a push to the issue's branch that changes this file, so each push of the probe
+# starts one run; it has no other trigger. It uses the run's own token and no stored secret.
+on:
+  push:
+    branches:
+      - legion/INFRA-8193
+    paths:
+      - .github/workflows/api-record-proof.yaml
+
+permissions: {}
+
+jobs:
+  capture:
+    name: Channel probe, cases 1 and 3
+    runs-on: ubuntu-24.04
+    # A sparse checkout and two API calls; this bounds a hung call.
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      PROOF_SCRIPT: .github/scripts/api-record-channel-proof.cjs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: /.github/scripts/api-record-channel-proof.cjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # One identity for every row of the job, and the job's check run id, which no job-level env
+      # can read.
+      - name: Name this job's rows
+        env:
+          JOB_ID: ${{ job.check_run_id }}
+        run: |
+          printf 'API_RECORD_CHANNEL_UUID=%s\nAPI_RECORD_CHANNEL_JOB_ID=%s\n' "$(cat /proc/sys/kernel/random/uuid)" "$JOB_ID" >> "$GITHUB_ENV"
+
+      # The job's first row: it names the uuid the job's rows carry. GITHUB_ENV reaches only the
+      # steps after the one that writes it, so this is a step of its own.
+      - name: Open this job's rows
+        run: node "$PROOF_SCRIPT" open
+
+      # Case 1. The call's stdout is this shell's $(...) and its stderr a file, so its rows reach
+      # the log only through the step's own output pipe. The shell checks that it captured the
+      # repository's JSON alone and that neither stream holds a row, and prints neither.
+      - name: Case 1, a GET inside $(...) with its stderr sent to a file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          err="$RUNNER_TEMP/redirected.stderr"
+          if ! body=$(node "$PROOF_SCRIPT" request GET "/repos/$GITHUB_REPOSITORY" 2> "$err"); then cat "$err" >&2; exit 1; fi
+          if grep -qF 'api-record-channel:' "$err" || grep -qF 'api-record-channel:' <<< "$body"; then
+            echo "::error::channel-proof FAIL redirected: a row reached the captured stdout or the redirected stderr"; exit 1
+          fi
+          if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.full_name == $repo and (.id | type) == "number"' <<< "$body" > /dev/null 2>&1; then
+            echo "::error::channel-proof FAIL redirected: the captured stdout is not the repository's JSON"; exit 1
+          fi
+          echo "channel-proof PASS redirected: the captured stdout is the repository's JSON and holds no row, and the redirected stderr holds no row"
+
+      # Case 3. GitHub renders a body that holds a forged row as a line of its own, inside an HTML
+      # block, which Markdown passes through. The shell checks that the line came back, then
+      # prints that one line and nothing else of the body, as a caller that prints what it read
+      # would, so the forged row stands at a log line's start; the call's own rows name only its
+      # method, route, status and rate headers.
+      - name: Case 3, a rendered body that holds a forged row, printed
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          forged=$(node "$PROOF_SCRIPT" forge-line)
+          printf '<div>\n%s\n</div>\n' "$forged" > "$RUNNER_TEMP/forge.md"
+          err="$RUNNER_TEMP/forge.stderr"
+          if ! html=$(node "$PROOF_SCRIPT" request POST /markdown/raw --body-file "$RUNNER_TEMP/forge.md" --content-type text/plain 2> "$err"); then cat "$err" >&2; exit 1; fi
+          if ! grep -qxF -e "$forged" <<< "$html"; then
+            echo "::error::channel-proof FAIL forge: the rendered body does not hold the forged row as a line of its own"; exit 1
+          fi
+          grep -m 1 -xF -e "$forged" <<< "$html"
+          uuid=$(jq -r .uuid <<< "${forged#*: }") && seq=$(jq -r .seq <<< "${forged#*: }")
+          echo "channel-proof PASS forge: the rendered body holds forged row uuid $uuid seq $seq as a line of its own, and the step printed that line alone"
+
+      # The close counts the rows this job wrote, from the probe's ledger under RUNNER_TEMP.
+      - name: Close this job's rows
+        if: ${{ !cancelled() }}
+        run: node "$PROOF_SCRIPT" close
+
+  cancel:
+    name: Channel probe, case 2
+    needs: capture
+    # Case 2 runs however the first job ended, so a fault in case 1 or 3 still leaves it its run;
+    # a cancelled run starts it never.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    # A sparse checkout, two API calls and the step's hold of 120 s: a cancellation that never
+    # comes fails the step when the hold ends, and this bounds a step hung past it.
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      # Only to force-cancel this job's own run.
+      actions: write
+    env:
+      PROOF_SCRIPT: .github/scripts/api-record-channel-proof.cjs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: /.github/scripts/api-record-channel-proof.cjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # One identity for every row of the job, and the job's check run id, which no job-level env
+      # can read.
+      - name: Name this job's rows
+        env:
+          JOB_ID: ${{ job.check_run_id }}
+        run: |
+          printf 'API_RECORD_CHANNEL_UUID=%s\nAPI_RECORD_CHANNEL_JOB_ID=%s\n' "$(cat /proc/sys/kernel/random/uuid)" "$JOB_ID" >> "$GITHUB_ENV"
+
+      # The job's first row: it names the uuid the job's rows carry. GITHUB_ENV reaches only the
+      # steps after the one that writes it, so this is a step of its own.
+      - name: Open this job's rows
+        run: node "$PROOF_SCRIPT" open
+
+      # Case 2. The known GET's start and response rows are in the pipe before its process exits,
+      # and the force-cancel's start row before that request is sent. Then one process holds the
+      # step, with no close written, until the runner cancels it.
+      - name: Case 2, a known GET, then a force-cancel of this run, with no close
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node "$PROOF_SCRIPT" request GET "/repos/$GITHUB_REPOSITORY" > /dev/null
+          node "$PROOF_SCRIPT" request POST "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/force-cancel" > /dev/null
+          echo "channel-proof hold: the force-cancel was accepted; this step waits up to 120 s to be cancelled and writes no close"
+          sleep 120
+          echo "::error::channel-proof FAIL cancel: this run was not cancelled within 120 s of its force-cancel"
+          exit 1
