@@ -65,10 +65,10 @@ func (r *onItsWayRig) before(d time.Duration) time.Time {
 	return r.now.Add(-d)
 }
 
-// claim records the holder's claim of role in state, shaped by shape where it is not nil, stopped
-// (or written) at stoppedAt where that is not zero (seeding.claimAt). A claim whose process the
-// runtime has started runs in the holder's pod.
-func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, stoppedAt time.Time, shape func(*supervise.Claim)) supervise.Claim {
+// claim records the holder's claim of role in state, shaped by shape where it is not nil, stopped,
+// begun to start (or written) at at where that is not zero (seeding.claimAt). A claim whose process
+// the runtime has started runs in the holder's pod.
+func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, at time.Time, shape func(*supervise.Claim)) supervise.Claim {
 	r.t.Helper()
 	token := r.token("LEGION", onItsWayHolder, role)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
@@ -79,7 +79,7 @@ func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, stopped
 	if shape != nil {
 		shape(&c)
 	}
-	return r.claimAt(stoppedAt, c)
+	return r.claimAt(at, c)
 }
 
 // turnEndedAt shapes a claim whose last turn ended at end.
@@ -162,8 +162,10 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // moment that start or task was queued or that wake was taken. A start row is on its way whatever
 // its lease, its due time or a pause (record.HolderClaim.StartQueuedAt), and a role with no claim
 // yet is read from its start alone. A claim not yet ready and a ready or idle claim holding a task
-// no turn took are dated by that task (record.HolderClaimFacts). A released pod's wake is on its
-// way until the woken role's first turn (record.HolderClaim.WakeAt). The last three rows are where
+// no turn took are dated by that task, and a claim not yet ready holding no task, with no start row
+// and no wake of its role, by the moment its start began (record.HolderClaimFacts,
+// record.HolderClaim.StartingSince). A released pod's wake is on its way until the woken role's
+// first turn (record.HolderClaim.WakeAt). The last three rows are where
 // a start or a wake stands in the record and nothing will wake the role, or the wake is over: a
 // released claim whose wake ran out and a claim the operator's suspension holds, whose starts wait
 // on that suspension, are stopped since their stop (workflow.Stranded), and a role whose wake a
@@ -212,6 +214,11 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a claim launching, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim whose shim connected, holding its task", seed: startingWithTask(supervise.StateShimConnected)},
 		{name: "a claim registered, holding its task", seed: startingWithTask(supervise.StateRegistered)},
+		{name: "an architect retried or woken with no task, launching since its start began", seed: func(r *onItsWayRig) (string, time.Time) {
+			began := r.before(25 * time.Minute)
+			r.claim(claim.RoleArchitect, supervise.StateLaunching, began, nil)
+			return "working", began
+		}},
 		{name: "a ready claim holding a task no turn took", seed: func(r *onItsWayRig) (string, time.Time) {
 			queued := r.before(20 * time.Minute)
 			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, taskQueuedAt(queued))
