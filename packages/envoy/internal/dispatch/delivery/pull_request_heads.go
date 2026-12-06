@@ -1571,37 +1571,72 @@ func (a HeadAnswers) args() []any {
 
 // headsAttributedQuery is HeadsAttributedTo's statement after its WITH list, its two arms
 // HeadAttributedTo's: the attributed rows and the linked ones, the linked ones naming their
-// repository. `distinct on` the four columns other than linked_repo drops a row both arms read,
-// which a stale attribution can make — one judged while the issue resolved to the pull request's
-// repository — and `linked_repo desc` keeps the linked arm's copy: the row is of a repository the
-// issue does not resolve to, which is what the name says.
+// repository. `distinct on` the five columns other than linked_repo, the repository's name
+// compared without case among them, drops a row both arms read, which a stale attribution can
+// make — one judged while the issue resolved to the pull request's repository — and
+// `linked_repo desc` keeps the linked arm's copy: the row is of a repository the issue does not
+// resolve to, which is what the name says. Two pull requests of two repositories that share a
+// number, a head and both times stay two rows.
+//
+// A linked pull request is matched under each spelling of its repository (linked_pull_matches),
+// so a head row the boot's rename pass has not rewritten yet still answers for a link under the
+// new name. Of the rows of one pull request under several spellings of its repository, each arm
+// keeps only the one that wins (headWinsItsSpellings), so neither a stale row under an old name
+// nor a second old name answers beside the row the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
 		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged,
 		(not is_open and row_number() over (partition by is_open, lower(repo) order by ` + newestMergeFirst + `) = 1)
 			as newest_merged_in_repo from (
-		select distinct on (number, head_sha, checked_at, event_at)
+		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
-			select repo, number, head_sha, state = 'open' as is_open, checked_at, event_at, '' as linked_repo,
-				merged_at, attribution_rule
-			from pull_request_heads
-			where issue_key = $1 and state in ('open', 'merged')
-			union all
-			select h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
+			select h.repo, h.number, h.head_sha, h.state = 'open' as is_open, h.checked_at, h.event_at, '' as linked_repo,
 				h.merged_at, h.attribution_rule
-			from linked_pulls l
+			from pull_request_heads h
+			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
+			union all
+			select h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.canonical_repo,
+				h.merged_at, h.attribution_rule
+			from (select m.canonical_repo, m.match_repo as repo, m.number from linked_pull_matches m) l
 			` + linkedHeadJoin + `
-			where h.state in ('open', 'merged')
+			where h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
 		) arms
-		order by number, head_sha, checked_at, event_at, linked_repo desc
+		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc`
 
+// headWinsItsSpellings is true of the row h that wins among the rows of its pull request under
+// every spelling of its repository (check_states_repo_spellings): the row under the canonical
+// name first, and then the one whose repository sorts first, the order the CI reconcile and
+// check_states_owe_pull_request read one pull request's rows in, so every reader of a pull request
+// stored under two names reads the same row.
+const headWinsItsSpellings = `not exists (
+				select 1 from pull_request_heads other
+				where lower(other.repo) = any(check_states_repo_spellings(h.repo)) and other.number = h.number
+					and other.repo <> h.repo
+					and (case when lower(other.repo) = (check_states_repo_spellings(h.repo))[1] then 0 else 1 end, other.repo)
+						< (case when lower(h.repo) = (check_states_repo_spellings(h.repo))[1] then 0 else 1 end, h.repo))`
+
+// headsAttributedTerms are HeadsAttributedTo's WITH terms: linkedPullRequestTerms over renames,
+// whose linked_pulls keeps one row of each link under its canonical name, and
+// linked_pull_matches (canonical_repo, match_repo, number), each of those rows once for each
+// spelling of its repository (check_states_repo_spellings), which the linked arm matches stored
+// heads by alone.
+func headsAttributedTerms(renames refs.Renames) string {
+	return linkedPullRequestTerms(renames) + `,
+	linked_pull_matches as (
+		select l.repo as canonical_repo, spelling.repo as match_repo, l.number
+		from linked_pulls l
+		cross join lateral unnest(check_states_repo_spellings(l.repo) || lower(l.repo)) as spelling (repo)
+		group by l.repo, spelling.repo, l.number
+	)`
+}
+
 // headsAttributedRead is headsAttributedQuery whole, for both callers, its linked pull requests
-// read over renames (linkedPullRequestTerms). NewAttributor builds it once from its rename pairs.
+// read over renames (headsAttributedTerms). NewAttributor builds it once from its rename pairs.
 func headsAttributedRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), headsAttributedQuery, 1, "")
+	return newHeadsStatement(headsAttributedTerms(renames), headsAttributedQuery, 1, "")
 }
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -349,6 +350,11 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// ciRecords is Deps.CIRecords, the listener's CI record the check states settler reads; nil
+	// is the process with no NATS. checkStatesCurrentHeadExpiry is
+	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
+	ciRecords                    delivery.CIRecords
+	checkStatesCurrentHeadExpiry bool
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -580,6 +586,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
+		CIRecords:              options.ciRecords,
+
+		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

@@ -2767,3 +2767,82 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
 	}
 }
+
+// storeAttributedHead stores repo's pull request number open at sha and credited to issue, with
+// plain SQL, its event and read times both at.
+func storeAttributedHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha, issue string, at time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)`, repo, number, sha, issue, at); err != nil {
+		t.Fatalf("store %s#%d at %.7s: %v", repo, number, sha, err)
+	}
+}
+
+// TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead: an issue holds #70 of acme/widgets
+// and #70 of acme/gadgets, open at one head with equal read and event times. HeadsAttributedTo
+// answers two rows, one of each repository. Once the issue also links acme/gadgets#70, a repository
+// it does not resolve to, the linked arm reads that row too, and it is still answered once, as
+// the linked arm's. The settler's half, an event for each repository at that head, is api's test
+// of the same name. Without the repository in the read's `distinct on`, one of the two repositories
+// is no head of the issue.
+func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 801)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	shared := sha("7")
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
+	repos := func() []string {
+		heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("read the heads of %s: %v", issue, err)
+		}
+		var named []string
+		for _, head := range heads {
+			named = append(named, head.Repo+"#"+strconv.Itoa(head.Number)+" linked:"+head.LinkedRepo)
+		}
+		slices.Sort(named)
+		return named
+	}
+	if got, want := repos(), []string{gadgetsRepo + "#70 linked:", deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
+		t.Fatalf("the heads of %s are %v, want %v: one of each repository", issue, got, want)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, "https://github.com/"+gadgetsRepo+"/pull/70"); err != nil {
+		t.Fatalf("link %s to %s#70: %v", issue, gadgetsRepo, err)
+	}
+	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
+		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
+	}
+}
+
+// TestHeadsAttributedToPicksOneWinnerAcrossTwoOldNames: acme/a and acme/b are both old names of
+// acme/tools, and no row is stored under acme/tools yet; acme/a#70 is open at one head and
+// acme/b#70 at another, both credited to the issue. HeadsAttributedTo answers acme/a's row alone:
+// of the rows of one pull request under several names of its repository, the one under the
+// canonical name wins, and else the one whose repository sorts first, as the CI reconcile and
+// check_states_owe_pull_request read them. The settler's half is api's test of the same name.
+func TestHeadsAttributedToPicksOneWinnerAcrossTwoOldNames(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 802)
+	for _, old := range []string{"acme/a", "acme/b"} {
+		if _, err := pool.Exec(ctx, `
+			insert into repo_projects (repo, project, created_by, is_default, renamed_to)
+			values ($1, $2, '{"kind":"system","id":"delivery-test"}'::jsonb, false, 'acme/tools')`, old, deliveryProject); err != nil {
+			t.Fatalf("record %s as renamed to acme/tools: %v", old, err)
+		}
+	}
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	storeAttributedHead(t, ctx, pool, "acme/a", 70, sha("a"), issue, at)
+	storeAttributedHead(t, ctx, pool, "acme/b", 70, sha("b"), issue, at.Add(time.Minute))
+	heads, err := NewAttributor(renamesOf(t, ctx, pool)).HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("read the heads of %s: %v", issue, err)
+	}
+	if len(heads) != 1 || heads[0].Repo != "acme/a" || heads[0].HeadSHA != sha("a") {
+		t.Fatalf("the heads of %s are %+v, want acme/a#70 at %.7s alone", issue, heads, sha("a"))
+	}
+}

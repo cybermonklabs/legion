@@ -112,7 +112,11 @@ var processHolds = map[string][]string{
 // where none is set), it runs each read on a traced pool (storetest.Traced) with the history's
 // request's answers, as foldQuestions asks the read, and fails where the read sends more than one
 // statement, or one that does not end with the read's registered text (resultsHeadsRead.text): a
-// statement only a read-only read sends, before or beside its one, fails here.
+// statement only a read-only read sends, before or beside its one, fails here. Last, it runs
+// HeadsAttributedTo of Attributors over no rename pair, over one pair and over two old names of
+// one canonical name, with no answers and with one, and fails unless each sends one statement:
+// the WITH list of its pairs (headsAttributedTerms) and then headsAttributedQuery exactly, so
+// every rename rule of the read enters through its WITH terms.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	source := parsePackageSource(t)
 
@@ -234,6 +238,34 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("the heads read sends the WITH list of its rename pairs and then its one statement", func(t *testing.T) {
+		pool, ctx := deliveryTestPool(t)
+		issue := seedHeadIssue(t, ctx, pool, 703)
+		var answers HeadAnswers
+		answers.Add(CommitPulls{Heads: []PullRequestHead{credited(head(70, sha("7")), issue)}, storedUnder: deliveryRepo})
+		for _, pairs := range [][]store.RepoRename{
+			nil,
+			{{From: gadgetsOldRepo, To: gadgetsRepo}},
+			{{From: "acme/a", To: "acme/tools"}, {From: "acme/b", To: "acme/tools"}},
+		} {
+			renames := refs.NewRenames(pairs)
+			attributor := NewAttributor(renames)
+			for _, given := range []HeadAnswers{{}, answers} {
+				recorder := &storetest.StatementRecorder{}
+				traced := storetest.Traced(t, pool, recorder, nil)
+				if _, err := attributor.HeadsAttributedTo(ctx, traced, issue, given); err != nil {
+					t.Fatalf("read the heads of %s over the pairs %v: %v", issue, pairs, err)
+				}
+				sent := recorder.Statements()
+				if len(sent) != 1 || !strings.HasPrefix(sent[0], "with recursive "+headsAttributedTerms(renames)+",") ||
+					!strings.HasSuffix(sent[0], headsAttributedQuery) {
+					t.Errorf("over the pairs %v, given %d answers, the heads read sent %d statements:\n\t%s\nwant one: the WITH list of its pairs, then headsAttributedQuery",
+						pairs, len(given.columns.repo), len(sent), strings.Join(sent, "\n\t"))
+				}
+			}
 		}
 	})
 }

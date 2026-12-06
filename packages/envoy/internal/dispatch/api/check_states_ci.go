@@ -91,7 +91,8 @@ type prExpiry struct {
 //     and the error is that overflow, which no read mends: the settle settles (ciReadSettles), and
 //     ciExpiry carries the overflow's expiry, after which the keys beside it answer alone.
 //   - No record of any pull request makes each check unread for read_failed, at a current head
-//     and at a former head alike, with no error.
+//     and at a former head alike, with no error. So does a nil records, a process that runs with
+//     no CI bucket (NATS off).
 //   - Otherwise each check is read from its run as the results route reads one (ciAnswerOf): no
 //     run of its name is absent, a run that has not concluded is not_completed, success passes,
 //     neutral, skipped and cancelled prove nothing, and every other conclusion fails, with
@@ -142,6 +143,9 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	if !named {
 		err := fmt.Errorf("the repository %q names no owner", head.repo)
 		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, err)), expiry, err
+	}
+	if records == nil {
+		return unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", subject, head.sha)), expiry, nil
 	}
 	var states []cistore.State
 	var failed, overflowed error
