@@ -653,6 +653,11 @@ The file is one JSON object, and its field names are case-sensitive:
 | `measurement.peakBytes` | The largest scratch use that the query returned for those Jobs, as a whole number of bytes. |
 | `measurement.margin` | The margin that `ephemeralStorage` adds to `measurement.peakBytes`, as a string. |
 
+The committed quantity is `32Gi` (34,359,738,368 bytes), leaving 17,995,853,824 bytes of margin (about 110%) above the sampled scratch peak of 16,363,884,544 bytes.
+Samples were taken every 60 seconds over two completed Job invocations whose exhaustive checks timed out.
+This sampled peak is not a bound on every proof's storage or evidence of a successful proof.
+The separately measured model-container ephemeral-storage peak was 261,398,528 bytes, not the scratch volume.
+
 Before it builds the command or requests an OIDC token, the workflow checks only that the file exists and is one JSON object whose `ephemeralStorage` is a non-empty string.
 If the file is missing or fails that check, the workflow names the file and the missing measured quantity, exits `1` and submits no Job.
 The workflow checks neither the quantity's form nor its measurement.

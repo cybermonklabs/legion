@@ -1,0 +1,9 @@
+{
+  "ephemeralStorage": "32Gi",
+  "measurement": {
+    "query": "Cloud Monitoring projects.timeSeries.list with deployment-supplied project; view FULL; interval 2026-12-06T12:59:10Z to 2026-12-06T23:39:13Z. For each Job in measurement.jobs, use filter: metric.type=\"kubernetes.io/pod/volume/used_bytes\" AND resource.type=\"k8s_pod\" AND resource.labels.namespace_name=\"builds\" AND resource.labels.pod_name=starts_with(\"<Job>-\"). Follow every page. Take the largest int64Value point of volume_name \"scratch\". Samples are reported every 60 seconds.",
+    "jobs": ["model-mw-r2-after-full-jlv49", "model-mw-r2-before-full-cjf2g"],
+    "peakBytes": 16363884544,
+    "margin": "34359738368 bytes (32 GiB) minus 16363884544 sampled scratch bytes = 17995853824 bytes of margin (about 110% of the sampled peak). Samples were taken every 60 seconds over two completed Job invocations whose exhaustive checks timed out. This sampled peak does not bound every proof's storage or establish a successful proof. The separately measured model-container ephemeral-storage peak was 261398528 bytes, not the scratch volume."
+  }
+}
