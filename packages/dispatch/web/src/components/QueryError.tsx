@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { dangerText, textSecondaryOnCanvas, textSecondaryOnSurface } from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
@@ -26,6 +26,31 @@ export function AgentListRefilling({ className }: { className?: string }): React
       {AGENT_LIST_REFILLING}
     </p>
   );
+}
+
+/**
+ * The line a page that keeps an agent list's rows through a failed refresh draws above them: the
+ * refilling notice while the listener refills its list (`AgentListRefilling`), which is no failure
+ * to report; else the refresh's failure, `error`, as an alert; and nothing while the list's latest
+ * answer succeeded. The Agents page and a machine's page both keep their rows that way and say it
+ * in the same words, so both draw this one line.
+ */
+export function AgentListRefreshLine({
+  error,
+  isError,
+  refilling,
+}: {
+  error: string | undefined;
+  isError: boolean;
+  refilling: boolean;
+}): ReactNode {
+  return refilling ? (
+    <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
+  ) : isError ? (
+    <p className={`mb-3 text-sm ${dangerText}`} role="alert">
+      Could not refresh agents: {error}
+    </p>
+  ) : null;
 }
 
 /**

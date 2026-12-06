@@ -38,7 +38,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
-import { AgentListRefilling } from "../../components/QueryError";
+import { AgentListRefreshLine } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
@@ -1642,13 +1642,7 @@ export function AgentsPage(): ReactNode {
           </Link>
         </p>
       </header>
-      {refilling ? (
-        <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
-      ) : isError ? (
-        <p className={`mb-3 text-sm ${dangerText}`} role="alert">
-          Could not refresh agents: {error}
-        </p>
-      ) : null}
+      <AgentListRefreshLine error={error} isError={isError} refilling={refilling} />
       {/* Only a current list says nobody is connected: one that failed or is refilling keeps
           the rows it had, and an empty one it had says nothing about now. */}
       {agents.length === 0 ? (

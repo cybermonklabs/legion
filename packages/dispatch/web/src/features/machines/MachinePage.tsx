@@ -4,7 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { AgentListRefilling } from "../../components/QueryError";
+import { AgentListRefilling, AgentListRefreshLine } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";
 import {
@@ -162,13 +162,7 @@ function MachineView({ host }: { host: string }): ReactNode {
           )}
         </p>
       </header>
-      {refilling ? (
-        <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
-      ) : isError ? (
-        <p className={`mb-3 text-sm ${dangerText}`} role="alert">
-          Could not refresh agents: {error}
-        </p>
-      ) : null}
+      <AgentListRefreshLine error={error} isError={isError} refilling={refilling} />
       {model.sharedName ? (
         <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
           {SHARED_NAME}

@@ -49,6 +49,7 @@ import { reachable, unreachable } from "./reachability";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
+  DeliveryLiveResume,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
@@ -425,6 +426,16 @@ function resubscribeDelayMs(refusals: number): number {
   return ceiling * (0.75 + Math.random() * 0.5);
 }
 
+/** The resume a delivery or list subscription is sent with: the seq and revisions of the last
+ *  frame it took, once a snapshot arrived, which Dispatch answers with one delta of what changed;
+ *  none before, which Dispatch answers with a snapshot. The two kinds resume alike, with a
+ *  `DeliveryLiveResume`, so both of their subscribes take it from here. */
+function deliveryResume(sub: DeliverySubscription | ListSubscription): {
+  readonly resume?: DeliveryLiveResume;
+} {
+  return sub.seq !== null && sub.revs !== null ? { resume: { seq: sub.seq, revs: sub.revs } } : {};
+}
+
 export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const cache = queryClient.getQueryCache();
   const subs = new Map<string, Subscription>();
@@ -485,14 +496,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
-        return sub.seq !== null && sub.revs !== null
-          ? {
-              type: "subscribe",
-              sub: sub.id,
-              view: sub.view,
-              resume: { seq: sub.seq, revs: sub.revs },
-            }
-          : { type: "subscribe", sub: sub.id, view: sub.view };
+        return { type: "subscribe", sub: sub.id, view: sub.view, ...deliveryResume(sub) };
       case "events": {
         const since = sub.handlers.since();
         return since === null
@@ -500,14 +504,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           : { type: "subscribe", sub: sub.id, view: { kind: "events" }, resume: { since } };
       }
       case "list":
-        return sub.seq !== null && sub.revs !== null
-          ? {
-              type: "subscribe",
-              sub: sub.id,
-              view: sub.view,
-              resume: { seq: sub.seq, revs: sub.revs },
-            }
-          : { type: "subscribe", sub: sub.id, view: sub.view };
+        return { type: "subscribe", sub: sub.id, view: sub.view, ...deliveryResume(sub) };
       case "agent":
         return {
           type: "subscribe",
@@ -594,10 +591,23 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     reportListViews();
   };
 
-  const onSnapshot = (frame: DeliveryLiveSnapshot) => {
+  /** The delivery subscription a snapshot or delta is of, or undefined once the frame is done
+   *  with here: one of a list subscription is handed to `onListFrame`, and one of a subscription
+   *  the page dropped was in flight when it did (`held`). Either kind may hold the sub a snapshot
+   *  or a delta names, so both handlers start here. */
+  const heldDelivery = (
+    frame: DeliveryLiveSnapshot | DeliveryLiveDelta
+  ): DeliverySubscription | undefined => {
     const list = subs.get(frame.sub);
-    if (list?.kind === "list") return onListFrame(list, frame);
-    const sub = held(frame.sub, "delivery");
+    if (list?.kind === "list") {
+      onListFrame(list, frame);
+      return undefined;
+    }
+    return held(frame.sub, "delivery");
+  };
+
+  const onSnapshot = (frame: DeliveryLiveSnapshot) => {
+    const sub = heldDelivery(frame);
     if (sub === undefined) return;
     sub.seq = frame.seq;
     sub.revs = frame.revs;
@@ -608,9 +618,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const onDelta = (frame: DeliveryLiveDelta) => {
-    const list = subs.get(frame.sub);
-    if (list?.kind === "list") return onListFrame(list, frame);
-    const sub = held(frame.sub, "delivery");
+    const sub = heldDelivery(frame);
     if (sub === undefined) return;
     if (sub.revs === null) {
       console.error("live socket: a delta arrived before its subscription's snapshot", frame);
