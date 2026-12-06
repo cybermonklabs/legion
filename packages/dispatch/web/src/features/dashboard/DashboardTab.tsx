@@ -15,6 +15,7 @@ import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
+import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
@@ -139,35 +140,37 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     texts,
   });
   return (
-    <NoTooltips>
-      <PublishedReferenceNames published={names.published}>
-        <div
-          className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-          ref={walkRoot}
-        >
-          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
-          <WaitingList
-            decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
-            drawn={drawn}
-            issue={issue.data}
-            items={loaded ? items : undefined}
-            names={names}
-            onMore={() => setDrawn((count) => count + WAITING_STEP)}
-            page={page}
-            viewer={viewer.data?.login}
-          />
-          {issue.data === undefined ? null : (
-            <Tiles
-              asks={asks.data}
-              coverage={coverage.data}
+    <CachedNaming.Provider value={true}>
+      <NoTooltips>
+        <PublishedReferenceNames published={names.published}>
+          <div
+            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            ref={walkRoot}
+          >
+            <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
+            <WaitingList
+              decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
+              drawn={drawn}
               issue={issue.data}
-              results={results.data}
+              items={loaded ? items : undefined}
+              names={names}
+              onMore={() => setDrawn((count) => count + WAITING_STEP)}
+              page={page}
               viewer={viewer.data?.login}
             />
-          )}
-          <Agents legion={legion} />
-        </div>
-      </PublishedReferenceNames>
-    </NoTooltips>
+            {issue.data === undefined ? null : (
+              <Tiles
+                asks={asks.data}
+                coverage={coverage.data}
+                issue={issue.data}
+                results={results.data}
+                viewer={viewer.data?.login}
+              />
+            )}
+            <Agents legion={legion} />
+          </div>
+        </PublishedReferenceNames>
+      </NoTooltips>
+    </CachedNaming.Provider>
   );
 }

@@ -870,6 +870,11 @@ export async function readAgentStates(
  *  as a draft's pills draw their references (`DraftPills`). */
 export const DraftNaming = createContext(false);
 
+/** Text names inside are passive, as `agentNames="cache"` asks (`CachedAuthor`) and Dashboard
+ *  names its records: read the page's source and hold names in its set, but start no states read
+ *  or poll. A state-mark reader inside still reads its states as usual. */
+export const CachedNaming = createContext(false);
+
 /** How a registry reader holds its names in the page's set: `keep: false` only while it names
  *  them, as a draft's parties are held; unset, as `DraftNaming` says, which keeps them past the
  *  reader until the route changes everywhere but inside a draft. */
@@ -1009,28 +1014,41 @@ export function useAgentRows(
   );
 }
 
-/** The sessions a text names, held in the page's set from the commit after the render that named
- *  them until the naming hook unmounts. */
+/** The sessions a text names, held from the commit after their render until the naming hook
+ *  unmounts. Outside `CachedNaming`, the hook counts as a states reader while holding any values,
+ *  so the shell's poller reads and refreshes names even when no component draws their state. */
 class TextNames {
   readonly #pending = new Set<string>();
   readonly #held = new Set<string>();
   #releases: (() => void)[] = [];
+  #uncount: (() => void) | undefined;
 
   readonly name = (sessionId: string): void => {
     if (!this.#held.has(sessionId)) this.#pending.add(sessionId);
   };
 
-  /** Holds each name named since the last call, kept past its release where `keep`. */
-  hold(page: RegistryPage, keep: boolean): void {
-    if (this.#pending.size === 0) return;
-    const sessions = [...this.#pending];
-    this.#pending.clear();
-    for (const session of sessions) this.#held.add(session);
-    this.#releases.push(page.name(namesValues({ sessions }), keep));
+  /** Holds each name named since the last call, kept past its release where `keep`, and counts
+   *  the naming hook as a states reader while `counted` and holding any values. */
+  hold(page: RegistryPage, keep: boolean, counted: boolean): void {
+    if (this.#pending.size > 0) {
+      const sessions = [...this.#pending];
+      this.#pending.clear();
+      for (const session of sessions) this.#held.add(session);
+      const values = namesValues({ sessions });
+      if (values.length > 0) this.#releases.push(page.name(values, keep));
+    }
+    if (counted && this.#releases.length > 0) this.#uncount ??= page.count("states");
+    else {
+      this.#uncount?.();
+      this.#uncount = undefined;
+    }
   }
 
-  /** Lets every name go, to be held again by a mount that follows (StrictMode's second one). */
+  /** Lets every name and the count go, to be held and counted again by a mount that follows
+   *  (StrictMode's second one). */
   release(): void {
+    this.#uncount?.();
+    this.#uncount = undefined;
     for (const release of this.#releases) release();
     this.#releases = [];
     for (const session of this.#held) this.#pending.add(session);
@@ -1043,10 +1061,10 @@ class TextNames {
  * last listed for each session named by id - and `name`, which puts a session a text resolves
  * into the page's set (held there as `DraftNaming` says): collected while rendering and
  * registered after the commit, so a session a page names only in text keeps its current title. It
- * reads nothing itself and is no states reader of the poller's: the chunk that holds the name is
- * read with the page's other names, so a session named only in text is read only while a states
- * reader is mounted on the page (a name's `AgentName`, a claim chip, a reference), which is what
- * makes the poller read the chunks.
+ * reads nothing itself; outside `CachedNaming`, while it holds a name it is a states reader of the
+ * poller's (`TextNames`), so the shell's poller reads the chunk holding that name and refreshes it
+ * at the page's one cadence even where nothing else on the page draws a state, and reads no chunk
+ * while a full-list reader is open. `CachedNaming` keeps explicit cache-only consumers passive.
  */
 export function useAgentTitles(): {
   readonly name: (sessionId: string) => void;
@@ -1058,8 +1076,9 @@ export function useAgentTitles(): {
   named.current ??= new TextNames();
   const names = named.current;
   const keep = !useContext(DraftNaming);
+  const counted = !useContext(CachedNaming);
   useEffect(() => {
-    names.hold(page, keep);
+    names.hold(page, keep, counted);
   });
   useEffect(() => () => names.release(), [names, page]);
   const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);

@@ -6,15 +6,20 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, StrictMode } from "react";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { statesOf } from "../../__tests__/registry-states";
+import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
+import { CachedAuthor } from "../conversation/CachedAuthor";
+import { useAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   AgentRegistryPoller,
+  CachedNaming,
+  DraftNaming,
+  namesValues,
   readAgentStates,
   useAgentRegistry,
   useAgentRows,
@@ -81,6 +86,22 @@ function Reader({
 function FullReader(): ReactNode {
   useAgentRows();
   return null;
+}
+
+/** A text that names sessions only as words, as a citation names a post's author
+ *  (`useReferenceLabel`, through `useAgentText().author`): no `AgentName` and no registry reader of
+ *  its own, only the names `useAgentTitles` holds. */
+function Citation({
+  name,
+  sessions,
+}: {
+  readonly name: string;
+  readonly sessions: readonly string[];
+}): ReactNode {
+  const text = useAgentText();
+  return (
+    <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
+  );
 }
 
 /** The page's own navigation, for the rows that move it to another route. */
@@ -338,6 +359,155 @@ test("a full-list reader mounts: the full list is polled, no chunk is, and every
     await tick(2 * AGENT_REGISTRY_POLL_MS);
     expect(view.reads).toHaveLength(4);
     expect(view.fullReads).toHaveLength(4);
+  } finally {
+    view.end();
+  }
+});
+
+test("text-only names resolve and refresh through scoped reads, release polling on unmount, and clear kept names on navigation", async () => {
+  let listed = [session("s-1", { title: "Review bot" }), session("s-2", { title: "Planner" })];
+  const view = page(() => listed);
+  try {
+    // The citation alone on the page: its session is read at once, in a request naming it alone,
+    // and the citation says its title.
+    await view.show(<Citation name="cite" sessions={["s-1"]} />);
+    expect(view.reads).toEqual([{ at: expect.any(Number), roles: [], sessions: ["s-1"] }]);
+    expect(text("cite")).toBe("Review bot");
+    // It is renamed: the next poll, one cadence on, brings the new title.
+    listed = [session("s-1", { title: "Release bot" }), session("s-2", { title: "Planner" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1"]]);
+    expect((view.reads[1]?.at ?? 0) - (view.reads[0]?.at ?? 0)).toBeGreaterThanOrEqual(
+      AGENT_REGISTRY_POLL_MS
+    );
+    expect(text("cite")).toBe("Release bot");
+    // The citation goes: nothing on the page reads a state, so nothing is polled.
+    await view.show(null);
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(2);
+    // Another citation names a second session: the set kept the first, so the request names both.
+    await view.show(<Citation name="other" sessions={["s-2"]} />);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1"], ["s-1", "s-2"]]);
+    expect(text("other")).toBe("Planner");
+    // Another page: the set starts again from the name the page draws now.
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("StrictMode text names use the full list while open, resume scoped polling after it closes, and release both mounts", async () => {
+  let listed = [session("s-1", { title: "Review bot" })];
+  const view = page(() => listed);
+  const cited = (beside: ReactNode = null) => (
+    <StrictMode>
+      <Citation name="cite" sessions={["s-1"]} />
+      {beside}
+    </StrictMode>
+  );
+  try {
+    // StrictMode mounts the citation twice: the page sends one read, and the citation names it.
+    await view.show(cited());
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(text("cite")).toBe("Review bot");
+
+    // A reader of every session opens: the full list is polled in place of the chunk, and the
+    // citation follows a rename from it.
+    await view.show(cited(<FullReader />));
+    expect(view.fullReads).toHaveLength(1);
+    listed = [session("s-1", { title: "Release bot" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.fullReads).toHaveLength(2);
+    expect(view.reads).toHaveLength(1);
+    expect(text("cite")).toBe("Release bot");
+
+    // It closes: the chunk is read again at once, and polled again.
+    await view.show(cited());
+    expect(view.reads).toHaveLength(2);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(3);
+    expect(text("cite")).toBe("Release bot");
+
+    // The citation goes: no count is left from either mount, so nothing is polled.
+    await view.show(null);
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(3);
+    expect(view.fullReads).toHaveLength(2);
+  } finally {
+    view.end();
+  }
+});
+
+test("cache-only text stays passive, and switching the same names between cache and live starts and stops polling", async () => {
+  let listed = [session("s-1", { title: "Review bot" })];
+  const view = page(() => listed);
+  seedChunk(view.client, namesValues({ sessions: ["s-1"] }), [
+    session("s-1", { title: "Stored review bot" }),
+  ]);
+  const drawing = (cache: boolean) => (
+    <>
+      <CachedNaming.Provider value={cache}>
+        <Citation name="cite" sessions={["s-1"]} />
+      </CachedNaming.Provider>
+      <p data-testid="cached">
+        <CachedAuthor actor={{ id: "s-1", kind: "session" }} />
+      </p>
+    </>
+  );
+  try {
+    await view.show(drawing(true));
+    expect(text("cite")).toBe("Stored review bot");
+    expect(text("cached")).toBe("Stored review bot");
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toEqual([]);
+
+    // No new name is pending: changing the naming mode alone must start the shared poller.
+    await view.show(drawing(false));
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(text("cite")).toBe("Review bot");
+    expect(text("cached")).toBe("Review bot");
+
+    await view.show(drawing(true));
+    listed = [session("s-1", { title: "Release bot" })];
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(1);
+    expect(text("cached")).toBe("Review bot");
+
+    await view.show(drawing(false));
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1"]]);
+    expect(text("cite")).toBe("Release bot");
+    expect(text("cached")).toBe("Release bot");
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("draft text drops its old session when replaced instead of keeping it in later scoped reads", async () => {
+  const view = page(() => [session("s-1"), session("s-2"), session("s-3")]);
+  try {
+    await view.show(
+      <DraftNaming.Provider value={true}>
+        <Citation key="first" name="draft" sessions={["s-1"]} />
+      </DraftNaming.Provider>
+    );
+    expect(text("draft")).toBe("Title of s-1");
+    await view.show(
+      <DraftNaming.Provider value={true}>
+        <Citation key="second" name="draft" sessions={["s-2"]} />
+      </DraftNaming.Provider>
+    );
+    expect(text("draft")).toBe("Title of s-2");
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-2"]]);
+    await view.show(<Citation name="saved" sessions={["s-3"]} />);
+    expect(text("saved")).toBe("Title of s-3");
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-3"]);
+    expect(view.fullReads).toEqual([]);
   } finally {
     view.end();
   }
