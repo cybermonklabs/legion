@@ -10,8 +10,8 @@
 // the generic plan (Generic, a prepared statement under plan_cache_mode = force_generic_plan, the
 // technique of envoy's internal/explaintest.AnalyzedGenericPlan, written again here because the
 // daemon module cannot import envoy's internal packages) and the custom plan (Custom, the
-// statement with its values written in as typed literals, prepared the same way). It sets nothing
-// that changes the plan PostgreSQL chooses. Then it forwards the statement.
+// statement with its values written in as typed literals, prepared the same way). Automatic
+// measurements set nothing that changes the plan PostgreSQL chooses. Then it forwards the statement.
 //
 // Each plan form is measured from a cached plan: a plan-only EXPLAIN EXECUTE plans it and fills
 // the cache, the first sample of the counters is read, and EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
@@ -171,6 +171,31 @@ func (m *Meter) Statements() []*Statement {
 	return slices.Clone(m.statements)
 }
 
+// MeasureWith measures a recorded statement's SQL and Args again in one plan form, on a pool
+// traced by m. It applies settings locally inside the measurement's own transaction; rolling
+// that transaction back ends every setting. It records neither its own statements nor the result
+// in Statements or statement.Measured.
+func (m *Meter) MeasureWith(ctx context.Context, pool *pgxpool.Pool, statement *Statement, form Form, settings map[string]string) (Measurement, error) {
+	m.mu.Lock()
+	if m.measuring {
+		m.mu.Unlock()
+		return Measurement{}, errors.New("pgplan: a measurement is already running")
+	}
+	m.measuring = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.measuring = false
+		m.mu.Unlock()
+	}()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return Measurement{}, fmt.Errorf("acquire a connection for measurement: %w", err)
+	}
+	defer conn.Release()
+	return m.measureOn(ctx, conn, false, statement.SQL, statement.Args, form, settings)
+}
+
 // Reset forgets the statements measured so far and the writes recorded, so the next store call
 // is measured alone.
 func (m *Meter) Reset() {
@@ -292,7 +317,7 @@ func (m *Meter) before(ctx context.Context, q queryer, status byte, sql string, 
 		return pending
 	}
 	for _, form := range []Form{Generic, Custom} {
-		measured, err := m.measureOn(ctx, q, status == 'T', sql, args, form)
+		measured, err := m.measureOn(ctx, q, status == 'T', sql, args, form, nil)
 		if err != nil {
 			// The arguments are left out by value: a store call's arguments can carry what a
 			// request's headers gave it, such as a session's secret.
@@ -363,7 +388,7 @@ func (m *Meter) measureWriteForm(ctx context.Context, replay []sentStatement, st
 			return Measurement{}, fmt.Errorf("replay %q on the write's copy: %w", sent.sql, err)
 		}
 	}
-	return m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form)
+	return m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
 }
 
 // queryer is what a measurement sends its statements through: the store's own connection (in the
@@ -458,8 +483,9 @@ func withLiterals(sql string, literals []string) string {
 }
 
 // measureOn measures one plan form of sql with args on q: in a savepoint where q is inside a
-// transaction (inTx), else in a transaction of its own; either is rolled back.
-func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string, args []any, form Form) (measured Measurement, err error) {
+// transaction (inTx), else in a transaction of its own; either is rolled back. Each setting is
+// local to that transaction or savepoint and ends when it is rolled back.
+func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string, args []any, form Form, settings map[string]string) (measured Measurement, err error) {
 	measured.Form = form
 	m.mu.Lock()
 	m.seq++
@@ -491,6 +517,11 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 			}
 		}
 	}()
+	for name, value := range settings {
+		if _, err := q.Exec(ctx, "select set_config($1, $2, true)", name, value); err != nil {
+			return measured, fmt.Errorf("set local %s: %w", name, err)
+		}
+	}
 	if _, err := q.Exec(ctx, "prepare "+name+" as "+sql, simple); err != nil {
 		return measured, fmt.Errorf("prepare: %w", err)
 	}

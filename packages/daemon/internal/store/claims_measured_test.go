@@ -302,6 +302,7 @@ analyze`
 type measuredRow struct {
 	pair      measuredPair
 	main, now pgplan.Measurement
+	noWorkers bool
 }
 
 // placeholderNumber matches a parameter of a statement's text.
@@ -493,8 +494,13 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // problem statement's are not below, or the migration takes 30 s or more. A statement whose
 // answer is every claim of the seed is held instead to main's hits and reads plus the pages the
 // migration adds to claims, measured on the seed: the stored column retired that the migration
-// adds widens each row, and such a read's cost is the whole table. A migration that leaves claims
-// fewer pages than main's fails it too.
+// adds widens each row, and such a read's cost is the whole table. That pair is also measured in
+// both plan forms with max_parallel_workers_per_gather = 0, local to each measurement's own
+// transaction, and only these serial counts are bounded. main's 2-worker plan counted 17,993 and
+// 18,000 blocks in two runs at one head
+// (https://github.com/cybermonklabs/legion/pull/7268#issuecomment-7455598770). Both the ordinary
+// measurements, without a bound, and the serial measurements have their own rows in the table.
+// A migration that leaves claims fewer pages than main's fails it too.
 //
 // The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
 // hold them to it, in each plan form. On that seed each reads claims through claims_live and
@@ -672,6 +678,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	mainMatcher := textsMatcher(t, atMain)
 	var rows []measuredRow
+	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
@@ -744,6 +751,26 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		for form := range 2 {
 			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: sent[0].Measured[form]})
 		}
+		if pair.now == everyClaimOfProject {
+			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
+			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+				mainSerial, err := mainMeter.MeasureWith(ctx, mainStore.pool.pool, mainSent[0], form, settings)
+				if err != nil {
+					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
+					continue
+				}
+				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, sent[0], form, settings)
+				if err != nil {
+					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
+					continue
+				}
+				if mainSerial.Workers != 0 || nowSerial.Workers != 0 {
+					t.Errorf("%s, %s plan with no workers: main's %s launched %d workers and the new statement launched %d, want zero for both",
+						pair.now, form, pair.main, mainSerial.Workers, nowSerial.Workers)
+				}
+				rows = append(rows, measuredRow{pair: pair, main: mainSerial, now: nowSerial, noWorkers: true})
+			}
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(calls)) {
 		if !slices.ContainsFunc(pairs, func(pair measuredPair) bool { return pair.now == key }) {
@@ -768,31 +795,40 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond), growth, mainPages, migratedPages)
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
-	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	for _, row := range rows {
 		mainBlocks, nowBlocks := pgplan.SharedBlocks(t, row.main.Plan), pgplan.SharedBlocks(t, row.now.Plan)
 		main := row.pair.main
 		if main == row.pair.now {
 			main = "same"
 		}
+		plan := row.now.Form.String()
+		if row.noWorkers {
+			plan += ", no workers"
+		}
 		fmt.Fprintf(&table, "| %s | %s (%s) | %s | %d → %d | %d → %d | %d → %d | %d → %d | %d → %d | %.3f → %.3f |\n",
-			row.pair.kind, strings.TrimPrefix(row.pair.now, "internal/"), strings.TrimPrefix(main, "internal/"), row.now.Form,
+			row.pair.kind, strings.TrimPrefix(row.pair.now, "internal/"), strings.TrimPrefix(main, "internal/"), plan,
 			mainBlocks.Hit, nowBlocks.Hit, mainBlocks.Read, nowBlocks.Read, row.main.RowsRead, row.now.RowsRead,
 			row.main.HeapRowsFetched, row.now.HeapRowsFetched, row.main.Workers, row.now.Workers,
 			row.main.ExecutionTime, row.now.ExecutionTime)
+		// The seed holds one project's claims, as a production database holds almost only its own
+		// project's claims. Its every-claim read answers main's whole read, so its bound is main's
+		// count plus the pages the migration adds, not below main's. Compare only their serial
+		// measurements: main's 2-worker plan counted 17,993 and 18,000 blocks at one head
+		// (https://github.com/cybermonklabs/legion/pull/7268#issuecomment-7455598770). Keep the
+		// ordinary measurements in the table without a bound. Other pairs keep their usual bounds.
+		if row.pair.now == everyClaimOfProject && !row.noWorkers {
+			continue
+		}
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read
 		bound, named := mainTotal, fmt.Sprintf("main's %d", mainTotal)
 		if row.pair.now == everyClaimOfProject {
 			bound = mainTotal + growth
-			named = fmt.Sprintf("%d, main's %d plus the %d pages the migration adds to claims", bound, mainTotal, growth)
+			named = fmt.Sprintf("%d, serial main's %d plus the %d pages the migration adds to claims", bound, mainTotal, growth)
 		}
 		if nowTotal > bound {
-			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, row.now.Form, nowTotal, named)
+			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, plan, nowTotal, named)
 		}
-		// The read of every claim of the project answers what main's whole read answered, and the
-		// seed holds one project's claims, as a production database holds almost only its own
-		// project's claims: it is held to main's count plus the pages the migration adds to claims,
-		// and not below main's. The problem row it stands for is below main's through the reads its
+		// The problem row everyClaimOfProject stands for is below main's through the reads its
 		// other callers now make (the live claims, one issue's, one tree's), each its own pair.
 		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)

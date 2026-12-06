@@ -588,6 +588,67 @@ func TestAParallelStatementCountsItsWorkersRows(t *testing.T) {
 	}
 }
 
+// A recorded parallel statement measured again with no workers plans and runs serially in both
+// forms. The setting ends with that measurement's transaction on the same traced connection.
+func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	meter := New(t, "claims")
+	pool := onePool(t, Copy(t, pointTemplate(t)), meter)
+	// These session settings make the ordinary measurements parallel. MeasureWith must override
+	// the worker limit only for its own transaction, not for the next use of this connection.
+	if _, err := pool.Exec(ctx, `set parallel_setup_cost = 0; set parallel_tuple_cost = 0;
+		set min_parallel_table_scan_size = 0; set max_parallel_workers_per_gather = 2;
+		set enable_indexscan = off; set enable_indexonlyscan = off; set enable_bitmapscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	var pid uint32
+	if err := pool.QueryRow(ctx, "select current_setting('max_parallel_workers_per_gather'), pg_backend_pid()").Scan(&before, &pid); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "select count(*) from claims where project = $1", "p").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	statement := onlyStatement(t, meter)
+	for _, measured := range statement.Measured {
+		if measured.Workers < 1 {
+			t.Fatalf("the ordinary %s plan launched %d workers, want at least one:\n%s",
+				measured.Form, measured.Workers, Outline(t, measured.Plan))
+		}
+	}
+	for _, form := range []Form{Generic, Custom} {
+		measured, err := meter.MeasureWith(ctx, pool, statement, form, map[string]string{"max_parallel_workers_per_gather": "0"})
+		if err != nil {
+			t.Fatalf("measure the %s plan with no workers: %v", form, err)
+		}
+		if measured.Workers != 0 || len(ParallelNodes(t, measured.Plan)) != 0 {
+			t.Errorf("the %s plan measured with no workers launched %d and still has parallel nodes:\n%s",
+				form, measured.Workers, Outline(t, measured.Plan))
+		}
+		if measured.Form != form || measured.RowsRead != int64(count) {
+			t.Errorf("the %s measurement reports form %s and %d rows, want %s and %d",
+				form, measured.Form, measured.RowsRead, form, count)
+		}
+		var after string
+		var afterPID uint32
+		if err := pool.QueryRow(ctx, "select current_setting('max_parallel_workers_per_gather'), pg_backend_pid()").Scan(&after, &afterPID); err != nil {
+			t.Fatal(err)
+		}
+		if afterPID != pid {
+			t.Fatalf("the pool replaced backend %d with %d, so it cannot show whether the setting leaked", pid, afterPID)
+		}
+		if after != before {
+			t.Errorf("after the %s measurement, max_parallel_workers_per_gather = %s, want its earlier %s on backend %d",
+				form, after, before, pid)
+		}
+	}
+	if got := onlyStatement(t, meter); got != statement {
+		t.Error("MeasureWith replaced the recorded statement")
+	}
+}
+
 // A backend that connects once the first sample is read cannot read claims until the measurement
 // ends, so its read adds nothing to the counts; a backend that read claims before and is still
 // connected makes a parallel measurement fail, naming it.
