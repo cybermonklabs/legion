@@ -151,8 +151,9 @@
 #            through gh_wait_reset of gh-read.sh, beside this file, which
 #            waits out a spent API budget within the step's
 #            JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh, the
-#            shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
+#            runner's own node when the recorder is ready, the shell, mktemp,
+#            cat, rm, grep, head, date, sleep, timeout, awk and getconf, reads
+#            /proc, and sources nothing. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH

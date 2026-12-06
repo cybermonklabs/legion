@@ -3,7 +3,9 @@
 // or error on a transport failure. All job processes share the sequence lock and journal.
 //
 // The command line reads descriptors on stdin, never argv: start; response --seq N; error
-// --seq N; flush; upload. Optional gh/forward command modules belong to their client tasks.
+// --seq N; flush; upload; gh -- <args>, the real gh with every request through the unix-socket
+// forwarder below (forwardSocket, which each client that can send to a socket reuses). The
+// forward command module belongs to its client task.
 // Table authentication belongs to writer-connection.cjs; the insertAll transport below is
 // independent of it. Stage A has no writer settings and uses only the output-pipe channel.
 'use strict';
@@ -14,6 +16,9 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
+const tls = require('node:tls');
+const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 const local = require('node:module').createRequire(__filename);
 
@@ -364,7 +369,8 @@ class Recorder {
   }
   collectionError(reason) {
     // Only recorder-owned reason codes cross this boundary; callers cannot print an exception.
-    const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'upload_failed', 'writer_unavailable', 'test_failure', 'client_observation_failed']);
+    const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'upload_failed', 'writer_unavailable', 'test_failure', 'client_observation_failed',
+      'forward_listen_failed', 'forward_tls_refused', 'forward_head_refused']);
     const code = allowed.has(reason) ? reason : 'client_observation_failed';
     warning(code);
     try { return this.locking ? this.errorLocked(code) : this.withLock(() => this.errorLocked(code)); } catch { return null; }
@@ -410,7 +416,8 @@ class Recorder {
         } else if (fields.route === '/graphql') {
           fields.graphql_cost = readGraphqlCost(descriptor.body, headers['content-encoding']);
           if (fields.graphql_cost !== null) { fields.charge_class = 'charged_graphql'; fields.charged_units = fields.graphql_cost; }
-          else if (saved.boundedQuery) { fields.charge_class = 'charged_graphql'; fields.charge_upper_bound = '1'; fields.charge_basis = GRAPHQL_BASIS; }
+          // A forwarder reads the request body after the start, so it hands it in here.
+          else if (descriptor.requestBody !== undefined ? noConnections(descriptor.requestBody) : saved.boundedQuery) { fields.charge_class = 'charged_graphql'; fields.charge_upper_bound = '1'; fields.charge_basis = GRAPHQL_BASIS; }
         } else { fields.charge_upper_bound = '1'; fields.charge_basis = REST_BASIS; }
       }
       return this.appendLocked(this.row('response', `${seq}/response`, fields));
@@ -509,12 +516,11 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
   delete env['INPUT_GITHUB-TOKEN'];
   // GH_TOKEN is owned by the calling release script; do not mutate its parent environment.
   if (!fs.existsSync(path.join(dir, 'node'))) fs.symlinkSync(process.execPath, path.join(dir, 'node'));
-  for (const filename of ['recorder.cjs', 'preload.cjs', 'gh.cjs', 'forward.cjs', 'writer-connection.cjs']) {
+  for (const filename of ['recorder.cjs', 'preload.cjs', 'forward.cjs', 'writer-connection.cjs']) {
     if (fs.existsSync(path.join(sourceDir, filename))) fs.copyFileSync(path.join(sourceDir, filename), path.join(dir, filename));
   }
-  if (fs.existsSync(path.join(sourceDir, 'bin', 'gh'))) {
-    fs.mkdirSync(path.join(dir, 'bin'), { mode: 0o700 }); fs.copyFileSync(path.join(sourceDir, 'bin', 'gh'), path.join(dir, 'bin', 'gh')); fs.chmodSync(path.join(dir, 'bin', 'gh'), 0o700);
-  }
+  // The gh every client runs by this path; it runs the real gh as it is until `ready` exists.
+  fs.mkdirSync(path.join(dir, 'bin'), { mode: 0o700 }); fs.copyFileSync(path.join(sourceDir, 'bin', 'gh'), path.join(dir, 'bin', 'gh')); fs.chmodSync(path.join(dir, 'bin', 'gh'), 0o700);
   writeFile(path.join(dir, 'real-gh'), executable('gh', env));
   const runner = runnerContext({ env });
   let matrix = JSON.parse(env.INPUT_MATRIX ?? env.API_RECORD_MATRIX ?? 'null') ?? {};
@@ -631,9 +637,243 @@ async function postJob({ env = process.env, print = writeStdout } = {}) {
   }
   return recorder.closeTable(configuredTransport(recorder), { print });
 }
+// The unix-socket forwarder, shared by each client that can send its requests to a socket (gh's
+// http_unix_socket; curl's --unix-socket): plain HTTP/1.1, one request a connection. The request
+// head (64 KiB at most) names the host. For an API host the start is written as the head arrives,
+// before the upstream connect. The head goes upstream with `Connection: close`, over TLS to the
+// Host on port 443 (or the Host's own port) with that server name, or in plain TCP to
+// API_RECORD_TEST_UPSTREAM, honored only where API_RECORD_TEST=1, with the Host kept; the connect
+// has connectTimeoutMs. Bytes are relayed both ways until either side closes. The answer's status
+// and five rate headers are read off the first bytes upstream, past any 1xx head, before its body.
+// A /graphql answer's body (4 MiB at most) and its request's (1 MiB at most) are kept in memory
+// for the cost and the bound, then dropped; no other header and no other body is kept. The
+// response is written when the answer ends, and an error row where no answer head came (a refused
+// or timed-out connect, a failed handshake, a reset, a client gone first). Any other host is
+// relayed and never recorded. A first byte 0x16 (a TLS hello sent to the socket) and a head that
+// is no request close the connection with a collection_error and no start.
+const HEAD_LIMIT = 64 * 1024;
+const REQUEST_BODY_LIMIT = 1024 * 1024;
+const ANSWER_BODY_LIMIT = 4 * 1024 * 1024;
+const ANSWER_HEADERS = new Set(['content-encoding', ...Object.keys(RATE).map(name => `x-ratelimit-${name}`)]);
+const HOP_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection']);
+function parseHead(text, request) {
+  const [first, ...lines] = text.split('\r\n');
+  const match = request ? /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(first) : /^HTTP\/\d(?:\.\d)? (\d{3})(?: |$)/.exec(first);
+  if (!match) return null;
+  const headers = [];
+  for (const line of lines) {
+    const index = line.indexOf(':');
+    if (index <= 0) { if (request) return null; continue; }
+    headers.push({ name: line.slice(0, index).trim().toLowerCase(), value: line.slice(index + 1).trim(), line });
+  }
+  const value = name => headers.find(header => header.name === name)?.value;
+  const chunked = /(?:^|,)\s*chunked\s*$/i.test(value('transfer-encoding') ?? '');
+  if (!request) {
+    const kept = {};
+    for (const header of headers) if (ANSWER_HEADERS.has(header.name)) kept[header.name] = header.value;
+    return { status: Number(match[1]), headers: kept, chunked };
+  }
+  let target = match[2], host = value('host');
+  if (/^https?:\/\//i.test(target)) { const url = new URL(target); host ??= url.host; target = `${url.pathname}${url.search}`; }
+  const authority = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(host ?? '');
+  if (!target.startsWith('/') || !authority) return null;
+  return { method: match[1], path: target, hostname: authority[1].replace(/^\[|\]$/g, '').toLowerCase(),
+    port: authority[2] ? Number(authority[2]) : null, authorization: value('authorization') ?? null, chunked,
+    upstreamHead: Buffer.from([first, ...headers.filter(header => !HOP_HEADERS.has(header.name)).map(header => header.line), 'Connection: close', '', ''].join('\r\n'), 'latin1') };
+}
+function dechunk(bytes) {
+  const parts = [];
+  for (let at = 0; ;) {
+    const end = bytes.indexOf('\r\n', at);
+    if (end < 0) return null;
+    const size = Number.parseInt(bytes.subarray(at, end).toString('latin1').split(';')[0].trim(), 16);
+    if (!Number.isSafeInteger(size) || size < 0) return null;
+    if (size === 0) return Buffer.concat(parts);
+    at = end + 2;
+    if (at + size + 2 > bytes.length) return null;
+    parts.push(bytes.subarray(at, at + size));
+    at += size + 2;
+  }
+}
+function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000 }) {
+  const env = recorder.env;
+  let test = null;
+  if (env.API_RECORD_TEST === '1' && env.API_RECORD_TEST_UPSTREAM) {
+    // A test's stand-in, never GitHub: a malformed address fails the listen, not over to TLS.
+    test = /^\[?([^\]]+)\]?:(\d{1,5})$/.exec(env.API_RECORD_TEST_UPSTREAM);
+    if (!test) return Promise.reject(new Error('invalid test upstream'));
+  }
+  const open = new Set();
+  let idle = null;
+  const relay = (socket, done) => {
+    let head = Buffer.alloc(0), answer = Buffer.alloc(0), upstream = null, seq = null, graphql = false, finished = false;
+    let status = null, headers = null, responseAt = null, responseOffsetNs = null, requestChunked = false, answerChunked = false;
+    let sent = { chunks: [], bytes: 0 }, kept = { chunks: [], bytes: 0 }, fromClient = null, fromUpstream = null;
+    const keep = (store, chunk, limit) => { store.bytes += chunk.length; if (store.bytes <= limit + HEAD_LIMIT) store.chunks.push(chunk); };
+    const body = (store, limit, chunked) => {
+      if (store.bytes > limit + HEAD_LIMIT) return null;
+      const bytes = Buffer.concat(store.chunks);
+      return chunked ? dechunk(bytes) : bytes;
+    };
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      // Neither side's later bytes reach a store or the other side: the exchange is decided.
+      if (fromClient) socket.off('data', fromClient);
+      if (fromUpstream) upstream.off('data', fromUpstream);
+      if (seq !== null) {
+        if (status === null) recorder.error(seq);
+        else recorder.response(seq, { status, headers, responseAt, responseOffsetNs, ...(graphql
+          ? { body: body(kept, ANSWER_BODY_LIMIT, answerChunked), requestBody: body(sent, REQUEST_BODY_LIMIT, requestChunked) } : {}) });
+      }
+      head = answer = null; sent = kept = null;
+      if (!socket.destroyed) socket.end(() => socket.destroy());
+      done();
+    };
+    const refuse = reason => { finished = true; recorder.collectionError(reason); socket.destroy(); done(); };
+    const read = chunk => {
+      if (status !== null) { if (graphql) keep(kept, chunk, ANSWER_BODY_LIMIT); return; }
+      if (answer === null) return;
+      answer = Buffer.concat([answer, chunk]);
+      for (let end = answer.indexOf('\r\n\r\n'); end >= 0; end = answer.indexOf('\r\n\r\n')) {
+        const parsed = end + 4 <= HEAD_LIMIT ? parseHead(answer.subarray(0, end).toString('latin1'), false) : null;
+        if (!parsed) { answer = null; return; }
+        const rest = answer.subarray(end + 4);
+        if (parsed.status >= 100 && parsed.status < 200 && parsed.status !== 101) { answer = rest; continue; }
+        ({ status, headers } = parsed); answerChunked = parsed.chunked;
+        responseAt = new Date().toISOString(); responseOffsetNs = recorder.offset();
+        answer = null;
+        if (graphql && rest.length) keep(kept, rest, ANSWER_BODY_LIMIT);
+        return;
+      }
+      if (answer.length > HEAD_LIMIT) answer = null;
+    };
+    const connect = (request, rest) => {
+      const host = test ? test[1] : request.hostname, port = test ? Number(test[2]) : request.port ?? 443;
+      upstream = test ? net.connect({ host, port }) : tls.connect({ host, port, ALPNProtocols: ['http/1.1'], ...(net.isIP(host) ? {} : { servername: host }) });
+      const timer = setTimeout(() => upstream.destroy(), connectTimeoutMs);
+      upstream.once(test ? 'connect' : 'secureConnect', () => clearTimeout(timer));
+      upstream.on('error', () => { /* 'close' follows; no upstream message reaches a log. */ });
+      upstream.once('close', () => { clearTimeout(timer); finish(); });
+      fromUpstream = chunk => {
+        if (finished) return;
+        if (seq !== null) read(chunk);
+        if (!socket.destroyed && !socket.write(chunk)) upstream.pause();
+      };
+      upstream.on('data', fromUpstream);
+      socket.on('drain', () => upstream.resume());
+      upstream.on('drain', () => socket.resume());
+      fromClient = chunk => {
+        if (finished) return;
+        if (graphql) keep(sent, chunk, REQUEST_BODY_LIMIT);
+        if (!upstream.write(chunk)) socket.pause();
+      };
+      upstream.write(request.upstreamHead);
+      if (rest.length) fromClient(rest);
+      socket.on('data', fromClient);
+      socket.on('end', () => upstream.end());
+      socket.resume();
+    };
+    const onHead = chunk => {
+      if (!head.length && chunk[0] === 0x16) return refuse('forward_tls_refused');
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf('\r\n\r\n');
+      if (end < 0 ? head.length > HEAD_LIMIT : end + 4 > HEAD_LIMIT) return refuse('forward_head_refused');
+      if (end < 0) return;
+      socket.off('data', onHead);
+      socket.pause();
+      let request = null;
+      try { request = parseHead(head.subarray(0, end).toString('latin1'), true); } catch { /* No request. */ }
+      if (!request) return refuse('forward_head_refused');
+      const rest = head.subarray(end + 4);
+      head = null;
+      if (isApiHost(request.hostname)) {
+        seq = recorder.start({ method: request.method, url: `https://${request.hostname}${request.path}`, client, authorization: request.authorization });
+        graphql = seq !== null && normalizeRoute(request.path) === '/graphql';
+        requestChunked = request.chunked;
+      }
+      connect(request, rest);
+    };
+    socket.on('data', onHead);
+    socket.on('error', () => { /* 'close' follows. */ });
+    socket.on('close', () => { if (upstream && !upstream.destroyed) upstream.destroy(); else finish(); });
+    return { abort() { socket.destroy(); upstream?.destroy(); finish(); } };
+  };
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    const connection = relay(socket, () => { open.delete(connection); if (!open.size && idle) idle(); });
+    open.add(connection);
+  });
+  // Stop listening, wait for the open connections to end (ms at most), then end the rest, each
+  // with its response or error row.
+  const close = (ms = 5000) => new Promise(resolve => {
+    server.close();
+    const timer = setTimeout(() => { idle = null; for (const connection of [...open]) connection.abort(); resolve(); }, ms);
+    idle = () => { clearTimeout(timer); resolve(); };
+    if (!open.size) idle();
+  });
+  return new Promise((resolve, reject) => {
+    // sun_path holds 108 bytes with its terminating zero; never let a longer path be cut short.
+    if (Buffer.byteLength(listen) > 107) { reject(new Error('socket path over 107 bytes')); return; }
+    server.once('error', reject);
+    server.listen(listen, () => { server.off('error', reject); server.on('error', () => {}); resolve({ close }); });
+  });
+}
+
+// `gh -- <args>`, which bin/gh runs: the real gh (API_RECORD_REAL_GH, else real-gh) as this
+// process's child, with its arguments, standard input, output and error untouched, GH_TELEMETRY=false
+// and GH_CONFIG_DIR a directory of its own (mode 0700) holding the forwarder's socket, a config.yml
+// of the one line naming it as gh's http_unix_socket, and a copy of the caller's hosts.yml where
+// one exists. gh sends every request there, REST, GraphQL, uploads and each redirect hop, with
+// `Connection: close`. TERM, INT and HUP are passed on. It exits with gh's status, or 128 plus
+// gh's signal, once the open connections have ended (5 s at most), and removes the directory.
+// Where the recorder cannot open or the socket cannot listen, gh runs alone with the caller's own
+// configuration after a collection_error: the caller is never failed.
+const RELAYED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+function ghConfigDir(env) {
+  if (env.GH_CONFIG_DIR) return env.GH_CONFIG_DIR;
+  if (env.XDG_CONFIG_HOME) return path.join(env.XDG_CONFIG_HOME, 'gh');
+  return path.join(env.HOME || os.homedir(), '.config', 'gh');
+}
+async function runGh(args, env = process.env) {
+  const argv = args[0] === '--' ? args.slice(1) : args;
+  let real = env.API_RECORD_REAL_GH || '';
+  if (!real) try { real = readText(path.join(env.RUNNER_TEMP || '', 'api-record', 'real-gh')).trim(); } catch { /* No gh named. */ }
+  let recorder = null, work = null, forwarder = null, childEnv = env;
+  try {
+    recorder = new Recorder({ env });
+    work = fs.mkdtempSync(path.join(recorder.dir, 'gh-'));
+    const socket = path.join(work, 'socket');
+    writeFile(path.join(work, 'config.yml'), `http_unix_socket: ${JSON.stringify(socket)}\n`);
+    const hosts = path.join(ghConfigDir(env), 'hosts.yml');
+    if (fs.existsSync(hosts)) { fs.copyFileSync(hosts, path.join(work, 'hosts.yml')); fs.chmodSync(path.join(work, 'hosts.yml'), 0o600); }
+    forwarder = await forwardSocket(recorder, { listen: socket, client: 'gh' });
+    childEnv = { ...env, GH_CONFIG_DIR: work, GH_TELEMETRY: 'false' };
+  } catch {
+    if (recorder) recorder.collectionError('forward_listen_failed'); else warning('recorder_unavailable');
+    if (work) fs.rmSync(work, { recursive: true, force: true });
+    work = null;
+  }
+  let code = 127, signal = null, pass = null;
+  if (real) {
+    const child = spawn(real, argv, { env: childEnv, stdio: 'inherit' });
+    pass = new Map(RELAYED_SIGNALS.map(name => [name, () => { try { child.kill(name); } catch { /* gh has ended. */ } }]));
+    for (const [name, handler] of pass) process.on(name, handler);
+    [code, signal] = await new Promise(resolve => {
+      child.once('error', () => { warning('gh_unavailable'); resolve([127, null]); });
+      child.once('exit', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+    });
+  } else warning('gh_unavailable');
+  if (forwarder) await forwarder.close(5000);
+  if (pass) for (const [name, handler] of pass) process.off(name, handler);
+  if (work) fs.rmSync(work, { recursive: true, force: true });
+  process.exitCode = signal ? 128 + os.constants.signals[signal] : code ?? 1;
+}
+
 async function cli(argv = process.argv.slice(2), env = process.env) {
-  const recorder = new Recorder({ env });
   const [command, ...args] = argv;
+  // gh runs its caller's command whatever state the recorder is in, so it opens the recorder itself.
+  if (command === 'gh') return runGh(args, env);
+  const recorder = new Recorder({ env });
   const seq = args[args.indexOf('--seq') + 1];
   if (command === 'upload') return upload(recorder);
   if (command === 'flush') return recorder.mode === 'log' ? recorder.flushLog() : new InsertAllWriter(recorder, configuredTransport(recorder)).flush();
@@ -656,14 +896,14 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
     return;
   }
   if (command === 'error') { recorder.error(seq); return; }
-  if (command === 'gh' || command === 'forward') {
-    // Client modules are copied by main only when their tasks have supplied them.
-    const filename = recorder.file(`${command}.cjs`);
+  if (command === 'forward') {
+    // Its client module is copied by main only once its task has supplied it.
+    const filename = recorder.file('forward.cjs');
     if (fs.existsSync(filename)) return local(filename).run(args, recorder);
   }
   throw new Error('unsupported recorder command');
 }
 
 module.exports = { Recorder, InsertAllWriter, openJob, postJob, cli, canonical, logical, digest, timestamp,
-  normalizeRoute, isApiHost, runnerContext, readGraphqlCost, headersObject, insertAllTransport, modeFor };
+  normalizeRoute, isApiHost, runnerContext, readGraphqlCost, headersObject, insertAllTransport, modeFor, forwardSocket };
 if (require.main === module) cli().catch(() => { warning('command_failed'); });

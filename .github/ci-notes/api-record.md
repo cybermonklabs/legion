@@ -112,6 +112,48 @@ Curl retains its retries, backoff, `Retry-After` handling and timeout arguments,
 A non-API host passes through unrecorded, and a test's `-D` file counts only answered attempts.
 Go uses the quality report's recording transport, and mise uses the GitHub backend's forwarded `api_url` for both install and `mise x`.
 
+
+## gh and the shared Unix-socket forwarder
+
+The action copies `bin/gh` and saves the executable on its current `PATH` in `real-gh`.
+`gh-read.sh` supplies its own real executable through `API_RECORD_REAL_GH`, so a test's stand-in stays the executable that runs.
+The wrapper execs that executable unchanged before `ready` exists, for a non-`github.com` `GH_HOST`, or when an upper- or lower-case `HTTP_PROXY` or `HTTPS_PROXY` is nonempty.
+Those stand-ins and proxied requests are not recorded as this job's GitHub budget.
+Otherwise it runs `recorder.cjs gh -- <args>` with the action's saved Node.
+The helper's free `GET /rate_limit` probe takes this route too, still bounded by `timeout 30`.
+
+Each gh command gets a mode-0700 directory containing its socket, a one-line `http_unix_socket` config and a mode-0600 copy of the caller's `hosts.yml`, when present.
+The config source is `GH_CONFIG_DIR`, then `XDG_CONFIG_HOME/gh`, then `~/.config/gh`.
+The real gh inherits its arguments and standard input, output and error; only its config directory and `GH_TELEMETRY=false` change.
+TERM, INT and HUP reach the child.
+After gh exits, the forwarder drains connections for at most five seconds, removes the directory and returns gh's status, or 128 plus its signal.
+A listen failure writes a `forward_listen_failed` collection error and runs gh with its original configuration.
+
+`forwardSocket(recorder, { listen, client, connectTimeoutMs })` is the one forwarder reused by socket clients.
+Its connect timeout defaults to 300 seconds and covers TLS setup.
+It records the request head before connecting upstream, forces `Connection: close`, skips informational response heads and timestamps the final response head.
+Only the two API hosts consume a request number; other hosts are relayed without observations.
+A TLS hello sent directly to the socket is refused with `forward_tls_refused`, and a malformed head or one above 64 KiB with `forward_head_refused`, each without a start.
+It reads GraphQL request and answer bytes only in memory for the existing bound and cost rules, including chunk framing and gzip answers.
+`API_RECORD_TEST_UPSTREAM=<host:port>` selects a plain local upstream with the original Host only under `API_RECORD_TEST=1`.
+
+### Runner gh version and checks
+
+The forwarder requires gh 1.12.0 or later, which introduced `http_unix_socket`.
+Job [146091318457](https://github.com/cybermonklabs/legion/actions/runs/47652441294/job/146091318457), `changelog-fragments`, ran on `ubuntu-24.04-arm` image `20261129.199.1` at head `ca1f2f4db486f45950f9bde69c2d35c81d808b9f`.
+Its setup log, read on 2026-12-06, identifies that image and links its [included-software readme](https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261129.199/images/ubuntu/Ubuntu2404-Arm64-Readme.md), which lists **GitHub CLI 2.106.0**.
+This is image-version evidence, not a test of the recorder on that job.
+
+Run `node --test .github/actions/api-record/test/*.test.cjs` for the recorder and forwarder checks, including a fake gh speaking the captured HTTP/1.1 bytes.
+The wire fixtures under `testdata/gh-wire/` were captured locally with plain gh 2.98.0 and synthetic credentials; their README records each command.
+They are not claimed as captures from the runner's gh 2.106.0.
+`bash .github/scripts/api-record-gh.test.sh` also runs those Node checks, then drives the actual gh on PATH against `gh-read-stand-in.py`.
+It compares pages, retries and command lookups with the stand-in's own request log, checks the GraphQL cost and bound, excludes a proxied stand-in and kills an in-flight recorder to leave its unanswered start.
+The test job queues this harness under `api_record_gh_test`, whose gate includes the recorder, fixtures, helper and stand-in.
+`gh-read.test.sh` retains its existing cases and adds recorder-enabled draft-release, forged-marker and bounded `rate_limit` cases; its gate includes the recorder too.
+Tests use isolated job directories and disable the real runner output channel.
+The Actions run at the final tested head remains the evidence for the runner's gh; a local run on gh 2.98.0 cannot replace it.
+
 ## Research corrections retained in the census
 
 The research's 49 endpoint groups expand to workflow-step rows, so the two row counts are not comparable.

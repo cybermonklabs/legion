@@ -49,6 +49,12 @@ the files a case writes to <state dir>, read at each request:
                follows, before any refusal, with the text of redirect-body as its body.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
+  recorder     present: recorder-only cases keep api.github.com and uploads.github.com in
+               release and redirect URLs and add the five rate headers to JSON answers.
+               Existing cases leave it absent and keep their original answers.
+  pages        N: GET /repos/o/r/pulls returns a one-item JSON list, with a Link to the next
+               page through N. Its Host is kept, so a recorder's socket handles every page.
+               Run/cache list cases use `body` for their normal JSON envelopes.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
 body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
 
@@ -148,6 +154,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         data = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if os.path.exists(os.path.join(state, "recorder")):
+            resource = "graphql" if urllib.parse.urlsplit(self.path).path == "/graphql" else "core"
+            headers = list(headers)
+            supplied = {name.lower() for name, _ in headers}
+            for name, value in [("x-ratelimit-resource", resource), ("x-ratelimit-limit", "15000"),
+                                ("x-ratelimit-remaining", "14999"), ("x-ratelimit-used", "1"),
+                                ("x-ratelimit-reset", "1800000000")]:
+                if name not in supplied:
+                    headers.append((name, value))
         for name, value in headers:
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
@@ -219,7 +234,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif os.path.exists(os.path.join(state, "redirect")) and path == "/repos/o/r/moved":
             data = read("redirect-body").encode()
             self.send_response(301)
-            self.send_header("Location", "http://api.github.localhost/repos/o/r/pulls/1")
+            self.send_header("Location", "https://api.github.com/repos/o/r/pulls/1"
+                             if os.path.exists(os.path.join(state, "recorder"))
+                             else "http://api.github.localhost/repos/o/r/pulls/1")
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -260,10 +277,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer(200, {"data": {"repository": {"release": None}}})
         elif os.path.exists(os.path.join(state, "release")) and path.startswith("/repos/o/r/releases"):
             time.sleep(float(read("release-delay", "0.3")))
-            self.answer(200, RELEASE)
+            release = dict(RELEASE)
+            if os.path.exists(os.path.join(state, "recorder")):
+                for name in ("url", "html_url", "upload_url"):
+                    release[name] = release[name].replace("http://", "https://").replace("github.localhost", "github.com")
+            self.answer(200, release)
         elif os.path.exists(os.path.join(state, "workflow")) and path == "/repos/o/r/actions/workflows/ci.yaml":
             self.answer(200, {"id": 7, "node_id": "W_7", "name": "ci", "path": ".github/workflows/ci.yaml",
                               "state": "active"})
+        elif os.path.exists(os.path.join(state, "workflow")) and path == "/graphql":
+            self.answer(200, {"data": {"repository": {"defaultBranchRef": {"name": "main"}}}})
         elif os.path.exists(os.path.join(state, "raw")) and path == "/repos/o/r/raw":
             with open(os.path.join(state, "raw"), "rb") as handle:
                 data = handle.read()
@@ -272,6 +295,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif read("pages") and path == "/repos/o/r/pulls":
+            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("page", ["1"])[0])
+            headers = []
+            if page < int(read("pages")):
+                scheme = "https" if os.path.exists(os.path.join(state, "recorder")) else "http"
+                headers.append(("Link", f'<{scheme}://{self.headers["Host"]}{path}?page={page + 1}>; rel="next"'))
+            self.answer(200, [{"number": page}], headers)
         elif read("answer", "200") == "404":
             self.answer(404, {"message": "Not Found",
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})
