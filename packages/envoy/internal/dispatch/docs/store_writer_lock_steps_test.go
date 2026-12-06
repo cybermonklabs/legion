@@ -38,9 +38,10 @@ const storeStepWait = 30 * time.Second
 //   - the block-index tick's pass over an owed document (indexOwedDocument), which takes the
 //     document's owner lock in its read phase and, in its write phase, the document's
 //     document_block_versions row (the block index's queueStand), the blocks' nodes in ascending
-//     (kind, id), then their document_blocks rows; it then appends the settlement's
-//     artifact.references_indexed event before the tuples. The tuples keep the event
-//     that recorded the version as their graph cause (graphstore.QueueCaused);
+//     (kind, id), then their document_blocks rows; it then appends what the index stated under
+//     the event that recorded the version, an event the log held before the tick began
+//     (graphstore.QueueCaused), so it appends no event of its own and its tuples' cause is in the
+//     log before any step of it;
 //   - a settlement that writes a version (commitVersion): the owner lock, then, first in its write
 //     phase, the document's fence row (lockSettlementFence), the block index as the tick runs it,
 //     the artifact.version event, and then what the index stated under it (appendEvents);
@@ -262,10 +263,9 @@ func (r *docsWriterRig) tick() docsWriter {
 			},
 			docsBlockNodesStep(),
 			docsBlockRowsStep("the block nodes"),
-			docsEventAppendStep(),
 			{
-				// The tuples keep artifact.created as their graph cause, while their reference
-				// stamp names the settlement event appended just before them.
+				// The tuples carry the artifact.created that recorded the version, which the log
+				// held before the tick began, so no event of this path orders them.
 				name: "the block index's tuple append", order: docsTupleStep, fenced: true,
 				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
