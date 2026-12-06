@@ -372,10 +372,12 @@ func (c opClient) PutTags(ctx context.Context, item Item, set map[string]string,
 	return opItemOf(out)
 }
 
+var opFieldEscaper = strings.NewReplacer(`\`, `\\`, `.`, `\.`, `=`, `\=`)
+
 // opEscape is name as an op field assignment names a section or a field: a period, an equal sign
 // and a backslash each after a backslash, as `op item create --help` says (op 2.41.1).
 func opEscape(name string) string {
-	return strings.NewReplacer(`\`, `\\`, `.`, `\.`, `=`, `\=`).Replace(name)
+	return opFieldEscaper.Replace(name)
 }
 
 // Archive runs op item delete --archive on the item.
