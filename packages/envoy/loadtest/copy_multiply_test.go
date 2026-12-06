@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -786,25 +789,82 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 }
 
-// TestCopyRebuildsTheEmbeddingsIndex copies a small source and finds the HNSW index
-// embeddings_cosine present after the copy, and checkCopyComplete refusing a copy whose buildindex
-// step is missing. The copy drops the index before writing the embeddings' replicas and rebuilds
-// it after, so a replica's vectors are not inserted one at a time into the live index.
+// copyTestHNSWIndexes are the HNSW indexes of embeddings the migrations build: embeddings_cosine
+// (0072), which holds every kind's vectors, and the partial index of the issue, ask and message
+// windows' vectors alone (20261206023335 to 20261206023337).
+var copyTestHNSWIndexes = []string{"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"}
+
+// embeddingsHNSWIndexes reads every HNSW index of embeddings from the catalog, by its access
+// method, each name to its definition (pg_get_indexdef).
+func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select i.relname::text, pg_get_indexdef(i.oid)
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+		where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes := map[string]string{}
+	var name, definition string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+		indexes[name] = definition
+		return nil
+	}); err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	return indexes
+}
+
+// migratedHNSWIndexes reads the HNSW indexes of embeddings before a copy and requires each of
+// copyTestHNSWIndexes among them.
+func migratedHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+	t.Helper()
+	indexes := embeddingsHNSWIndexes(t, ctx, pool)
+	for _, name := range copyTestHNSWIndexes {
+		if _, ok := indexes[name]; !ok {
+			t.Fatalf("the migrated database holds no HNSW index %s on embeddings; it holds %v", name, slices.Sorted(maps.Keys(indexes)))
+		}
+	}
+	return indexes
+}
+
+// requireHNSWIndexesRebuilt requires embeddings to hold exactly the HNSW indexes it held before
+// the copy, each with the definition it had.
+func requireHNSWIndexesRebuilt(t *testing.T, ctx context.Context, pool *store.Pool, before map[string]string) {
+	t.Helper()
+	after := embeddingsHNSWIndexes(t, ctx, pool)
+	for name, definition := range before {
+		got, ok := after[name]
+		switch {
+		case !ok:
+			t.Errorf("the copy left no HNSW index %s on embeddings", name)
+		case got != definition:
+			t.Errorf("the copy rebuilt %s as %q, the migrations built it as %q", name, got, definition)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			t.Errorf("the copy left an HNSW index %s on embeddings that the migrated database did not hold", name)
+		}
+	}
+}
+
+// TestCopyRebuildsTheEmbeddingsIndex copies a small source and finds every HNSW index of
+// embeddings the migrated database held before the copy - embeddings_cosine and the partial
+// indexes of the issue, ask and message windows - present after it with the same definition, and
+// checkCopyComplete refusing a copy whose buildindex step is missing. The copy drops every HNSW
+// index of embeddings before writing the embeddings' replicas and rebuilds each after, so a
+// replica's vectors are not inserted one at a time into a live index.
 func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "HNSW", 2)
+	before := migratedHNSWIndexes(t, ctx, database.Pool)
 	opts := copyOptions{CopyID: "hnsw-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	var reg *string
-	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.embeddings_cosine')::text`).Scan(&reg); err != nil {
-		t.Fatal(err)
-	}
-	if reg == nil {
-		t.Fatal("the copy left no embeddings_cosine index")
-	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
 	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err != nil {
 		t.Fatalf("checkCopyComplete on a finished copy: %v", err)
 	}
@@ -814,6 +874,40 @@ func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err == nil {
 		t.Fatal("checkCopyComplete passed a copy whose buildindex step is missing")
 	}
+}
+
+// TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex stops a copy at its first replicate step,
+// after its dropindex step and before its buildindex step (StopAfterSteps counts replicate
+// steps), finds no HNSW index of embeddings there, then resumes the copy under the same copy id
+// and finds every HNSW index the migrated database held back with the same definition: the
+// resumed copy rebuilds them from the definitions the drop step recorded, since the catalog no
+// longer holds them.
+func TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "HNSW", 2)
+	before := migratedHNSWIndexes(t, ctx, database.Pool)
+	opts := copyOptions{CopyID: "hnsw-resume", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped", err)
+	}
+	for step, want := range map[string]bool{copyStepDropIndex: true, copyStepBuildIndex: false} {
+		var done bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from public.loadtest_copy_progress where copy_id = 'hnsw-resume' and step = $1)`, step).Scan(&done); err != nil {
+			t.Fatal(err)
+		}
+		if done != want {
+			t.Fatalf("the stopped copy's %s step done = %t, want %t", step, done, want)
+		}
+	}
+	if left := embeddingsHNSWIndexes(t, ctx, database.Pool); len(left) > 0 {
+		t.Fatalf("after the copy's dropindex step embeddings still holds the HNSW indexes %v", slices.Sorted(maps.Keys(left)))
+	}
+	opts.StopAfterSteps = 0
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
 }
 
 // TestEachReplicaTakesARankOfItsOwnInOrder copies two projects at m = 3 and verifies that every

@@ -450,7 +450,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.shiftTimes(ctx); err != nil {
 		return err
 	}
-	if err := mp.dropEmbeddingsIndex(ctx); err != nil {
+	if err := mp.dropEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
@@ -468,7 +468,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 	}
-	if err := mp.buildEmbeddingsIndex(ctx); err != nil {
+	if err := mp.buildEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
 	if err := mp.numbers(ctx); err != nil {
@@ -504,33 +504,76 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 	return true, nil
 }
 
-// dropEmbeddingsIndex drops the HNSW index embeddings_cosine before the embeddings' replicas are
-// written, and buildEmbeddingsIndex rebuilds it once every replica is written. Writing each
-// replica's embeddings under the live index puts pgvector back on the per-row on-disk insertions
-// that dominate the copy's run time at ten times production, the same reason cmd/dispatch-seed's
-// writeEmbeddings drops the index around its own vector writes; both steps are resumable rows of
-// public.loadtest_copy_progress, so a copy resumed between them rebuilds the index once, and
-// checkCopyComplete refuses a copy whose buildindex row is missing.
-func (mp *copyMultiplier) dropEmbeddingsIndex(ctx context.Context) error {
+// copyHNSWIndexesSQL records every HNSW index of embeddings, read from the catalog by its access
+// method, with its name and its definition (pg_get_indexdef), in the copy's own schema, which the
+// maps step made before the drop step runs.
+const copyHNSWIndexesSQL = `create table loadtest_copy.hnsw_indexes as
+	select i.relname::text as name, pg_get_indexdef(i.oid) as definition
+	from pg_index x
+	join pg_class i on i.oid = x.indexrelid
+	join pg_am a on a.oid = i.relam
+	where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`
+
+// dropEmbeddingsIndexes drops every HNSW index of embeddings before the embeddings' replicas are
+// written, and buildEmbeddingsIndexes rebuilds each once every replica is written. A vector goes
+// into each HNSW index whose predicate it meets - embeddings_cosine, which holds every kind's
+// vectors, and since migrations 20261206023335 to 20261206023337 the partial index of the issue,
+// ask or message windows' vectors alone - and writing each replica's embeddings under a live
+// index puts pgvector back on the per-row on-disk insertions that dominate the copy's run time at
+// ten times production, the same reason cmd/dispatch-seed's writeEmbeddings drops the index around
+// its own vector writes. The drop names no index by hand: it reads every HNSW index of embeddings
+// from the catalog, so one a later migration adds is dropped and rebuilt too, and records each
+// one's name and definition in loadtest_copy.hnsw_indexes in the transaction that drops them. Both
+// steps are resumable rows of public.loadtest_copy_progress, so a copy resumed between them reads
+// the recorded definitions and rebuilds what the drop dropped, once, and checkCopyComplete refuses
+// a copy whose buildindex row is missing.
+func (mp *copyMultiplier) dropEmbeddingsIndexes(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepDropIndex, "", 0, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `drop index if exists embeddings_cosine`); err != nil {
-			return fmt.Errorf("drop the HNSW index: %w", err)
+		if _, err := tx.Exec(ctx, copyHNSWIndexesSQL); err != nil {
+			return fmt.Errorf("record the HNSW indexes of embeddings: %w", err)
+		}
+		rows, err := tx.Query(ctx, `select name from loadtest_copy.hnsw_indexes order by name`)
+		if err != nil {
+			return fmt.Errorf("read the HNSW indexes of embeddings: %w", err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read the HNSW indexes of embeddings: %w", err)
+		}
+		for _, name := range names {
+			if _, err := tx.Exec(ctx, `drop index public.`+quoteIdent(name)); err != nil {
+				return fmt.Errorf("drop the HNSW index %s: %w", name, err)
+			}
 		}
 		return nil
 	})
 	return err
 }
 
-// buildEmbeddingsIndex rebuilds embeddings_cosine with the same statement cmd/dispatch-seed's
-// writeEmbeddings uses, serial (max_parallel_maintenance_workers = 0) so the build holds its graph
-// in the backend's own memory and asks the host's shared memory for nothing.
-func (mp *copyMultiplier) buildEmbeddingsIndex(ctx context.Context) error {
+// buildEmbeddingsIndexes rebuilds each HNSW index the drop step recorded from its recorded
+// definition, serial (max_parallel_maintenance_workers = 0) so each build holds its graph in the
+// backend's own memory and asks the host's shared memory for nothing.
+func (mp *copyMultiplier) buildEmbeddingsIndexes(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepBuildIndex, "", 0, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `create index embeddings_cosine on embeddings using hnsw (embedding vector_cosine_ops) where (embedding is not null)`); err != nil {
-			return fmt.Errorf("build the HNSW index: %w", err)
+		rows, err := tx.Query(ctx, `select name, definition from loadtest_copy.hnsw_indexes order by name`)
+		if err != nil {
+			return fmt.Errorf("read the HNSW indexes the drop step recorded: %w", err)
+		}
+		var name, definition string
+		var indexes [][2]string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+			indexes = append(indexes, [2]string{name, definition})
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the HNSW indexes the drop step recorded: %w", err)
+		}
+		for _, index := range indexes {
+			if _, err := tx.Exec(ctx, index[1]); err != nil {
+				return fmt.Errorf("build the HNSW index %s: %w", index[0], err)
+			}
 		}
 		return nil
 	})
