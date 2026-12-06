@@ -501,12 +501,18 @@ function dayEnd(date: string, clock: WallClock): number | undefined {
 const HOUR_STEPS = [1, 3, 6, 12];
 const DAY_STEPS = [1, 7, 28] as const;
 
-/** Whole steps from local midnight, including a clock change. */
+/** Whole steps from local midnight, including a clock change. Each candidate is the first local
+ *  whole hour at or after one hour past the last: a change of part of an hour, such as Lord
+ *  Howe's 30 minutes, leaves every later step of one hour off the whole hour, so each step
+ *  realigns to the local clock rather than keeping the offset it started with. */
 function hourTicks(from: number, to: number, hours: number, clock: WallClock): GanttTick[] {
   const ticks: GanttTick[] = [];
-  const wall = clock.read(from);
-  const past = (wall.minute * 60 + wall.second) * 1000 + (from % 1000);
-  for (let at = past === 0 ? from : from - past + HOUR; at <= to; at += HOUR) {
+  const wholeHourFrom = (at: number): number => {
+    const wall = clock.read(at);
+    const past = (wall.minute * 60 + wall.second) * 1000 + (at % 1000);
+    return past === 0 ? at : at - past + HOUR;
+  };
+  for (let at = wholeHourFrom(from); at <= to; at = wholeHourFrom(at + HOUR)) {
     const read = clock.read(at);
     if (read.minute === 0 && read.second === 0 && read.hour % hours === 0) {
       ticks.push({ at, day: read.hour === 0 });

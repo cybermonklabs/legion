@@ -2276,6 +2276,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "title",
   },
   {
+    file: `${FEATURES}/issue-page/plan-filter/GanttChart.tsx`,
+    holds:
+      "the caller's own word for the heading of the chart's third column, the Plan view's `PLAN_WORDS.serves`",
+    written: "third.heading",
+  },
+  {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
     holds: "the assignee badge's text colour, a class of the theme's badge tone",
     written: "tone.text",

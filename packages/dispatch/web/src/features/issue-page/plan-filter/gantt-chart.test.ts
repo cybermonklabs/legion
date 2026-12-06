@@ -310,9 +310,17 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
         const id = blockOf(one.label);
         const start = one.start === undefined ? null : clock(one.start);
         if (one.end !== undefined) {
-          return [{ steps: [record(id, "merge", start, clock(one.end), "passed")], task: id }];
+          return [
+            {
+              needs: null,
+              steps: [record(id, "merge", start, clock(one.end), "passed")],
+              task: id,
+            },
+          ];
         }
-        return start === null ? [] : [{ steps: [record(id, "step", start, null, "")], task: id }];
+        return start === null
+          ? []
+          : [{ needs: null, steps: [record(id, "step", start, null, "")], task: id }];
       })
     ),
     tasks: sketches.map((one) =>
@@ -363,6 +371,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
       issue: theIssue(),
       blocks: blocks({ t2: "45m" }),
       steps: steps({
+        needs: null,
         steps: [record("t2", "step", clock("17:00"), null, "")],
         task: "t2",
       }),
@@ -1025,6 +1034,47 @@ test("a span over 2026-11-01 in America/Los_Angeles stands its ticks at local wa
   ]);
 });
 
+// A clock change of part of an hour: Lord Howe Island moves its clock on 30 minutes at 02:00 on
+// 4 October 2026 (15:30Z). From 00:30 local (14:00Z) to 13:00 local (02:00Z the next day), the
+// ticks of 1 hour stand at every whole local hour, 02:00 aside, which that day does not have:
+// once the change is past, a step of one hour from the tick before reads :30 and realigns.
+test("a span over a clock change of 30 minutes stands its ticks at whole local hours", () => {
+  const zone = "Australia/Lord_Howe";
+  const from = Date.parse("2026-10-03T14:00:00Z");
+  const to = Date.parse("2026-10-04T02:00:00Z");
+  const layout = chartOf([{ dependsOn: [], end: to, key: "A", label: "A", start: from }], {
+    now: to,
+    timeZone: zone,
+  });
+  const wall = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    timeZone: zone,
+  });
+  expect([wall.format(layout.axis.from), wall.format(layout.axis.to)]).toEqual(["00:30", "13:00"]);
+  expect(layout.axis.step).toBe(HOUR);
+  expect(layout.axis.ticks.map((tick) => wall.format(tick.at))).toEqual([
+    "01:00",
+    "03:00",
+    "04:00",
+    "05:00",
+    "06:00",
+    "07:00",
+    "08:00",
+    "09:00",
+    "10:00",
+    "11:00",
+    "12:00",
+    "13:00",
+  ]);
+  expect(ticksOf(layout).slice(0, 3)).toEqual([
+    "2026-10-03T14:30:00.000Z",
+    "2026-10-03T16:00:00.000Z",
+    "2026-10-03T17:00:00.000Z",
+  ]);
+});
+
 test("due 2026-11-25 in America/Los_Angeles ends at 2026-11-26T08:00:00Z", () => {
   const layout = chartOf(asIssues([{ estimate: 60, label: "A" }]), { due: "2026-11-25" });
   expect(layout.due).toBe(Date.parse("2026-11-26T08:00:00Z"));
@@ -1137,7 +1187,7 @@ test("one with no record", () => {
     planTaskRows({
       issue: theIssue(),
       blocks: blocks({ t1: "30m" }),
-      steps: steps({ steps: [], task: "t1" }),
+      steps: steps({ needs: null, steps: [], task: "t1" }),
       tasks: [task("t1", { text: "T1" })],
     })
   );
@@ -1242,7 +1292,11 @@ test("a stopped last record with no task started after it: the task is open", ()
   });
   expect(rows.map((row) => [row.key, row.end])).toEqual([["default", undefined]]);
   // A task that started before the stop replaces nothing.
-  const earlier = { steps: [record("t9", "step", "2026-11-30T09:00:00Z", null, "")], task: "t9" };
+  const earlier = {
+    needs: null,
+    steps: [record("t9", "step", "2026-11-30T09:00:00Z", null, "")],
+    task: "t9",
+  };
   const both = planTaskRows({
     issue: theIssue(),
     blocks: [],
@@ -1309,7 +1363,11 @@ test("a block of the spec with a Legion task's id matches nothing", () => {
   const rows = planTaskRows({
     issue: theIssue(),
     blocks: blocks({ t9: "45m" }),
-    steps: steps({ steps: [record("t9", "step", clock("17:00"), null, "")], task: "t9" }),
+    steps: steps({
+      needs: null,
+      steps: [record("t9", "step", clock("17:00"), null, "")],
+      task: "t9",
+    }),
     tasks: [
       { ...task("t9", { text: "The spec's t9" }), id: blockNodeId("spec", "t9") },
       task("t1", { text: "T1" }),
@@ -1330,6 +1388,7 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
       issue: theIssue(),
       blocks: blocks({ t1: "30m", t2: "30m" }),
       steps: steps({
+        needs: null,
         steps: [record("default", "step", clock("17:00"), null, "")],
         task: "default",
       }),
@@ -1350,6 +1409,7 @@ test("the tasks Legion's run carries are ended when it ends by a passed merge re
     issue: theIssue(),
     blocks: blocks({ t1: "30m", t2: "30m" }),
     steps: steps({
+      needs: null,
       steps: [
         record("default", "step", clock("17:00"), clock("17:40"), "passed"),
         record("default", "merge", clock("17:40"), clock("17:50"), "passed"),
@@ -1380,6 +1440,7 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
       issue: theIssue(clock("18:30")),
       blocks: blocks({ t1: "30m" }),
       steps: steps({
+        needs: null,
         steps: [record("default", "step", clock("17:00"), null, "")],
         task: "default",
       }),
@@ -1401,7 +1462,11 @@ test("an own task of a closed issue with no Legion task is ended at the close", 
   const rows = planTaskRows({
     issue: theIssue(clock("18:00")),
     blocks: blocks({ t1: "30m", t2: "30m" }),
-    steps: steps({ steps: [record("t1", "step", clock("17:00"), null, "")], task: "t1" }),
+    steps: steps({
+      needs: null,
+      steps: [record("t1", "step", clock("17:00"), null, "")],
+      task: "t1",
+    }),
     tasks: [task("t1", { text: "T1" }), task("t2", { chips: needs("t1"), text: "T2" })],
   });
   expect(rows.map((row) => [row.label, row.end, row.ended])).toEqual([
