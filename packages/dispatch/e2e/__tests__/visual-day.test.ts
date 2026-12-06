@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 
-import { testTimeout } from "../test-timeout";
 import { calendarDay, dayCrossing, nextDayStart, PAGE_CLOCK_LEAD_MS } from "../visual-day";
 
 // The day arithmetic e2e/visual-seed.ts decides with: whether the span from a write's start to the
@@ -11,9 +10,8 @@ import { calendarDay, dayCrossing, nextDayStart, PAGE_CLOCK_LEAD_MS } from "../v
 
 const at = (iso: string): Date => new Date(iso);
 
-/** A visual row's span past the write's end: its page clock starts `PAGE_CLOCK_LEAD_MS` after
- *  `seededAt` and the row ends within its test timeout (e2e/test-timeout.ts). */
-const drawnPastSeedMs = PAGE_CLOCK_LEAD_MS + testTimeout;
+/** How far past the write's end each visual row holds its page's date (e2e/visual.e2e.ts). */
+const drawnPastSeedMs = PAGE_CLOCK_LEAD_MS;
 
 test("the calendar day of an instant is the day its zone's clock reads", () => {
   // The time of day the seed ended at in the merge-group run whose rows were drawn under
@@ -37,7 +35,7 @@ test("a window inside one UTC day does not cross", () => {
 
 test("a window that ends past UTC midnight crosses, and the next day starts at that midnight", () => {
   // The failed run's shape: the seed began before midnight and ended at 23:59:37Z, so its rows'
-  // pages, whose clocks start at 00:00:37Z, read the next day.
+  // pages, whose clocks stood at 00:00:37Z, read the next day.
   const start = at("2026-12-06T23:59:30Z");
   const end = at("2026-12-06T23:59:37Z");
   const midnight = at("2026-12-07T00:00:00.000Z");

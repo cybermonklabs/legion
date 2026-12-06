@@ -41,9 +41,10 @@
  *  - The clock. `/` and `/agents` draw relative times ("2 minutes ago") that move with the gap
  *    between the seed and the shot, and `<EarlierApproval>` draws the seeded day's own date.
  *    Nothing else in this suite freezes a clock for a whole page; `page.clock.install()` is used
- *    by rows that drive time themselves. Here each row installs it a minute after the moment
- *    `e2e/visual-seed.ts` wrote the corpus (`seededAt`), so every relative label reads the same
- *    gap on every run - a fixed literal would drift against a corpus written at wall-clock time.
+ *    by rows that drive time themselves. Here each row holds the page's `Date` a minute after the
+ *    moment `e2e/visual-seed.ts` wrote the corpus (`seededAt`, `page.clock.setFixedTime`), so
+ *    every relative label reads the same gap on every run and the page's date is the corpus's
+ *    day - a fixed literal would drift against a corpus written at wall-clock time.
  *    The `<time>` elements (`web/src/features/refs/Timestamp.tsx`, `web/src/features/inbox/
  *    Inbox.tsx`, `web/src/features/ask-body/EarlierApproval.tsx`) are painted over as well, by the
  *    page itself (`e2e/visual-time.css`; the mask list below says why that is not a mask). The
@@ -187,7 +188,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
   await withAlice(browser, async (page) => {
     // Install the guard before navigation so it sees the page's first requests and socket frames.
     const writes = await guardSharedCorpus(page, seed.readMarks);
-    // The page's clock, pinned a minute after the corpus was written. Every relative label
+    // The page's clock, held a minute after the corpus was written. Every relative label
     // these pages draw - "just now", "2 minutes ago", "0m", "Updated just now" - is that
     // label's own time against `Date.now()`, so without this a row read "just now" in a run
     // that reached it inside a minute of the seed and "2 minutes ago" in a slower one. That
@@ -201,14 +202,14 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     // Pinned from the corpus rather than from a fixed literal, because what the label reads
     // is the gap between the two: a literal would drift against a corpus written now.
     //
-    // The page's DATE stays the corpus's day too, which the Activity tab's and a priority's
-    // "Today" and "Yesterday" headings read in the page's own zone. Both projects draw in
+    // Held, not started: `setFixedTime` keeps `Date` at that instant for the whole row, so the
+    // page's DATE is the corpus's day too, which the Activity tab's and a priority's "Today"
+    // and "Yesterday" headings read in the page's own zone. Both projects draw in
     // `VISUAL_TIME_ZONE` (e2e/playwright.config.ts), and the seed keeps every row it wrote,
-    // `seededAt`, and this clock's whole run - from `seededAt` + `PAGE_CLOCK_LEAD_MS` until the
-    // row's own test timeout ends it - on one day of that zone, writing the corpus again after
-    // midnight when that span would cross it (e2e/visual-seed.ts, e2e/visual-day.ts). Before
+    // `seededAt`, and this held instant on one day of that zone, writing the corpus again after
+    // midnight when they would fall on two (e2e/visual-seed.ts, e2e/visual-day.ts). Before
     // that, a seed that ended at 23:59:37Z had its rows drawn here under "Yesterday".
-    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + PAGE_CLOCK_LEAD_MS) });
+    await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + PAGE_CLOCK_LEAD_MS));
     await page.goto(route.path(seed));
     // Read the live context's pointer rather than the row's name. The layout uses this query.
     const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))

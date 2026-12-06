@@ -18,7 +18,6 @@ import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
-import { testTimeout } from "./test-timeout";
 import { VISUAL_TIME_ZONE } from "./visual-day";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
@@ -93,6 +92,10 @@ if (clockFile !== undefined) {
       "all three engines, run `bun run e2e:clock`."
   );
 }
+
+// Measured 60 s per-test budget sized above the 29.9 s passing tail on four-worker CI runners so
+// healthy rows finish and hangs still fail fast (e2e/README.md, "The Playwright configuration").
+const testTimeout = 60_000;
 
 // Sets a 45 s per-action deadline below `testTimeout` because Playwright's 0 default lets a hung
 // action run until cleanup hides the real line (e2e/README.md, "The Playwright configuration").

@@ -14,16 +14,15 @@
  *  ONE DAY. Every row it writes, `seededAt`, and the date each row's page shows fall on one day
  *  of `VISUAL_TIME_ZONE`, the zone both visual projects draw their pages in
  *  (`e2e/visual-day.ts` says which pages head their rows by day, and what a seed written across
- *  midnight did to them). A row's page reads the corpus until a minute after the write ended and
- *  its own test timeout past that, so when the span from the write's start to that instant
- *  crosses into the next day, this waits until that day starts and writes the corpus again,
- *  once: the seed takes seconds, so a second crossing is a fault, and fails the seed by name. */
+ *  midnight did to them). Each row holds its page's date `PAGE_CLOCK_LEAD_MS` after the write
+ *  ended, so when the span from the write's start to that instant crosses into the next day,
+ *  this waits until that day starts and writes the corpus again, once: the seed takes seconds,
+ *  so a second crossing is a fault, and fails the seed by name. */
 import { writeFileSync } from "node:fs";
 
 import type { ReviewSeed, VisualSeed } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { resetDatabase } from "./seed";
-import { testTimeout } from "./test-timeout";
 import { calendarDay, dayCrossing, PAGE_CLOCK_LEAD_MS, VISUAL_TIME_ZONE } from "./visual-day";
 
 const path = process.argv[2];
@@ -43,11 +42,10 @@ interface CorpusWrite {
   readonly seed: ReviewSeed;
   /** The instant the last of the corpus was written, which is `seededAt`. */
   readonly end: Date;
-  /** The last instant a row's page can read: `PAGE_CLOCK_LEAD_MS` after `end`, and the row's whole
-   *  test timeout past that, since a row draws within its timeout (e2e/test-timeout.ts). */
-  readonly drawnUntil: Date;
+  /** The date every row's page holds: `PAGE_CLOCK_LEAD_MS` after `end` (e2e/visual.e2e.ts). */
+  readonly pageDate: Date;
   /** The first instant of the next day of `VISUAL_TIME_ZONE`, when the span from `start` to
-   *  `drawnUntil` crosses into it. */
+   *  `pageDate` crosses into it. */
   readonly crossing: Date | undefined;
 }
 
@@ -57,17 +55,16 @@ async function writeCorpus(): Promise<CorpusWrite> {
   await resetDatabase();
   const seed = await seedReviewRoutes({ boundMs: seedBoundMs });
   const end = new Date();
-  const drawnUntil = new Date(end.getTime() + PAGE_CLOCK_LEAD_MS + testTimeout);
-  const crossing = dayCrossing(start, drawnUntil, VISUAL_TIME_ZONE);
-  return { crossing, drawnUntil, end, seed, start };
+  const pageDate = new Date(end.getTime() + PAGE_CLOCK_LEAD_MS);
+  const crossing = dayCrossing(start, pageDate, VISUAL_TIME_ZONE);
+  return { crossing, end, pageDate, seed, start };
 }
 
 /** The span a write and the pages that read it cover, as a sentence's clause. */
 function spanOf(write: CorpusWrite): string {
   return (
-    `from ${write.start.toISOString()} to ${write.end.toISOString()}, and a row's page reads ` +
-    `it until ${write.drawnUntil.toISOString()} (its clock starts ${PAGE_CLOCK_LEAD_MS / 1000} s ` +
-    `after the write and its row ends within ${testTimeout / 1000} s)`
+    `from ${write.start.toISOString()} to ${write.end.toISOString()}, and each row's page holds ` +
+    `its date at ${write.pageDate.toISOString()}, ${PAGE_CLOCK_LEAD_MS / 1000} s after the write`
   );
 }
 

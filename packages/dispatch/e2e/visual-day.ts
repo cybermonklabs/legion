@@ -5,16 +5,16 @@
  *  zone: the Activity tab's "Today" and "Yesterday" (`dayLabel`,
  *  `web/src/features/activity/activity-model.ts`), and a priority's history, which reads its
  *  today from the page's clock (`web/src/features/priorities/PriorityMargin.tsx`). Each row
- *  starts its page clock a minute after the seed finished (`seededAt`, `e2e/visual.e2e.ts`) and
- *  draws within its own test timeout. A seed that wrote its rows before midnight, read by a page
- *  whose clock stood past it, headed those rows "Yesterday": a merge-group run seeded at
- *  23:59:37Z failed `issue-activity` and `priority` on it.
+ *  holds its page's date a minute after the seed finished (`seededAt`, `e2e/visual.e2e.ts`). A
+ *  seed that wrote its rows before midnight, read by a page whose clock stood past it, headed
+ *  those rows "Yesterday": a merge-group run seeded at 23:59:37Z failed `issue-activity` and
+ *  `priority` on it.
  *
  *  So every row the seed writes, `seededAt`, and the date the page shows fall on one day of
  *  `VISUAL_TIME_ZONE`. `e2e/playwright.config.ts` draws both visual projects' pages in that zone,
  *  whatever zone the host or the container runs in, and `e2e/visual-seed.ts` writes the corpus
- *  again after midnight when the span from its first write to the end of the last row's page
- *  would leave one day of it (`dayCrossing`).
+ *  again after midnight when the span from its first write to the page's held date would leave
+ *  one day of it (`dayCrossing`).
  *
  *  It imports nothing: the config, which the container loads, and the seed, which the host runs,
  *  both read the one zone from here. */
@@ -23,9 +23,9 @@
  *  its corpus inside. */
 export const VISUAL_TIME_ZONE = "UTC";
 
-/** How long after `seededAt` each visual row starts its page clock (`page.clock.install`,
- *  `e2e/visual.e2e.ts`); the page's clock runs on from there until the row ends, so the seed
- *  counts the corpus's day from the write's start to this lead and a row's timeout past it. */
+/** How long after `seededAt` each visual row holds its page's date (`page.clock.setFixedTime`,
+ *  `e2e/visual.e2e.ts`), so the seed counts the corpus's day from the write's start to this lead
+ *  past its end. */
 export const PAGE_CLOCK_LEAD_MS = 60_000;
 
 /** The most a search for the next day looks ahead of an instant. A day runs 24 hours, 25 on the

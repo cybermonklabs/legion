@@ -607,8 +607,6 @@ work and needing more. A censored tail changes what the maximum means, not what 
 to cover; a row that hangs still fails inside a minute.
 It lengthens no row's work; a row that needs it has already lost whatever it was waiting for.
 Raise it only from a measurement of the same shape, over the same population.
-It lives in `e2e/test-timeout.ts`, as `expectTimeout` lives in `e2e/expect-timeout.ts`, because
-`e2e/visual-seed.ts` reads it to keep its corpus on one day and must not import the config.
 
 `actionTimeout`:
 The per-action deadline, and the one timeout Playwright leaves at 0 by default - no deadline at
@@ -1105,9 +1103,10 @@ as a failure rather than as a flake.
 zone the seed keeps the corpus inside, whatever zone the host or the container runs in. The
 Activity tab's and a priority's "Today" and "Yesterday" headings read the page's own day, and a
 merge-group run whose seed ended at 23:59:37Z, read by a page whose clock stood past midnight,
-headed those rows "Yesterday" and failed `issue-activity` and `priority`. `e2e/visual-seed.ts`
-writes the corpus again after that zone's midnight when the span from its first write to the
-end of the last row's page would cross it (`dayCrossing`, unit-tested in
+headed those rows "Yesterday" and failed `issue-activity` and `priority`. Each row holds its
+page's date a minute after the seed (`page.clock.setFixedTime`, `e2e/visual.e2e.ts`), and
+`e2e/visual-seed.ts` writes the corpus again after that zone's midnight when the span from its
+first write to that held date would cross it (`dayCrossing`, unit-tested in
 `e2e/__tests__/visual-day.test.ts`).
 
 `snapshotPathTemplate`:
