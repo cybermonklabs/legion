@@ -19,11 +19,11 @@ import (
 // squared (RereadOverallFor), since every pod rereads each accepted name, so the fleet makes at
 // most one reread Describe every 10 seconds, 8,640 a day. Each costs a Get for a title the store
 // has listed, and a List and a Get for one it has not, so rereads alone could spend up to 17,280
-// requests a day; the daily budget's hold stops them at four fifths of
-// BROKER_ONEPASSWORD_DAILY_REQUESTS. It bounds POST /reread alone. A session's ask for a name the
-// broker does not serve rereads it through the miss path, which no bucket of this budget bounds
-// across the deployment, and which this store answers from its last List within ReadLag, with no
-// request (Store.Describe, secretstore.ReadOptions.WithinReadLag). Its burst is four, the measured
+// requests a day. Describe has its own daily cap of a tenth of
+// BROKER_ONEPASSWORD_DAILY_REQUESTS, within the shared four-fifths hold, so rereads
+// leave room for reloads. This rate bounds POST /reread alone. Miss-path rereads
+// answer the last List with no call, even after a failed reload (Store.Describe,
+// secretstore.ReadOptions.WithinReadLag). Its burst is four, the measured
 // floor of one person's write sequence, which internal/cipher/api's RereadOverallFor never divides
 // (its limits.go says how that floor was measured).
 var RereadBudget = ratelimit.Limit{Every: 10 * time.Second, Burst: 4}

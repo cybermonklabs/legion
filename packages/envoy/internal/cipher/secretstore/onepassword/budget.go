@@ -28,7 +28,8 @@ const (
 	// SpendList is a List of the vault, on a store that holds an earlier result to answer
 	// instead: it holds once the moving 24 hours would pass four fifths of the budget.
 	SpendList Spending = iota + 1
-	// SpendDescribe is a Describe's read of one title, held as SpendList is.
+	// SpendDescribe is a Describe's read of one title. It also holds at a tenth of
+	// the budget, so rereads cannot consume all of the reload headroom.
 	SpendDescribe
 	// SpendFirst is a List's or a Describe's call on a store that holds no earlier result to
 	// answer, such as one that starts during a hold: it spends from the reserve up to the whole
@@ -56,9 +57,9 @@ func (s Spending) String() string {
 // Budget is the deployment's daily budget of 1Password requests, which the store spends from
 // before each call it makes.
 type Budget interface {
-	// Spend counts n requests spent for s, and answers false, counting nothing, where s may hold
-	// and the moving 24 hours plus n would pass limit - limit/5; for SpendFirst past limit itself
-	// it answers ErrBudgetSpent, counting nothing (Spending says which may hold).
+	// Spend counts every request in the shared total. List and Describe hold before
+	// that total plus n would pass limit-limit/5; Describe also holds before its own
+	// moving count would pass limit/10. SpendFirst past limit answers ErrBudgetSpent.
 	Spend(ctx context.Context, s Spending, n int) (spent bool, err error)
 }
 
@@ -104,8 +105,8 @@ type pgBudget struct {
 	log   *slog.Logger
 
 	mu sync.Mutex
-	// holding is whether this replica's last List or Describe held.
-	holding bool
+	// holding is the call that held, or zero. A List cannot end a Describe-only hold.
+	holding Spending
 	// passedAt is when this replica last logged passedMessage.
 	passedAt time.Time
 }
@@ -140,18 +141,24 @@ func (b *pgBudget) Spend(ctx context.Context, call Spending, n int) (bool, error
 	at := b.now().UTC()
 	hour := at.Truncate(time.Hour)
 	reserve := b.limit / 5
-	var spent int
+	var spent, describes int
 	paid, pastHold := false, false
 	err := b.db.InTx(ctx, func(tx secretstore.Tx) error {
 		if err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, budgetLock); err != nil {
 			return fmt.Errorf("lock the 1Password request count: %w", err)
 		}
-		if err := tx.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint from onepassword_requests where hour >= $1`, hour.Add(-24*time.Hour)).Scan(&spent); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint,
+			coalesce(sum(describe_requests), 0)::bigint from onepassword_requests where hour >= $1`,
+			hour.Add(-24*time.Hour)).Scan(&spent, &describes); err != nil {
 			return fmt.Errorf("read the 1Password request count: %w", err)
 		}
 		pastHold = spent+n > b.limit-reserve
 		switch call {
 		case SpendRead:
+		case SpendDescribe:
+			if pastHold || describes+n > b.limit/10 {
+				return nil
+			}
 		case SpendFirst:
 			if spent+n > b.limit {
 				return ErrBudgetSpent
@@ -161,8 +168,13 @@ func (b *pgBudget) Spend(ctx context.Context, call Spending, n int) (bool, error
 				return nil
 			}
 		}
-		if err := tx.Exec(ctx, `insert into onepassword_requests (hour, requests) values ($1, $2)
-			on conflict (hour) do update set requests = onepassword_requests.requests + excluded.requests`, hour, n); err != nil {
+		describe := 0
+		if call == SpendDescribe {
+			describe = n
+		}
+		if err := tx.Exec(ctx, `insert into onepassword_requests (hour, requests, describe_requests) values ($1, $2, $3)
+			on conflict (hour) do update set requests = onepassword_requests.requests + excluded.requests,
+			describe_requests = onepassword_requests.describe_requests + excluded.describe_requests`, hour, n, describe); err != nil {
 			return fmt.Errorf("add to the 1Password request count: %w", err)
 		}
 		if err := tx.Exec(ctx, `delete from onepassword_requests where hour < $1`, hour.Add(-budgetKeep)); err != nil {
@@ -190,10 +202,13 @@ func (b *pgBudget) Spend(ctx context.Context, call Spending, n int) (bool, error
 func (b *pgBudget) held(call Spending, spent, reserve int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.holding {
+	if b.holding != 0 {
+		if call == SpendList {
+			b.holding = SpendList
+		}
 		return
 	}
-	b.holding = true
+	b.holding = call
 	b.log.Warn(heldMessage, "call", call.String(), "spent", spent, "budget", b.limit, "reserve", reserve)
 }
 
@@ -203,8 +218,8 @@ func (b *pgBudget) spent(call Spending, total int, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
-	case (call == SpendList || call == SpendDescribe) && b.holding:
-		b.holding = false
+	case (call == SpendList || call == SpendDescribe) && b.holding != 0 && (call != SpendList || b.holding != SpendDescribe):
+		b.holding = 0
 		b.log.Info(resumedMessage, "call", call.String(), "spent", total, "budget", b.limit)
 	case call == SpendRead && total > b.limit && (b.passedAt.IsZero() || at.Sub(b.passedAt) >= time.Hour):
 		b.passedAt = at

@@ -303,12 +303,20 @@ To end the grants at once under a hold, raise `BROKER_ONEPASSWORD_DAILY_REQUESTS
 Weigh the new number against the account's own daily limit, which 1Password enforces whatever the broker counts.
 Deleting the 1Password service account does not end either sooner: a read inside the six minutes answers the replica's kept copy without a call, a held list answers its last result without a call, and a broker started afterwards cannot read the vault at all.
 The one step that stops every read at once is to stop every broker replica: the kept copies live in each replica's memory, and go with it.
-Lists and rereads hold at four fifths of the budget, and a held call answers
-its last result; a replica that holds no earlier result, such as one starting during a hold,
-spends from the last fifth, and past the whole budget its start fails as on any store failure.
-Value reads are never held. Two replicas that reload every five minutes list the vault 576 times
-a day, which a budget of 900 holds under its hold point of 720 with room for changes, rereads and
-value reads. [Health and logs](#health-and-logs) names the lines a hold writes.
+Lists and rereads hold at four fifths of the shared budget. Rereads also have their own
+deployment-wide cap of a tenth of that budget, counted in the same moving window and
+included in the shared total. This applies to signed and unsigned `/reread` calls and their
+peer rereads: once their cap is spent, they answer the last result without a call.
+A normal post-write reread still reads the write while that cap has room. Under a reread
+hold, a write waits for the next reload to be served; the CLI reports that its reread did
+not see the write.
+A replica with no earlier result spends from the last fifth, and past the whole budget
+its start fails as on any store failure. Value reads are never held. At a budget of 900,
+the reread cap is 90 and the shared hold point is 720. Two replicas list 576 times a day
+at five-minute intervals, leaving 54 requests below the hold for changed-item reads and
+other reads even if rereads spend their full cap. Size the budget for those calls too,
+and for the extra partly overlapping hour.
+[Health and logs](#health-and-logs) names the lines a hold writes.
 
 `BROKER_SERVICE_ACCOUNT_SECRETS` binds each `google-service-account` and `anthropic-federation`
 secret to the one Google service account the broker may mint a token for, whitespace-separated
