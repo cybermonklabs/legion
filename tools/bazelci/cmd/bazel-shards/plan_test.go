@@ -1,0 +1,475 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// fakeQuery answers each expression from a table and counts the calls; an expression the table
+// does not hold fails the run, so a test sees the exact expression the plan sends.
+type fakeQuery struct {
+	answers map[string][]target
+	calls   int
+}
+
+func (f *fakeQuery) query(expr string) ([]target, error) {
+	f.calls++
+	answer, ok := f.answers[expr]
+	if !ok {
+		return nil, fmt.Errorf("the fake query holds no answer for %s", expr)
+	}
+	return answer, nil
+}
+
+// gitRepo makes a repository with one commit for each message, on one line of history, and
+// returns its directory and the commits, oldest first. The global and system git configurations
+// are left out, so the tests read no setting of the machine.
+func gitRepo(t *testing.T, messages ...string) (string, []string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	git(t, dir, "init", "-q", "-b", "main")
+	var commits []string
+	for i, message := range messages {
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte(fmt.Sprintf("%d %s\n", i, message)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "add", "file.txt")
+		git(t, dir, "commit", "-q", "-m", message)
+		commits = append(commits, git(t, dir, "rev-parse", "HEAD"))
+	}
+	return dir, commits
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=bazel-shards", "-c", "user.email=bazel-shards@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2026-12-06T00:00:00Z", "GIT_COMMITTER_DATE=2026-12-06T00:00:00Z")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func labels(prefix string, n int) []target {
+	var out []target
+	for i := range n {
+		out = append(out, target{Label: fmt.Sprintf("%s:t%02d_test", prefix, i)})
+	}
+	return out
+}
+
+// sampleConfigurations is a configuration file of each kind: shards on both architectures, a
+// label two configurations share, a tagged configuration, a build configuration whose compile-only
+// target is manual, a test configuration with a manual test, the browser jobs and lint. answers
+// is what the query gives each of them.
+func sampleConfigurations(t *testing.T, root string) (string, map[string][]target) {
+	t.Helper()
+	goFile(t, filepath.Join(root, "pkg", "tagged", "memory_test.go"), "memory", "func TestUnderMemory(t *testing.T) {}")
+	// A job's step files: a package of no Go test, whose target adds nothing to the tag's filter.
+	if err := os.MkdirAll(filepath.Join(root, "ci", "jobs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ci", "jobs", "BUILD.bazel"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := configurationsFile{Configurations: []configuration{
+		{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{},
+			PatternSets: []patternSet{{From: "a/a", Patterns: []string{"//pkg/a/...", "-//pkg/a/skip:all"}}, {From: "b/b", Patterns: []string{"//pkg/shared:shared_test"}}}},
+		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
+			PatternSets: []patternSet{{From: "c/c", Patterns: []string{"//pkg/c/...", "//pkg/shared:shared_test"}}}},
+		{Name: "x86-64-build", Architecture: "x86-64", Job: "shard", Command: "build", Flags: []string{},
+			PatternSets: []patternSet{{From: "d/compile-only", Patterns: []string{"//pkg/d:d_benchdb_build", "//pkg/d"}}, {From: "d/wild", Patterns: []string{"//pkg/d2/..."}}}},
+		{Name: "arm64-memory", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--config=memory"}, Tag: "memory", StartupFlags: []string{"--host_jvm_args=-Xmx1g"},
+			PatternSets: []patternSet{{From: "e/e", Patterns: []string{"//pkg/tagged:tagged_test", "//ci/jobs:e_steps"}}}},
+		{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, RunUnder: ".github/scripts/race_memory.py",
+			PatternSets: []patternSet{{From: "f/f", Patterns: []string{"//pkg/f/..."}}}},
+		{Name: "browser-alone", Architecture: "x86-64", Job: "browser", BrowserJob: "alone", Command: "test", Flags: []string{"--test_env=LANG=C.UTF-8"},
+			PatternSets: []patternSet{{From: "dispatch-browser/alone", Patterns: []string{"//web:alone_a", "//web:alone_b"}}}},
+		{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{},
+			PatternSets: []patternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+			PatternSets: []patternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
+	}}
+	path := filepath.Join(root, "configurations.json")
+	writeJSON(t, path, file)
+
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		var got []target
+		switch c.Name {
+		case "x86-64":
+			got = append(labels("//pkg/a/one", 7), target{Label: "//pkg/shared:shared_test"}, target{Label: "//pkg/a/one:manual_test", Manual: true})
+		case "x86-64-timeout-900":
+			got = append(labels("//pkg/c", 5), target{Label: "//pkg/shared:shared_test"})
+		case "x86-64-build":
+			got = []target{{Label: "//pkg/d:d_benchdb_build", Manual: true}, {Label: "//pkg/d:d", Manual: true}, {Label: "//pkg/d2:wild_build", Manual: true}, {Label: "//pkg/d2:d2"}}
+		case "arm64-memory":
+			got = []target{{Label: "//pkg/tagged:tagged_test"}, {Label: "//ci/jobs:e_steps"}}
+		case "arm64":
+			got = labels("//pkg/f", 9)
+		case "browser-alone":
+			got = []target{{Label: "//web:alone_b"}, {Label: "//web:alone_a"}}
+		case "browser-embedder":
+			got = []target{{Label: "//web:embedder"}}
+		case "lint":
+			got = []target{{Label: "//ci/jobs:lint_steps"}, {Label: "//ci/checks:named_check", Manual: true}, {Label: "//ci/checks:other_check", Manual: true}}
+		}
+		answers[c.expression()] = got
+	}
+	return path, answers
+}
+
+// placed is one label of one configuration in one entry of a job.
+type placed struct{ job, entry, configuration, label string }
+
+func everyPlaced(p *shardPlan) []placed {
+	var out []placed
+	for job, entries := range map[string][]entry{"shard": p.Shard, "browser": p.Browser, "lint": p.Lint} {
+		for _, e := range entries {
+			for _, g := range e.Groups {
+				for _, label := range g.Labels {
+					out = append(out, placed{job, e.Entry, g.Configuration, label})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// TestPlanListsEveryLabelOnce: each label a configuration's query gives is in exactly one entry,
+// once, in that configuration's group, and no other label is: a manual target is left out unless
+// a pattern of its configuration names it (a compile-only target, a lint check), as bazel test and
+// bazel build leave out a manual target a wildcard matches; each architecture's labels, sorted, are
+// split over its shard entries in contiguous runs whose counts differ by at most one, as
+// bazel-select.sh leg splits a unit's; the browser configurations are in their browser jobs and
+// lint in lint; and each group's label file holds its labels.
+func TestPlanListsEveryLabelOnce(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	configs, answers := sampleConfigurations(t, root)
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	q := &fakeQuery{answers: answers}
+	var stdout, stderr bytes.Buffer
+	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "3", "--shards-arm64", "2", "--out", out}, &stdout, &stderr, deps{query: q.query})
+	if status != 0 {
+		t.Fatalf("exit %d: %s", status, stderr.String())
+	}
+	if q.calls != len(answers) {
+		t.Errorf("%d queries, want one for each of the %d configurations", q.calls, len(answers))
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// What the plan must hold: each configuration's labels, less the manual targets that only a
+	// wildcard matches.
+	file, err := readConfigurations(configs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wildcardManual := map[[2]string]bool{
+		{"x86-64", "//pkg/a/one:manual_test"}:   true,
+		{"x86-64-build", "//pkg/d2:wild_build"}: true,
+		{"lint", "//ci/checks:other_check"}:     true,
+	}
+	want := map[[2]string]bool{}
+	for _, c := range file.Configurations {
+		for _, tg := range answers[c.expression()] {
+			if key := [2]string{c.Name, tg.Label}; !wildcardManual[key] {
+				want[key] = true
+			}
+		}
+	}
+	seen := map[[2]string]int{}
+	for _, pl := range everyPlaced(p) {
+		seen[[2]string{pl.configuration, pl.label}]++
+	}
+	for key := range want {
+		if seen[key] != 1 {
+			t.Errorf("%s of %s is listed %d times, want once", key[1], key[0], seen[key])
+		}
+	}
+	for key, n := range seen {
+		if !want[key] {
+			t.Errorf("%s of %s is listed %d times and is no label of that configuration", key[1], key[0], n)
+		}
+	}
+	for key := range wildcardManual {
+		if seen[key] != 0 {
+			t.Errorf("%s of %s, a manual target only a wildcard matches, is listed", key[1], key[0])
+		}
+	}
+	for _, key := range [][2]string{{"x86-64-build", "//pkg/d:d_benchdb_build"}, {"x86-64-build", "//pkg/d:d"}, {"lint", "//ci/checks:named_check"}} {
+		if seen[key] != 1 {
+			t.Errorf("%s of %s, a manual target a pattern names, is listed %d times, want once", key[1], key[0], seen[key])
+		}
+	}
+
+	byName := map[string]configuration{}
+	for _, c := range file.Configurations {
+		byName[c.Name] = c
+	}
+	for _, pl := range everyPlaced(p) {
+		c := byName[pl.configuration]
+		switch {
+		case c.Job == "browser" && (pl.job != "browser" || pl.entry != c.BrowserJob):
+			t.Errorf("%s of %s is in %s %s, want the browser job %s", pl.label, c.Name, pl.job, pl.entry, c.BrowserJob)
+		case c.Job != "browser" && pl.job != c.Job:
+			t.Errorf("%s of %s is in the job %s, want %s", pl.label, c.Name, pl.job, c.Job)
+		}
+	}
+
+	// The shard entries: per architecture, the given count at most, contiguous runs of the sorted
+	// (label, configuration) pairs, counts within one of each other.
+	for arch, count := range map[string]int{"x86-64": 3, "arm64": 2} {
+		var entries []entry
+		for _, e := range p.Shard {
+			if e.Architecture == arch {
+				entries = append(entries, e)
+			}
+		}
+		if len(entries) != count {
+			t.Fatalf("%d %s shard entries, want %d", len(entries), arch, count)
+		}
+		var all [][2]string
+		var sizes []int
+		for i, e := range entries {
+			if want := fmt.Sprintf("%s-%d", arch, i+1); e.Entry != want {
+				t.Errorf("entry %d of %s is %s, want %s", i, arch, e.Entry, want)
+			}
+			if want := map[string]string{"x86-64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}[arch]; e.RunsOn != want {
+				t.Errorf("%s runs on %s, want %s", e.Entry, e.RunsOn, want)
+			}
+			var mine [][2]string
+			for _, g := range e.Groups {
+				for _, label := range g.Labels {
+					mine = append(mine, [2]string{label, g.Configuration})
+				}
+			}
+			sort.Slice(mine, func(i, j int) bool { return lessPair(mine[i], mine[j]) })
+			all = append(all, mine...)
+			sizes = append(sizes, len(mine))
+		}
+		if !sort.SliceIsSorted(all, func(i, j int) bool { return lessPair(all[i], all[j]) }) {
+			t.Errorf("the %s entries are not contiguous runs of the sorted labels: %v", arch, all)
+		}
+		if slices.Max(sizes)-slices.Min(sizes) > 1 || !slices.IsSortedFunc(sizes, func(a, b int) int { return b - a }) {
+			t.Errorf("the %s entries hold %v labels, want counts within one of each other, the first ones longer", arch, sizes)
+		}
+	}
+
+	// Each group carries its configuration's command and flags, and its label file holds its labels.
+	for _, e := range append(append(slices.Clone(p.Shard), p.Browser...), p.Lint...) {
+		for _, g := range e.Groups {
+			c := byName[g.Configuration]
+			if g.Command != c.Command || !slices.Equal(g.StartupFlags, nonNil(c.StartupFlags)) || g.RunUnder != c.RunUnder {
+				t.Errorf("%s/%s: command %s, startup %v, run-under %q; want those of its configuration", e.Entry, g.Configuration, g.Command, g.StartupFlags, g.RunUnder)
+			}
+			wantFlags := nonNil(c.Flags)
+			if c.Name == "arm64-memory" {
+				wantFlags = append(slices.Clone(wantFlags), "--test_filter=^(TestUnderMemory)$")
+			}
+			if !slices.Equal(g.Flags, wantFlags) {
+				t.Errorf("%s/%s: flags %v, want %v", e.Entry, g.Configuration, g.Flags, wantFlags)
+			}
+			raw, err := os.ReadFile(filepath.Join(filepath.Dir(out), g.LabelsFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Fields(string(raw)); !slices.Equal(got, g.Labels) || g.Count != len(g.Labels) || !slices.IsSorted(got) {
+				t.Errorf("%s holds %v, count %d; want the group's sorted labels %v", g.LabelsFile, got, g.Count, g.Labels)
+			}
+		}
+	}
+	if !strings.Contains(stderr.String(), "bazel-shards: the queries took") {
+		t.Errorf("the run did not print the time its queries took: %s", stderr.String())
+	}
+}
+
+func lessPair(a, b [2]string) bool {
+	if a[0] != b[0] {
+		return a[0] < b[0]
+	}
+	return a[1] < b[1]
+}
+
+// TestPlanReadsNoEventInput: the plan is the same whatever event, ref, commit or dispatch input the
+// environment of a GitHub run names, so a pull-request run, a merge-group run and a dispatch of the
+// same commit plan the same keys; its base is the first parent of the checked-out commit, read
+// from git, and a dispatch's values reach it only as flags.
+func TestPlanReadsNoEventInput(t *testing.T) {
+	root, commits := gitRepo(t, "older", "base", "head")
+	configs, answers := sampleConfigurations(t, root)
+	event := filepath.Join(t.TempDir(), "event.json")
+	writeJSON(t, event, map[string]any{
+		"inputs":       map[string]any{"two-builds-previous": commits[0], "migration-base": commits[0]},
+		"pull_request": map[string]any{"number": 7, "base": map[string]any{"sha": commits[0]}},
+		"merge_group":  map[string]any{"base_sha": commits[0], "head_sha": commits[0]},
+	})
+	run := func(env map[string]string) *shardPlan {
+		t.Helper()
+		for _, name := range []string{"GITHUB_EVENT_PATH", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_SHA", "GITHUB_BASE_REF", "GITHUB_HEAD_REF", "GITHUB_REF_NAME", "INPUT_TWO-BUILDS-PREVIOUS", "INPUT_MIGRATION-BASE"} {
+			t.Setenv(name, env[name])
+		}
+		out := filepath.Join(t.TempDir(), "shard-plan.json")
+		var stdout, stderr bytes.Buffer
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "2", "--shards-arm64", "2", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+			t.Fatalf("exit %d: %s", status, stderr.String())
+		}
+		p, err := readPlan(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.QuerySeconds = 0
+		return p
+	}
+	quiet := run(nil)
+	for _, env := range []map[string]string{
+		{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/7/merge", "GITHUB_SHA": commits[0], "GITHUB_BASE_REF": "main", "GITHUB_HEAD_REF": "feature"},
+		{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "merge_group", "GITHUB_REF": "refs/heads/gh-readonly-queue/main/pr-7-" + commits[0], "GITHUB_SHA": commits[1]},
+		{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/feature", "GITHUB_SHA": commits[0], "INPUT_TWO-BUILDS-PREVIOUS": commits[0], "INPUT_MIGRATION-BASE": commits[0]},
+	} {
+		if got := run(env); !reflect.DeepEqual(got, quiet) {
+			t.Errorf("under %v the plan is\n%+v\nand with no event it is\n%+v", env, got, quiet)
+		}
+	}
+	if quiet.Head != commits[2] || quiet.CIBaseSHA != commits[1] {
+		t.Errorf("head %s, base %s; want the checked-out commit %s and its first parent %s", quiet.Head, quiet.CIBaseSHA, commits[2], commits[1])
+	}
+	if quiet.TwoBuildsPrevious != nil {
+		t.Errorf("a plan no flag names a previous build for holds %+v", quiet.TwoBuildsPrevious)
+	}
+
+	// A dispatch names its base as a flag, and the plan writes it in place of the first parent.
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "2", "--shards-arm64", "2", "--migration-base", commits[0][:12], "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		t.Fatalf("exit %d: %s", status, stderr.String())
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.CIBaseSHA != commits[0] {
+		t.Errorf("with --migration-base the base is %s, want %s", p.CIBaseSHA, commits[0])
+	}
+}
+
+// TestShardPlanRoundTrip: the plan a run writes, label files included, reads back as the same
+// plan, and writing what was read gives the same bytes.
+func TestShardPlanRoundTrip(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	configs, answers := sampleConfigurations(t, root)
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		t.Fatalf("exit %d: %s", status, stderr.String())
+	}
+	first, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.TwoBuildsPrevious = &previousBuild{Named: "legion-envoy-v30.12.0", Commit: strings.Repeat("a", 40), SHA256: strings.Repeat("b", 64)}
+	again := filepath.Join(t.TempDir(), "shard-plan.json")
+	if err := writePlan(again, first); err != nil {
+		t.Fatal(err)
+	}
+	second, err := readPlan(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("the plan read back differs:\n%+v\n%+v", first, second)
+	}
+	if len(everyPlaced(second)) == 0 {
+		t.Errorf("the plan read back holds no label")
+	}
+	third := filepath.Join(t.TempDir(), "shard-plan.json")
+	if err := writePlan(third, second); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.ReadFile(again)
+	b, _ := os.ReadFile(third)
+	if !bytes.Equal(a, b) {
+		t.Errorf("writing the plan read back gives other bytes:\n%s\n%s", a, b)
+	}
+	// A label file that no longer holds its group's count is refused, not read as another plan.
+	g := second.Shard[0].Groups[0]
+	if err := os.WriteFile(filepath.Join(filepath.Dir(third), g.LabelsFile), []byte("//only:one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if g.Count != 1 {
+		if _, err := readPlan(third); err == nil {
+			t.Errorf("a label file that disagrees with its count was read")
+		}
+	}
+}
+
+// TestPlanRefusesABadConfiguration: a configuration file the plan cannot run as written is refused
+// before any query, with the reason.
+func TestPlanRefusesABadConfiguration(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	good := configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, PatternSets: []patternSet{{From: "a/a", Patterns: []string{"//a:all"}}}}
+	for _, c := range []struct {
+		why    string
+		change func(*configuration)
+	}{
+		{"names no architecture of a runner", func(c *configuration) { c.Architecture = "riscv" }},
+		{"runs bazel", func(c *configuration) { c.Command = "run" }},
+		{"is no job", func(c *configuration) { c.Job = "nightly" }},
+		{"is no browser job", func(c *configuration) { c.Job, c.BrowserJob = "browser", "mobile" }},
+		{"names no target", func(c *configuration) { c.PatternSets = nil }},
+		{"takes its value from the workflow", func(c *configuration) { c.Flags = []string{"--test_env=X=${{ github.sha }}"} }},
+		{"names a filter and a tag", func(c *configuration) { c.Tag, c.Flags = "memory", []string{"--test_filter=^(TestA)$"} }},
+		{"is no tag of go-tagged-tests.sh", func(c *configuration) { c.Tag = "demo" }},
+		{"starts with a subtraction", func(c *configuration) { c.PatternSets[0].Patterns = []string{"-//a:b"} }},
+	} {
+		bad := good
+		bad.PatternSets = []patternSet{{From: "a/a", Patterns: []string{"//a:all"}}}
+		c.change(&bad)
+		path := filepath.Join(t.TempDir(), "configurations.json")
+		writeJSON(t, path, configurationsFile{Configurations: []configuration{bad}})
+		q := &fakeQuery{}
+		var stdout, stderr bytes.Buffer
+		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+		if status != 2 || q.calls != 0 {
+			t.Errorf("a configuration that %s: exit %d after %d queries, want 2 before any; stderr %s", c.why, status, q.calls, stderr.String())
+		}
+	}
+	path := filepath.Join(t.TempDir(), "configurations.json")
+	writeJSON(t, path, configurationsFile{Configurations: []configuration{good, good}})
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
+		t.Errorf("two configurations of one name: exit %d, want 2", status)
+	}
+	// A configuration whose query gives no target fails the run: a pattern that names nothing is a
+	// mistake, never an empty job.
+	writeJSON(t, path, configurationsFile{Configurations: []configuration{good}})
+	q := &fakeQuery{answers: map[string][]target{good.expression(): nil}}
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
+		t.Errorf("a configuration of no target: exit %d, want 1", status)
+	}
+}

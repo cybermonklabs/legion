@@ -1,0 +1,201 @@
+// Command bazel-shards plans what each build and test job of ci.yaml runs: ci.yaml's first job
+// (changes) runs `plan`, which writes the shard plan, and each shard, browser and lint job runs
+// the configuration groups of its entry of that plan.
+//
+// Usage, from the root of the checkout, or through `bazel run`, which names the checkout
+// ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
+// ($BUILD_WORKING_DIRECTORY):
+//
+//	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
+//	                  [--migration-base <commit>] [--two-builds-previous <commit or tag>]
+//	                  [--root <checkout>] [--bazel <command>]
+//	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
+//	                  [--root <checkout>] <target or directory>...
+//
+// # plan
+//
+// plan reads the configuration file (.github/ci/configurations.json), runs one `bazel query` for
+// each configuration and prints the time each took and their sum, and writes the shard plan.
+// Each configuration's query is tests() of its targets for a test configuration, and its targets
+// themselves for a build configuration. A target tagged manual is left out unless a pattern of its
+// configuration names it, as bazel test and bazel build leave out a manual target a wildcard
+// matches and run one a pattern names: so the compile-only targets, which `bazel build //...` and
+// `bazel test //...` leave out, compile in the build configuration that names them, and a manual
+// check runs in the configuration that names it and in none whose wildcard alone matches it. A
+// configuration whose query gives no target fails the run.
+//
+// The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
+// label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
+// arm64 ones) in contiguous runs of equal count, the first runs one longer, as
+// bazel/bazel-select.sh's leg verb splits a unit's labels over its legs; an entry with no label is
+// left out. Each browser configuration goes whole to its browser job (alone, multiprocess,
+// embedder, visual), and each lint configuration to the lint job.
+//
+// The base commit of a base-reading check is the first parent of the checked-out commit, read
+// from its commit object (so a checkout of depth 1 has it too), or the commit --migration-base
+// names: a dispatch's migration-base input. A dispatch's two-builds-previous input reaches the
+// plan as --two-builds-previous: the plan refuses a name that is no commit of the checkout, a
+// commit outside the history of the checked-out commit and one older than the release
+// legion-envoy-v30.11.0, the oldest either two-build test can run as the earlier side
+// (packages/envoy/scripts/build-dispatch-build.sh's header says why), so the checkout must hold
+// main's history and the release tags; then it downloads GitHub's archive of the commit once and
+// writes the commit and the archive's SHA-256. The plan reads no event of a GitHub run (no
+// $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF, $GITHUB_SHA or input): a pull-request run,
+// a merge-group run and a dispatch of one commit plan the same keys, and a dispatch's values come
+// only as these flags.
+//
+// # The configuration file
+//
+// One JSON object, {"about": "<text>", "configurations": [<configuration>, ...]}, each
+// configuration:
+//
+//	{
+//	  "name": "arm64-race-1800",   lower-case letters, digits and dashes, unique
+//	  "architecture": "arm64",     x86-64 or arm64: the runner the configuration runs on in every run
+//	  "job": "shard",              shard, browser or lint
+//	  "browser_job": "alone",      a browser configuration's job: alone, multiprocess, embedder or visual
+//	  "command": "test",           test, or build for targets that compile and run nothing
+//	  "startup_flags": [...],      Bazel startup options (optional)
+//	  "flags": [...],              the flags after --config=ci, which the job puts first
+//	  "tag": "memory",             optional: a Go build tag whose tests alone run (tagged-tests below)
+//	  "run_under": "<path>",       optional: a wrapper each test runs under, from the checkout's root
+//	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
+//	}
+//
+// Each pattern set holds the target patterns of one of the units of the workflows the
+// configuration was made from (or the step that ran them, which "from" names), read left to right
+// as a command line reads them, a leading - subtracting; a configuration's targets are the union
+// of its sets. A configuration's flags are fixed strings, the same in every run: a flag that takes
+// its value from the workflow (`${{ ... }}`) is refused, a bare --test_env passes only a variable
+// the job sets that names a service, a tool or the runner (the same string on every runner of one
+// architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
+// tag is refused).
+//
+// # The shard plan
+//
+// The file --out names, one JSON object:
+//
+//	{
+//	  "head": "<the checked-out commit>",
+//	  "ci_base_sha": "<the base commit of a base-reading check>",
+//	  "two_builds_previous": {"named": "<as the dispatch named it>", "commit": "<40 hex>", "sha256": "<64 hex>"},
+//	  "query_seconds": <the time the queries took>,
+//	  "shard": [<entry>, ...],
+//	  "browser": [<entry>, ...],
+//	  "lint": [<entry>, ...]
+//	}
+//
+// two_builds_previous is absent unless --two-builds-previous was given. Each entry is one job of a
+// matrix:
+//
+//	{
+//	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or lint
+//	  "architecture": "x86-64",
+//	  "runs_on": "ubuntu-24.04",   the runner label: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64
+//	  "groups": [{
+//	    "configuration": "<name>",
+//	    "command": "test",
+//	    "startup_flags": [...],
+//	    "flags": [...],            the configuration's flags, then a tag's --test_filter=<filter>
+//	    "run_under": "<path>",     absent for none
+//	    "labels_file": "shard-plan-labels/x86-64-1/<name>.txt",
+//	    "count": <the number of labels>
+//	  }, ...]
+//	}
+//
+// The groups of an entry are in the order of their configurations' names. labels_file is relative
+// to the plan's directory: the plan writes the label files into a directory beside itself, named
+// after it (<stem>-labels for <stem>.json), which must not hold any file yet; each holds the
+// group's labels, sorted, one a line. A job runs each group of its entry as
+//
+//	bazel <startup_flags> <command> --config=ci <flags> --target_pattern_file=<plan directory>/<labels_file>
+//
+// (with --config=audit after --config=ci in an audit-mode run, and, for a run_under,
+// --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second --run_under
+// replaces .bazelrc's). Before Bazel runs it exports CI_BASE_SHA=<ci_base_sha>, which a
+// configuration whose tests read the base passes with --test_env=CI_BASE_SHA, and, where
+// two_builds_previous is present, writes its commit and sha256, one a line, into
+// packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
+// the commit.
+//
+// # tagged-tests
+//
+// tagged-tests prints the --test_filter that runs only the tests one Go build tag adds, read from
+// the Go files as .github/scripts/go-tagged-tests.sh reads them, with no go command: for each
+// directory, its *_test.go files directly in it whose `//go:build` line is the bare tag, and their
+// top-level Test, Fuzz and Example functions but TestMain, as the anchored alternation `^(A|B)$`
+// of the names sorted. A target names its package's directory, and a directory is taken from the
+// root of the checkout. The filters of several directories, in the order given and once each, are
+// joined by commas, as the tag jobs joined that script's output for several packages; a
+// directory with no *_test.go file at all (a job's step files) adds nothing. It refuses, printing
+// nothing on standard output: a directory that does not exist; a recursive pattern (`...`), a
+// subtraction or another repository's target; a constraint that names the tag in any shape but the
+// bare one; a directory whose test files hold none of the tag's; tagged files that declare no
+// test. plan computes each tag's filter the same way, from its configuration's patterns.
+//
+// Exit codes: 0 done; 1 a refusal or a failure of git, the query, the download or a write; 2 a
+// usage or configuration file error.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+func main() {
+	os.Exit(runWith(os.Args[1:], os.Stdout, os.Stderr, deps{}))
+}
+
+// deps is what a run reads besides the checkout's files and git; each field left zero is the real
+// one.
+type deps struct {
+	// query runs one query expression and returns the targets it gives; nil runs `bazel query`
+	// in the root of the checkout with the command --bazel names.
+	query func(expr string) ([]target, error)
+	// archiveURL is where GitHub serves the archive of a commit; nil is github.com's address.
+	archiveURL func(commit string) string
+	// retryWait is the wait before the first retry of a download, doubled at each; zero is a
+	// second.
+	retryWait time.Duration
+}
+
+const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> [--migration-base <commit>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
+
+func runWith(args []string, stdout, stderr io.Writer, d deps) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "plan":
+		return runPlan(args[1:], stderr, d)
+	case "tagged-tests":
+		return runTaggedTests(args[1:], stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "bazel-shards: unknown command %q\n%s", args[0], usage)
+	return 2
+}
+
+// defaultRoot is the checkout: the one `bazel run` names, else the working directory.
+func defaultRoot() string {
+	if dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); dir != "" {
+		return dir
+	}
+	return "."
+}
+
+// fromWorkingDirectory is a path as the command line gave it: relative to the directory `bazel run`
+// was run in, or to the working directory.
+func fromWorkingDirectory(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if dir := os.Getenv("BUILD_WORKING_DIRECTORY"); dir != "" {
+		return filepath.Join(dir, path)
+	}
+	return path
+}

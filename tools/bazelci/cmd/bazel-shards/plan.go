@@ -1,0 +1,348 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// shardPlan is the file plan writes: the package doc says what each field is.
+type shardPlan struct {
+	Head              string         `json:"head"`
+	CIBaseSHA         string         `json:"ci_base_sha"`
+	TwoBuildsPrevious *previousBuild `json:"two_builds_previous,omitempty"`
+	QuerySeconds      float64        `json:"query_seconds"`
+	Shard             []entry        `json:"shard"`
+	Browser           []entry        `json:"browser"`
+	Lint              []entry        `json:"lint"`
+}
+
+// previousBuild is the previous build a dispatch names for the two-build tests: the two lines of
+// packages/envoy/scripts/dispatch-previous-build-commit.txt.
+type previousBuild struct {
+	Named  string `json:"named"`
+	Commit string `json:"commit"`
+	SHA256 string `json:"sha256"`
+}
+
+// entry is one job of a matrix: a shard, a browser job or lint.
+type entry struct {
+	Entry        string  `json:"entry"`
+	Architecture string  `json:"architecture"`
+	RunsOn       string  `json:"runs_on"`
+	Groups       []group `json:"groups"`
+}
+
+// group is the labels of one configuration an entry runs, with that configuration's command.
+type group struct {
+	Configuration string   `json:"configuration"`
+	Command       string   `json:"command"`
+	StartupFlags  []string `json:"startup_flags"`
+	Flags         []string `json:"flags"`
+	RunUnder      string   `json:"run_under,omitempty"`
+	LabelsFile    string   `json:"labels_file"`
+	Count         int      `json:"count"`
+	// Labels is the content of LabelsFile, which writePlan writes and readPlan reads.
+	Labels []string `json:"-"`
+}
+
+func runPlan(args []string, stderr io.Writer, d deps) int {
+	flags := flag.NewFlagSet("bazel-shards plan", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
+	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
+	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
+	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
+	migrationBase := flags.String("migration-base", "", "a dispatch's migration-base: the base of the base-reading checks, in place of the first parent of the checked-out commit")
+	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
+	root := flags.String("root", defaultRoot(), "the root of the checkout")
+	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 || *configs == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
+		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
+		return 2
+	}
+	file, err := readConfigurations(fromWorkingDirectory(*configs))
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+		return 2
+	}
+	if d.query == nil {
+		scratch, err := os.MkdirTemp("", "bazel-shards-")
+		if err != nil {
+			fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+			return 1
+		}
+		defer os.RemoveAll(scratch)
+		d.query = func(expr string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expr) }
+	}
+	p, err := plan(file, planOptions{
+		root:          *root,
+		shards:        map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
+		migrationBase: *migrationBase,
+		previous:      *previous,
+	}, d, stderr)
+	if err == nil {
+		err = writePlan(fromWorkingDirectory(*out), p)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+		return 1
+	}
+	for _, e := range p.entries() {
+		count := 0
+		for _, g := range e.Groups {
+			count += g.Count
+		}
+		fmt.Fprintf(stderr, "bazel-shards: %s (%s): %d labels in %d configuration groups\n", e.Entry, e.RunsOn, count, len(e.Groups))
+	}
+	return 0
+}
+
+type planOptions struct {
+	root          string
+	shards        map[string]int // the shard entries of each architecture
+	migrationBase string
+	previous      string
+}
+
+// plan reads git, queries each configuration and splits the labels into the jobs' entries.
+func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
+	head, err := gitOutput(opts.root, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	p := &shardPlan{Head: head, Shard: []entry{}, Browser: []entry{}, Lint: []entry{}}
+	if p.CIBaseSHA, err = baseCommit(opts.root, head, opts.migrationBase); err != nil {
+		return nil, err
+	}
+	if opts.previous != "" {
+		if p.TwoBuildsPrevious, err = previousBuildOf(opts.root, head, opts.previous, d, log); err != nil {
+			return nil, err
+		}
+	}
+
+	// Each configuration's labels, and its flags with a tag's filter.
+	labelsOf := map[string][]string{}
+	flagsOf := map[string][]string{}
+	var total time.Duration
+	for i, c := range file.Configurations {
+		start := time.Now()
+		targets, err := d.query(c.expression())
+		took := time.Since(start)
+		total += took
+		if err != nil {
+			return nil, fmt.Errorf("configuration %s: %v", c.Name, err)
+		}
+		var kept []string
+		manual := 0
+		named := c.namedLabels()
+		for _, t := range targets {
+			if t.Manual && !named[t.Label] {
+				manual++
+				continue
+			}
+			kept = append(kept, t.Label)
+		}
+		slices.Sort(kept)
+		kept = slices.Compact(kept)
+		if len(kept) == 0 {
+			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, c.expression())
+		}
+		labelsOf[c.Name] = kept
+		flagsOf[c.Name] = slices.Clone(nonNil(c.Flags))
+		if c.Tag != "" {
+			filter, err := taggedFilter(opts.root, c.Tag, c.patterns())
+			if err != nil {
+				return nil, fmt.Errorf("configuration %s: %v", c.Name, err)
+			}
+			flagsOf[c.Name] = append(flagsOf[c.Name], "--test_filter="+filter)
+		}
+		fmt.Fprintf(log, "bazel-shards: [%d/%d] %s: %d labels (%d manual left out), query %.1fs\n", i+1, len(file.Configurations), c.Name, len(kept), manual, took.Seconds())
+	}
+	p.QuerySeconds = total.Seconds()
+	fmt.Fprintf(log, "bazel-shards: the queries took %.1fs\n", total.Seconds())
+
+	byName := map[string]configuration{}
+	for _, c := range file.Configurations {
+		byName[c.Name] = c
+	}
+	groupOf := func(name string, labels []string) group {
+		c := byName[name]
+		return group{
+			Configuration: name,
+			Command:       c.Command,
+			StartupFlags:  slices.Clone(nonNil(c.StartupFlags)),
+			Flags:         slices.Clone(flagsOf[name]),
+			RunUnder:      c.RunUnder,
+			Count:         len(labels),
+			Labels:        labels,
+		}
+	}
+
+	// The shards: each architecture's (label, configuration) pairs, sorted, in contiguous runs.
+	for _, arch := range architectures {
+		var pairs [][2]string
+		for _, c := range file.Configurations {
+			if c.Job == "shard" && c.Architecture == arch {
+				for _, label := range labelsOf[c.Name] {
+					pairs = append(pairs, [2]string{label, c.Name})
+				}
+			}
+		}
+		slices.SortFunc(pairs, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
+		for n := 1; n <= opts.shards[arch]; n++ {
+			mine := share(pairs, opts.shards[arch], n)
+			if len(mine) == 0 {
+				continue
+			}
+			byConfiguration := map[string][]string{}
+			for _, pair := range mine {
+				byConfiguration[pair[1]] = append(byConfiguration[pair[1]], pair[0])
+			}
+			e := entry{Entry: fmt.Sprintf("%s-%d", arch, n), Architecture: arch, RunsOn: runners[arch]}
+			for _, name := range sortedKeys(byConfiguration) {
+				e.Groups = append(e.Groups, groupOf(name, byConfiguration[name]))
+			}
+			p.Shard = append(p.Shard, e)
+		}
+	}
+
+	// The browser jobs and lint: each configuration whole, in its job's one entry.
+	for _, job := range append(slices.Clone(browserJobs), "lint") {
+		var e *entry
+		var names []string
+		for _, c := range file.Configurations {
+			if c.Job != "shard" && c.jobEntry() == job {
+				if e == nil {
+					e = &entry{Entry: job, Architecture: c.Architecture, RunsOn: runners[c.Architecture]}
+				}
+				names = append(names, c.Name)
+			}
+		}
+		if e == nil {
+			continue
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			e.Groups = append(e.Groups, groupOf(name, labelsOf[name]))
+		}
+		if job == "lint" {
+			p.Lint = append(p.Lint, *e)
+		} else {
+			p.Browser = append(p.Browser, *e)
+		}
+	}
+	return p, nil
+}
+
+// share is entry n (from 1) of the given number of contiguous runs of equal count, the first ones
+// one longer, as bazel/bazel-select.sh's share splits a unit's labels over its legs.
+func share[T any](items []T, entries, n int) []T {
+	used := min(entries, len(items))
+	if n > used {
+		return nil
+	}
+	base, extra := len(items)/used, len(items)%used
+	start := (n-1)*base + min(n-1, extra)
+	length := base
+	if n <= extra {
+		length++
+	}
+	return items[start : start+length]
+}
+
+func sortedKeys(m map[string][]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// entries is every entry of the plan: the shards, the browser jobs, lint.
+func (p *shardPlan) entries() []entry {
+	return append(append(slices.Clone(p.Shard), p.Browser...), p.Lint...)
+}
+
+// labelsDirectory is the directory of a plan's label files, relative to the plan's directory.
+func labelsDirectory(out string) string {
+	return strings.TrimSuffix(filepath.Base(out), filepath.Ext(out)) + "-labels"
+}
+
+// writePlan writes each group's label file, under the plan's labels directory, which must hold no
+// file yet so that no label file of another plan is uploaded with it, and then the plan.
+func writePlan(out string, p *shardPlan) error {
+	dir := filepath.Dir(out)
+	labelsDir := filepath.Join(dir, labelsDirectory(out))
+	if found, err := os.ReadDir(labelsDir); err == nil && len(found) > 0 {
+		return fmt.Errorf("%s already holds files: give a plan file whose labels directory is new or empty", labelsDir)
+	}
+	for _, list := range [][]entry{p.Shard, p.Browser, p.Lint} {
+		for i := range list {
+			e := &list[i]
+			for j := range e.Groups {
+				g := &e.Groups[j]
+				g.LabelsFile = filepath.ToSlash(filepath.Join(labelsDirectory(out), e.Entry, g.Configuration+".txt"))
+				g.Count = len(g.Labels)
+				path := filepath.Join(dir, filepath.FromSlash(g.LabelsFile))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					return err
+				}
+				var b strings.Builder
+				for _, label := range g.Labels {
+					b.WriteString(label + "\n")
+				}
+				if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	raw, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, append(raw, '\n'), 0o644)
+}
+
+// readPlan reads a plan and each group's label file, refusing a file that disagrees with its
+// group's count.
+func readPlan(path string) (*shardPlan, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var p shardPlan
+	if err := decoder.Decode(&p); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	for _, list := range [][]entry{p.Shard, p.Browser, p.Lint} {
+		for i := range list {
+			for j := range list[i].Groups {
+				g := &list[i].Groups[j]
+				text, err := os.ReadFile(filepath.Join(filepath.Dir(path), filepath.FromSlash(g.LabelsFile)))
+				if err != nil {
+					return nil, err
+				}
+				g.Labels = strings.Fields(string(text))
+				if len(g.Labels) != g.Count {
+					return nil, fmt.Errorf("%s holds %d labels, and the plan says %d", g.LabelsFile, len(g.Labels), g.Count)
+				}
+			}
+		}
+	}
+	return &p, nil
+}
