@@ -628,6 +628,13 @@ async function changeAndKeepPlace(
     agreeOf(row(page, askId)),
     `${what}: after Agree and then Change answer the row draws no mark`
   ).toHaveAttribute("aria-pressed", "false");
+  // The same from a fresh read of the marks: the page read them before the change, so only a
+  // read after it shows where the server keeps the mark - on the answer, or on the ask.
+  await page.reload();
+  await expect(
+    agreeOf(row(page, askId)),
+    `${what}: after Agree and then Change answer the row draws no mark, read afresh`
+  ).toHaveAttribute("aria-pressed", "false");
   const [newEvent] = await answerEvents(askId);
   if (newEvent === undefined || newEvent === oldEvent) {
     throw new Error(`${what}: the answers read lists no new answer after the save`);

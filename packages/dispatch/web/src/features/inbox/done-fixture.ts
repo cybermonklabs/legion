@@ -94,6 +94,7 @@ export function answeredAsk(
         ? dismissedAt
         : newest.at,
     id: newest.ask_id,
+    keptAt: undefined,
     thread,
   };
 }

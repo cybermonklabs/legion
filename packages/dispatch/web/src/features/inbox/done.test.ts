@@ -25,7 +25,7 @@ import {
   replyEntry,
   throughToken,
 } from "./done-fixture";
-import { type InboxListRow, rowId } from "./list-row";
+import { type InboxListRow, rowId, rowPriority } from "./list-row";
 
 const NO_KEPT: ReadonlyMap<string, string> = new Map();
 const NO_MORE = { answers: false, dismissed: false } as const;
@@ -148,6 +148,37 @@ test("changing the oldest answer of a loaded page keeps its row, in the place it
   });
   expect(after.rows).toHaveLength(50);
   expect(shape(after.rows)).toEqual(shape(before.rows));
+  // Its old answer is on the page behind, yet the row says the reader changed it.
+  const row = after.rows.find((candidate) => rowId(candidate) === "ask-49");
+  if (row?.kind !== "answered") throw new Error("ask-49 is not an answered row");
+  expect(row.answered.entries).toHaveLength(1);
+  expect(handledWord(row.answered)).toBe("Answer changed");
+});
+
+// A press of Change answer that saved nothing leaves the row's word as it was.
+test("a kept place with no newer answer leaves the row Answered", () => {
+  const answer = answerAt("ask-a", "2026-10-08T03:00:00Z");
+  const { rows } = doneRows({
+    answers: [answer],
+    dismissed: [],
+    keptAt: new Map([["ask-a", answer.at]]),
+    more: NO_MORE,
+  });
+  const [row] = rows;
+  if (row?.kind !== "answered") throw new Error("ask-a is not an answered row");
+  expect(handledWord(row.answered)).toBe("Answered");
+});
+
+// An answered ask that carries its dismissed thread keeps the priority that thread's row showed,
+// so the Priority filter keeps what it kept in the Dismissed view.
+test("an answered ask carrying its dismissed thread shows that thread's priority", () => {
+  const thread = dismissedAskThread("ask-a", "2026-10-08T04:00:00Z", { resolved_priority: 1 });
+  const shown = rowPriority({ kind: "thread", thread });
+  expect(shown).not.toEqual(
+    rowPriority({ kind: "thread", thread: { ...thread, resolved_priority: null } })
+  );
+  const withThread = answeredAsk([answerAt("ask-a", "2026-10-08T03:00:00Z")], thread);
+  expect(rowPriority({ answered: withThread, kind: "answered" })).toEqual(shown);
 });
 
 // A later page never puts a row above one already drawn: a row is drawn only when it is newer

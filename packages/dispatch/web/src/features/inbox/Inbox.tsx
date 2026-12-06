@@ -1966,7 +1966,9 @@ function InboxBody({
     setChanging((current) => ({
       askId: answered.id,
       open: true,
-      press: (current?.press ?? 0) + 1,
+      // Numbered past every press a card has spent, so a press after leaving Done and coming
+      // back still owes its form (`changeSpent` outlives `changing`).
+      press: Math.max(current?.press ?? 0, changeSpent.current) + 1,
       takeFocus: () => {
         const take = !taken && (focusOnDocument() || document.activeElement === from);
         taken = true;

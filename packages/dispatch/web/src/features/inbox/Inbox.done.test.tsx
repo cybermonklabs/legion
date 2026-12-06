@@ -449,6 +449,36 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
   }
 });
 
+// A press spent before the reader left Done does not spend the next one: back in Done, the first
+// Change answer opens its form.
+test("after leaving Done and coming back, the first Change answer opens its form", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = () => screen.getByTestId("inbox-pane");
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    await user.click(await within(pane()).findByRole("button", { name: "Cancel" }));
+    const done = () => document.querySelector<HTMLElement>("[data-done-control]") as HTMLElement;
+    await user.click(done());
+    await waitFor(() => expect(address()).toBe("/"));
+    await user.click(done());
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    expect(await within(pane()).findByRole("button", { name: "Save answer" })).toBeDefined();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 // The form takes the focus once, and only while the reader has not moved it while the ask is
 // read: a reader who has gone on to the search box keeps it there.
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {

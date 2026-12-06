@@ -90,7 +90,11 @@ export function handledWord(answered: AnsweredAsk): string {
       ? words.changes
       : words.approved;
   }
-  return answered.entries.slice(1).some((earlier) => earlier.kind === "answer")
+  // An answer later than the place the row kept when the reader pressed Change answer is the
+  // change they saved, even where the answer before it has moved onto a page not loaded yet.
+  const changedHere =
+    answered.keptAt !== undefined && compareTimestamps(newest.at, answered.keptAt) > 0;
+  return changedHere || answered.entries.slice(1).some((earlier) => earlier.kind === "answer")
     ? words.changed
     : words.answered;
 }
@@ -166,6 +170,7 @@ export function doneRows({
             ? newest.at
             : newer(newest.at, dismissedAt),
         id,
+        keptAt: keptAt.get(id),
         thread,
       },
       kind: "answered",
@@ -180,7 +185,7 @@ export function doneRows({
   // Where a row stands in the list: where it was acted on, but for a row whose answer the reader
   // changed from Done, which keeps the place it had before the change.
   const placedAt = (row: InboxListRow): string =>
-    (row.kind === "answered" ? keptAt.get(row.answered.id) : undefined) ?? actedAt(row);
+    (row.kind === "answered" ? row.answered.keptAt : undefined) ?? actedAt(row);
   // The bound: the newer of the oldest rows the reads with another page have loaded.
   const bounds: { at: string; read: DoneRead }[] = [];
   const oldestDismissed = dismissed.at(-1);

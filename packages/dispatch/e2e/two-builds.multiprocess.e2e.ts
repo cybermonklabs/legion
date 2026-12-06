@@ -353,12 +353,15 @@ function visits(seed: Seeded): readonly Visit[] {
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
-      // The Answered by you page's address sends its reader on to Done (`/?show=done`), whose
-      // control stands pressed only there.
+      // The Answered by you page's address. This build sends its reader on to Done (`/?show=done`),
+      // whose control stands pressed only there; the previous release still draws the Answered by
+      // you page at it, so a tab of that build shows that page's heading. Either is the page the
+      // tab's own build renders at the address, which is what the walk proves.
       route: "/answers",
       shows: (page) => [
-        heading(page, "Inbox"),
-        page.getByRole("button", { exact: true, name: "Done", pressed: true }),
+        page
+          .getByRole("button", { exact: true, name: "Done", pressed: true })
+          .or(heading(page, "Answered by you")),
       ],
       url: "/answers",
     },

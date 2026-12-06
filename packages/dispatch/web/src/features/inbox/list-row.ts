@@ -39,6 +39,11 @@ export interface AnsweredAsk {
   readonly handledAt: string;
   /** The ask's id. */
   readonly id: string;
+  /** Where the row stood when the reader pressed Change answer on it in this visit to Done, or
+   *  undefined: the row keeps that place, and a newest answer later than it is the change the
+   *  reader saved, whatever the loaded pages of the answers read still hold of the answer before
+   *  it (`handledWord`). */
+  readonly keptAt: string | undefined;
   /** The ask's reply thread while the reader has it dismissed, as the Dismissed read answers
    *  it: the row then carries that thread's Move to Inbox, and is that thread's row. */
   readonly thread: MyReplyRow | undefined;
@@ -85,11 +90,17 @@ export function rowLastActivityAt(row: InboxListRow): string {
 
 /** The owning issue's priority as the row shows it: the one the issue works at, with the issue
  *  it comes from where it inherits it (`issuePriority`), or none where there is none to show: a
- *  thread with no issue, an issue with no priority, every Agent row, and an answered ask, whose
+ *  thread with no issue, an issue with no priority, and every Agent row. An answered ask shows its
+ *  dismissed thread's, as that thread's own row did; one with no thread none, since the answers
  *  read carries none. */
 export function rowPriority(row: InboxListRow): PriorityView {
   if (row.kind === "ask") return issuePriority(row.ask);
-  if (row.kind === "answered") return issuePriority({ priority: null });
+  if (row.kind === "answered") {
+    const { thread } = row.answered;
+    return thread === undefined
+      ? issuePriority({ priority: null })
+      : rowPriority({ kind: "thread", thread });
+  }
   const thread = inboxThreadRow(row.thread);
   return issuePriority(thread.kind === "agent" ? { priority: null } : thread);
 }
