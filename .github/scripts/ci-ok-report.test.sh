@@ -21,7 +21,10 @@
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
 # are ci-ok.test.sh's five and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
 # the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
-# case reads the real ci.yaml, and one reads the hold step out of it.
+# case reads the real ci.yaml, and one reads the hold step out of it. One case starts from a failed
+# leg of the full browser lane, in a workflow of its own that holds ci.yaml's dispatch-browser job:
+# it runs dispatch-browser-verdict.sh, the merge job's verdict step, on the legs' results, and
+# reports as dispatch-browser at the status that leaves the merge job.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -188,28 +191,39 @@ annotations() {
 
 # run_report <changes> <event> <job status> [<workflow>]: sets out and status. The reporting job
 # is typecheck, unless the case sets job, and the group's base is base123 on the queue's main,
-# unless the case sets base_sha or base_ref.
+# unless the case sets base_sha or base_ref. The script is ci-ok-report.sh beside this file, unless
+# the case sets report to a control's copy of it (report_copy).
 run_report() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=${job-typecheck} CHANGES=$1 \
     EVENT=$2 JOB_STATUS=$3 HEAD_SHA=abc123 BASE_SHA=${base_sha-base123} \
     BASE_REF=${base_ref-refs/heads/main} CI_OK_WORKFLOW=${4:-$work/ci.yaml} \
-    "$script_dir/ci-ok-report.sh" 2>&1)
+    "${report-$script_dir/ci-ok-report.sh}" 2>&1)
   status=$?
   set -e
 }
 
+# verdict <typecheck result>: verdict_of the first case's group over this harness's ci.yaml, with
+# typecheck at that result.
 verdict() {
-  local needs classes
+  local needs
   needs=$(jq -nc --argjson changes "$selects" --arg typecheck "$1" \
     '{changes: $changes, lint: {result: "success"}, typecheck: {result: $typecheck},
       "envoy-client": {result: "success"}, "worker-image": {result: "skipped"}, docs: {result: "skipped"},
       "dispatch-browser-pr": {result: "skipped"}}')
-  classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
+  verdict_of "$needs" "$work/ci.yaml"
+}
+
+# verdict_of <needs> <workflow>: sets verdict_status, and writes verdict.out, to what ci-ok.sh did
+# on a merge group over <needs>, by the classes ci-ok-classes.sh reads off <workflow>: the ci-ok
+# job's verdict at the end of the run.
+verdict_of() {
+  local classes
+  classes=$("$script_dir/ci-ok-classes.sh" "$2")
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
-    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs \
+    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$1 \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
     MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$classes")" \
@@ -221,6 +235,32 @@ verdict() {
 
 posted() { find "$work" -maxdepth 1 -name 'posted.*.json' | wc -l | tr -d ' '; }
 field() { jq -r "$1" "$work/posted.0.json"; }
+
+# replace_once <file> <text> <replacement>: <file> with <text> replaced by <replacement>, or a
+# failure naming the file and the text when the file does not hold it exactly once, since a
+# control run over an unchanged copy would test the script as it is.
+replace_once() {
+  python3 - "$@" <<'PY'
+import sys
+path, text, replacement = sys.argv[1:]
+body = open(path).read()
+if body.count(text) != 1:
+    sys.exit(f"replace_once: {path} holds {text!r} {body.count(text)} times, not once")
+open(path, "w").write(body.replace(text, replacement))
+PY
+}
+
+# report_copy <name> <text> <replacement>: a copy of ci-ok-report.sh and the files it reads beside
+# it under $work/<name>, the script with <text> replaced by <replacement> (replace_once); echoes
+# the copy's ci-ok-report.sh, or fails when the script does not hold the text exactly once.
+report_copy() {
+  mkdir -p "$work/$1"
+  cp "$script_dir/ci-ok-report.sh" "$script_dir/gh-read.sh" "$script_dir/runner-shutdown.sh" \
+    "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" "$script_dir/ci-ok.sh" \
+    "$script_dir/ci-ok.jq" "$script_dir/post-check-run.sh" "$work/$1/"
+  replace_once "$work/$1/ci-ok-report.sh" "$2" "$3" || return 1
+  echo "$work/$1/ci-ok-report.sh"
+}
 
 echo "case: a merge_group run whose reporting job failed posts without waiting"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
@@ -266,6 +306,112 @@ check "titled with worker-image's failure, as a job changes selected" \
   "$(contains "$(field .output.title)" '^worker-image decided this merge-group run: worker-image ended failure, but changes selected it')"
 check "records worker-image as selected, at its own job.status" \
   "$(contains "$(field .output.summary)" '^worker-image: failure (selected: needs.changes.outputs.worker_image is true')"
+
+echo "case: a merge_group run whose full-lane browser leg failed posts a failing ci-ok from the merge job, naming dispatch-browser"
+# The full browser lane is ci.yaml's dispatch-browser job. It calls dispatch-browser.yaml, whose
+# jobs the jobs route lists as `dispatch-browser / <its job>`, and the one of them that reports is
+# the merge job: it needs every leg and runs whatever they ended, short of a cancelled run. Its step
+# "Fail when a leg failed or the merged report holds a failed row" runs dispatch-browser-verdict.sh
+# on their results, and its last step runs this report as dispatch-browser at the merge job's
+# job.status. So the case starts from one shard leg's failure, with no shutdown annotation, over a
+# merged report that holds no failed row, so the leg's own result is all that fails the lane: it
+# runs the real verdict on the full lane's results, hands the status that leaves the merge job to
+# the real report, and runs ci-ok.sh on dispatch-browser at failure, the result GitHub gives a
+# caller one of whose called jobs failed, as the ci-ok job reads it at the end of the run. The
+# workflow is the case's own, holding ci.yaml's dispatch-browser job by its if: beside changes and
+# typecheck, so no other case's summary changes.
+cat > "$work/browser-ci.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    if: ${{ !github.event.pull_request.draft }}
+  typecheck:
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+  dispatch-browser:
+    if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+  ci-ok:
+    if: ${{ always() }}
+YAML
+browser_selects='{"result": "success", "outputs": {"typecheck": "true", "dispatch_browser": "true"}}'
+check "its workflow's dispatch-browser job carries the real ci.yaml's if:" \
+  "$(is "$(yq '.jobs["dispatch-browser"].if' "$work/browser-ci.yaml")" "$(yq '.jobs["dispatch-browser"].if' "$script_dir/../workflows/ci.yaml")")"
+# The full lane's jobs as the route lists them while the merge job's last step runs: every one of
+# them ended but the merge job, and the third shard failed.
+browser_jobs=(changes=completed/success typecheck=completed/success
+  'dispatch-browser / binaries=completed/success' 'dispatch-browser / dashboard=completed/success'
+  'dispatch-browser / shard (1)=completed/success' 'dispatch-browser / shard (2)=completed/success'
+  'dispatch-browser / shard (3)=completed/failure' 'dispatch-browser / shard (4)=completed/success'
+  'dispatch-browser / shard (5)=completed/success' 'dispatch-browser / shard (6)=completed/success'
+  'dispatch-browser / alone (chromium-alone)=completed/success'
+  'dispatch-browser / alone (firefox-alone)=completed/success'
+  'dispatch-browser / alone (webkit-alone)=completed/success'
+  'dispatch-browser / alone (chromium-bus)=completed/success'
+  'dispatch-browser / multiprocess=completed/success' 'dispatch-browser / embedder=completed/success'
+  'dispatch-browser / visual=completed/success' 'dispatch-browser / merge=in_progress')
+mkdir "$work/browser-runner"
+echo '{"stats": {"expected": 412, "skipped": 3, "unexpected": 0, "flaky": 0}}' > "$work/browser-runner/report.json"
+# leg_verdict <shard>: sets leg_out and leg_status to what dispatch-browser-verdict.sh, the merge
+# job's verdict step, did on the full lane's results, the shard job's at <shard> and every other
+# job's at success, with the merged report above in its RUNNER_TEMP.
+leg_verdict() {
+  set +e
+  leg_out=$(RUNNER_TEMP=$work/browser-runner "$script_dir/dispatch-browser-verdict.sh" \
+    success success "$1" success success success 2>&1)
+  leg_status=$?
+  set -e
+}
+leg_verdict failure
+check "the merge job's verdict step fails on the shard's result" "$(is "$leg_status" 1)"
+check "naming the shard job" \
+  "$(contains "$leg_out" "^::error::the shard job's result is failure, which is neither success nor skipped$")"
+# A step that failed leaves its job's job.status failure for every step after it.
+merge_status=success
+[ "$leg_status" -eq 0 ] || merge_status=failure
+leg_verdict success
+check "and passes over that report once the shard succeeded (control)" "$(is "$leg_status" 0)"
+jobs "${browser_jobs[@]}"
+job=dispatch-browser run_report "$browser_selects" merge_group "$merge_status" "$work/browser-ci.yaml"
+browser_title='^dispatch-browser decided this merge-group run: dispatch-browser ended failure, but changes selected it'
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "named ci-ok" "$(is "$(field .name)" ci-ok)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with dispatch-browser's failure, as a job changes selected" \
+  "$(contains "$(field .output.title)" "$browser_title")"
+check "records dispatch-browser at the merge job's own status, where the route shows its merge job in_progress" \
+  "$(contains "$(field .output.summary)" '^dispatch-browser: failure (selected: needs.changes.outputs.dispatch_browser is true)$')"
+check "says nothing of a runner shutdown, since no leg's check run carries the annotation" \
+  "$(is "$(contains "$out" 'runner was shut down')" false)"
+browser_needs() {
+  jq -nc --argjson changes "$browser_selects" --arg browser "$1" \
+    '{changes: $changes, typecheck: {result: "success"}, "dispatch-browser": {result: $browser}}'
+}
+needs=$(browser_needs failure)
+verdict_of "$needs" "$work/browser-ci.yaml"
+check "the ci-ok job's verdict at the end of the run fails the group on that caller's result too" \
+  "$(is "$verdict_status" 1)"
+check "naming dispatch-browser" \
+  "$(contains "$(cat "$work/verdict.out")" '^::error::dispatch-browser ended failure, but changes selected it')"
+needs=$(browser_needs success)
+verdict_of "$needs" "$work/browser-ci.yaml"
+check "and passes it when dispatch-browser succeeded (control)" "$(is "$verdict_status" 0)"
+
+echo "case: control, a copy of ci-ok-report.sh that judges the reporting job at success fails that case"
+# The copy writes success where the script writes the reporting job's own job.status, so the merge
+# job the failed leg left at failure posts a passing ci-ok, which the queue would read as the
+# group's verdict. Each check below is one of that case's, held to false.
+if copy=$(report_copy judges-success '.[$job].result = $status' '.[$job].result = "success"'); then
+  jobs "${browser_jobs[@]}"
+  report=$copy job=dispatch-browser run_report "$browser_selects" merge_group "$merge_status" "$work/browser-ci.yaml"
+  check "posts no failing ci-ok" \
+    "$(is "$(is "$(posted) $(field .name) $(field .conclusion)" '1 ci-ok failure')" false)"
+  check "titles no failure of dispatch-browser" \
+    "$(is "$(contains "$(field .output.title)" "$browser_title")" false)"
+  check "posts a passing ci-ok instead" "$(is "$(field .conclusion)" success)"
+else
+  check "report_copy found the text it changes" false
+fi
 
 echo "case: the same failure in a group behind the front of the queue"
 # The queue's branch is at another commit than this group's base, so a group stands in front of
@@ -589,14 +735,7 @@ check "and no job is in no class" "$(is "$(jq -c .unclassified <<<"$classes")" '
 classes_copy() {
   mkdir -p "$work/$1"
   cp "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" "$work/$1/"
-  python3 - "$work/$1/ci-ok-classes.jq" "$2" "$3" <<'PY' || return 1
-import sys
-path, text, replacement = sys.argv[1:]
-body = open(path).read()
-if body.count(text) != 1:
-    sys.exit(f"classes_copy: {path} holds {text!r} {body.count(text)} times, not once")
-open(path, "w").write(body.replace(text, replacement))
-PY
+  replace_once "$work/$1/ci-ok-classes.jq" "$2" "$3" || return 1
   echo "$work/$1/ci-ok-classes.sh"
 }
 
