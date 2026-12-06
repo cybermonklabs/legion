@@ -2,14 +2,8 @@ package specgraph
 
 import "slices"
 
-// approvalKind is one kind of problem of a comparison with the approved spec, an index of
-// approvalKinds: a rule of Compare, or bad-approved-document, which versionText gives for a
-// document of the approved spec and relationFault for a relation of one.
 type approvalKind int
 
-// The kinds of problem of a comparison with the approved spec. numApprovalKinds counts them, so
-// each new kind is a place of approvalKinds, which ProblemKinds lists, and the table test of the
-// lines that print a problem (cmd/spec-check) fails until it has a row.
 const (
 	unapprovedID approvalKind = iota
 	unapprovedText
@@ -23,11 +17,6 @@ const (
 	numApprovalKinds
 )
 
-// approvalKinds is the format of the Detail of each kind of problem of a comparison with the
-// approved spec, which begins with its rule: Compare's rules, and bad-approved-document for a
-// document of no node or of two, of a node with another id, with a value at an id place that is
-// not an id, or not as Print writes its node, and for a relation that names no node of the
-// approved spec or a node of a kind that it may not name.
 var approvalKinds = [numApprovalKinds]string{
 	unapprovedID:       "unapproved-id: the approved spec never held this id",
 	unapprovedText:     "unapproved-text: the approved spec never held this text",
@@ -40,16 +29,12 @@ var approvalKinds = [numApprovalKinds]string{
 	approvedOtherKind:  "bad-approved-document: %s %s names %s, not %s",
 }
 
-// Holding is which approved text of a node the files hold: Present when they hold one, Version its
-// number, and Current when it is the node's current text.
 type Holding struct {
 	Present bool
 	Version int
 	Current bool
 }
 
-// holdsCurrent is whether the files hold the node's current approved text: the one reading of it
-// that the check judge (not_built) and the statement judge (notBuilt) share.
 func (h Holding) holdsCurrent() bool {
 	return h.Present && h.Current
 }
@@ -111,7 +96,6 @@ func Compare(files Tree, a Approved) Comparison {
 		case !approvedText:
 			detail = approvalKinds[unapprovedText]
 		case approved.Removed:
-			// The files still hold a text of a removed node; it holds no current text.
 			if !slices.Contains(c.Removed, id) {
 				c.Removed = append(c.Removed, id)
 			}

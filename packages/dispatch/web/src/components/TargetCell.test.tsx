@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 
-import { dangerText, successText } from "../theme/classes";
+import { successText } from "../theme/classes";
+import { dangerText } from "../theme/shell-classes";
 import { TargetCell } from "./TargetCell";
 
 const percent = (value: number) => `${(value * 100).toFixed(0)}%`;
@@ -42,8 +43,6 @@ test("a reading under its ceiling has met its target, and one over it has not", 
   }
 });
 
-// A row whose measure has not been read yet says so, and never counts as zero against its
-// target (dispatch://INFRA-2918's "no data", not 0).
 test("a row with no reading says so rather than reading as zero", () => {
   const view = render(<TargetCell format={percent} target={0.9} value={undefined} />);
   try {

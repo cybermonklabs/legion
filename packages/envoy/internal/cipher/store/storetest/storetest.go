@@ -30,8 +30,9 @@
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
-//   - Each create and drop opens a connection of its own (testdb.DatabaseOn), so no pool is held
-//     that a TestMain would have to close.
+//   - This harness owns one admin pool per test binary for BROKER_TEST_DATABASE_URL: that login
+//     and database outlive the binary. Calls to testdb.DatabaseOn use direct connections so they
+//     cannot keep a temporary login or admin database open.
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
@@ -48,6 +49,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -57,6 +59,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -75,11 +78,30 @@ const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 // minutes in a pool and no bound through pgx.Connect.
 func serverURL(t testing.TB) string {
 	t.Helper()
+	return testdb.WithConnectDeadline(t, rawServerURL(t))
+}
+
+func rawServerURL(t testing.TB) string {
+	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
 		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
 	}
-	return testdb.WithConnectDeadline(t, raw)
+	return raw
+}
+
+var openAdminPool = sync.OnceValues(func() (*testdb.AdminPool, error) {
+	return testdb.OpenAdminPool(os.Getenv(DatabaseURLEnv))
+})
+
+func adminPool(t testing.TB) *testdb.AdminPool {
+	t.Helper()
+	rawServerURL(t)
+	pool, err := openAdminPool()
+	if err != nil {
+		t.Fatalf("open the broker test admin pool: %v", err)
+	}
+	return pool
 }
 
 // testSchema is the schema the template's tables are migrated into, and every clone's connection
@@ -233,16 +255,50 @@ func makeTemplate(raw string) (string, error) {
 	if err := migrateTemplate(ctx, server, build); err != nil {
 		return "", err
 	}
+	// The terminate ends only client sessions, since the login that builds can be one that is not a
+	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,
+	// unless it holds pg_signal_autovacuum_worker ("permission denied to terminate process"): a worker
+	// can visit the build its migrations have just filled. The rename below ends those workers itself:
+	// it sends each autovacuum worker in the database SIGTERM and waits up to 5 s for it to end
+	// (RenameDatabase, through CountOtherDBBackends).
 	for _, statement := range []string{
-		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid()",
+		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
 		"alter database " + build + " with allow_connections false",
 		"alter database " + build + " rename to " + name,
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
-			return "", fmt.Errorf("finish the template (%s): %w", statement, err)
+			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
 		}
 	}
 	return name, nil
+}
+
+// finishFailure is what makeTemplate adds to the error of a statement that finishes the build and
+// fails, so that a refusal says whose session it was: Postgres's detail of failure, and each
+// backend still in build other than conn's own, by its type and login, read on conn after the
+// failure. A worker that the rename waited 5 s for and could not end is one such backend.
+// pg_stat_activity shows a backend's type only to a login that has the privileges of its role or of
+// pg_read_all_stats, and an autovacuum worker has no role, so to a login without the privileges of
+// pg_read_all_stats such a worker's type is not visible.
+func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
+	detail := "no detail"
+	var postgres *pgconn.PgError
+	if errors.As(failure, &postgres) && postgres.Detail != "" {
+		detail = "detail: " + postgres.Detail
+	}
+	rows, err := conn.Query(ctx, `select format('%s (login %s)', coalesce(backend_type, 'type not visible'), coalesce(usename, '<none>'))
+		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() order by pid`, build)
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	backends, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	if len(backends) == 0 {
+		return detail + "; backends still in the build: none"
+	}
+	return detail + "; backends still in the build: " + strings.Join(backends, ", ")
 }
 
 // templateLockWait is what takeTemplateLock's wait waits for, as its give-up names it.
@@ -307,19 +363,12 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 
 // URL creates a database of the test's own on the DatabaseURLEnv server, a file copy of the
 // migrated template (template), drops it when t ends, and returns a connection string whose
-// connections use its migrated schema (testdb.DatabaseOn). params are extra connection parameters
-// as raw query pairs, key=value (e.g. "pool_max_conns=2"), each replacing any pair of its key the
+// connections use its migrated schema (testdb.AdminPool.DatabaseOn). params are extra connection
+// parameters as raw query pairs, key=value (e.g. "pool_max_conns=2"), replacing pairs of that key
 // server's URL holds. It skips t when DatabaseURLEnv is unset. The server's login needs CREATEDB.
 func URL(t testing.TB, params ...string) string {
 	t.Helper()
-	return urlOn(t, serverURL(t), params...)
-}
-
-// urlOn is URL on the server raw names, as serverURL answers it: a database of the test's own,
-// copied from the template of raw's login (template), with params added as URL adds them. URL
-// calls it on the DatabaseURLEnv server, and a test calls it on that server as another login.
-func urlOn(t testing.TB, raw string, params ...string) string {
-	t.Helper()
+	raw := serverURL(t)
 	set := []string{"search_path=" + testSchema}
 	for _, param := range params {
 		if _, err := url.ParseQuery(param); err != nil {
@@ -327,7 +376,8 @@ func urlOn(t testing.TB, raw string, params ...string) string {
 		}
 		set = append(set, param)
 	}
-	return testdb.DatabaseOn(t, raw, template(t, raw), "broker_test", set...)
+	name := template(t, raw)
+	return adminPool(t).DatabaseOn(t, name, "broker_test", set...)
 }
 
 // Open is store.Open on a fresh URL(t, params...), closed when t ends.
@@ -384,7 +434,7 @@ func PerPodLoginSchema(t testing.TB, st *store.Store) {
 // tables runs store.Migrate on it itself.
 func DatabaseURL(t testing.TB) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, serverURL(t), "", "broker_test")
+	return adminPool(t).DatabaseOn(t, "", "broker_test")
 }
 
 // Querier is what AwaitLockWaiters and LockWaitersBehind read through: a pool, or a connection of

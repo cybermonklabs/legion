@@ -215,4 +215,19 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("(g) a followed report is a wake for every project", func(t *testing.T) {
+		const topic = "notifications.team.x"
+		payload := `{"kind":"followed_topic","session":"session-1","topic":"` + topic + `","at":` + millis + `}`
+		want := ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: topic, At: at, Report: "wake-followed"}
+		for _, project := range []string{"INFRA", "BET"} {
+			decoded, err := decodeMessage(legionWakeSubject, project, nil, envelopeJSON(t, want.Report, "envoy", payload))
+			if err != nil {
+				t.Fatalf("decode the followed report for %s: %v", project, err)
+			}
+			if !reflect.DeepEqual(decoded.Fact, want) {
+				t.Errorf("decoded followed report for %s = %#v, want %#v", project, decoded.Fact, want)
+			}
+		}
+	})
 }

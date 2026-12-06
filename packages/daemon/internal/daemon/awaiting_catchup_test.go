@@ -40,7 +40,7 @@ type awaitingDispatch struct {
 	afters   []int64
 }
 
-func (d *awaitingDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *awaitingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
 func (d *awaitingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
@@ -295,7 +295,7 @@ type catchUpRefuser struct {
 	reads  int
 }
 
-func (d *catchUpRefuser) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *catchUpRefuser) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if key == "CAPTURE-1" {
 		d.reads++
 		return dispatch.Issue{}, &dispatch.Error{Status: d.status, Message: http.StatusText(d.status)}
@@ -605,7 +605,7 @@ type slowFirstRoot struct {
 	asked   []string
 }
 
-func (d *slowFirstRoot) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *slowFirstRoot) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.asked = append(d.asked, key)
 	if key == "CAPTURE-1" && !d.stalled {
 		d.stalled = true

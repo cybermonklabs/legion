@@ -80,6 +80,8 @@ func TestLoadForValidationSettlesEveryMemberOfTheKubernetesBlock(t *testing.T) {
       canary_issues: [LEGSMOKE-7]
       microvm:
         compute_class: example-microvm
+        runtime_class: legion-microvm-roomy
+        default_memory: 512
         metadata:
           workload_pool: `+testWorkloadPool+`
           identity_provider: `+testIdentityProvider+`
@@ -192,9 +194,10 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 		},
 		IdleRelease: IdleReleaseConfig{IdleMinutes: 20, BackstopMinutes: 120},
 		// A microVM project whose one canary runs in gVisor. The microvm block names no storage
-		// class, so its pods' is runtime.kubernetes.storage_class.
+		// class, so its pods' is runtime.kubernetes.storage_class, and names its own runtime class
+		// and guest memory.
 		Sandbox: SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"}, MicroVM: &MicroVMConfig{
-			ComputeClass: "example-microvm", StorageClass: "gp2",
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2",
 			Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 		}},
 		// The file sets no memory_guard block, so the guard settles on at the wire's defaults.
@@ -2081,14 +2084,13 @@ func TestLoadForValidationRefusesTheOperatorRouteWithItsAccountUnfilled(t *testi
 	}
 }
 
-// The Stage 4b proof's configuration (the LEGION-208 Stage 4b plan, decisions 1, 2, 4, 5, 6, 7),
-// with placeholder hosts for Dispatch, the Envoy listener, and NATS: the daemon on the devbox's
-// private address driving namespace legion through the restricted role's kubeconfig and context,
-// with the gate off, a linger of 0.3 hours, and pods routed to middleman by the harnesses'
-// operator pod, the fixture itself. Its sessions are in the session database every
-// `runtime: kubernetes` deployment names (session_store, session_dsn_secret). No node selector and
-// no requests: the pool's floor sizes the node.
-func TestLoadForValidationAcceptsTheStage4bProofConfig(t *testing.T) {
+// A daemon outside the cluster, with placeholder hosts for Dispatch, the Envoy listener, and NATS,
+// drives namespace legion from a private address through the restricted role's kubeconfig and
+// context, with the gate off, a linger of 0.3 hours, and pods routed to middleman by the operator
+// pod fixture. Its sessions are in the session database every `runtime: kubernetes` deployment
+// names (session_store, session_dsn_secret). No node selector and no requests: the pool's floor
+// sizes the node.
+func TestLoadForValidationAcceptsAnOutOfClusterDaemonConfig(t *testing.T) {
 	path := writeConfigFile(t, `project: LEGSMOKE
 port: 13372
 worker_stream_port: 13373

@@ -29,7 +29,6 @@
 # 01c4044b4e5 of fb's webhook-malformed (it prints the NO CREDIT with no UNKNOWN above naming jq's
 # error), which each fails.
 
-# --- (fb) A fence that fails any part of its credit credits nothing. ---
 fence_fail_row() {
   local want
   fence_world
@@ -81,7 +80,6 @@ fence_fail_row() {
       want="pods of dispatch run as envoy-broker or take a Secret of the broker's under a name the fence's connect rule does not hold (envoy-broker-*): debug-7f9c (runs as dispatch, takes envoy-broker-db)"
       ;;
     other-secret)
-      # A Secret the broker's pod takes, as it takes its NATS issuer seed, mounted by Dispatch's pod too.
       edit "$world/clusters/operator-cluster/pods.json" 'map(.spec.volumes = ((.spec.volumes // []) + [{name: "issuer", secret: {secretName: "envoy-broker-nats-issuer"}}]))'
       want="pods of dispatch run as envoy-broker or take a Secret of the broker's under a name the fence's connect rule does not hold (envoy-broker-*): dispatch-6b8f4c-fghij (runs as dispatch, takes envoy-broker-nats-issuer)"
       ;;
@@ -90,7 +88,6 @@ fence_fail_row() {
       want="dispatch lists no pod named envoy-broker-* that runs as envoy-broker, so its list of pods cannot be told from one that saw nothing"
       ;;
     webhook)
-      # A mutating webhook that can match every namespace, backed by a Service in dispatch.
       jq -n '[{apiVersion: "admissionregistration.k8s.io/v1", kind: "MutatingWebhookConfiguration", metadata: {name: "hooks"},
         webhooks: [{name: "inject.example.com", clientConfig: {service: {namespace: "dispatch", name: "hook"}}}]}]' \
         >"$world/clusters/operator-cluster/webhooks.json"
@@ -122,8 +119,6 @@ fence_fail_row() {
       want="the webhook configurations were not read (above), so whether a webhook's backend is in dispatch, where the fence does not refuse entry into it, is unknown"
       ;;
     webhooks-empty | webhooks-object)
-      # The list answered with exit 0 and an empty body, or with `{}`: is_list reads neither as no
-      # webhook, so the credit cannot stand on it.
       if [ "$1" = webhooks-empty ]; then : >"$world/clusters/operator-cluster/empty-webhooks"; else : >"$world/clusters/operator-cluster/object-webhooks"; fi
       want="the webhook configurations were not read (above), so whether a webhook's backend is in dispatch, where the fence does not refuse entry into it, is unknown"
       fence_run
@@ -151,7 +146,6 @@ fence_fail_row() {
       return
       ;;
     policies-empty | pods-empty)
-      # The fence's list, or the pods', answered with exit 0 and an empty body: UNKNOWN naming it.
       : >"$world/clusters/operator-cluster/empty-${1%-empty}"
       if [ "$1" = pods-empty ]; then
         want="UNKNOWN live: RBAC on operator-cluster: the API server's list of pods in dispatch is not one JSON list, so nothing the broker's pod fence refuses is credited: the answer was empty"

@@ -676,10 +676,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	record(shotRoomChannel, seen)
 
 	// The planted edit: a person's keystroke in the room is named by the room and its table.
+	stored := storedUpdateCount(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
+	// Closing the socket does not wait for settlement once the room's timer has fired.
+	awaitStoredUpdates(t, database, corpus.spec, stored+1)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", served.detached.wait)
 	// The keystroke armed the room's settlement on its fake clock, which only this wait moves.
 	awaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)

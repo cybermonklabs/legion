@@ -14,7 +14,6 @@ import (
 // TextVersionsNotReachedError: in UTC, to the microsecond Postgres stores a timestamptz at.
 const textVersionsTimeLayout = "2006-01-02T15:04:05.000000Z"
 
-// textVersionsTime writes t in textVersionsTimeLayout, cut (never rounded) to the microsecond.
 func textVersionsTime(t time.Time) string {
 	return t.UTC().Truncate(time.Microsecond).Format(textVersionsTimeLayout)
 }
@@ -71,10 +70,6 @@ func (v TextVersions) SQL() string {
                        and l.started_at <= ` + cut + `))`
 }
 
-// TextVersionsNotReachedError is TextVersionsAt's refusal of a cut the keyword table's fill has
-// not reached: some event written at or before Cut may have no row yet. Reach is the latest time
-// the fill has reached, and Reached is false, with Reach zero, while the fill has reached no time
-// at all.
 type TextVersionsNotReachedError struct {
 	Cut, Reach time.Time
 	Reached    bool
@@ -87,14 +82,8 @@ func (e *TextVersionsNotReachedError) Error() string {
 	return "the keyword table's fill has reached " + textVersionsTime(e.Reach) + ", before the cut " + textVersionsTime(e.Cut)
 }
 
-// textVersionsCursorQuery reads the fill's one row, its cursor and the reach it stored, where
-// the rules that wrote it are at least $1 (TextVersionsRules): a row an earlier version of the
-// rules wrote reads as no row, a fill that has reached no time.
 const textVersionsCursorQuery = `select event_id, reach from public.search_text_versions_fill where id = 1 and rules >= $1`
 
-// scanTextVersionsCursor scans textVersionsCursorQuery's row. found is false when the fill has
-// written no row yet, and while the row records rules earlier than TextVersionsRules; reach is
-// nil while it has stored none.
 func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found bool, err error) {
 	if err := row.Scan(&cursor, &reach); errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil, false, nil
@@ -217,9 +206,6 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
 // reach, and the oldest event above the cursor is not worth a read.
 const textVersionsFillWindow = 5000
 
-// textVersionsStartQuery is the reach's first statement: T0, the transaction's isolation, and
-// whether the cursor ($1) is at most textVersionsFillWindow ($2) ids behind the newest event and
-// at or below it, so a cursor outside the window reads no backend.
 const textVersionsStartQuery = `select clock_timestamp(), current_setting('transaction_isolation'),
        coalesce((select max(id) from public.events), 0) between $1 and $1 + $2`
 
@@ -228,9 +214,21 @@ const textVersionsStartQuery = `select clock_timestamp(), current_setting('trans
 // above it, which the fill has not written. Both are read in one statement and so one snapshot,
 // where every id above the cursor is at most the newest one, so the bound on the ids, which keeps
 // the read to the window's rows whatever the plan, leaves no event out.
+//
+// The events above the cursor are read in a subquery the planner does not flatten, `offset 0`
+// (the fence dispatch/access uses too), so the aggregate reads the primary key's range
+// ($1, $1 + $2] alone, at most textVersionsFillWindow rows. Without the fence, Postgres plans
+// min(created_at) as `order by created_at limit 1` over events_created_at (planagg.c). Either plan
+// can take that read, the plan made for the values and the generic one pgx's cached statement
+// settles on, and the generic one most of all: knowing no value of the range, the planner prices
+// that read as a hit within a few entries of the index, and for a cursor near the newest event it
+// reads the index from its start.
+// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds the plan.
 const textVersionsUnwrittenQuery = `
 select n.near,
-       case when n.near then (select min(e.created_at) from public.events e where e.id > $1 and e.id <= $1 + $2) end
+       case when n.near then (select min(w.created_at)
+                                from (select e.created_at from public.events e
+                                       where e.id > $1 and e.id <= $1 + $2 offset 0) w) end
   from (select coalesce(max(id), 0) between $1 and $1 + $2 as near from public.events) n`
 
 // textVersionsReachMargin is the margin the keyword table's reach stays before T0

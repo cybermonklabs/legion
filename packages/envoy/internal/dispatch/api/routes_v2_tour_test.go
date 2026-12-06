@@ -171,11 +171,9 @@ func tourSteps() []tourStep {
 // and holds each step to what every route answers alike:
 //
 //   - every-route-has-a-step: a mounted route with no step fails, so the tour covers the table.
-//   - steps: each step is answered its status.
-//   - contract: each step's answer holds to the response the committed /api/v2 document declares
-//     for its operation at the status it was answered - every required member present, no member
-//     the schema does not declare, a content type the document names - and a route no step
-//     recorded an answer of fails (R6).
+//   - contract: each step answers with the expected status. The same response must match the
+//     committed /api/v2 document for that operation and status: required members, declared
+//     members and content type. A route with no recorded answer fails (R6).
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
@@ -189,6 +187,10 @@ func tourSteps() []tourStep {
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
 //     KEY_COMMITTED (R8).
+//   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
+//     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
+//     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
+//     body to its own tag, and a row that names NoETag carries no ETag.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -209,18 +211,6 @@ func TestV2RouteTour(t *testing.T) {
 			t.Errorf("%d of the %d /api/v2 routes have no step of the route tour:\n\t%s\n"+
 				"Add each its step in its group's routes_v2_tour_<group>_test.go (addTourSteps).",
 				len(missing), len(tour.routes), strings.Join(missing, "\n\t"))
-		}
-	})
-
-	t.Run("steps", func(t *testing.T) {
-		for _, step := range steps {
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
-				if response := tour.send(t, route, request, ""); response.Code != step.Status {
-					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-				}
-			})
 		}
 	})
 
@@ -386,6 +376,40 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the repeat appended %d events, want none", after-events)
 				}
 			})
+		}
+	})
+
+	// A step whose answer is no JSON gets its line and no assertion, since the layer tags only
+	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
+	t.Run("conditional-reads", func(t *testing.T) {
+		held := 0
+		for _, step := range steps {
+			if step.Method != http.MethodGet || step.Status != http.StatusOK {
+				continue
+			}
+			t.Run(step.name(), func(t *testing.T) {
+				route := tour.stepRoute(t, step)
+				request := step.Setup(t, tour)
+				// A write the setup left running would land between two reads and move the answer
+				// as a write does, which is no fault of the layer's.
+				awaitBackgroundWrites(t, tour.served)
+				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+					sending := tour.request(t, route, request, "")
+					if gzip {
+						sending.Header.Set("Accept-Encoding", "gzip")
+					}
+					if ifNoneMatch != "" {
+						sending.Header.Set("If-None-Match", ifNoneMatch)
+					}
+					return tour.serve(sending)
+				}
+				if requireConditionalReads(t, route, read) {
+					held++
+				}
+			})
+		}
+		if held == 0 {
+			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
 }

@@ -298,6 +298,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages",
 		"message_deliveries",
 		"refs",
+		"reference_excerpt_freshness",
+		"reference_excerpt_owed",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -310,6 +312,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed",
 		"refs_grammar_owed",
 		"refs_forms_owed",
+		"refs_decisions_forms_owed",
+		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
 		"message_blocks",
 		"comment_block_texts",
@@ -319,8 +323,13 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs",
 		"document_search",
 		"search_term_queue",
+		"search_items",
+		"search_items_fill",
+		"search_items_queue",
 		"handoffs",
 		"post_body_history",
+		"issue_sessions",
+		"issue_sessions_fill",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
@@ -359,6 +368,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed_enqueued",
 		"refs_grammar_owed_enqueued",
 		"refs_forms_owed_enqueued",
+		"refs_decisions_forms_owed_enqueued",
+		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
 		"comment_blocks_comment_id_text",
 		"message_blocks_node_id",
@@ -387,6 +398,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_backlog_moves",
+		"events_issue_ask_turns",
+		"events_issue_status_marks",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -524,6 +537,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_phase_check",
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
+		"issue_sessions_pkey",
+		"issue_sessions_fill_pkey",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select conname

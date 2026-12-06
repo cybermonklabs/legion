@@ -21,8 +21,6 @@ func (linkify) Extend(m goldmark.Markdown) {
 	m.Parser().AddOptions(parser.WithInlineParsers(linkifyParsers()...))
 }
 
-// linkifyParsers is the readers' parsers of bare addresses: the guard, asked after every other
-// inline parser, and the email reader at `_` (underscoreEmail), asked before emphasis.
 func linkifyParsers() []util.PrioritizedValue {
 	return []util.PrioritizedValue{util.Prioritized(linkifyGuard{}, 999), util.Prioritized(underscoreEmail{}, 450)}
 }
@@ -85,7 +83,6 @@ var (
 	literalDomainKey = parser.NewContextKey()
 )
 
-// linkifyBlock is what the guard knows of the textblock goldmark is reading.
 type linkifyBlock struct {
 	parent ast.Node
 	// asked is the offset the guard was last asked at, -1 before it is first asked.
@@ -98,7 +95,6 @@ type linkifyBlock struct {
 	cut, cutHead int
 }
 
-// linkifyBlockOf is the guard's record of parent, the textblock goldmark is reading.
 func linkifyBlockOf(pc parser.Context, parent ast.Node) *linkifyBlock {
 	state, _ := pc.Get(linkifyBlockKey).(*linkifyBlock)
 	if state == nil || state.parent != parent {
@@ -170,16 +166,12 @@ func (state *linkifyBlock) settle() {
 	state.parent.RemoveChild(state.parent, after)
 }
 
-// settleCut settles the guard's last cut in parent (linkifyBlock.settle).
 func settleCut(pc parser.Context, parent ast.Node) {
 	if state, _ := pc.Get(linkifyBlockKey).(*linkifyBlock); state != nil && state.parent == parent {
 		state.settle()
 	}
 }
 
-// CloseBlock settles the guard's last cut and links the addresses the transform reads in parent's
-// text (linkTextAddresses), unless the write's markdown has passed its element limit, which leaves
-// the tree unread.
 func (linkifyGuard) CloseBlock(parent ast.Node, block text.Reader, pc parser.Context) {
 	settleCut(pc, parent)
 	pc.Set(linkifyBlockKey, nil)
@@ -193,8 +185,6 @@ func (linkifyGuard) CloseBlock(parent ast.Node, block text.Reader, pc parser.Con
 // before it; or returns nil where the tokenizer starts none or refuses each it starts.
 func readLiteralAddress(parent ast.Node, block text.Reader, pc parser.Context, segment text.Segment) ast.Node {
 	source, stop := block.Source(), segment.Stop
-	// The asked character is the line's padding, whitespace, where the line has some; otherwise the
-	// one at segment's start.
 	asked, previous := segment.Start, ' '
 	if segment.Padding != 0 {
 		asked = -1
@@ -240,9 +230,6 @@ func bareAutolink(kind ast.AutoLinkType, www bool, start, end int) *ast.AutoLink
 	return link
 }
 
-// literalAddress is the length of the address the tokenizer reads from text's start, the source's
-// from offset at to its line's end, after previous, its kind, and whether it is a www URL; or 0
-// where it reads none: an email first (literalEmail), then a protocol or www URL (literalURL).
 func literalAddress(text []byte, previous rune, pc parser.Context, at int) (int, ast.AutoLinkType, bool) {
 	c := text[0]
 	if gfmAtext(c) && previousEmail(previous) {
@@ -291,8 +278,6 @@ func gfmAtext(c byte) bool {
 	return c == '+' || c == '-' || c == '.' || c == '_' || isASCIIAlphaNumeric(c)
 }
 
-// previousEmail reports whether the tokenizer starts an email after previous: neither a character
-// of a local part nor `/`.
 func previousEmail(previous rune) bool {
 	return previous != '/' && (previous >= utf8.RuneSelf || !gfmAtext(byte(previous)))
 }
@@ -333,10 +318,6 @@ func emailDomainCharacter(c byte) bool {
 	return c == '-' || c == '_' || isASCIIAlphaNumeric(c)
 }
 
-// literalURLFollows reports whether the tokenizer begins a URL after previous, the character before
-// it or a line feed at a line's start (previousProtocol, previousWww): a protocol after anything but
-// an ASCII letter, and a www literal after a space, a tab, a line ending, `(`, `*`, `_`, `[`, `]` or
-// `~`.
 func literalURLFollows(previous rune, www bool) bool {
 	if !www {
 		return previous >= utf8.RuneSelf || !isASCIILetter(byte(previous))
@@ -344,8 +325,6 @@ func literalURLFollows(previous rune, www bool) bool {
 	return strings.ContainsRune(" \t\n\r(*_[]~", previous)
 }
 
-// literalURLPrefix reports whether text opens as a www or http(s) autolink literal does, in any
-// case: `www.`, or a protocol of letters ending in a colon.
 func literalURLPrefix(text []byte) bool {
 	return len(text) >= 4 && bytes.EqualFold(text[:4], []byte("www.")) ||
 		len(text) >= 5 && bytes.EqualFold(text[:5], []byte("http:")) ||
@@ -403,8 +382,6 @@ type literalDomains struct {
 	plain      int // the last character neither a dot nor an underscore, or -1
 }
 
-// literalDomainsOf is the line's domain record, kept across the triggers of one line, with the
-// text a trigger reads starting at source offset start.
 func literalDomainsOf(pc parser.Context, start, stop int) *literalDomains {
 	domains, ok := pc.Get(literalDomainKey).(*literalDomains)
 	if !ok || domains.stop != stop {
@@ -415,10 +392,6 @@ func literalDomainsOf(pc parser.Context, start, stop int) *literalDomains {
 	return domains
 }
 
-// read reads the domain from text[at] (tokenizeDomain), reporting where it ends and whether it is
-// one: something was read, and neither of its last two dot-separated segments holds an underscore.
-// A dot or an underscore followed only by trailing punctuation up to an end ends it (literalTrail),
-// as does whitespace or punctuation other than `-`.
 func (d *literalDomains) read(text []byte, at int, trail *literalTrail) (int, bool) {
 	from := d.base + at
 	if d.from < 0 || from < d.from || from >= d.end {
@@ -456,9 +429,6 @@ func (d *literalDomains) read(text []byte, at int, trail *literalTrail) (int, bo
 	return d.end - d.base, true
 }
 
-// literalPath is where the path from text[at] ends (tokenizePath): at whitespace, at `<`, or at a
-// run of trailing punctuation followed by an end (literalTrail). A `)` with fewer `)` than `(`
-// before it in the path is part of it whatever follows.
 func literalPath(text []byte, at int, trail *literalTrail) int {
 	opened, closed := 0, 0
 	i := at
@@ -534,12 +504,10 @@ func (t *literalTrail) ends(at int) bool {
 	return true
 }
 
-// literalTrailPunctuation is the punctuation a trail runs over.
 func literalTrailPunctuation(char rune) bool {
 	return char < utf8.RuneSelf && bytes.IndexByte([]byte(`!"')*,.:;?_~`), byte(char)) >= 0
 }
 
-// literalPathPunctuation is the punctuation at which the path asks whether a trail begins.
 func literalPathPunctuation(char rune) bool {
 	return char < utf8.RuneSelf && bytes.IndexByte([]byte(`!"&')*,.:;<?]_~`), byte(char)) >= 0
 }

@@ -1,3 +1,4 @@
+/** @stack real live delivery of writes made after the page loaded */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
@@ -16,6 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -522,7 +524,7 @@ test("live: a change committed while the first live socket fails to open is show
     const resumes: (string | undefined)[] = [];
     const refused = Promise.withResolvers<void>();
     const committed = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       opens += 1;
       if (opens === 1) {
         await route.close({ code: 1006, reason: "the opening handshake failed" });

@@ -16,3 +16,14 @@ On `volume-near-full`, sort the bytes by where they are:
 - Bytes warm across the clone, workspaces and caches: open a finding ask with the sizes, since `issue_volume` is the operator's.
 
 - Carry a trimmer that switched itself off as `skill://legion-worker/references/findings.md` says.
+
+## An owner-step
+
+An `owner-step` goes to the issue's own architect alone.
+It comes again while that architect is silent past the bound, at its pod's backstop, and when its claim runs in a session that did not have it.
+
+## A failing owner
+
+On a `worker-died` whose `reason` says a child's own architect failed at its acceptance, which only it is told, the daemon starts it again at each failure, or a start of it is queued.
+Stop nothing at that failure.
+Stop it only when it fails at each start for a cause that stays: `stop_task` its task, or, where that answers `PLAN_NOT_TAKEN`, ask a person whether to park the child, as `reason` says.

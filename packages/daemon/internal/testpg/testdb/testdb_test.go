@@ -44,9 +44,9 @@ func TestDatabaseURLRefusesARewriteThatMovesTheConnection(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		dsn      string
-		database string // the database the rewrite asks for
-		want     string // the rewrite, where the check takes the DSN
-		refuse   string // the whole refusal, where the check refuses it
+		database string
+		want     string
+		refuse   string
 		secret   string // the password the DSN carries, which no refusal may print
 	}{
 		{

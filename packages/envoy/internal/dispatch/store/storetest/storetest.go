@@ -35,6 +35,10 @@
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
+//
+// Run reports the number of per-test databases made, the time spent acquiring admin connections,
+// creating databases and opening pools, and the wall time with at least one database being made.
+// The summary excludes template creation (including filled templates) and teardown.
 package storetest
 
 import (
@@ -388,14 +392,14 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
-	createErr, jitErr := createDatabase(t, name, template)
-	if createErr != nil {
-		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
-	}
-	if jitErr != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, jitErr)
-	}
-	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
+	var timing cloneTiming
+	defer clones.record(&timing)
+	createTestDatabase(t, name, template, &timing)
+	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+	opening := time.Now()
+	database, err := store.Open(context.Background(), url)
+	timing.end = time.Now()
+	timing.open = timing.end.Sub(opening)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -472,14 +476,27 @@ func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	createErr, jitErr := createDatabase(t, name, emptyTemplate)
+	var timing cloneTiming
+	defer clones.record(&timing)
+	createTestDatabase(t, name, emptyTemplate, &timing)
+	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+}
+
+func createTestDatabase(t testing.TB, name, template string, timing *cloneTiming) {
+	t.Helper()
+	createErr, jitErr := createDatabase(t, name, template, timing)
 	if createErr != nil {
-		t.Fatalf("create empty database: %v", createErr)
+		if template == emptyTemplate {
+			t.Fatalf("create empty database: %v", createErr)
+		}
+		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
 	}
 	if jitErr != nil {
-		t.Fatalf("turn JIT off on %s: %v", name, jitErr)
+		if template == emptyTemplate {
+			t.Fatalf("turn JIT off on %s: %v", name, jitErr)
+		}
+		t.Fatalf("turn JIT off on the clone %s: %v", name, jitErr)
 	}
-	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
 // templates are the templates this test binary made, by key, each once: Open's (openKey), each
@@ -647,7 +664,7 @@ const leftOpenQueryShown = 200
 // own from the URL. The check could not tell their backends, still ending, from a session left
 // open, so it would fail migrates that left none.
 func noSessionLeftOpen(key, template string, closed []int32, end time.Time, bounded bool) error {
-	connection, err := acquireAdminUntil(end, bounded)
+	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
 		return err
 	}
@@ -772,15 +789,21 @@ func cloneStatement(name, template string) string {
 // transaction. It waits for one admin connection using t's connect end, as in adminExecUntil.
 // It registers the drop after creation succeeds, even if the JIT statement later fails.
 // It returns the connection before reporting errors. An acquisition failure is a create error.
-func createDatabase(t testing.TB, name, template string) (createErr, jitErr error) {
+// It records the wait and the run of both statements in timing, for the clone summary.
+func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, jitErr error) {
 	end, bounded := testdb.ConnectEnd(t)
-	connection, err := acquireAdminUntil(end, bounded)
+	connection, err := acquireAdminUntil(end, bounded, timing)
 	if err != nil {
 		return err, nil
 	}
 	defer connection.Release()
 
 	ctx := context.Background()
+	executing := time.Now()
+	defer func() {
+		timing.end = time.Now()
+		timing.create += timing.end.Sub(executing)
+	}()
 	if _, err := connection.Exec(ctx, cloneStatement(name, template)); err != nil {
 		return err, nil
 	}
@@ -816,7 +839,7 @@ func createDatabase(t testing.TB, name, template string) (createErr, jitErr erro
 // first). The wait is measured from before its deadline is set, so one that ran out reads at least
 // its bound.
 func adminExecUntil(end time.Time, bounded bool, statement string) error {
-	connection, err := acquireAdminUntil(end, bounded)
+	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
 		return err
 	}
@@ -827,20 +850,30 @@ func adminExecUntil(end time.Time, bounded bool, statement string) error {
 
 // acquireAdminUntil waits for a connection from the admin pool. The caller releases it.
 // The same wait bound applies to one statement (adminExecUntil) or several (createDatabase).
-func acquireAdminUntil(end time.Time, bounded bool) (*pgxpool.Conn, error) {
+// A non-nil timing records the wait in the clone summary.
+func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpool.Conn, error) {
 	began := time.Now()
+	if timing != nil && timing.start.IsZero() {
+		timing.start = began
+	}
 	ctx, cancel := context.Background(), func() {}
-	bound := "no"
+	var timeout time.Duration
 	if bounded {
-		timeout := testdb.TimeoutUntil(end)
-		bound = "a " + timeout.String()
-		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+		timeout = testdb.TimeoutUntil(end)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 	}
 	connection, err := shared.admin.Acquire(ctx)
-	waited := time.Since(began)
+	acquired := time.Now()
 	cancel()
+	if timing != nil {
+		timing.wait += acquired.Sub(began)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("wait for an admin connection (waited %s of %s bound): %w", waited.Round(time.Millisecond), bound, err)
+		bound := "no"
+		if bounded {
+			bound = "a " + timeout.String()
+		}
+		return nil, fmt.Errorf("wait for an admin connection (waited %s of %s bound): %w", acquired.Sub(began).Round(time.Millisecond), bound, err)
 	}
 	return connection, nil
 }
@@ -901,6 +934,7 @@ func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
 	code := run()
+	clones.print(os.Stderr, time.Since(started))
 	if shared.admin == nil {
 		return code
 	}
@@ -1114,10 +1148,10 @@ func dropDatabase(name string) {
 // "template database", one of Run's templates), and answers the failure Run prints for it, "" where
 // the database was dropped.
 //
-// Postgres ends each backend for `drop database ... with (force)` under pg_terminate_backend's rule
-// (TerminateOtherDBBackends): a login may end a backend of a role whose privileges it has, its own
-// among them, or any non-superuser's backend where it has pg_signal_backend, and only a superuser
-// ends a superuser's; a backend it may not end makes the force fail with `permission denied to
+// Postgres ends each backend for `drop database ... with (force)` under TerminateOtherDBBackends's
+// rule: a login may end a backend of a role whose privileges it has, its own among them, or any
+// non-superuser's backend where it has pg_signal_backend, and only a superuser ends a superuser's;
+// a backend it may not end makes the force fail with `permission denied to
 // terminate process`. Every connection storetest makes (the admin pool's, each clone's, each Fill's)
 // is the one login's (databaseURL(shared.server, ...)), so the force can end each of them. An
 // autovacuum worker on the database is not the login's: a login without pg_signal_backend fails the

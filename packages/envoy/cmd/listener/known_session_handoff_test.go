@@ -1,24 +1,26 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // legionAgentEntry is the registry's entry for a phase worker of the Legion project infra.
 func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 	return legionagents.Entry{
 		SessionID: sessionID, LegionProject: "infra", Issue: issue, Role: role,
-		RoleToken: legionagents.RoleToken("infra", issue, role), Title: "Legion " + role + " · " + issue,
+		RoleToken: legionclaim.RoleToken("infra", issue, role), Title: "Legion " + role + " · " + issue,
 		Harness: "omp", StartedAt: "2026-10-26T03:00:00Z",
 	}
 }
@@ -26,8 +28,7 @@ func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 // putLegionAgent writes entry to the Legion agent registry, as the daemon writes it.
 func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.Put(ctx, entry); err != nil {
 		t.Fatalf("record %s: %v", entry.SessionID, err)
 	}
@@ -36,8 +37,7 @@ func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents
 // stateAnswering writes the project infra's answering record, as the daemon writes it.
 func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.PutProject(ctx, "infra", legionagents.Project{
 		Answering: answering, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}); err != nil {
@@ -46,11 +46,13 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 }
 
 // withLegionAgent puts a Legion agent registry on d holding entry, states that the project infra
-// answers, and puts the hand-off on d over the registry as main wires it. It answers the registry,
-// so a test can write the entry or the project's flag again.
-func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry) *legionagents.Store {
+// answers, and puts the hand-off on d over the registry as main wires it. The registry opens with
+// opts after WithReplicas(1) (handoffRegistryOptions for a row whose registry reads must not end on
+// the store's own bounds). It answers the registry, so a test can write the entry or the project's
+// flag again.
+func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), d.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, opts...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -177,9 +179,9 @@ func sendMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, target, r
 // role's kept lane, and nothing stored on the session's own subject.
 //
 // The control is the same send once the project says it does not answer: no daemon answers for the
-// role's agent, so the message is kept on the role's kept lane for the role's next holder, 202
-// kept, as #4387 keeps a marked send whose role's claim does not name its target, and nothing more
-// is handed off.
+// role's agent, and the send names no source session, so nothing is kept and it is refused 404
+// with the outcome role_no_source_session (handOffOrKeepRoleSend), as a role publish that names
+// none is, and nothing more is handed off.
 func TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -213,12 +215,12 @@ func TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon(t *testing.T) {
 	}
 
 	stateAnswering(t, agents, false)
-	kept := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "are you back?")
-	if kept.status != http.StatusAccepted || !kept.Kept || kept.KeptUntil == 0 || kept.Recipient != agent {
-		t.Fatalf("control: the same send once the project does not answer: status %d, body %s; want 202 kept for the role's next holder",
-			kept.status, kept.raw)
+	refused := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "are you back?")
+	if refused.status != http.StatusNotFound || !strings.Contains(refused.raw, "nothing was kept, because the send names no source_session") {
+		t.Fatalf("control: the same send once the project does not answer: status %d, body %s; want 404 saying nothing was kept because the send names no source_session",
+			refused.status, refused.raw)
 	}
-	waitForKeptRoleMessage(t, client, role, kept.EventID)
+	assertNothingKept(t, client, role)
 	if count, _ := handoffs(t, client, agent); count != 1 {
 		t.Fatalf("control: the stream holds %d hand-offs for %s, want only the send's while its project answered", count, agent)
 	}

@@ -87,8 +87,8 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 }
 
 // assertSeedKeepsItsShapes holds the census of t's seed (seedShapes) to a row of every shape its
-// seed at testScale held: each name testdata/seed-shapes-<t.Name()>.txt lists, the census of that
-// seed at the merge base, is a shape of shapes with a count above zero. A name the census no
+// seed at 0.01 held: each name testdata/seed-shapes-<t.Name()>.txt lists, the census of that seed
+// on the commit its head names, is a shape of shapes with a count above zero. A name the census no
 // longer holds fails as well, since the file then names a part of the seed that nothing reads; a
 // change of the schema or the seed that drops one captures the file again, as its head says. On a
 // failure the whole census is logged, so the reader sees what the smaller data set does hold.

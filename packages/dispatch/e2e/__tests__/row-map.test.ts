@@ -10,11 +10,11 @@
  *
  *  - A note for a row that does not exist.
  *  - A recording that no row owns.
- *  - A real-stack file with no reason.
- *  - A reason for a file with no real-stack row.
+ *  - A missing, empty, repeated or disagreeing `@stack` declaration.
+ *  - Real-stack rows in a file that does not declare `@stack real`.
+ *  - An `@stack real` declaration for a file that the listed projects should run but do not.
  *
- *  One row holds the header rule: a real-stack file that the list does not name gives its reason
- *  in its own header, as a stub file does.
+ *  Two rows check what the declaration reader reads and what faults it reports.
  */
 
 import { expect, test } from "bun:test";
@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { movedRowNotes, unchangedByTheMove } from "../stub/moved-row-notes";
-import { headerReasons } from "../stub/real-stack-reasons";
+import { stackDeclarations } from "../stub/stack-declaration";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { retained } from "./playwright-listing";
 
@@ -89,57 +89,91 @@ test(
   rowLimit("generation")
 );
 
-/** One file of the header case: its path under the directory, its text, and the reason that
- *  `headerReasons` gives for it. A file with no `reason` gives none. */
-type HeaderRow = { readonly file: string; readonly text: string; readonly reason?: string };
-
-const headerRows: readonly HeaderRow[] = [
-  {
-    file: "new.e2e.ts",
-    text: [
-      "/** Its rows assert what the server stores, and the list does not name it.",
-      " *  The second line of the header joins the first. */",
-      'import { test } from "@playwright/test";',
-    ].join("\n"),
-    reason:
-      "Its rows assert what the server stores, and the list does not name it. The second line " +
-      "of the header joins the first.",
-  },
-  {
-    file: "sub/nested.e2e.ts",
-    text: "/** A file one directory down gives its reason too. */\n",
-    reason: "A file one directory down gives its reason too.",
-  },
-  // A stub file's header is its stub reason. The listing names no multiprocess file.
-  { file: "stubbed.stub.e2e.ts", text: "/** Its rows read recordings. */\n" },
-  { file: "two.multiprocess.e2e.ts", text: "/** Its rows start two stacks. */\n" },
-  // The list gives this file its reason, and the list wins over the header.
-  { file: "listed.e2e.ts", text: "/** A header that the list overrules. */\n" },
-  { file: "bare.e2e.ts", text: 'import { test } from "@playwright/test";\n' },
-  // A comment that does not start at the first byte is no header.
-  {
-    file: "late.e2e.ts",
-    text: 'import { test } from "@playwright/test";\n/** A comment after an import. */\n',
-  },
-  // A package's own files are not the suite's files.
-  { file: "node_modules/package/dep.e2e.ts", text: "/** A file of a package. */\n" },
-];
-
-test("a real-stack file the list does not name gives its reason in its own header, as a stub file does", () => {
+function withSpecFiles(files: Record<string, string>, check: (directory: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), "row-map-"));
   try {
-    for (const { file, text } of headerRows) {
+    for (const [file, source] of Object.entries(files)) {
       const path = join(directory, file);
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
+      writeFileSync(path, source);
     }
-    const expected = Object.fromEntries(
-      headerRows.flatMap(({ file, reason }) => (reason === undefined ? [] : [[file, reason]]))
-    );
-    expect(headerReasons(directory, { "listed.e2e.ts": "the reason the list gives" })).toEqual(
-      expected
-    );
+    check(directory);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+test("the walk reads both choices, including declarations in nested directories", () => {
+  withSpecFiles(
+    {
+      "claim.e2e.ts": "/** @stack real The server grants the claim. */\n",
+      "nested/board.stub.e2e.ts": [
+        "/** @stack stub",
+        " *  A recording holds the board,",
+        " *\t  including its empty columns.  ",
+        " */",
+      ].join("\n"),
+      "sessions.multiprocess.e2e.ts": [
+        "/** Rows for a shared session.",
+        " *",
+        " *  @stack real Two servers read the same session.",
+        " */",
+        'import "@playwright/test";',
+      ].join("\n"),
+      "node_modules/package/dep.e2e.ts": "// A dependency's spec, not the suite's.",
+      "playwright-report/trace.e2e.ts": "// A test artifact, not the suite's.",
+      "test-results/trace.e2e.ts": "// A test artifact, not the suite's.",
+    },
+    (directory) => {
+      expect(stackDeclarations(directory)).toEqual({
+        "claim.e2e.ts": { choice: "real", text: "The server grants the claim." },
+        "nested/board.stub.e2e.ts": {
+          choice: "stub",
+          text: "A recording holds the board, including its empty columns.",
+        },
+        "sessions.multiprocess.e2e.ts": {
+          choice: "real",
+          text: "Two servers read the same session.",
+        },
+      });
+    }
+  );
+});
+
+test("the walk reports every faulty spec and the fault in file order", () => {
+  withSpecFiles(
+    {
+      "wrong-real.stub.e2e.ts": "/** @stack real The server grants the claim. */",
+      "missing-tag.e2e.ts": "/** Mentions name@stack and @stack-like but has no tag. */",
+      "empty-text.stub.e2e.ts": "/** @stack stub \n * \t\n */",
+      "missing-header.e2e.ts": " \n/** @stack real The server grants the claim. */",
+      "empty-choice.e2e.ts": "/** @stack */",
+      "unknown-choice.e2e.ts": "/** @stack fake The server grants the claim. */",
+      "doubled.e2e.ts": "/** @stack real The server grants the claim.\n * @stack real Another. */",
+      "empty-text.e2e.ts": "/** @stack real */",
+      "wrong-stub.e2e.ts": "/** @stack stub A recording holds the board. */",
+    },
+    (directory) => {
+      let error: unknown;
+      try {
+        stackDeclarations(directory);
+      } catch (caught) {
+        error = caught;
+      }
+      if (!(error instanceof Error)) throw new Error("Expected one Error from the walk.");
+      const [heading, ...faults] = error.message.split("\n");
+      expect(heading).toMatch(/@stack real.*@stack stub/);
+      expect(faults).toEqual([
+        expect.stringMatching(/doubled\.e2e\.ts:.*more than one @stack/),
+        expect.stringMatching(/empty-choice\.e2e\.ts:.*choice real or stub/),
+        expect.stringMatching(/empty-text\.e2e\.ts:.*no text.*server behaviour/),
+        expect.stringMatching(/empty-text\.stub\.e2e\.ts:.*no text.*recording or a builder/),
+        expect.stringMatching(/missing-header\.e2e\.ts:.*\/\*\*.*first byte/),
+        expect.stringMatching(/missing-tag\.e2e\.ts:.*no @stack tag/),
+        expect.stringMatching(/unknown-choice\.e2e\.ts:.*choice real or stub/),
+        expect.stringMatching(/wrong-real\.stub\.e2e\.ts:.*@stack real.*stub and stub-phone/),
+        expect.stringMatching(/wrong-stub\.e2e\.ts:.*@stack stub.*real-stack projects/),
+      ]);
+    }
+  );
 });

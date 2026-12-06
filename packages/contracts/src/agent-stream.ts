@@ -36,9 +36,12 @@ export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 
+/** How long Dispatch waits for a stop answer. */
+export const AGENT_STREAM_INTERRUPT_ANSWER_MS = 5_000;
+
 /**
- * Caps the publisher applies before a frame leaves the session. NATS refuses a payload over
- * 1 MiB, and a tool that reads a large file would otherwise re-send it on every snapshot.
+ * Caps for the live stream and its stop protocol. NATS refuses a payload over 1 MiB, and
+ * a tool that reads a large file would otherwise re-send it on every snapshot.
  */
 export const AGENT_STREAM_LIMITS = {
   /** Assistant or user prose, and reasoning, per part. */
@@ -55,6 +58,12 @@ export const AGENT_STREAM_LIMITS = {
   commands: 500,
   commandNameChars: 100,
   commandDescriptionChars: 200,
+  /** The opaque id of a turn, in Unicode code points. */
+  turnIdChars: 200,
+  /** The session's reason it cannot stop a turn, in Unicode code points. */
+  stopReasonChars: 200,
+  /** Dispatch message ids in a stopped answer. */
+  withdrawnMessages: 100,
 } as const;
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
@@ -127,10 +136,10 @@ export function isTypableCommandName(name: string): boolean {
 }
 
 /**
- * The model and thinking level the session runs now, as its own `/model` and `/effort` report them
- * (INFRA-195): the whole state each time it changes, kept in every replay just before the
- * `commands` frame. A person switches either by sending `/model <provider/id>` or `/effort <level>`,
- * which the session runs as typed input; this frame only shows the result.
+ * The model and thinking level the session runs now, as its own `/model` and `/effort` report them:
+ * the whole state each time it changes, kept in every replay after any `turn` frame and before
+ * the context slot and `commands`. A person switches by sending `/model <provider/id>`
+ * or `/effort <level>`, which the session runs as typed input. This frame only shows the result.
  */
 export interface AgentStreamSettingsReported {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -169,6 +178,24 @@ export interface AgentStreamSettingsUnreported {
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
 
 /**
+ * The latest turn state for this session. The session sends it at start, at each turn's start and
+ * end, and when its stop ability changes. The frame opens the replay's tail, before settings,
+ * context and commands. Read the state with the highest `seq`.
+ */
+export type AgentStreamTurnFrame = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "turn";
+  readonly seq: number;
+} & (
+  | { readonly running: true; readonly turnId: string }
+  | { readonly running: false; readonly turnId?: never }
+) &
+  (
+    | { readonly stoppable: true; readonly reason?: never }
+    | { readonly stoppable: false; readonly reason: string }
+  );
+
+/**
  * One frame. `seq` is the session's own monotonic counter, monotonic across the session's
  * processes too: a session relaunched with `--resume` numbers its frames above every frame the
  * earlier process sent, so a page held open across the relaunch keeps applying them. The publisher
@@ -190,6 +217,7 @@ export type AgentStreamFrame =
       readonly seq: number;
       readonly result: AgentStreamToolResult;
     }
+  | AgentStreamTurnFrame
   | AgentStreamSettings
   /**
    * The slash commands the session takes from Dispatch, the whole list each time it changes, and
@@ -268,6 +296,101 @@ export interface AgentStreamControlMessage {
   readonly type: "replay" | "watch";
 }
 
+/** A stop request on the control subject. It needs a reply subject and does not arm a viewer. */
+export type AgentStreamInterrupt = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "interrupt";
+  readonly turnId: string;
+};
+
+/** A stop answer on the request's reply subject. It does not repeat the turn id. */
+export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
+  | { readonly outcome: "stopped"; readonly withdrawn: string[]; readonly reason?: never }
+  | { readonly outcome: "nothing_to_stop"; readonly withdrawn?: never; readonly reason?: never }
+  | { readonly outcome: "cannot_stop"; readonly withdrawn?: never; readonly reason: string }
+);
+
+function isWireObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Count code points, as Go counts runes. An ordinary ASCII value needs no scan.
+function isBoundedStopText(value: unknown, limit: number): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length <= limit) return true;
+  if (value.length > limit * 2) return false;
+  let chars = 0;
+  for (const _ of value) {
+    chars += 1;
+    if (chars > limit) return false;
+  }
+  return true;
+}
+
+export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurnFrame {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "turn" ||
+    typeof value["seq"] !== "number" ||
+    !Number.isSafeInteger(value["seq"]) ||
+    value["seq"] < 1 ||
+    typeof value["running"] !== "boolean" ||
+    typeof value["stoppable"] !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    (value["running"]
+      ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+      : !("turnId" in value)) &&
+    (value["stoppable"]
+      ? !("reason" in value)
+      : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
+  );
+}
+
+export function parseAgentStreamInterrupt(value: unknown): AgentStreamInterrupt | null {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["type"] !== "interrupt" ||
+    !isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+  ) {
+    return null;
+  }
+  return value as AgentStreamInterrupt;
+}
+
+function isWithdrawnMessageList(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > AGENT_STREAM_LIMITS.withdrawnMessages) return false;
+  for (const id of value) {
+    if (typeof id !== "string") return false;
+  }
+  return true;
+}
+
+function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer {
+  if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return false;
+  switch (value["outcome"]) {
+    case "stopped":
+      return !("reason" in value) && isWithdrawnMessageList(value["withdrawn"]);
+    case "nothing_to_stop":
+      return !("withdrawn" in value) && !("reason" in value);
+    case "cannot_stop":
+      return (
+        !("withdrawn" in value) &&
+        isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
+      );
+    default:
+      return false;
+  }
+}
+
+export function parseAgentStreamInterruptAnswer(value: unknown): AgentStreamInterruptAnswer | null {
+  return isInterruptAnswer(value) ? value : null;
+}
+
 /**
  * Whether the session is answering the relay on its control subject, sent as the stream's
  * `responder` event whenever the answer changes and once at the start of every connection.
@@ -296,6 +419,17 @@ export function capAgentStreamText(text: string, limit: number): string {
   return text.slice(0, limit) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
+/** The command a person's message says to run, or undefined for a message that is no command: the
+ *  body whose first character is `!`, without that one character and trimmed, as the CLI's own
+ *  bang handler trims it. A body that is a bare `!`, or a `!` and blank space, leaves no command
+ *  at all: it is no command, and reaches the model as the prompt it is rather than starting an
+ *  empty shell. */
+export function shellCommandFrom(body: string): string | undefined {
+  if (!body.startsWith("!")) return undefined;
+  const command = body.slice(1).trim();
+  return command === "" ? undefined : command;
+}
+
 /**
  * What a `!command`'s report puts between the person's own line and the rest of it: the output,
  * fenced, and how the command ended (dispatch://INFRA-812, R4). The session writes the report
@@ -306,12 +440,105 @@ export function capAgentStreamText(text: string, limit: number): string {
  */
 export const SHELL_COMMAND_REPORT_SEPARATOR = "\n\n";
 
+/** How many characters of a command's output a Dispatch report keeps. */
+export const SHELL_OUTPUT_MAX = 8_000;
+
+/** The reason used when the host has moved to another session, in reports and refusals. */
+export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
+
+const EXIT_STATUS_PREFIX = "The command ended with exit status ";
+const SIGNAL_PREFIX = "The command was killed by ";
+const TIMEOUT_PREFIX = "The command was stopped after ";
+const TIMEOUT_SUFFIX = " ms.";
+const SPAWN_FAILURE_PREFIX = "The command could not start: ";
+const STATUS_END = ".";
+const LINE_BREAKS = /[\r\n\u2028\u2029]+/gu;
+
+/** The sentences the session writes and the completed-report parser accepts. */
+export const SHELL_COMMAND_REPORT_TEXT = {
+  empty: "The command printed nothing.",
+  cut: `The output was cut at ${SHELL_OUTPUT_MAX} characters.`,
+  withheld: `The agent was not handed this output: ${MOVED_SESSION_REASON}`,
+  stopped: "The command was stopped.",
+  exitStatus: (code: number | null) => `${EXIT_STATUS_PREFIX}${code}${STATUS_END}`,
+  signal: (signal: string) => `${SIGNAL_PREFIX}${signal}${STATUS_END}`,
+  timeout: (limitMs: number) => `${TIMEOUT_PREFIX}${limitMs}${TIMEOUT_SUFFIX}`,
+  spawnFailure: (detail: string) =>
+    `${SPAWN_FAILURE_PREFIX}${detail.replace(LINE_BREAKS, " ")}${STATUS_END}`,
+} as const;
+
 /**
- * Whether `text`, a streamed user turn's text, is the report of the `!command` message whose
- * stored body is `body`: the body is a command, and the report opens with that whole body and
- * the separator above. Anything else is some other text under the message's tag, which the bus
- * is open to any client to publish.
+ * Whether `text` opens with the exact stored `!` body and a separator. This checks only the
+ * prefix, including for refusals. Use `completedShellOutput` to read a completed report.
  */
 export function isShellCommandReport(text: string, body: string): boolean {
-  return body.startsWith("!") && text.startsWith(`${body}${SHELL_COMMAND_REPORT_SEPARATOR}`);
+  return (
+    body.startsWith("!") &&
+    text.startsWith(body) &&
+    text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length)
+  );
+}
+
+/** The part after the command line and separator, or undefined if the turn is not its report. */
+export function shellCommandReportOutput(text: string, body: string): string | undefined {
+  return isShellCommandReport(text, body)
+    ? text.slice(body.length + SHELL_COMMAND_REPORT_SEPARATOR.length)
+    : undefined;
+}
+
+const FENCE = /^(`{3,})\n/u;
+const CUT_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.cut;
+const WITHHELD_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.withheld;
+const EXIT_STATUS_DETAIL = /^-?[1-9]\d*$/u;
+const SIGNAL_DETAIL = /^SIG[A-Z0-9]+(?:[+-]\d+)?$/u;
+const TIMEOUT_DETAIL = /^-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)$/u;
+
+function matchesStatus(
+  status: string,
+  prefix: string,
+  detail: RegExp,
+  suffix = STATUS_END
+): boolean {
+  return (
+    status.startsWith(prefix) &&
+    status.endsWith(suffix) &&
+    detail.test(status.slice(prefix.length, -suffix.length))
+  );
+}
+
+/** Returns the whole report after the original command and separator, including its Markdown
+ *  fence and any trailers. A refusal or other reply does not have the completed report's shape. */
+export function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
+  const fence = FENCE.exec(output)?.[1];
+  let end: number;
+  if (fence === undefined) {
+    if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+  } else {
+    // The writer chooses a fence longer than any backtick run in the output. Its first
+    // reappearance must close the block on its own line after nonempty output.
+    const close = output.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    end = close + fence.length;
+  }
+
+  let tail = output.slice(end);
+  if (tail.endsWith(WITHHELD_TRAILER)) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  const cut = tail.startsWith(CUT_TRAILER);
+  if (cut) tail = tail.slice(CUT_TRAILER.length);
+  if (tail === "") return output;
+  if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+  const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+    // A command that never started has no output to fence or cut, and its error is one line.
+    return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
+  }
+  const validStatus =
+    status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+    matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL) ||
+    matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+    matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX);
+  return validStatus ? output : undefined;
 }

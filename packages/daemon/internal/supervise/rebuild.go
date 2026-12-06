@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A claim write the store refused makes memory the stored row again: the refusal stands for the
-// rest of its decision (Machine.refusal), and the decision ends by reading the claim's row and
-// building the machine again over it, as a daemon start builds one (settleRefusal). A read that
-// lands opens a window of one probe interval in which no claim write reaches the store (withheld);
-// a read that fails holds every decision until a read lands (awaitRead).
-
 // RereadLine is the line of a claim read again after a refused claim write, at Info
 // (settleRefusal, reread): the refused write's own line (RefusedWriteLine) says what was refused,
 // and this one what the machine holds now, the state of the row it was built again over, the
@@ -73,9 +67,6 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) err
 	return m.write(ctx, call)
 }
 
-// writesWait is the end of the window after a read that landed (Machine.writesWaitUntil), and
-// whether the clock is still inside it. A window that has ended is cleared, so a machine past it
-// reads no clock here again.
 func (m *Machine) writesWait() (time.Time, bool) {
 	until := m.writesWaitUntil
 	if until.IsZero() {
@@ -115,9 +106,6 @@ func (m *Machine) armWindowEnd() {
 	m.armAt(TimerWindowEnd, until, "")
 }
 
-// windowEnded takes timer, a firing of TimerWindowEnd, off the machine where it is the arming the
-// machine holds, so no timer of the window stays armed once the window has ended. The firing's
-// decision is the repair at the head of the decision alone (handle).
 func (m *Machine) windowEnded(timer Timer) {
 	if a, armed := m.timers[TimerWindowEnd]; armed && a.seq == timer.Seq {
 		delete(m.timers, TimerWindowEnd)
@@ -215,10 +203,6 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	return nil
 }
 
-// rereadWait is the answer of a request, and of every locked section of the machine, while a read
-// of the claim's row is owed (Machine.rereadOwed): a wait until the read's next try (TimerReread),
-// at which the caller asks again, nothing of its ask having happened. It is nil when no read is
-// owed.
 func (m *Machine) rereadWait() error {
 	if m.rereadOwed == "" {
 		return nil

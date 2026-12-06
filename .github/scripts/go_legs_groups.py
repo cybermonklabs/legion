@@ -89,7 +89,6 @@ def timings(paths: list) -> tuple:
 
 
 def deal(names: list, seconds: dict, parallel: set, groups: int, slots: int) -> tuple:
-    """The groups, each a list of names, and each group's modelled time."""
     median = statistics.median(seconds.values()) if seconds else 0.0
 
     def weight(name):

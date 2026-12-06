@@ -32,8 +32,6 @@ func (c Check) Digest() string {
 		c.Claim, c.ProcedureText, c.FailingExample)
 }
 
-// Digest is the lower-case hex SHA-256 of the component's record: its type, then each field in a
-// fixed order (id, name, kind, parent, joins), then its purpose. The position is not in the record.
 func (c Component) Digest() string {
 	kind := ""
 	if c.Interface {
@@ -42,13 +40,10 @@ func (c Component) Digest() string {
 	return digest("component", c.ID, c.Name, kind, c.Parent, recordList(c.Joins), c.Purpose)
 }
 
-// Digest is the lower-case hex SHA-256 of the term's record: its type, its id and name, then
-// its definition. The position is not in the record.
 func (t Term) Digest() string {
 	return digest("term", t.ID, t.Name, t.Definition)
 }
 
-// recordList is a list as the record writes it: its ids sorted, joined with one space.
 func recordList(list []string) string {
 	return strings.Join(slices.Sorted(slices.Values(list)), " ")
 }

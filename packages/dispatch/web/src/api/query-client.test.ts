@@ -1262,11 +1262,15 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
  * fake and moves in 10 ms steps until `ms` have passed.
  */
-async function refusedReadStarts(headers: Record<string, string>, ms: number): Promise<number[]> {
+async function refusedReadStarts(
+  headers: Record<string, string>,
+  ms: number,
+  code = "OVERLOADED"
+): Promise<number[]> {
   const starts: number[] = [];
   const client = createApiClient(async () => {
     starts.push(Date.now());
-    return Response.json({ code: "OVERLOADED", error: "busy" }, { headers, status: 503 });
+    return Response.json({ code, error: "busy" }, { headers, status: 503 });
   });
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
@@ -1279,7 +1283,10 @@ async function refusedReadStarts(headers: Record<string, string>, ms: number): P
   jest.useFakeTimers();
   try {
     void queryClient
-      .fetchQuery({ queryFn: () => client.whoAmI(), queryKey: ["whoami"] })
+      .fetchQuery({
+        queryFn: () => client.search("navigation"),
+        queryKey: ["search", "navigation"],
+      })
       .catch(() => undefined);
     for (let elapsed = 0; elapsed < ms; elapsed += 10) {
       await settle();
@@ -1303,6 +1310,17 @@ test("a read refused with Retry-After: 2 is retried no sooner than 2 s later and
     } finally {
       random.mockRestore();
     }
+  }
+});
+
+test("a busy search honors Retry-After and stops after two retries", async () => {
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    expect(await refusedReadStarts({ "Retry-After": "1" }, 4_100, "SEARCH_BUSY")).toEqual([
+      0, 1_000, 2_000,
+    ]);
+  } finally {
+    random.mockRestore();
   }
 });
 

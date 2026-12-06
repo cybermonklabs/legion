@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -64,10 +65,10 @@ func stopWaitingTask(t *testing.T, pool *pgxpool.Pool, admission *Admission, key
 	applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, key, 1, "Build the widget."))
 	applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: key, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})
 	got, task := issue(t, pool, key), taskOf(t, pool, key)
-	if got.Phase != phase.Held || got.Hold == nil || *got.Hold != (record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}) ||
+	if got.Phase != phase.Held || !reflect.DeepEqual(got.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(fixedNow)}) ||
 		task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) {
-		t.Fatalf("the premise: %s stands in %s (hold %+v), its task a %s at %+v, want it held from admitted for task a, stopped at no act",
-			key, got.Phase, got.Hold, task.State, task.Place)
+		t.Fatalf("the premise: %s stands in %s (hold %+v), its task a %s at %+v, want it held from admitted for task a since %s, stopped at no act",
+			key, got.Phase, got.Hold, task.State, task.Place, fixedNow)
 	}
 	if starts := workerStarts(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the premise: the worker starts of %s = %v, want none before its first step", key, starts)

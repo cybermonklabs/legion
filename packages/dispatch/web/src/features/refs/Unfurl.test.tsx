@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
+import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
+import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
@@ -64,6 +65,38 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
     githubRest.mockRestore();
   }
 });
+
+// Each row of the shared address table (`@legion/contracts`), which the server's citation reader
+// is held to, as a body of that address alone. An issue or a pull request cards, linked to the
+// address the body wrote, and asks GitHub's issues endpoint, which answers for a pull request
+// too; any other address shows no GitHub card and asks GitHub nothing.
+for (const { value, address } of GITHUB_ADDRESSES) {
+  test(`a body of the address ${value} ${address === null ? "shows no GitHub card" : "shows its GitHub card"}`, async () => {
+    const answer = (path: string) => `The answer to ${path}`;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async (path) => new Response(JSON.stringify({ title: answer(path) }))
+    );
+    const view = renderUnfurl(value);
+    try {
+      if (address === null) {
+        expect(view.container.querySelector("section")).toBeNull();
+        expect(githubRest).not.toHaveBeenCalled();
+        return;
+      }
+      const path = `/repos/${address.owner}/${address.name}/issues/${address.number}`;
+      // The card is read from the text alone, so it is drawn at once, before GitHub answers.
+      const card = within(view.container).getByRole("link");
+      // The address the body wrote is the value without the whitespace around it, which the
+      // body holds as space beside the word, not as part of it.
+      expect(card.getAttribute("href")).toBe(value.trim());
+      await within(card).findByText(answer(path));
+      expect(githubRest.mock.calls).toEqual([[path]]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+    }
+  });
+}
 
 /** CORE-1's summary read, with its spec `design`. */
 const coreSummary: IssueReferenceSummary = {
@@ -492,19 +525,32 @@ test("Unfurl cards a #id against the document the body's text belongs to", async
   }
 });
 
-test("Unfurl cards every reference of a body that holds several, in order", async () => {
+// A body of two or more references draws each inline and no card, a GitHub one among them, so it
+// asks nothing: only a body of exactly one reference is shaped like a card.
+test("Unfurl shows no card, and asks nothing, for a body that holds several references", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
-  const view = renderUnfurl("CORE-1 dispatch://CORE-1/ask/ask-1");
+  const githubRest = spyOn(api, "githubRest");
+  const views = [
+    renderUnfurl("CORE-1 dispatch://CORE-1/ask/ask-1"),
+    renderUnfurl("https://github.com/owner/repository/pull/2 dispatch://CORE-1"),
+  ];
 
   try {
-    await within(view.container).findByRole("link", { name: /Design decision/ });
-    await within(view.container).findByRole("link", { name: "Which region do we deploy to?" });
-    expect(within(view.container).getAllByRole("link")).toHaveLength(2);
+    for (const view of views) {
+      expect(view.container.querySelector("section")).toBeNull();
+      expect(within(view.container).queryAllByRole("link")).toHaveLength(0);
+    }
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(getAsk).not.toHaveBeenCalled();
+    expect(githubRest).not.toHaveBeenCalled();
   } finally {
+    githubRest.mockRestore();
     getAsk.mockRestore();
     getIssueSummary.mockRestore();
-    view.unmount();
+    for (const view of views) {
+      view.unmount();
+    }
   }
 });
 

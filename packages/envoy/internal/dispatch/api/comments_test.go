@@ -29,9 +29,9 @@ func createThreadComment(t testing.TB, handler http.Handler, issueKey string, in
 }
 func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	t.Parallel()
+	clock := clocktest.Held()
 	sent := []map[string]any{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
-	clock := clocktest.Held()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
@@ -41,7 +41,9 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Fatalf("decode listener delivery: %v", err)
+				t.Errorf("decode listener delivery: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			sent = append(sent, input)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
@@ -267,6 +269,7 @@ func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"accept", "reject"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			handler := newTestHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Reply after "+action, "The quick brown fox")
 			root := createThreadComment(t, handler, issue.Key, map[string]any{
@@ -430,6 +433,7 @@ func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			handler := newTestHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Closed asks", "before")
 			askID := openTurnAsk(t, handler, issue.Key, "Which transport?")
@@ -619,6 +623,7 @@ func TestCreateCommentRejectsReplySuggestions(t *testing.T) {
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", testCase.input, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_COMMENT"`) || !strings.Contains(response.Body.String(), "replies cannot carry suggestions") {
 				t.Fatalf("reply suggestion: status=%d body=%s", response.Code, response.Body.String())
@@ -720,9 +725,11 @@ func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 
 func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Resolution metadata", "before")
-	started := time.Now().UTC().Add(-time.Minute)
+	// resolved_at is the resolving transaction's now() (ledger.Now), so it is bracketed by two
+	// readings of the database's clock: one before the first resolve, one after each.
+	started := databaseNow(t, database.Pool)
 
 	assertResolution := func(name string, comment model.Comment, actor model.Actor) {
 		t.Helper()
@@ -730,8 +737,9 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 			t.Fatalf("%s result = %#v, want resolved by %#v with a timestamp", name, comment, actor)
 		}
 		resolvedAt, err := time.Parse(time.RFC3339Nano, *comment.ResolvedAt)
-		if err != nil || resolvedAt.Before(started) || resolvedAt.After(time.Now().UTC().Add(time.Second)) {
-			t.Fatalf("%s resolved_at = %q (%v), want timestamp within the last minute", name, *comment.ResolvedAt, err)
+		if after := databaseNow(t, database.Pool); err != nil || resolvedAt.Before(started) || resolvedAt.After(after) {
+			t.Fatalf("%s resolved_at = %q (%v), want the resolve's moment on the database's clock, between %s and %s",
+				name, *comment.ResolvedAt, err, started, after)
 		}
 	}
 

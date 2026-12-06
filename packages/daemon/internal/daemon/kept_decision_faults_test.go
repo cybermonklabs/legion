@@ -398,7 +398,6 @@ type keptSoughtCatchUp struct {
 	tree   *keptTree
 }
 
-// leased is whether a live lease holds the row, so no lane claims it now.
 func (c keptSoughtCatchUp) leased(now time.Time) bool {
 	return c.row.LeaseUntil != nil && c.row.LeaseUntil.After(now)
 }
@@ -437,8 +436,6 @@ func (r *keptRun) soughtCatchUps() []keptSoughtCatchUp {
 	return found
 }
 
-// soughtCatchUp is row read as a catch-up of a driven tree that names kept decisions, false for
-// any other row.
 func (r *keptRun) soughtCatchUp(row record.OutboxRow) (keptSoughtCatchUp, bool) {
 	tree := r.treeRow(row.Issue)
 	if tree == nil || row.Kind != record.OutboxKindNotice {
@@ -513,15 +510,10 @@ func (p *keptPlanRows) claimable() []record.OutboxRow {
 	return p.rows
 }
 
-// lists is whether a lane could claim outbox row id now.
 func (p *keptPlanRows) lists(id int64) bool {
 	return keptRowIndex(p.claimable(), id) >= 0
 }
 
-// runsNow weighs catch-up c for a seek's run in this step. fence is the step that takes an
-// earlier notice of c's architect out of its way (clearFence), set where one fences c, which the
-// seek takes before anything else; reaches is whether a run of c now would publish it
-// (reachesItsPublish); and runs is whether it would and a lane could claim its row now (due).
 func (r *keptRun) runsNow(c keptSoughtCatchUp, due *keptPlanRows) (fence *keptSeekPlan, reaches, runs bool) {
 	publishes, fencing := r.reachesItsPublish(c)
 	if fencing != 0 {
@@ -562,15 +554,11 @@ func (r *keptRun) clearFence(id int64, due *keptPlanRows) keptSeekPlan {
 	}}, run: id}
 }
 
-// bringDue makes row id due now, as its re-hold delay or its backoff passing would
-// (record.Store.ExpediteOutbox), so a seek can run it in this step.
 func (r *keptRun) bringDue(id int64) {
 	r.expedite(id)
 	r.tracef("bring-due id=%d: its delay has passed", id)
 }
 
-// setModeForASeek is the listener switched to mode, a step togglePublisher takes at random, taken
-// by a seek that needs that answer.
 func (r *keptRun) setModeForASeek(mode keptPublishMode) func() {
 	return func() {
 		r.publisher.setMode(mode)
@@ -584,8 +572,6 @@ func (p *keptPublisher) standingMode() keptPublishMode {
 	return p.mode
 }
 
-// toldMarked is whether the telling published under row has its told mark
-// (record.KeptToldSource under record.OutboxKey).
 func (r *keptRun) toldMarked(row int64) bool {
 	var told bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -634,9 +620,6 @@ func (r *keptRun) startRunningApplied(tree *keptTree, row int64) bool {
 	return applied
 }
 
-// launchComing is whether the tree's architect claim has a launch coming up that has not said it
-// is ready, so the ready step (ready) makes it ready and its ready fact (readyFact) is the next
-// one the workflow is told.
 func (r *keptRun) launchComing(tree *keptTree) bool {
 	return r.readyEnabled(tree) && !supervise.SaidReady(r.claimState(tree))
 }
@@ -725,10 +708,6 @@ func (r *keptRun) holdBack(id int64) {
 	r.tracef("hold-back id=%d: it waits for the drop of its tree's catch-ups", id)
 }
 
-// dropStep is the step that drops tree's queued catch-ups now, or brings that drop one step
-// nearer, and whether there is one: the ready fact of tree's architect, when its launch has said it
-// is ready and the workflow has not been told (readyFact); that launch's ready, when it has not
-// said it yet (ready); or the run of an architect start of tree that drops them (droppingStart).
 func (r *keptRun) dropStep(tree *keptTree, due *keptPlanRows) (keptSeekPlan, bool) {
 	if _, _, enabled := r.readyFactEnabled(tree); enabled {
 		return keptSeekPlan{steps: []func(){func() { r.readyFact(tree) }}}, true
@@ -742,8 +721,6 @@ func (r *keptRun) dropStep(tree *keptTree, due *keptPlanRows) (keptSeekPlan, boo
 	return keptSeekPlan{}, false
 }
 
-// droppingStart is the claimable architect start of tree whose run drops tree's queued catch-ups
-// (startDropRank), the first of the best rank, and 0 for none.
 func (r *keptRun) droppingStart(tree *keptTree, due *keptPlanRows) int64 {
 	best, pick := -1, int64(0)
 	for _, row := range due.claimable() {
@@ -891,8 +868,6 @@ func (r *keptRun) startDropRank(tree *keptTree, row record.OutboxRow) int {
 	return -1
 }
 
-// keptArchitectStart is the request of row when row is a start of tree's architect that is not for
-// news alone (record.SuperviseRequest.News), and false for any other row.
 func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseRequest, bool) {
 	if row.Issue != tree.key || row.Kind != record.OutboxKindSupervise {
 		return record.SuperviseRequest{}, false

@@ -13,9 +13,6 @@ import (
 // JavaScript's `\s` holds stand beside it.
 const notSpaceOrParen = `[^()\s\v\p{Zs}\x{2028}\x{2029}\x{feff}]`
 
-// The three shapes a cut leaves a link in, each the browser's own pattern: a link whose
-// destination the cut left open, a link whose text it left open, and a link whose opening the cut
-// at the fragment's start took. Each keeps the link's words and drops its syntax.
 var (
 	cutOpenLinkDestination = regexp.MustCompile(`\[([^\[\]]*)\]\(` + notSpaceOrParen + `*$`)
 	cutOpenLinkText        = regexp.MustCompile(`\[([^\[\]]*)$`)
@@ -157,7 +154,6 @@ func snippetSpace(char byte) bool {
 	return false
 }
 
-// codeBlockHolding is the fenced or indented code block of code that holds the byte at offset.
 func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) {
 	for _, candidate := range code {
 		if candidate.Start > offset {
@@ -170,8 +166,6 @@ func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) 
 	return text.CodeRange{}, false
 }
 
-// snippetLineEnd is where the line holding offset ends, before its line feed, or the end of
-// source.
 func snippetLineEnd(source string, offset int) int {
 	if next := strings.IndexByte(source[offset:], '\n'); next >= 0 {
 		return offset + next
@@ -195,9 +189,6 @@ func opensFence(line string) bool {
 	return strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")
 }
 
-// containerMarkerWidth is the width of the container marker line starts with - a block quote's
-// `>`, or a list item's `-`, `+`, `*`, or one to nine digits and a `.` or `)`, followed by a
-// space or a tab - or 0 when it starts with none.
 func containerMarkerWidth(line string) int {
 	if strings.HasPrefix(line, ">") {
 		return 1

@@ -4,14 +4,12 @@ import { Link } from "react-router-dom";
 import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageMutedText,
   pageOwnWordsRule,
-  pageQuietText,
   pageWordsText,
 } from "../../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -127,7 +125,8 @@ export function DecisionsRow({
   /** Whether this row draws what its focus adds: it has the focus, the reader pinned it open,
    *  or the cycle key opens every body. */
   body: boolean;
-  /** The decisions document a decision is a block of, which its Keep writes against. */
+  /** The document a decision's `decision` block stands in - the spec, or another document of the
+   *  issue - which its Keep writes against. */
   document?: Artifact;
   entry: DecisionsEntry | NamedEntry;
   focused: boolean;

@@ -60,6 +60,9 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's row holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
+	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's row holds an entry's task, the " +
+		"mark that the merger was started on its step, to decide whether the merger's completion of the generation that merged " +
+		"is still owed (record.Issue.MergerCompletionOwed), and sends no text",
 	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
 		"of a design document",
@@ -356,7 +359,7 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 // decisionFunc is what the walk reads of one function declaration, its function literals
 // included: they run as part of it (a transaction's body is one).
 type decisionFunc struct {
-	pkg       string // the package's last element
+	pkg       string
 	name      string // types.Func.FullName
 	at        string // file:line of the declaration
 	asks      bool   // names classify.ReviewSuperseded
@@ -398,7 +401,7 @@ type decisionSender struct {
 
 type decisionWalk struct {
 	funcs  []*decisionFunc
-	byName map[string]*decisionFunc // FullName → function
+	byName map[string]*decisionFunc
 	record *checkedPackage
 	// asking and rendering are, by a function's FullName, each position of a call of it
 	// (callSite) whose argument the function asks the predicate of, or writes whole into text,

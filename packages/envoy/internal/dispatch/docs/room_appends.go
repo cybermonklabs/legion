@@ -426,10 +426,6 @@ func (s *Service) warmRoomAppends() {
 // queued before its caller's.
 var roomAppendBatchSizes = [...]int{1, 2, 4, 8, 16, 32, 64, 128, 256}
 
-// roomAppendFigures counts the rooms' flushes (AppendRoomFlush) for the room figures: batches and
-// updates, the committed batches and the updates they stored; sizes, how many committed batches
-// stored how many updates (committed, one count per bucket of roomAppendBatchSizes); and
-// roundTrips, the round trips appendRoomTx's finish adds for a flush, committed or not.
 type roomAppendFigures struct {
 	batches    atomic.Uint64
 	updates    atomic.Uint64
@@ -437,7 +433,6 @@ type roomAppendFigures struct {
 	sizes      [len(roomAppendBatchSizes)]atomic.Uint64
 }
 
-// committed counts one committed batch of size updates.
 func (f *roomAppendFigures) committed(size int) {
 	f.batches.Add(1)
 	f.updates.Add(uint64(size))
