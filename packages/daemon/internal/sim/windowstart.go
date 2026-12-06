@@ -162,7 +162,7 @@ func (r *run) enterSlot(iss *issueRun) {
 			iss.slot, iss.slotSince = true, slot.Start
 			iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
 			r.holders.add(iss.place)
-			r.holdersRead = false
+			r.holdersRead, r.holdersMoved = false, true
 			return
 		}
 		if given == nil || slot.End.After(given.End) {

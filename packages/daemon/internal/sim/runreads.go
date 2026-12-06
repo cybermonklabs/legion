@@ -75,6 +75,7 @@ func (r *run) readReaders() {
 	r.active = newIssueSet(len(r.order))
 	r.holders = newIssueSet(len(r.order))
 	r.heldEnds = newIssueSet(len(r.order))
+	r.holderMarked = newIssueSet(len(r.order))
 	r.lineIn = newIssueSet(len(r.order))
 	r.lineMarked = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
@@ -340,6 +341,10 @@ func (r *run) changed(readers []*issueRun) {
 		}
 		if each.slot {
 			r.holdersRead = false
+			if !r.holderMarked.has(each.place) {
+				r.holderMarked.add(each.place)
+				r.holderDirty = append(r.holderDirty, each)
+			}
 		}
 		for _, queue := range each.ranked {
 			queue.ranksRead = false
@@ -359,6 +364,33 @@ func (r *run) lineChanged(iss *issueRun) {
 		r.lineMarked.add(iss.place)
 		r.lineDirty = append(r.lineDirty, iss)
 	}
+}
+
+// readHolders reads the holders a pass hands its rule (run.holding): each issue that holds a
+// slot, in the run's order, as keptState reads it. Where no issue took or gave back a slot since
+// the last reading (run.holdersMoved), every other holder's reading stands as it was read, so
+// only the holders a change took the reading of back are read again, in the run's order, each
+// at its own place.
+func (r *run) readHolders() {
+	if r.holdersMoved {
+		r.holding = r.holding[:0]
+		for iss := range r.each(r.holders) {
+			waiting, _ := r.heldOf(iss)
+			iss.holding = len(r.holding)
+			r.holding = append(r.holding, r.keptState(iss, waiting))
+		}
+		r.holdersMoved = false
+	} else {
+		slices.SortFunc(r.holderDirty, func(a, b *issueRun) int { return a.place - b.place })
+		for _, iss := range r.holderDirty {
+			waiting, _ := r.heldOf(iss)
+			r.holding[iss.holding] = r.keptState(iss, waiting)
+		}
+	}
+	for _, iss := range r.holderDirty {
+		r.holderMarked.drop(iss.place)
+	}
+	r.holderDirty = r.holderDirty[:0]
 }
 
 // readLine reads the line a pass hands its rule (run.line): each active issue whose next start

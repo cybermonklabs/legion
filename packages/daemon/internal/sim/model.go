@@ -171,8 +171,10 @@ type issueRun struct {
 	// held and heldFrom are the run's last reading of what holds the issue (run.waitingOn),
 	// standing while heldRead says so; state is its last reading of the issue as a rule reads
 	// it (run.stateOf), standing while stateRead says so, and version counts the readings that
-	// differed from the one before (run.keptState); and recorded says the issue's course holds
-	// where it stands, so the record has nothing to add to it (run.record).
+	// differed from the one before (run.keptState); recorded says the issue's course holds
+	// where it stands, so the record has nothing to add to it (run.record); and holding is the
+	// place of the issue's reading among the holders the last pass read, while it holds a slot
+	// (run.readHolders).
 	heldRead  bool
 	held      string
 	heldFrom  time.Time
@@ -180,6 +182,7 @@ type issueRun struct {
 	state     IssueState
 	version   uint64
 	recorded  bool
+	holding   int
 }
 
 // newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each

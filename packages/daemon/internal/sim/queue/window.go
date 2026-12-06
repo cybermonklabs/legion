@@ -3,6 +3,7 @@ package queue
 import (
 	"container/heap"
 	"maps"
+	"math"
 	"math/bits"
 	"slices"
 	"sort"
@@ -121,10 +122,10 @@ func (w *WindowRule) allows(q sim.Queue, at time.Time) ([]sim.QueueEntry, *readi
 	var allowed []sim.QueueEntry
 	held := false
 	for _, waiting := range q.Waiting {
-		blocked, read := verdicts.held[waiting.PullRequest]
+		kept, read := verdicts.held[waiting.PullRequest]
+		blocked := kept.holds
 		if !read {
 			blocked = verdicts.holds(q, waiting.PullRequest, at)
-			verdicts.held[waiting.PullRequest] = blocked
 		}
 		if blocked {
 			held = true
@@ -178,17 +179,19 @@ type reading struct {
 	waitHeads map[string]bool
 	entered   []int
 	waited    []int
-	// held is each waiting pull request's hold, which stands while it waits and nothing it
-	// reads moves (read), since a pair of unchanged heads gives the same conflict answer, and
-	// asked each conflict answer by the waiting pull request whose hold asked it (adds). due is
-	// the moment of each place's next fact, the earliest first.
-	held  map[int]bool
+	// held is each waiting pull request's hold with what it read (keptHold), which stands while
+	// it waits and nothing it read moves (read), since a pair of unchanged heads gives the same
+	// conflict answer, and asked each conflict answer by the waiting pull request whose hold
+	// asked it (adds). due is the moment of each place's next fact, the earliest first.
+	held  map[int]keptHold
 	asked map[int]*keptAnswers
 	due   dueMoments
-	// These are the scratch of one step.
+	// These are the scratch of one step: moved is the pull requests it read again with a move a
+	// hold may read (readPull).
 	again []int
 	seen  map[int]bool
 	alone []int
+	moved []movedPull
 	// watch is the numbers of the watched places, which stand while watchRead says no place
 	// was watched or let go since they were read.
 	watch     []int
@@ -266,7 +269,7 @@ func (w *WindowRule) readingOf(record *window.Repository) *reading {
 		w.readings = map[*window.Repository]*reading{}
 	}
 	r := &reading{
-		index: w.index(record), queued: map[int]bool{}, wasQueued: map[int]bool{}, held: map[int]bool{},
+		index: w.index(record), queued: map[int]bool{}, wasQueued: map[int]bool{}, held: map[int]keptHold{},
 		waits: map[int]bool{}, waitHeads: map[string]bool{},
 	}
 	w.readings[record] = r
@@ -341,18 +344,33 @@ func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
 		r.waited = numbersOf(r.waited[:0], q.Waiting)
 	}
 	slices.Sort(r.again)
+	r.moved = r.moved[:0]
 	lendMoved, holdsMoved := false, false
 	for _, place := range slices.Compact(r.again) {
 		lend, holds := r.readPull(place, at, waits, waitHeads)
 		lendMoved, holdsMoved = lendMoved || lend, holdsMoved || holds
 	}
+	lentMoved := false
 	if lendMoved || (len(r.lent) > 0 && holdsMoved) {
 		was := maps.Clone(r.lent)
 		r.relend()
-		holdsMoved = holdsMoved || !maps.Equal(was, r.lent)
+		lentMoved = !maps.Equal(was, r.lent)
+		holdsMoved = holdsMoved || lentMoved
 	}
+	// A step whose readings move what a hold reads reads again each hold that read a pull
+	// request that moved; every other hold reads as it read, since what it read stands. Where
+	// a number has two places, the step took its readings afresh, or a rank was lent anew,
+	// every hold is read again.
 	if holdsMoved {
-		clear(r.held)
+		if reset || !r.unique || lentMoved {
+			clear(r.held)
+		} else {
+			for number, kept := range r.held {
+				if kept.movedBy(r.moved) {
+					delete(r.held, number)
+				}
+			}
+		}
 	}
 	return r
 }
@@ -426,6 +444,9 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 		(waits[pull.Number] && (rankMoved || headMoved || mergedMoved)) ||
 		((headMoved || mergedMoved) && (waitHeads[oldHead] || waitHeads[pull.Head])) ||
 		(mergedMoved && r.ordering > 0)
+	if holdsMoved {
+		r.moved = append(r.moved, movedPull{place: place, ready: wasReady || isReady, oldHead: oldHead, newHead: pull.Head})
+	}
 	// The next fact: the first moment after where the pull request's own work stands, which
 	// comes with the clock unless that work stands still or stops short of it.
 	state.stamp++
@@ -493,20 +514,36 @@ func (r *reading) lend(from, rank int) {
 // holds says whether the window holds the pull request out of the queue: an explicit
 // predecessor of a pull request at its head has still to merge, or the window cannot read one
 // (R16, R18), or its merge would add a conflict to ready work ranking above the best ready rank
-// at its head (R3, R6).
+// at its head (R3, R6). The hold is kept with what it read (keptHold).
 func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
+	kept := r.readHold(q, number, at)
+	r.held[number] = kept
+	return kept.holds
+}
+
+// readHold is holds' answer and what it read.
+func (r *reading) readHold(q sim.Queue, number int, at time.Time) keptHold {
 	own, known := r.last[number]
 	if !known || r.pulls[own].OtherProject {
 		// The window orders no pull request of another project, and none it cannot read: a
 		// stay of either is the record's own.
-		return false
+		return keptHold{own: -1, cutoff: -1}
 	}
+	hold := keptHold{own: own, head: r.pulls[own].Head, cutoff: -1}
 	share := r.atHead(own)
+	if len(share) != 1 || share[0] != own {
+		hold.read = append(hold.read, share...)
+	}
 	for _, member := range share {
 		for _, predecessor := range r.pulls[member].Predecessors {
-			if place, read := r.last[predecessor]; !read || !r.pulls[place].Merged {
+			place, read := r.last[predecessor]
+			if read {
+				hold.read = append(hold.read, place)
+			}
+			if !read || !r.pulls[place].Merged {
 				// R16: an unread predecessor gives no new success either.
-				return true
+				hold.holds = true
+				return hold
 			}
 		}
 	}
@@ -517,6 +554,7 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 		}
 	}
 	kept := r.keptOf(number)
+	hold.cutoff = math.MaxInt
 	for ready := range r.ready.each {
 		other := r.pulls[ready]
 		shared := slices.ContainsFunc(share, func(each int) bool { return r.pulls[each].Number == other.Number })
@@ -537,6 +575,41 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 			last = r.last[other.Number]
 		}
 		if r.adds(q, kept, number, own, other.Number, last, at) {
+			hold.holds, hold.cutoff = true, ready
+			return hold
+		}
+	}
+	return hold
+}
+
+// keptHold is a waiting pull request's hold and what it read beside the rule's own readings:
+// the last place of its number (-1 for one the window orders none of) and the head it stood
+// on, the last ready place it read (-1 for none, every one where it read them all), and the
+// other places it read, of the pull requests at its head and their predecessors. The ready
+// places it read and its head's pull requests are read with their heads, ranks and
+// readiness, and its predecessors with their merges.
+type keptHold struct {
+	holds  bool
+	own    int
+	head   string
+	cutoff int
+	read   []int
+}
+
+// movedPull is a pull request a step read again with a move a hold may read (readPull): its
+// place, whether it was ready before the step or is now, and its head before and now.
+type movedPull struct {
+	place            int
+	ready            bool
+	oldHead, newHead string
+}
+
+// movedBy says whether a pull request that moved is one the hold read: its own, one at its
+// head before or after, one it read beside, or a ready one up to the last ready place it read.
+func (k keptHold) movedBy(moved []movedPull) bool {
+	for _, each := range moved {
+		if each.place == k.own || (each.ready && each.place <= k.cutoff) ||
+			(k.head != "" && (each.oldHead == k.head || each.newHead == k.head)) || slices.Contains(k.read, each.place) {
 			return true
 		}
 	}

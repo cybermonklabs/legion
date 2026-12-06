@@ -2,7 +2,6 @@ package sim
 
 import (
 	"cmp"
-	"maps"
 	"math/bits"
 	"slices"
 	"strconv"
@@ -91,20 +90,30 @@ func normalizeRanks(ranks []rankBase) []rankBase {
 		return slices.Clone(ranks)
 	}
 	// Between projects only differing priorities compare, and within one project only its best
-	// rank stands, so no pair of the input is read twice.
-	best := make(map[string]int, len(ranks))
+	// rank stands, so no pair of the input is read twice. best is the place of each project's
+	// best rank, the projects in the order they first come.
+	type projectBest struct {
+		project string
+		at      int
+	}
+	best := make([]projectBest, 0, 4)
+	bestOf := func(project string) int {
+		return slices.IndexFunc(best, func(each projectBest) bool { return each.project == project })
+	}
 	bestPriority := noPriority
 	for i, rank := range ranks {
 		if rank.setting == priorityFirstSetting {
 			bestPriority = min(bestPriority, rank.priority)
 		}
-		if at, held := best[rank.project]; !held || compareRanks(rank, ranks[at]) == ranksHigher {
-			best[rank.project] = i
+		if at := bestOf(rank.project); at < 0 {
+			best = append(best, projectBest{project: rank.project, at: i})
+		} else if compareRanks(rank, ranks[best[at].at]) == ranksHigher {
+			best[at].at = i
 		}
 	}
 	effective := make([]rankBase, 0, len(best))
 	for i, rank := range ranks {
-		if best[rank.project] == i && (rank.setting != priorityFirstSetting || rank.priority == bestPriority) {
+		if best[bestOf(rank.project)].at == i && (rank.setting != priorityFirstSetting || rank.priority == bestPriority) {
 			effective = append(effective, rank)
 		}
 	}
@@ -155,16 +164,20 @@ type rankCandidate struct {
 
 // startOrder appends to out the order a band's new starts take a slot in: next is a candidate
 // that no candidate left stands above, and where more than one can go next, the one with the
-// highest own base rank goes first and then the one with the lower issue key.
-func startOrder(out []IssueState, candidates []rankCandidate) []IssueState {
-	if order, comparable := singleProjectStarts(out, candidates); comparable {
+// highest own base rank goes first and then the one with the lower issue key. It works in the
+// buffers of scratch.
+func startOrder(out []IssueState, candidates []rankCandidate, scratch *rankScratch) []IssueState {
+	if order, comparable := singleProjectStarts(out, candidates, scratch); comparable {
 		return order
 	}
 	// above holds, from words places on for each candidate, the set of the candidates it
 	// stands above, and count how many candidates left stand above each.
 	words := (len(candidates) + 63) / 64
-	above := make([]uint64, len(candidates)*words)
-	count := make([]int, len(candidates))
+	above := slices.Grow(scratch.above[:0], len(candidates)*words)[:len(candidates)*words]
+	clear(above)
+	count := slices.Grow(scratch.count[:0], len(candidates))[:len(candidates)]
+	clear(count)
+	scratch.above, scratch.count = above, count
 	for i := range candidates {
 		for j := i + 1; j < len(candidates); j++ {
 			switch candidates[j].stands(&candidates[i]) {
@@ -181,7 +194,7 @@ func startOrder(out []IssueState, candidates []rankCandidate) []IssueState {
 	// candidate with none above it goes before one with some (goesFirst), so the walk that
 	// picks the next one reads these alone, and reads every candidate left only where none is
 	// free. Taken stands at -1 for a candidate the order already holds.
-	free := make([]int, 0, len(candidates))
+	free := scratch.free[:0]
 	for i, left := range count {
 		if left == 0 {
 			free = append(free, i)
@@ -215,6 +228,7 @@ func startOrder(out []IssueState, candidates []rankCandidate) []IssueState {
 			}
 		}
 	}
+	scratch.free = free
 	return out
 }
 
@@ -245,7 +259,7 @@ func (c *rankCandidate) stands(other *rankCandidate) rankOrder {
 // own rank and issue key. Sorting that order gives the same choices as startOrder's graph walk
 // without comparing every pair. Mixed projects keep the graph walk because their ranks can
 // have no order against one another.
-func singleProjectStarts(out []IssueState, candidates []rankCandidate) ([]IssueState, bool) {
+func singleProjectStarts(out []IssueState, candidates []rankCandidate, scratch *rankScratch) ([]IssueState, bool) {
 	if len(candidates) == 0 {
 		return out, true
 	}
@@ -257,10 +271,11 @@ func singleProjectStarts(out []IssueState, candidates []rankCandidate) ([]IssueS
 			return nil, false
 		}
 	}
-	positions := make([]int, len(candidates))
-	for i := range positions {
-		positions[i] = i
+	positions := scratch.positions[:0]
+	for i := range candidates {
+		positions = append(positions, i)
 	}
+	scratch.positions = positions
 	slices.SortStableFunc(positions, func(i, j int) int {
 		a, b := &candidates[i], &candidates[j]
 		if order := compareRanks(a.effective[0], b.effective[0]); order != ranksSame {
@@ -331,19 +346,42 @@ func (k keyOrder) before(other keyOrder) bool {
 
 // deliveryRankRule is the order the delivery rank decision puts the line in, under the setting
 // the rule names: each band holds the work that came back first, oldest first, and then the
-// new starts by their effective ranks.
-type deliveryRankRule struct{ setting rankSetting }
+// new starts by their effective ranks. scratch is the buffers its orderings reuse.
+type deliveryRankRule struct {
+	setting rankSetting
+	scratch *rankScratch
+}
+
+// rankScratch is what one rule's orderings of a line reuse from one line to the next, none of
+// which an order it answers holds: the work that came back and the new starts of each band,
+// the own rank of each issue, and the buffers of startOrder.
+type rankScratch struct {
+	returned  [][]*IssueState
+	starting  [][]rankCandidate
+	own       []rankBase
+	above     []uint64
+	count     []int
+	free      []int
+	positions []int
+}
 
 // Order answers line in that order.
 func (r deliveryRankRule) Order(line []IssueState) []IssueState {
 	// The work that came back stands by the moment it came back, which is no delivery rank;
 	// the new starts stand by their ranks below, whatever order they are read in.
 	ordered := recordedOrder(line)
-	returned := make([][]*IssueState, bandCount)
-	starting := make([][]rankCandidate, bandCount)
+	scratch := r.scratch
+	if len(scratch.returned) != bandCount {
+		scratch.returned, scratch.starting = make([][]*IssueState, bandCount), make([][]rankCandidate, bandCount)
+	}
+	returned, starting := scratch.returned, scratch.starting
+	for place := range bandCount {
+		returned[place], starting[place] = returned[place][:0], starting[place][:0]
+	}
 	// own holds each issue's own rank, which is the whole effective rank of an issue whose
 	// start nothing waits on.
-	own := make([]rankBase, len(ordered))
+	own := slices.Grow(scratch.own[:0], len(ordered))[:len(ordered)]
+	scratch.own = own
 	for i := range ordered {
 		state := &ordered[i]
 		candidate := r.candidate(state, own[i:i+1:i+1])
@@ -360,7 +398,7 @@ func (r deliveryRankRule) Order(line []IssueState) []IssueState {
 		for _, state := range returned[place] {
 			out = append(out, *state)
 		}
-		out = startOrder(out, starting[place])
+		out = startOrder(out, starting[place], scratch)
 	}
 	return out
 }
@@ -368,51 +406,59 @@ func (r deliveryRankRule) Order(line []IssueState) []IssueState {
 // candidate is the issue's own base rank and its effective ranks, the base rank written in own,
 // a slice of one rank, which is the effective rank of an issue whose start nothing waits on.
 func (r deliveryRankRule) candidate(state *IssueState, own []rankBase) rankCandidate {
-	base := r.base(*state, state.Project)
+	base := r.base(state, state.Project)
 	if len(state.Blocking) == 0 {
 		// An issue whose start nothing waits on stands by its own rank alone.
 		own[0] = base
 		return rankCandidate{state: state, base: base, effective: own}
 	}
+	seen := []string{state.Key}
 	return rankCandidate{
 		state:     state,
 		base:      base,
-		effective: r.effective(*state, state.Project, map[string]bool{state.Key: true}),
+		effective: r.effective(state, state.Project, &seen),
 	}
 }
 
 // effective is the ranks the issue stands by: its own, and the ranks of each unfinished issue
 // whose start waits on it, through every link of the chain. own is the project of the issue
 // the line reads, and seen the issues already read on its chain, so a link that comes back on
-// itself and a chain that reaches one issue twice each read it once.
-func (r deliveryRankRule) effective(state IssueState, own string, seen map[string]bool) []rankBase {
+// itself and a chain that reaches one issue twice each read it once. The ranks are held by
+// their issues, a later rank of an issue in place of the one before, as a set of them by issue
+// holds them.
+func (r deliveryRankRule) effective(state *IssueState, own string, seen *[]string) []rankBase {
 	if len(state.Blocking) == 0 {
 		return []rankBase{r.base(state, own)}
 	}
-	ranks := map[string]rankBase{state.Key: r.base(state, own)}
-	for _, waiter := range state.Blocking {
-		if seen[waiter.Key] {
+	ranks := []rankBase{r.base(state, own)}
+	for i := range state.Blocking {
+		waiter := &state.Blocking[i]
+		if slices.Contains(*seen, waiter.Key) {
 			continue
 		}
-		seen[waiter.Key] = true
+		*seen = append(*seen, waiter.Key)
 		for _, rank := range r.effective(waiter, own, seen) {
-			ranks[rank.issue] = rank
+			if at := slices.IndexFunc(ranks, func(held rankBase) bool { return held.issue == rank.issue }); at >= 0 {
+				ranks[at] = rank
+			} else {
+				ranks = append(ranks, rank)
+			}
 		}
 	}
 	if len(ranks) == 1 {
-		return []rankBase{ranks[state.Key]}
+		return ranks
 	}
 	// The ranks stand by their issues before they are read, so a window gives one line
 	// whatever order its links were read in.
-	taken := slices.SortedFunc(maps.Values(ranks), func(a, b rankBase) int { return strings.Compare(a.issue, b.issue) })
-	return normalizeRanks(taken)
+	slices.SortFunc(ranks, func(a, b rankBase) int { return strings.Compare(a.issue, b.issue) })
+	return normalizeRanks(ranks)
 }
 
 // base is the issue's own rank under the setting its project ranks by: the rule's setting for
 // the project whose line this is, and priority first for another project, which is the setting
 // of a project that never set one (the delivery rank setting's spec, version 8). A window
 // records no project's setting, so the simulator reads another project's that way.
-func (r deliveryRankRule) base(state IssueState, own string) rankBase {
+func (r deliveryRankRule) base(state *IssueState, own string) rankBase {
 	setting := r.setting
 	if state.Project != own {
 		setting = priorityFirstSetting
@@ -430,11 +476,15 @@ func init() {
 	mustRegister(Priority, Rule[PriorityRule]{
 		Name: "delivery-rank",
 		Doc:  "the delivery rank decision: priority first, then each issue's own board place, a prerequisite at the rank of the work it blocks",
-		New:  func(Params) (PriorityRule, error) { return deliveryRankRule{setting: priorityFirstSetting}, nil },
+		New: func(Params) (PriorityRule, error) {
+			return deliveryRankRule{setting: priorityFirstSetting, scratch: &rankScratch{}}, nil
+		},
 	})
 	mustRegister(Priority, Rule[PriorityRule]{
 		Name: "board-rank-alone",
 		Doc:  "the delivery rank decision with board rank alone: one band by each issue's own board place, apart from priority",
-		New:  func(Params) (PriorityRule, error) { return deliveryRankRule{setting: boardRankAloneSetting}, nil },
+		New: func(Params) (PriorityRule, error) {
+			return deliveryRankRule{setting: boardRankAloneSetting, scratch: &rankScratch{}}, nil
+		},
 	})
 }

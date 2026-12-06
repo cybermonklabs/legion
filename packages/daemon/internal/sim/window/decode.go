@@ -48,13 +48,15 @@ const (
 )
 
 // A decodePlan is how the fast reading reads one Go type: its kind, the plan of what a
-// pointer points at or of each element of a slice or value of a map, and the members of a
-// struct by the names the JSON text gives them.
+// pointer points at or of each element of a slice or value of a map, the members of a
+// struct by the names the JSON text gives them, and its place among the plans of a window,
+// which names the scratch a slice of its type is read into (decoder.scratch).
 type decodePlan struct {
 	kind   decodeKind
 	typ    reflect.Type
 	elem   *decodePlan
 	fields []decodeField
+	id     int
 }
 
 // A decodeField is one member of a struct: its name in the JSON text, the name quoted and
@@ -75,20 +77,28 @@ var (
 	jsonFromReaderType = reflect.TypeFor[jsonv2.UnmarshalerFrom]()
 )
 
+// windowPlans is the plan of a Window and how many plans it holds, the plans of the types it
+// holds among them.
+type windowPlans struct {
+	root  *decodePlan
+	count int
+}
+
 // windowPlan is the plan of a Window, made once: ok is false where some type of the window is
 // one the fast reading does not read, and every file is then read by json/v2 alone.
-var windowPlan = sync.OnceValues(func() (*decodePlan, bool) {
-	plan, ok := planOf(reflect.TypeFor[Window](), map[reflect.Type]*decodePlan{})
+var windowPlan = sync.OnceValues(func() (windowPlans, bool) {
+	plans := map[reflect.Type]*decodePlan{}
+	plan, ok := planOf(reflect.TypeFor[Window](), plans)
 	if !ok {
-		return nil, false
+		return windowPlans{}, false
 	}
 	// The file holds the path sets as differences (fileWindow), under the window's own name.
 	for i := range plan.fields {
 		if plan.fields[i].name == "pathSets" {
-			plan.fields[i].plan = &decodePlan{kind: decodeDeltaSets}
+			plan.fields[i].plan = &decodePlan{kind: decodeDeltaSets, id: len(plans)}
 		}
 	}
-	return plan, true
+	return windowPlans{root: plan, count: len(plans) + 1}, true
 })
 
 // planOf is the plan of t, made from the plans already made of the types t holds, and false
@@ -99,7 +109,7 @@ func planOf(t reflect.Type, plans map[reflect.Type]*decodePlan) (*decodePlan, bo
 	if plan, made := plans[t]; made {
 		return plan, true
 	}
-	plan := &decodePlan{typ: t}
+	plan := &decodePlan{typ: t, id: len(plans)}
 	plans[t] = plan
 	pointer := reflect.PointerTo(t)
 	switch {
@@ -201,12 +211,16 @@ func (plan *decodePlan) field(name []byte, next int) int {
 
 // decoder is one fast reading of a window file's JSON text: the text, the place it has read
 // to, the short strings it read last (shared), which a later reading of the same string shares,
-// and the scratch an escaped string is unquoted into.
+// and the scratch an escaped string is unquoted into. elements is, by the plan of each slice
+// type, the slice its elements are read into before they are copied into one of their own
+// length, and inUse says that slice holds the elements of an array still being read.
 type decoder struct {
-	data    []byte
-	at      int
-	shared  *[sharedSlots]string
-	scratch []byte
+	data     []byte
+	at       int
+	shared   *[sharedSlots]string
+	scratch  []byte
+	elements []reflect.Value
+	inUse    []bool
 }
 
 // internBound is the length up to which the reading shares a string it has read before: the
@@ -223,13 +237,14 @@ const (
 // decoding of the file would, with the path sets summed from their differences, and answers
 // false where the text holds anything the fast reading leaves to json/v2.
 func decodeWindow(data []byte) (Window, bool) {
-	plan, ok := windowPlan()
+	plans, ok := windowPlan()
 	if !ok {
 		return Window{}, false
 	}
-	d := &decoder{data: data, shared: new([sharedSlots]string)}
+	d := &decoder{data: data, shared: new([sharedSlots]string),
+		elements: make([]reflect.Value, plans.count), inUse: make([]bool, plans.count)}
 	var w Window
-	if d.peek() != '{' || !d.object(plan, reflect.ValueOf(&w).Elem()) {
+	if d.peek() != '{' || !d.object(plans.root, reflect.ValueOf(&w).Elem()) {
 		return Window{}, false
 	}
 	d.space()
@@ -612,7 +627,10 @@ func (d *decoder) member(plan *decodePlan, next int) int {
 }
 
 // slice reads a JSON array into the slice v, of the type plan is of: an empty array is an empty
-// slice, not a nil one.
+// slice, not a nil one. The elements are read into the decoder's scratch slice of that type
+// and copied into a slice of their own length, so a slice is made once. An array of a type
+// whose scratch holds an array still being read, which no window's types nest, is left to
+// json/v2.
 func (d *decoder) slice(plan *decodePlan, v reflect.Value) bool {
 	d.at++
 	if d.peek() == ']' {
@@ -620,22 +638,42 @@ func (d *decoder) slice(plan *decodePlan, v reflect.Value) bool {
 		v.Set(reflect.MakeSlice(plan.typ, 0, 0))
 		return true
 	}
-	for n := 0; ; n++ {
-		if n == v.Cap() {
-			v.Grow(1)
+	if d.inUse[plan.id] {
+		return false
+	}
+	d.inUse[plan.id] = true
+	elements := d.elements[plan.id]
+	if !elements.IsValid() {
+		elements = reflect.MakeSlice(plan.typ, 64, 64)
+		d.elements[plan.id] = elements
+	}
+	n := 0
+	for {
+		if n == elements.Len() {
+			grown := reflect.MakeSlice(plan.typ, 2*n, 2*n)
+			reflect.Copy(grown, elements)
+			elements = grown
+			d.elements[plan.id] = grown
 		}
-		v.SetLen(n + 1)
-		if !d.value(plan.elem, v.Index(n)) {
+		element := elements.Index(n)
+		element.SetZero()
+		if !d.value(plan.elem, element) {
 			return false
 		}
+		n++
 		more, ok := d.next(']')
 		if !ok {
 			return false
 		}
 		if !more {
-			return true
+			break
 		}
 	}
+	read := reflect.MakeSlice(plan.typ, n, n)
+	reflect.Copy(read, elements.Slice(0, n))
+	v.Set(read)
+	d.inUse[plan.id] = false
+	return true
 }
 
 // mapOf reads a JSON object into the map v, of the type plan is of. A name given twice is left
@@ -698,10 +736,17 @@ func (d *decoder) deltaSets(v reflect.Value) bool {
 				break
 			}
 			// A set holds numbers alone, so its first closing bracket ends it, and it holds one
-			// number more than commas.
-			count := 1
-			if end := bytes.IndexByte(d.data[d.at:], ']'); end > 0 {
-				count += bytes.Count(d.data[d.at:d.at+end], []byte{','})
+			// number more than commas. A set spelled as the writer spells it is read in one
+			// walk of its text (plainSet).
+			count, end := 1, bytes.IndexByte(d.data[d.at:], ']')
+			if end > 0 {
+				body := d.data[d.at : d.at+end]
+				count += bytes.Count(body, []byte{','})
+				if plain, ok := plainSet(body, make([]int, 0, count)); ok {
+					set = plain
+					d.at += end + 1
+					break
+				}
 			}
 			set = make([]int, 0, count)
 			for {
@@ -734,6 +779,47 @@ func (d *decoder) deltaSets(v reflect.Value) bool {
 		if !more {
 			v.Set(reflect.ValueOf(sets))
 			return true
+		}
+	}
+}
+
+// plainSet appends to set the indices of a path set spelled as the writer spells it, body being
+// the text between its brackets: whole numbers of at most 18 digits (9 where an int holds 32
+// bits) with no leading zero, between commas and with no space, each the difference from the
+// index before it. It answers false for any other spelling, which the reading of each number
+// on its own reads (deltaSets).
+func plainSet(body []byte, set []int) ([]int, bool) {
+	most := 18
+	if strconv.IntSize == 32 {
+		most = 9
+	}
+	index := 0
+	for at := 0; ; at++ {
+		negative := at < len(body) && body[at] == '-'
+		if negative {
+			at++
+		}
+		start, n := at, 0
+		for ; at < len(body); at++ {
+			digit := body[at] - '0'
+			if digit > 9 {
+				break
+			}
+			n = n*10 + int(digit)
+		}
+		if digits := at - start; digits == 0 || digits > most || (digits > 1 && body[start] == '0') {
+			return set, false
+		}
+		if negative {
+			n = -n
+		}
+		index += n
+		set = append(set, index)
+		if at == len(body) {
+			return set, true
+		}
+		if body[at] != ',' {
+			return set, false
 		}
 	}
 }

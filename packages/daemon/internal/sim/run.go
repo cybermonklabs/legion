@@ -408,19 +408,25 @@ type run struct {
 	// bases is the index of each repository's chain of base commits, which the conflict
 	// questions of R2 read. holding is the holders the last pass handed its rule
 	// (Pass.Holding), which stand while holdersRead says no holder and no holder's reading has
-	// changed since, and line the line it read before the priority rule ordered it, which
-	// stands while linesRead says no reading of any issue has changed since. ordered is that
-	// line in the priority rule's order, which stands while orderRead says the line read since
-	// holds the same readings of the same issues in the same places (lineMarks), since the
-	// rule's order is a function of the line alone (PriorityRule).
-	bases       baseIndexes
-	holding     []IssueState
-	holdersRead bool
-	line        []IssueState
-	linesRead   bool
-	lineMarks   []lineMark
-	ordered     []IssueState
-	orderRead   bool
+	// changed since; where holdersMoved says no issue took or gave back a slot since, only the
+	// holders a change took the reading of back (holderDirty, marked in holderMarked) are read
+	// again, each at its own place (issueRun.holding). line is the line the last pass read
+	// before the priority rule ordered it, which stands while linesRead says no reading of any
+	// issue has changed since. ordered is that line in the priority rule's order, which stands
+	// while orderRead says the line read since holds the same readings of the same issues in
+	// the same places (lineMarks), since the rule's order is a function of the line alone
+	// (PriorityRule).
+	bases        baseIndexes
+	holding      []IssueState
+	holdersRead  bool
+	holdersMoved bool
+	holderDirty  []*issueRun
+	holderMarked issueSet
+	line         []IssueState
+	linesRead    bool
+	lineMarks    []lineMark
+	ordered      []IssueState
+	orderRead    bool
 	// orderBuf is the copy of line the priority rule orders. lineIn is the issues of line,
 	// and lineDirty the issues a change took back since the line was last read (marked in
 	// lineMarked), whose places in it are read again (run.readLine).
@@ -470,6 +476,8 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		scenario: opts.Scenario,
 		slowdown: slowdownOf(opts),
 		bases:    baseIndexes{w: w},
+		// No pass has read the holders yet.
+		holdersMoved: true,
 	}
 	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
@@ -883,11 +891,7 @@ func (r *run) pass(kind PassKind) {
 	moved := false
 	if !r.linesRead {
 		if !r.holdersRead {
-			r.holding = r.holding[:0]
-			for iss := range r.each(r.holders) {
-				waiting, _ := r.heldOf(iss)
-				r.holding = append(r.holding, r.keptState(iss, waiting))
-			}
+			r.readHolders()
 			moved = true
 		}
 		// A line that moved takes back the order the rule gave it (run.markLine).
@@ -1734,7 +1738,7 @@ func (r *run) takeSlot(iss *issueRun) {
 	iss.slot, iss.slotSince, iss.forWait = true, r.now, false
 	r.holders.add(iss.place)
 	iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
-	r.holdersRead = false
+	r.holdersRead, r.holdersMoved = false, true
 	r.touch(iss)
 }
 
@@ -1752,7 +1756,7 @@ func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 	if last := len(iss.slots) - 1; last >= 0 && iss.slots[last].Given.IsZero() {
 		iss.slots[last].Given = r.now
 	}
-	r.holdersRead = false
+	r.holdersRead, r.holdersMoved = false, true
 	r.touch(iss)
 }
 
