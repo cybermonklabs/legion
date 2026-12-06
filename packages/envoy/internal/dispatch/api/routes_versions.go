@@ -475,7 +475,8 @@ type routeRow struct {
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
-	// (keyedReplay): the writes that also deliver to sessions. Nil for every other route.
+	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
+	// that commits no recovery point.
 	Replay keyedReplay
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue
 	// message is answered (keyedReread): the post read again as it stands now, so an edit or a

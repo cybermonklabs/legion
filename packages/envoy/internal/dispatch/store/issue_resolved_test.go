@@ -42,7 +42,7 @@ var issueResolvedMigrationFiles = []migrationLockSpec{
 // removes its catalog-only exemption and fails the 1-byte census check.
 func TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, issueResolvedTableVersion, issueResolvedFillVersion, issueResolvedMigrationFiles)
+	requireMigrationsTakeNoAccessExclusiveLock(t, issueResolvedTableVersion, issueResolvedFillVersion, issueResolvedMigrationFiles, nil)
 }
 
 // TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders applies the three
@@ -177,7 +177,7 @@ func TestTheIssueResolvedFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 		t.Fatalf("clear issue_resolved: %v", err)
 	}
 
-	setCursorFillPace(t, &issueResolvedFill, 4, 0)
+	setCursorFillPace(t, &IssueResolvedFill, 4, 0)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 
