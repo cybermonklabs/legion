@@ -148,12 +148,12 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	provider := ciphertest.NewOAuthProvider(t, brokerStore, issuer)
 	if len(introspection) != 0 {
 		oauthStore := oauthstore.New(brokerStore.Pool)
-		secret, err := oauthStore.Secret(t.Context())
+		_, err := oauthStore.Secret(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		provider, err = oauth.New(oauth.Config{
-			Secret: secret, DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
+			DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
 			RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: ciphertest.MachineLoginURL,
 			ProofSkew: time.Minute, DispatchSignIn: true,
 		}, oauthStore)

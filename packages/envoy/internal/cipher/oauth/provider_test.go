@@ -79,12 +79,11 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	t.Cleanup(pool.Close)
 	store := oauthstore.New(pool)
 	store.Reused = enroll.RevokeReusedCredential
-	secret, err := store.Secret(context.Background())
+	_, err = store.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("Secret: %v", err)
 	}
 	cfg := oauth.Config{
-		Secret:          secret,
 		DeviceLifetime:  15 * time.Minute,
 		AccessLifetime:  15 * time.Minute,
 		RefreshLifetime: time.Hour,
@@ -672,11 +671,10 @@ func TestABeforeFailureIsAServerError(t *testing.T) {
 }
 
 // TestNewRefusesAConfigurationItCouldNotServe: every lifetime and the proof skew must be
-// positive, the secret long enough, and an issuer named must be named whole.
+// positive, and an issuer named must be named whole. Ring key validation belongs to the store.
 func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
-	secret := make([]byte, 32)
 	sound := oauth.Config{
-		Secret: secret, DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.example/credentials/machine", ProofSkew: time.Minute,
 		Exchange: oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
@@ -686,7 +684,6 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"a negative refresh lifetime": func(c *oauth.Config) { c.RefreshLifetime = -1 },
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
-		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
 		// An issuer configured in part is refused where the registry is built
 		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
 		// is a configured type it could not serve.

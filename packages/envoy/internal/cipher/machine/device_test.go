@@ -28,12 +28,12 @@ func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	t.Helper()
 	st := oauthstore.New(svc.Store.Pool)
 	st.Reused = enroll.RevokeReusedCredential
-	secret, err := st.Secret(context.Background())
+	_, err := st.Secret(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc.OAuth, err = oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: deviceLifetime, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: deviceLifetime, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: testAudience, ProofSkew: time.Minute,
 	}, st)
 	if err != nil {

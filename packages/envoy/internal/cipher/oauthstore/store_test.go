@@ -73,15 +73,15 @@ func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID str
 func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
-	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", "")); err == nil {
+	if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "access-1", tokenRequest(t, s, "request-1", "")); err == nil {
 		t.Error("CreateAccessTokenSession with no credential_id = nil, want an error")
 	}
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-1", "", tokenRequest(t, s, "request-1", "")); err == nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-1", "", tokenRequest(t, s, "request-1", "")); err == nil {
 		t.Error("CreateRefreshTokenSession with no credential_id = nil, want an error")
 	}
 	wrong := tokenRequest(t, s, "request-2", "")
 	wrong.Session.(*oauth2.DefaultSession).Extra[oauthwire.ExtraCredentialID] = 7
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-2", "", wrong); err == nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-2", "", wrong); err == nil {
 		t.Error("CreateRefreshTokenSession with a numeric credential_id = nil, want an error")
 	}
 }
@@ -91,7 +91,7 @@ func TestATokenSessionMustNameItsCredential(t *testing.T) {
 func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-1", "", tokenRequest(t, s, "request-1", newCredential(t, pool))); err != nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-1", "", tokenRequest(t, s, "request-1", newCredential(t, pool))); err != nil {
 		t.Fatalf("CreateRefreshTokenSession: %v", err)
 	}
 	if _, err := s.GetRefreshTokenSession(ctx, "refresh-1", &otherSession{}); err == nil {
@@ -118,7 +118,7 @@ func TestDeviceCodeRoundTripsAndIsFoundByUserCode(t *testing.T) {
 	request.SetDeviceCodeSignature("device-signature")
 	request.SetUserCodeSignature("user-signature")
 	request.SetStatus(oauth2.DeviceAuthorizeStatusApproved)
-	if err := s.CreateDeviceCodeSession(ctx, "device-signature", request); err != nil {
+	if err := s.CreateDeviceCodeSession(pinIssuer(t, s, ctx), "device-signature", request); err != nil {
 		t.Fatalf("CreateDeviceCodeSession: %v", err)
 	}
 
@@ -179,10 +179,10 @@ func TestARotatedRefreshTokenIsRedeemableOnlyWithinItsGrace(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
 	request := tokenRequest(t, s, "request-1", newCredential(t, pool))
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-1", "access-1", request); err != nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-1", "access-1", request); err != nil {
 		t.Fatalf("CreateRefreshTokenSession: %v", err)
 	}
-	if err := s.RotateRefreshToken(ctx, "request-1", "refresh-1"); err != nil {
+	if err := s.RotateRefreshToken(pinIssuer(t, s, ctx), "request-1", "refresh-1"); err != nil {
 		t.Fatalf("RotateRefreshToken: %v", err)
 	}
 	got, err := s.GetRefreshTokenSession(ctx, "refresh-1", nil)
@@ -221,16 +221,16 @@ func TestRevokeRefreshTokenEndsTheWholeFamily(t *testing.T) {
 	}
 	signatures := []string{"refresh-1", "refresh-2", "refresh-3"}
 	for i, signature := range signatures {
-		if err := s.CreateRefreshTokenSession(ctx, signature, "", tokenRequest(t, s, "request-1", credential)); err != nil {
+		if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), signature, "", tokenRequest(t, s, "request-1", credential)); err != nil {
 			t.Fatalf("CreateRefreshTokenSession %s: %v", signature, err)
 		}
 		if i < len(signatures)-1 {
-			if err := s.RotateRefreshToken(ctx, "request-1", signature); err != nil {
+			if err := s.RotateRefreshToken(pinIssuer(t, s, ctx), "request-1", signature); err != nil {
 				t.Fatalf("RotateRefreshToken %s: %v", signature, err)
 			}
 		}
 	}
-	if err := s.CreateRefreshTokenSession(ctx, "other-family", "", tokenRequest(t, s, "request-2", newCredential(t, pool))); err != nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "other-family", "", tokenRequest(t, s, "request-2", newCredential(t, pool))); err != nil {
 		t.Fatalf("CreateRefreshTokenSession other: %v", err)
 	}
 
@@ -265,10 +265,10 @@ func TestEndCredentialEndsItsTokensAndNoOthers(t *testing.T) {
 	s, pool := newStore(t)
 	ended, kept := newCredential(t, pool), newCredential(t, pool)
 	for _, id := range []string{ended, kept} {
-		if err := s.CreateAccessTokenSession(ctx, "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
+		if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
 			t.Fatalf("CreateAccessTokenSession: %v", err)
 		}
-		if err := s.CreateRefreshTokenSession(ctx, "refresh-"+id, "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
+		if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-"+id, "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
 			t.Fatalf("CreateRefreshTokenSession: %v", err)
 		}
 	}
@@ -306,7 +306,7 @@ func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
 	credential := newCredential(t, pool)
-	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", credential)); err != nil {
+	if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "access-1", tokenRequest(t, s, "request-1", credential)); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{client_id}', '"example-unregistered"') where signature = 'access-1'`); err != nil {
@@ -790,6 +790,7 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -827,4 +828,19 @@ func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	if _, err := s.GetRefreshTokenSession(ctx, "refresh-2", nil); err != nil {
 		t.Fatalf("after BeginTX's own commit = %v, want it stored", err)
 	}
+}
+
+// pinIssuer makes the ring's first key where the database has none (Secret) and answers ctx
+// carrying the store's ring snapshot, as an issuance entry pins it before it generates a
+// credential (PinIssuer).
+func pinIssuer(t *testing.T, s *oauthstore.Store, ctx context.Context) context.Context {
+	t.Helper()
+	if _, err := s.Secret(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := s.PinIssuer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pinned
 }

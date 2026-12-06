@@ -633,6 +633,20 @@ complete (a 5xx, such as while its database is away) spends neither, and one ans
 `503 ISSUER_UNAVAILABLE`, a token it could not check because the key set of the token's issuer
 could not be read, spends no address request, the one bucket it reached.
 
+### The keys that sign the broker's tokens
+
+Every token and code the broker issues (an access token, a refresh token, a device code and the
+user code a person types) is an opaque HMAC under a key of the broker's issuer key ring, never a
+JSON Web Token, and its stored row names the key that signed it. One key of the ring is active and
+signs everything the broker issues now. Every other key that is not retired only verifies: a key
+staged to sign next, and each key a rotation replaced, which still verifies the credentials it
+signed. So a rotation ends no live credential: a token or a pending code the replaced key signed
+works until it expires, or, for a rotated refresh token, until its grace ends, and a revoke ends it
+as before. Only then does the broker retire the key and delete it. The broker publishes no key set
+and its metadata names no `jwks_uri`: a resource server reads each token back at the introspection
+endpoint, as Dispatch does. [Operate](/legion/broker/operate/#rotating-the-token-signing-key) says
+how to stage and activate a key, and what to roll out first.
+
 ## Owner and tier: who may have which secret
 
 The broker reads who may have a secret from the secret itself

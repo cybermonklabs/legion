@@ -22,10 +22,18 @@ import (
 // 7638 thumbprint jkt is, and ending when the grant ends, so a token the broker no longer serves is
 // no longer live at introspection. It is stored as every access token is, by its signature, so the
 // token's text is in no table, and it is minted on the pod that serves the request: no other pod
-// holds the key it is bound to, so a token minted elsewhere could not be used there.
+// holds the key it is bound to, so a token minted elsewhere could not be used there. It pins the
+// issuer ring before it generates the token, and its row is stored under the generation fence
+// (oauthstore.Store.CreateAccessTokenSession): a token whose pinned signer an activation replaced
+// is refused *oauthstore.IssuerGenerationError with nothing stored, and the next mint signs with
+// the new key.
 func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGrant, jkt string) (string, error) {
 	if jkt == "" {
 		return "", errors.New("oauth: a minted grant's token is minted only bound to the pod's DPoP key")
+	}
+	ctx, err := p.pinIssuer(ctx)
+	if err != nil {
+		return "", err
 	}
 	client, err := p.store.GetClient(ctx, oauthwire.ExchangeClientID)
 	if err != nil {

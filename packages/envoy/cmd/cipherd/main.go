@@ -582,9 +582,11 @@ func main() {
 	// callers see a reset connection. The signal is still read, by <-ctx.Done() below, which the
 	// moment this boot finishes begins the drain it asked for. What no signal cancels still has
 	// to be bounded, though, because nothing is serving the socket this pod has already bound:
-	// oauthSecretTimeout is that bound, and its own comment says what it is sized against.
+	// oauthSecretTimeout is that bound, and its own comment says what it is sized against. Secret
+	// makes the issuer key ring's first key on a database that has none, and the provider is given
+	// no key: each request reads the ring's committed signer itself (oauthstore.Store.PinIssuer).
 	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretTimeout)
-	oauthSecret, err := oauthStore.Secret(secretCtx)
+	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
 	// The exchange's identity providers, which hold the issuers whose tokens it accepts as a
@@ -640,7 +642,7 @@ func main() {
 	// ever. The line says which of the two this broker is, so an operator reads it off the boot
 	// rather than out of a 404.
 	provider, err := oauth.New(oauth.Config{
-		Secret: oauthSecret, DeviceLifetime: machineLoginPendingTTL,
+		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
 		RefreshLifetime: credentialLifetime, VerificationURL: cfg.MachineLoginURL,
 		ProofSkew: time.Duration(cfg.ProofSkewSeconds) * time.Second,
@@ -1070,9 +1072,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins and issuer-keys subcommands must
+// not. All five open the store here, so each subcommand reaches the same database and signs in to
+// it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1920,9 +1922,10 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
+// endSessionsCommand and versionsCommand are two of the five subcommands the broker takes in
+// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand),
+// `issuer-keys` (issuerKeysCommand, issuer_keys.go) and `profiles check` (profilesCommand,
+// profilescheck.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -1931,7 +1934,7 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
+// refused the same way, naming the one that replaced it. There are six names, so a switch still
 // reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
@@ -1941,6 +1944,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return endSessions(ctx, strings.TrimSpace(args[1]), stdout, stderr)
+	case issuerKeysCommand:
+		return runIssuerKeys(ctx, args[1:], stdout, stderr)
 	case versionsCommand:
 		if len(args) != 1 {
 			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
@@ -1964,8 +1969,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s add|activate <id>|list and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, issuerKeysCommand, profilesCheckForm)
 	return 2
 }
 

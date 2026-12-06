@@ -22,8 +22,14 @@ type IntrospectionResult struct {
 
 // IntrospectBatch answers each token in order, including duplicates. Invalid HMACs cost no
 // storage read. One primary statement reads every remaining access-token row, ordinary and
-// narrowed, without trying refresh storage. A failed statement fails the whole call.
+// narrowed, without trying refresh storage. A failed statement fails the whole call. The issuer
+// ring is pinned once, first, for every token of the call (pinIssuer), and an unreadable ring
+// fails the whole call with *oauthstore.IssuerUnavailableError rather than answering any token.
 func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]IntrospectionResult, error) {
+	ctx, err := p.pinIssuer(ctx)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]IntrospectionResult, len(tokens))
 	signatures := make([]string, 0, len(tokens))
 	positions := make([]int, 0, len(tokens))

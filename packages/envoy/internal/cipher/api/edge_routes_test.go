@@ -64,7 +64,7 @@ func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now f
 func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func() time.Time, clk clock.Clock, pingTimeout time.Duration) *http.ServeMux {
 	t.Helper()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
@@ -373,14 +373,14 @@ func TestTheEdgeAnswersOnlyPostOnItsLoginPaths(t *testing.T) {
 func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	t.Parallel()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	noDeviceGrant, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Minute,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

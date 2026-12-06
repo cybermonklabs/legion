@@ -1325,7 +1325,6 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	}
 	adjust(&cfg)
 	_, err = oauth.New(oauth.Config{
-		Secret:          make([]byte, 32),
 		DeviceLifetime:  time.Minute,
 		AccessLifetime:  time.Minute,
 		RefreshLifetime: time.Minute,

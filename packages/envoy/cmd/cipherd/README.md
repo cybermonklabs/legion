@@ -82,7 +82,7 @@ No answer or refusal echoes a token, and batch introspection never tries refresh
 The route uses the existing 45-second request deadline.
 
 `envoy-broker` with no argument serves.
-It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -93,6 +93,17 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
+`envoy-broker issuer-keys add`, `envoy-broker issuer-keys activate <id>` and
+`envoy-broker issuer-keys list` stage, activate and list the keys that sign and verify the
+broker's opaque tokens and codes, in the operate page's "Rotating the token-signing key": add
+stages a random 32-byte key that can be activated 2 minutes later, activate makes it the signer
+behind the generation fence and keeps the replaced key verifying until no credential it signed
+can be presented any more, a rotated refresh token until its grace ends, with no lifetime cap,
+and list prints each key's id, state and times, never its bytes.
+Activate only once every serving broker runs a build that reads the ring, and roll back only to
+such a build. Like `revoke-dispatch-signins`, it reads no broker setting but
+`BROKER_DATABASE_URL`, binds no listener and applies no migration, and any other form exits 2
+with its usage line.
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the

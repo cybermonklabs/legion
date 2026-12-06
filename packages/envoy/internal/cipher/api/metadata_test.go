@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,29 @@ func TestTheMetadataDocumentIsJSONForAnyCaller(t *testing.T) {
 	}
 }
 
+// TestTheMetadataNamesNoJWKSURI: the broker's tokens are opaque HMACs under keys it never
+// publishes, and they stay so across a rotation of those keys, so the document names no jwks_uri
+// and no other member of a key set or a token signature, beside the DPoP proof's algorithms, which
+// sign a client's proof and no token of the broker's. A resource server reads a token back at the
+// introspection endpoint, which the document names.
+func TestTheMetadataNamesNoJWKSURI(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /.well-known/oauth-authorization-server = %d: %s", status, body)
+	}
+	document := decode[map[string]json.RawMessage](t, body)
+	for member := range document {
+		if strings.Contains(member, "jwks") || (strings.HasSuffix(member, "_signing_alg_values_supported") && member != "dpop_signing_alg_values_supported") {
+			t.Errorf("the document names %s, want no key set and no token signature: the broker's tokens are opaque", member)
+		}
+	}
+	if got := ts.metadata(t).IntrospectionEndpoint; got != ts.URL+"/v1/oauth/introspect" {
+		t.Errorf("introspection_endpoint = %q, want %q: a resource server reads each token back there", got, ts.URL+"/v1/oauth/introspect")
+	}
+}
+
 // withoutTheDeviceGrant wires the OAuth provider with no verification URL, which is what a
 // broker started with no BROKER_MACHINE_LOGIN_URL builds: the same provider in every other way,
 // on the same database.
@@ -117,12 +141,12 @@ func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
 		store.Reused = enroll.RevokeReusedCredential
-		secret, err := store.Secret(context.Background())
+		_, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)
 		}
 		provider, err := oauth.New(oauth.Config{
-			Secret: secret, DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
+			DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
 			RefreshLifetime: time.Hour, ProofSkew: time.Minute,
 		}, store)
 		if err != nil {

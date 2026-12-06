@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Cipher signs and verifies its opaque tokens and codes with a ring of issuer keys, and
+  `envoy-broker issuer-keys add`, `issuer-keys activate <id>` and `issuer-keys list` rotate the
+  key that signs without ending a live credential. Migration 0058 makes the existing secret the
+  key `initial`, with the same bytes, and names it as the signer of every stored device code,
+  access, narrowed and refresh token; no token text or stored claim changes. `add` stages a
+  random 32-byte key that every broker verifies with from its next ring read and that can be
+  activated 2 minutes later. Every credential write checks its signer against the committed
+  generation in its own transaction, so an issuance under the old key either commits before the
+  activation, which waits for it, or stores nothing and is answered a server error. The replaced
+  key verifies until the latest end among the credentials it signed that can still be presented,
+  a rotated refresh token until its grace ends, with no lifetime cap: `list` prints `unbounded`
+  while one has no expiry. An expired launcher credential ends no count, since a renewal can move
+  it, and a revoke ends its tokens at once. Reuse of a rotated refresh token is detected from its
+  stored row, so the sweep retires the key and deletes its secret once nothing it signed can be
+  presented. A device code the replaced key signed is still approved and redeemed, for tokens the
+  new key signs. A broker reads the ring every 30 s, uses no snapshot 60 s past the start of its
+  read, and answers an unreadable ring 503, never an inactive token. Activate only once every
+  serving broker runs this build, and roll back only to a build that reads the ring.
+time: 2026-12-06T23:30:39Z
+custom:
+    Issue: INFRA-7125

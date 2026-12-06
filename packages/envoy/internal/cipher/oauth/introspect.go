@@ -70,7 +70,15 @@ import (
 // token expires or than that deadline, rounded down, and 0 for an answer that names no expiry. A
 // hold revokes nothing, so a held answer is counted as any other. An answer that is not active,
 // and a failure, carry none.
+//
+// It pins the issuer ring first (pinIssuer). An unreadable ring is
+// *oauthstore.IssuerUnavailableError, never an answer: the library would answer a token it could
+// not check as not active.
 func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+	ctx, err := p.pinIssuer(ctx)
+	if err != nil {
+		return oauthwire.Introspection{}, err
+	}
 	answer, err := p.introspect(ctx, token)
 	if err != nil {
 		return answer, err

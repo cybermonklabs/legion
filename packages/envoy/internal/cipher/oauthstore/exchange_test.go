@@ -488,6 +488,7 @@ func TestAJWTIdIsAcceptedOnce(t *testing.T) {
 func TestAnExchangeSessionRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	request := exchangeRequest(t, s, "request-1")
 	stored := request.Session.(*oauthstore.ExchangeSession)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", request); err != nil {
@@ -532,6 +533,7 @@ func TestAnExchangeSessionRoundTrips(t *testing.T) {
 func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", exchangeRequest(t, s, "request-1")); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
 	}
@@ -564,6 +566,7 @@ func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	credentialID := newCredential(t, pool)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", credentialID)); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)

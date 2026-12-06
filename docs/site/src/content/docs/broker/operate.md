@@ -1496,16 +1496,17 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes four subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes five subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above) and `profiles check`, which reads the
+rolling `BROKER_DISPATCH_SIGNIN` back, above), `issuer-keys` ([Rotating the token-signing
+key](#rotating-the-token-signing-key)) and `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
 naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first three read the broker's database, sign in to it as the server does,
+argument serves. The first four read the broker's database, sign in to it as the server does,
 and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
 any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins` reads no broker setting but `BROKER_DATABASE_URL`, so it needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+`revoke-dispatch-signins` and `issuer-keys` read no broker setting but `BROKER_DATABASE_URL`, so
+they need the first item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1526,9 +1527,9 @@ Take those from wherever your deployment keeps them, and run the subcommand wher
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions`
-writes nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now,
-and `versions` with the image you mean to roll out.
+writes through that login, and `revoke-dispatch-signins` and `issuer-keys` through the broker
+itself; `versions` writes nothing. Run `end-sessions`, `revoke-dispatch-signins` and `issuer-keys`
+with the image that serves now, and `versions` with the image you mean to roll out.
 
 ### A broker that signs nobody in
 
@@ -3548,6 +3549,58 @@ trade and every call of that machine, the copy's included, is refused. Find and 
 the token before you put the machine back: the latest `token_expires_at` above says when the last
 copied token ends, at most an hour after it was minted. Rotate any secret the copy may have read;
 the broker cannot take back a value it released.
+
+## Rotating the token-signing key
+
+The broker's access tokens, refresh tokens, device codes and user codes are opaque HMACs under a key of its issuer key ring (`oauth_issuer_keys`), never JSON Web Tokens, and the broker publishes no key set: a resource server reads each token back at `POST /v1/oauth/introspect`.
+One key is active and signs everything the broker issues.
+Every other key that is not retired verifies: a staged key that can be activated next, and each replaced key that still verifies the credentials it signed.
+Each credential row names the key that signed it (`signer_key_id`).
+Migration 0058 makes the broker's original secret the key `initial`, with the same bytes, and names it as the signer of every credential stored before it, so no token, code or stored claim changes.
+
+Rotate a key in this order, with the image that serves now ([Running a subcommand](#running-a-subcommand)):
+
+1. Roll every serving broker to a build that reads the ring, and wait until no pod of an earlier build serves.
+   A broker of an earlier build verifies with the original key only, so it answers every token signed after an activation as not active.
+
+2. Stage a key: `envoy-broker issuer-keys add`.
+   It prints the new key's id.
+   Each serving broker reads the ring at least every 30 seconds and verifies with the staged key from its next read.
+   The key can be activated 2 minutes after it was added.
+
+3. Activate it: `envoy-broker issuer-keys activate <id>`.
+   The activation takes the generation fence, an exclusive lock on `oauth_issuer_generation`, and waits for each issuance in progress to commit.
+   Then it reads, in a statement of its own, how long each credential the old key signed can still be presented, and makes the new key the signer.
+
+4. Read the ring: `envoy-broker issuer-keys list`.
+   It prints each key's id, state (`staged`, `active`, `verifying` or `retired`) and times, and never a byte of a key.
+
+An activation that fails changes nothing, and exits 1 with the reason: a key that is not staged, a key that is not eligible yet, an id no key has, or a usage read that failed.
+The old key is still the signer, so correct the cause and run `activate` again.
+If the command stopped and you do not know whether it committed, run `list`.
+
+**After the activation.**
+A broker still holding the ring it read before the activation signs with the old key until its next read.
+Each credential write checks its signer against the committed generation, in its own transaction, so such a write stores nothing and is answered `500 server_error`, and that broker reads the ring again at once.
+A client sends a new request, with a new DPoP proof; the broker never sends a spent proof again for it.
+A broker uses no ring snapshot 60 seconds or more after the start of the read that made it: it waits for a new read, for as long as the request's deadline lasts.
+A broker that cannot read its ring answers `503`: `DATABASE_UNAVAILABLE` at both introspection routes and at a machine-login decision, and `temporarily_unavailable` at the token, device authorization and revocation endpoints, never an inactive token.
+The 2 minutes of staging reduce disruption in an ordinary rollout; the fence, not that timer, keeps a paused broker from storing a credential under a replaced key.
+
+**Retention and retirement.**
+The replaced key verifies until the latest end among the credentials it signed that can still be presented, `verify_until` in `list`: each active access token and live narrowed token until its expiry, each pending device code and approved one not yet redeemed until its expiry, and each refresh token until it expires or, once it was rotated, until its grace ends.
+There is no cap on that time.
+A credential with no expiry keeps its key until that credential is revoked or ends, and `list` prints `verify_until=unbounded` while it does.
+A reuse of a rotated refresh token is detected from its stored row, whatever key signed it, so retiring a key does not weaken reuse detection.
+An expired launcher credential ends no count, since a renewal can move its expiry later, and a revoke of it ends its tokens at once.
+Each broker's sweep reads that usage again on the primary.
+It retires a key whose usage has ended only after it takes the exclusive fence and reads the usage again, and it deletes the key's secret, and for `initial` the original singleton secret (`oauth_provider_secret`) as well.
+A failed read retires nothing.
+A token under a retired key is refused.
+
+**Rolling back.**
+Roll back only to a build that reads the ring.
+A build before the ring verifies with the original key only, so it answers tokens the new key signed as not active, and once `initial` is retired it finds no singleton secret, makes a new one and signs with a key that no broker of the ring verifies.
 
 ## A migration recorded under another file
 
