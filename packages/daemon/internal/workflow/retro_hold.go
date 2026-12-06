@@ -24,9 +24,9 @@ import (
 // acceptance:owner, and a task whose sign-off stands before another step (`implementer
 // acceptance:owner reviewer`), where an issue may come to hold the parent after the sign-off. Such
 // a parent is held before its retro instead (transition), from retro for its children
-// (record.HoldForChildren), until none of the three holds it (StartHeldRetro). The hold stands in
-// place of the retro, which keeps no slot (record.KeepsSlot reads record.StandsAt), so the parent
-// holds none of the slots its children may need. An issue with no plan rows walks today's line
+// (record.HoldForChildren), until none of the three holds it (StartHeldRetro). The hold
+// releases the parent's slot even with a live binding (record.SlotRule.KeepsSlotAt), leaving
+// that slot free for a child. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
 func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
 	steps := w.steps()
@@ -294,6 +294,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Retro, nil, status
+	if binding := s.issue.LiveSlotBinding(); binding != nil && binding.Task == w.Task && e.cfg.SlotRule.KeepsSlotAt(s.issue, phase.Retro) {
+		if err := e.oweSlot(ctx, tx, &s.issue, *binding); err != nil {
+			return false, err
+		}
+	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return false, err
 	}

@@ -1136,17 +1136,25 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+}
+
+func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
+	return func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := s.loadArtifact(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, artifactV2Include{})
-		if err != nil {
-			return nil, err
-		}
-		return artifactUploadV2{Artifact: rows[0], Version: version}, nil
-	})
+		return s.uploadBodyV2(ctx, r, artifact, version)
+	}
+}
+
+func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, artifactV2Include{})
+	if err != nil {
+		return nil, err
+	}
+	return artifactUploadV2{Artifact: rows[0], Version: version}, nil
 }
 
 // artifactUploadV2 is the body the /api/v2 uploads answer: the artifact's row, as a
