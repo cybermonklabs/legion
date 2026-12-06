@@ -1235,12 +1235,11 @@ no bar"; a dispatch is none of those.
 
 ## Why the large-document cost job uploads its trace on failure alone
 
-The trace of the row's failed attempt, which the row keeps without its DOM snapshots
-(`trace: { mode: "retain-on-first-failure", screenshots: false, snapshots: false }` in
-`packages/dispatch/e2e/large-document-cost.e2e.ts`). It is under the checkout, so this path needs
-no translation. `if: failure()`, as the two-process job's upload is: the project sets
-`retries: 0` (e2e/playwright.config.ts), so a row that fails fails this job and this upload runs,
-and a green run keeps no trace to upload.
+The trace of the row's failed attempt, which the row keeps without its screenshots and DOM
+snapshots (`packages/dispatch/e2e/large-document-cost.e2e.ts#retain-on-first-failure`). It is
+under the checkout, so this path needs no translation. `if: failure()`, as the two-process job's
+upload is: the project sets `retries: 0` (e2e/playwright.config.ts), so a row that fails fails
+this job and this upload runs, and a green run keeps no trace to upload.
 
 ## What the two-process job runs
 
