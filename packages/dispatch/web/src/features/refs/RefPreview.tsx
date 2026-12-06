@@ -28,16 +28,15 @@ import * as previewCard from "./ref-preview-card";
 import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { ReferenceHostIs } from "./reference-host";
+import { REFERENCE_READ, useReferenceQuery } from "./reference-query";
 import {
   artifactTextQuery,
   blockText,
   blockTextTree,
   prefetchReference,
-  REFERENCE_READ,
   useBlockDocument,
   useReferenceData,
   useReferenceHref,
-  useReferenceQuery,
 } from "./reference-target";
 import {
   type DispatchReferenceRoute,

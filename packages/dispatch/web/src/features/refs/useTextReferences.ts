@@ -4,10 +4,10 @@ import { useMemo } from "react";
 import { dispatchOrigins } from "../../api/origins";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
+import { REFERENCE_READ } from "./reference-query";
 import {
   issueSummaryQuery,
   questionReferences,
-  REFERENCE_READ,
   referencesQuery,
   resolvedPrefixItems,
   useQuestionMap,

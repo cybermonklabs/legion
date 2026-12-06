@@ -15,6 +15,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
+import { REFERENCE_READ, useReferenceQuery } from "./reference-query";
 
 /**
  * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
@@ -225,7 +226,6 @@ function useNamedAgents(names: AgentNames | undefined): {
   const roles = names?.roles ?? NO_NAMES;
   const named = names !== undefined;
   const asking = `${[...ids].sort().join(" ")}\n${[...roles].sort().join(" ")}`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `asking` is the names themselves; the arrays holding them are new on every render
   useEffect(() => {
     if (!named) return;
     const release = holdNamedAgents();
@@ -483,24 +483,31 @@ export interface AgentRegistry {
 export function useRegistryRows(
   enabled: boolean,
   names?: AgentNames,
-  /** Whether a reader that mounts after a failed read asks it again: `false`, the registry's own
-   *  rule - a page draws an agent's name in many places, and the poller asks the failed read
-   *  again every 15 s - and `true` for a drawn reference, which asks again on each mount a
-   *  failure that can pass (`REFERENCE_READ`, whose rule for a list that is never answered
-   *  missing is to ask again). */
-  retryOnMount = false
+  /** A drawn reference keeps `REFERENCE_READ` on mount and late enabling: a cached 404 is an
+   *  answer, but a transient failure is retried. Ordinary name readers never retry on mount;
+   *  the shell's poller refreshes their read. */
+  reference = false
 ): RegistryRows {
   const narrowed = useMarginDrawer() !== undefined && names !== undefined;
   const { answers, asked } = useNamedAgents(narrowed ? names : undefined);
   useRegistryPolling(enabled && !narrowed);
-  const { data, error, errorUpdateCount, status } = useQuery({
-    ...agentsQuery(),
-    enabled: enabled && !narrowed,
-    refetchOnMount: false,
-    retryOnMount,
-  });
+  const read = useReferenceQuery(
+    reference && !enabled
+      ? undefined
+      : {
+          ...agentsQuery(),
+          enabled: enabled && !narrowed,
+          refetchOnMount: false,
+          retryOnMount: reference ? REFERENCE_READ.retryOnMount : false,
+        }
+  );
+  const data = read?.data;
   const whole = data ?? EMPTY_AGENTS;
-  const settled = useAgentListSettled({ error, errorUpdateCount, status });
+  const settled = useAgentListSettled({
+    error: read?.error ?? null,
+    errorUpdateCount: read?.errorUpdateCount ?? 0,
+    status: read?.status ?? "pending",
+  });
   const named = answers.rows;
   const agents = useMemo(() => {
     if (named.length === 0) return whole;

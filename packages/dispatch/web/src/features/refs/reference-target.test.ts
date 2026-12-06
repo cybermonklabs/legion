@@ -14,7 +14,8 @@ import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { plannerAgent } from "../../__tests__/search-fixture";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { issueBriefQuery, issueQuery, whoAmIQuery } from "../../api/queries";
@@ -886,7 +887,8 @@ test("watchPicturePath answers undefined at once for a reference to no artifact"
 
 /** Renders `useReferenceTarget` for `route` over `queryClient`, which the test has seeded. */
 function renderTarget(queryClient: QueryClient, route: Parameters<typeof useReferenceTarget>[0]) {
-  return renderHook(() => useReferenceTarget(route, { text: false }), {
+  return renderHook(({ route }) => useReferenceTarget(route, { text: false }), {
+    initialProps: { route },
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, children),
   });
@@ -998,6 +1000,98 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
   });
   expect(listAgents).not.toHaveBeenCalled();
 });
+
+const REGISTRY_REFERENCES = [
+  [
+    "session",
+    { kind: "agent-session", session: "11111111-1111-4111-8111-111111111111" },
+    "Planner",
+  ],
+  ["role", { kind: "role", role: "planner" }, "planner"],
+] as const;
+const REGISTRY_OBSERVER_STARTS = [["remount"], ["late enable"], ["re-enable"]] as const;
+
+// The whole registry keeps the reference's existing observer policy: a cached 404 is an
+// answer, but a transient failure can recover. Enabling the read later must create the same
+// observer as mounting it enabled (`useReferenceQuery`), not bypass its retry-on-mount rule.
+for (const [kind, route, title] of REGISTRY_REFERENCES) {
+  test.each(REGISTRY_OBSERVER_STARTS)(
+    `a ${kind} reference keeps a cached registry 404 on %s`,
+    async (start) => {
+      const listAgents = spyOn(api, "listAgents").mockRejectedValue(
+        new ApiError(404, { code: "NOT_FOUND", error: "no registry" })
+      );
+      restore = () => listAgents.mockRestore();
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      await client.fetchQuery(agentsQuery()).catch(() => {});
+      expect(listAgents).toHaveBeenCalledTimes(1);
+      // If a mount asks again, its answer would now name the target instead of keeping the
+      // unresolved reference the cached failure leaves.
+      listAgents.mockResolvedValue([
+        plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" }),
+      ]);
+      let view = renderTarget(client, start === "late enable" ? undefined : route);
+      try {
+        if (start === "remount") {
+          view.unmount();
+          view = renderTarget(client, route);
+        } else {
+          if (start === "re-enable") view.rerender({ route: undefined });
+          view.rerender({ route });
+        }
+        expect(listAgents).toHaveBeenCalledTimes(1);
+        expect(client.getQueryState(agentsQuery().queryKey)?.fetchStatus).toBe("idle");
+        expect(view.result.current.title).toBeUndefined();
+        expect(view.result.current.known).toBe(false);
+        expect(view.result.current.missing).toBe(false);
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    }
+  );
+
+  for (const [failure, error] of [
+    ["503", new ApiError(503, { code: "UNAVAILABLE", error: "listener down" })],
+    ["network", new NetworkError("/api/v1/agents", new Error("connection dropped"))],
+  ] as const) {
+    test.each(REGISTRY_OBSERVER_STARTS)(
+      `a ${kind} reference recovers a transient registry ${failure} failure on %s`,
+      async (start) => {
+        const listAgents = spyOn(api, "listAgents").mockRejectedValue(error);
+        restore = () => listAgents.mockRestore();
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        await client.fetchQuery(agentsQuery()).catch(() => {});
+        let view = renderTarget(client, start === "late enable" ? undefined : route);
+        try {
+          if (start !== "late enable") {
+            await waitFor(() => expect(client.isFetching()).toBe(0));
+            expect(listAgents).toHaveBeenCalledTimes(2);
+            view.rerender({ route: undefined });
+          }
+          const failedReads = listAgents.mock.calls.length;
+          expect(view.result.current.title).toBeUndefined();
+          expect(view.result.current.missing).toBe(false);
+          listAgents.mockResolvedValue([
+            plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" }),
+          ]);
+          if (start === "remount") {
+            view.unmount();
+            view = renderTarget(client, route);
+          } else {
+            view.rerender({ route });
+          }
+          await waitFor(() => expect(view.result.current.title).toBe(title));
+          expect(view.result.current.missing).toBe(false);
+          expect(listAgents).toHaveBeenCalledTimes(failedReads + 1);
+        } finally {
+          view.unmount();
+          client.clear();
+        }
+      }
+    );
+  }
+}
 
 // dispatch://INFRA-6679 K6: on the new issue page, which reads its own issue whole or brief
 // before any row cites it, a reference to that issue's document is named from that read and sends

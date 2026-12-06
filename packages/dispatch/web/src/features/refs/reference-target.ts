@@ -6,9 +6,7 @@ import {
   type QueryObserverResult,
   type QueryStatus,
   queryOptions,
-  type UseQueryOptions,
   type UseQueryResult,
-  useQueries,
   useQuery,
 } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
@@ -46,6 +44,7 @@ import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
+import { answeredNotFound, REFERENCE_READ, useReferenceQuery } from "./reference-query";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
@@ -202,59 +201,6 @@ type ShownTarget = Omit<
  *  change the title's words when a background read lands. One shared value, so the projection
  *  keeps one identity across renders. */
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
-
-/** Whether a read stands on anything but Dispatch's answer that its target does not exist: what
- *  a mount asks again (`REFERENCE_READ`). */
-function notAnsweredMissing(query: { readonly state: { readonly error: unknown } }): boolean {
-  return !answeredNotFound(query.state.error);
-}
-
-/**
- * What every read a drawn reference observes is held to when its read failed, which is two
- * cases. A target Dispatch answered
- * does not exist (a 404) is an answer: the reference is drawn as the words its writer wrote by
- * design (R8), and the read is not asked again because another reference to the same target
- * mounts, or the same one mounts again. TanStack's default asks such a read again on every
- * mount, each time with the tries `queryRetry` allows - by `retryOnMount` where the read holds
- * no data, and by `refetchOnMount` where it does, since a failed fetch marks the data it keeps
- * stale - so a page naming one missing target in several places asked for it over and over.
- * A failure that can pass - a 5xx, a dropped connection - is asked again when a reference to
- * that target next mounts, within the retry rule, so a target the page could not read a moment
- * ago comes to be named. A read that stands answered is held as it is: it is never stale by age
- * (`staleTime`), and only an event's invalidation makes it so. An invalidation still asks
- * either again, and so does a focus where the read asks for that (`refetchFailedOnFocus`, and
- * TanStack's default for every other read). It is an observer's option, never a query's: a page
- * of its own that observes the same key - an ask's, a document's - keeps TanStack's default.
- */
-export const REFERENCE_READ = {
-  refetchOnMount: notAnsweredMissing,
-  retryOnMount: notAnsweredMissing,
-} as const;
-
-/**
- * One read a drawn reference makes, or none: `options` while the reference has what the read
- * needs, undefined until then. TanStack reads `retryOnMount` only where an observer subscribes
- * with its read enabled; an observer whose read is enabled later, or whose key changes - a
- * reference whose short id resolves after it mounts, a document whose id arrives with its
- * issue, a question map once a `#id` is typed - asks a failed read again whatever
- * `REFERENCE_READ` says (`shouldFetchOptionally`). So the read is a list of zero or one read
- * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
- * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
- * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Undefined while there is no read.
- */
-export function useReferenceQuery<
-  TQueryFnData,
-  TData = TQueryFnData,
-  TQueryKey extends QueryKey = QueryKey,
->(
-  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
-): UseQueryResult<TData, Error> | undefined {
-  const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
-    options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
-  const [result] = useQueries({ queries });
-  return result as UseQueryResult<TData, Error> | undefined;
-}
 
 /** What a reference to an issue, or to one of its documents, shows: the issue's title and status
  *  and each document's name, kind, latest version and whether it is the spec
@@ -680,11 +626,6 @@ export function useWholeRouteRead(
   };
 }
 
-/** Whether a read failed because Dispatch answered that its record does not exist. */
-function answeredNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
-}
-
 /** An issue read, whole or brief (`issueBriefQuery`), as a reference to the issue reads it: what
  *  its summary read answers (`issueSummaryQuery`, `GET /issues/{key}/summary`) - the issue's
  *  key, project, title and status, and every artifact in the order the issue read lists them,
@@ -874,8 +815,8 @@ export function useReferenceData(
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
   // The rows of the session or the role this reference names: on the new issue page the page's
   // read of the sessions it names (dispatch://INFRA-6679 K4), which this one is among, and
-  // everywhere else the whole list, as on `main`, asked again by a reference that mounts after
-  // a failed read (`REFERENCE_READ`).
+  // everywhere else the whole list, as on `main`. A reference retries a transient failure on
+  // mount or late enabling, but keeps a cached 404 (`REFERENCE_READ`).
   const registry = useRegistryRows(
     readsRegistry,
     readsRegistry
