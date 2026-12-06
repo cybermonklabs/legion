@@ -879,8 +879,6 @@ export function useSubjectWrites<TData>({
           retriedKeptRef.current = undefined;
           retriedKeptBodyRef.current = undefined;
           setRetriedKeptId(undefined);
-          // The Retry that set the ref cleared this surface's alert (`kept.retry()`), and only this
-          // branch sets one, so no alert stands here to clear.
           if (drawnForRef.current !== undefined && outcome.write.subject === drawnForRef.current) {
             const onKeptRefusal = onKeptErrorRef.current;
             if (outcome.kind === "landed") {

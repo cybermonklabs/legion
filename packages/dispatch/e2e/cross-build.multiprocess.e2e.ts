@@ -1000,13 +1000,6 @@ const commentBodies = {
   other: "The plan as alice changed it from another session.",
 } as const;
 
-/** The longest one read of a comment's body by a page of this tree takes against a server that
- *  serves no body route, and the expect timeout on top of it for the page to draw what the read
- *  ended in. The page sends a no-route answer it recognises (`isNoRoute` in
- *  web/src/api/client.ts: `404 NOT_FOUND`, "no route for …", as the first-rollout build answers)
- *  again after each of `NO_ROUTE_RETRY_DELAYS_MS`, each wait jittered by up to a quarter, and one
- *  it does not (`404 NO_ROUTE`, as a build that serves `/api/v2` answers an unknown path there)
- *  ends the read at once. */
 const bodyReadMs =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, wait) => total + wait, 0) * 1.25 + expectTimeout;
 
@@ -1524,7 +1517,6 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     "Row (d) checks the previous release.";
   if (firstRolloutCommit !== undefined) console.log(firstRolloutReason);
   test.skip(firstRolloutCommit !== undefined, firstRolloutReason);
-  await holdToTheFirstRollout();
   const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
   const proxiedSaves = async () =>

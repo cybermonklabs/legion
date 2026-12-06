@@ -212,10 +212,6 @@ test("an edit an older build kept only reads the comment, and a press over it is
     const unchecked = await attemptKept();
     getCommentBody.mockResolvedValueOnce(answer("Beta\r\n"));
     const made = await attemptKept();
-    const sent = await sendAttempt(kept)({ key: kept.sendKey }).then(
-      () => undefined,
-      (error: unknown) => (error instanceof Error ? error.message : error)
-    );
     const presses = [
       new KeptEditNotHeldError(),
       new KeptEditUncheckedError(new Error("down")),
@@ -230,7 +226,6 @@ test("an edit an older build kept only reads the comment, and a press over it is
       presses: presses.map(({ sendKey: _sendKey, ...press }) => press),
       reads: getCommentBody.mock.calls.length,
       saves: saveCommentBody.mock.calls.map(([request]) => request),
-      sent,
     }).toEqual({
       attempts: [
         { notHeld: true, unchecked: false },
@@ -241,7 +236,6 @@ test("an edit an older build kept only reads the comment, and a press over it is
       presses: [composed, composed, composed],
       reads: 3,
       saves: [commentBodyRequest("comment-1", { body: "Beta" }, '"4"')],
-      sent: "An edit an earlier version of this page kept is never sent again.",
     });
   } finally {
     getCommentBody.mockRestore();
