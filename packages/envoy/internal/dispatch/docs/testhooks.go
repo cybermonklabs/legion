@@ -51,6 +51,42 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 	})
 }
 
+// InjectEmptiedTaskForTest appends to artifactID's live document, with no editor, a task list
+// whose one item's first paragraph is empty and holds a list after it, a task `B` under it: the
+// item Tab, Backspace over a task's words or a paste leaves in the browser editor, which a tab of
+// an older build still writes and a document stored before LINUX-2858 can hold. Each block it
+// writes carries an id, so a browser that opens the document stamps none and writes nothing. It
+// is mounted only through Dispatch's test-hook route.
+func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
+	list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+		Type:  "list_item",
+		Attrs: pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+		Children: []*pmdoc.Node{
+			{Type: "paragraph"},
+			{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+				Type:     "list_item",
+				Attrs:    pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+				Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "B"}}}},
+			}}},
+		},
+	}}}
+	pmdoc.EnsureBlockIDs(list)
+	var written error
+	err := s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(transaction *crdt.Transaction) {
+			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+			if err != nil {
+				written = err
+				return
+			}
+			tree.Children = append(tree.Children, list)
+			written = pmdoc.Update(transaction, fragment, tree)
+		})
+	})
+	return errors.Join(err, written)
+}
+
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
 // lock - its issue's, for an issue's document - and before it reads the room. Tests in package
 // api hold a settlement there to race an issue's close against it. It is set before the service
