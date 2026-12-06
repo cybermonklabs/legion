@@ -17,8 +17,10 @@
 # returns the final run's status, the copy's status if the saved stdout cannot be read, or 75 if
 # the helper cannot wait for the rate limit or the retry hits it again. Its own lines go to
 # stderr. It copies stdout only after a successful run.
-# Under GH_READ_DEADLINE (below) it runs the command under `timeout` of the time left to it, and
-# runs nothing once none is left.
+# Under GH_READ_DEADLINE (below) it runs a program under `timeout` of the time left to it, and
+# runs nothing once none is left. A shell function runs as it is, since `timeout` execs a program:
+# its caller bounds that run, as wait-in-place.sh runs its classification call under a
+# `timeout --kill-after=1` of the same deadline, which signals the call's whole process group.
 #
 # --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
@@ -98,10 +100,12 @@
 #   * it is a limit of the wait above, as the job's and the step's are, so a spent budget whose
 #     reset falls after it fails by name at once, with 75;
 #   * gh_wait_reset runs its command under `timeout` of the time left to it, as _gh_read_left
-#     prints it, never rounded up, so a request still in flight then is cut there. The command is
-#     then a program (gh, git, bash, timeout), not a shell function, which timeout cannot run. A
-#     run cut there, or not made because no time was left, fails by name with 75, and no rate
-#     limit is read for it;
+#     prints it, never rounded up, so a request still in flight then is cut there, where the
+#     command is a program (gh, git, bash, timeout). A shell function runs as it is: `timeout`
+#     execs a program and cannot run one. Its caller bounds that run, as wait-in-place.sh runs its
+#     classification call under a `timeout --kill-after=1` of the same deadline, which signals the
+#     call's whole process group (below). A run cut there, or not made because no time was left
+#     (a function's too), fails by name with 75, and no rate limit is read for it;
 #   * gh_read sleeps no retry pause that would end at or after it, and fails by name with 75
 #     instead;
 #   * the rate_limit read (_gh_read_reset) is bounded by the lesser of its 30 s and the time
@@ -403,11 +407,14 @@ _gh_read_shim() {
 
 # _gh_read_run <dir> <command>...: runs the command once, its stdout in <dir>/out and its stderr
 # in <dir>/err, with the helper's gh first on PATH where _gh_read_shim wrote one. Under
-# GH_READ_DEADLINE it runs it under `timeout --foreground --kill-after=1` of the time left
+# GH_READ_DEADLINE it runs a program under `timeout --foreground --kill-after=1` of the time left
 # (_gh_read_left; the header's "The process group" says why), and runs nothing once none is left;
 # <dir>/past then holds the error that names the deadline, for a run cut there or not made, and is
-# empty otherwise. Returns the command's status (timeout's 124 for a run it cut, or 137 for one it
-# had to kill), or 75 for a run it did not make.
+# empty otherwise. A shell function runs as it is, since `timeout` execs a program: its caller
+# bounds that run, as wait-in-place.sh runs its classification call under a
+# `timeout --kill-after=1` of the same deadline, which signals the call's whole process group.
+# Returns the command's status (timeout's 124 for a run it cut, or 137 for one it had to kill), or
+# 75 for a run it did not make.
 _gh_read_run() {
   local dir=$1 status=0 left=''
   shift
@@ -424,7 +431,12 @@ _gh_read_run() {
       : > "$dir/err"
       return 75
     fi
-    set -- timeout --foreground --kill-after=1 "$left" "$@"
+    # `left` stays set only where timeout runs: the check for its cut below reads it.
+    if declare -F -- "$1" > /dev/null; then
+      left=''
+    else
+      set -- timeout --foreground --kill-after=1 "$left" "$@"
+    fi
   fi
   if [ -x "$dir/bin/gh" ]; then
     GH_READ_GH=$(<"$dir/gh") PATH="$dir/bin:$PATH" "$@" > "$dir/out" 2> "$dir/err" || status=$?
@@ -432,7 +444,7 @@ _gh_read_run() {
     "$@" > "$dir/out" 2> "$dir/err" || status=$?
   fi
   # timeout's 124, or its 137 for a command it had to kill, with no time left is the deadline's
-  # cut, not the command's own end.
+  # cut, not the command's own end. A function ran with no timeout, so its status is its own.
   if [ -n "$left" ] && { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && ! _gh_read_left "$GH_READ_DEADLINE" > /dev/null; then
     echo "this call was cut at the run's deadline at $(_gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE), $left s after it started, before it ended" > "$dir/past"
   fi
