@@ -23,10 +23,13 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake), and whether it reads an issue
+// before it takes a project's starting point (EarlierLegionIntake), whether it reads an issue
 // version that stores its spec's vector once whole (KeywordSpecVectors, migration 20261202072449),
 // which the keyword table's pass reads before it narrows one (EarlierKeywordSpecVectors) and the
-// pass's restore reads before it writes one whole again (NarrowingKeywordVersions).
+// pass's restore reads before it writes one whole again (NarrowingKeywordVersions), and whether it
+// reads the excerpts a document owes from the document's owed row (ExcerptsOwedByDocument,
+// migration 20261205112557), which a version write that owes its document reads
+// (ExcerptsOwedByRow).
 package processes
 
 import (
@@ -147,6 +150,10 @@ type Process struct {
 	// admit wrote it: KeywordSpecVectors for this build, and 0, the column's default, for a build
 	// before migration 20261202072449, which writes none.
 	KeywordSpecVectors int
+	// ExcerptsOwedByDocument is as the process registered it: ExcerptsOwedByDocument for a process
+	// of this build. A process of a build before migration 20261205112557 writes no such column,
+	// and its row holds null, which reads as false (ExcerptsOwedByRow).
+	ExcerptsOwedByDocument bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -170,7 +177,8 @@ type Querier interface {
 // the oldest process first.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false), keyword_spec_vectors
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false), keyword_spec_vectors,
+		coalesce(excerpts_owed_by_document, false)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -183,6 +191,15 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// ExcerptsOwedByDocument is what this build registers in server_processes
+// (excerpts_owed_by_document, migration 20261205112557_reference_excerpt_owed; admit): true, a
+// build that reads the excerpts a document owes from the document's owed row
+// (reference_excerpt_owed) as well as from each of its refs rows. A row at null, the column's
+// default, is written by a build before this one, which reads them from each refs row alone; while
+// one is live, a version that owes its document also sets each of its mention rows null
+// (ExcerptsOwedByRow).
+const ExcerptsOwedByDocument = true
 
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
@@ -261,7 +278,8 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
+			&p.ExcerptsOwedByDocument); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -306,6 +324,34 @@ func NarrowingKeywordVersions(ctx context.Context, db Querier) ([]Process, error
 		}
 	}
 	return narrowing, nil
+}
+
+// selectExcerptsOwedByRow is ExcerptsOwedByRow's read: whether a row whose heartbeat is within $1
+// seconds of the database's now(), the live window Live reads, holds excerpts_owed_by_document
+// other than true.
+const selectExcerptsOwedByRow = `
+	select exists (
+		select from server_processes
+		where excerpts_owed_by_document is not true
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// ExcerptsOwedByRow reports whether a live process (one Live returns) is of a build that reads
+// the excerpts a document owes from each of its refs rows alone (a null excerpt_version), not from
+// the document's owed row (reference_excerpt_owed): one that registers no
+// excerpts_owed_by_document, a build before migration 20261205112557, whose row holds null. While
+// one lives, a version that owes its document also sets each of its mention rows null (docs'
+// replaceVersionRefs, refs.ClearExcerpts), so such a process serves no excerpt of an older version
+// and its reconciliation finds the document.
+func ExcerptsOwedByRow(ctx context.Context, db Querier) (bool, error) {
+	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
+	}
+	byRow, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
+	}
+	return byRow, nil
 }
 
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.
@@ -462,7 +508,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). So too this build's reading of the keyword table's issue versions,
-// KeywordSpecVectors, whose default, 0, is an earlier build's (EarlierKeywordSpecVectors).
+// KeywordSpecVectors, whose default, 0, is an earlier build's (EarlierKeywordSpecVectors). And it
+// names ExcerptsOwedByDocument, which no Instance carries either: the column's default, null, is
+// an earlier build's, which a version that owes its document reads (ExcerptsOwedByRow).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -480,12 +528,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake, keyword_spec_vectors)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			legion_state_intake, keyword_spec_vectors, excerpts_owed_by_document)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, ExcerptsOwedByDocument); err != nil {
 		return nil, err
 	}
 	return nil, nil
