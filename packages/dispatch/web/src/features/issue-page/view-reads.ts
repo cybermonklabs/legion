@@ -11,6 +11,8 @@ import { useCallback, useMemo } from "react";
 
 import { api } from "../../api/client";
 import {
+  issueAsksQuery,
+  issueAsksWithoutWordsQuery,
   issueCoverageQuery,
   issueCoverageWithoutWordsQuery,
   issueResultsQuery,
@@ -20,20 +22,14 @@ import type { MessageRead } from "../../api/types";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import type { IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
-import type { IssueRoute } from "../refs/routes";
 import { outlineItemRoute } from "./address-target";
 import type { AddressTarget, IssueAddress } from "./issue-address";
 import type { IssueTreeReads, ViewAsk } from "./issue-tree";
 import type { Preset } from "./page-words";
 import type { PageIssue } from "./slot-props";
-import {
-  issueAsksQuery,
-  issueAsksWithoutWordsQuery,
-  issueCommentsQuery,
-  issueMessagesOutlineQuery,
-  sends,
-} from "./useIssueTree";
+import { issueCommentsQuery, issueMessagesOutlineQuery, sends } from "./useIssueTree";
 
 /**
  * What each view of the new issue page reads on its first load (dispatch://INFRA-6679): for each

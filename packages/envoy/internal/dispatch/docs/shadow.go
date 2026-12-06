@@ -56,17 +56,11 @@ type roomShadow struct {
 	released bool
 }
 
-// shadowRepair is one repair update a room instance took inside a shadow's window, at the commit
-// position seq.
 type shadowRepair struct {
 	seq    uint64
 	update []byte
 }
 
-// newShadow is the shadow w leaves its room at its commit, or nil when it leaves none: it wrote
-// nothing, its fork is gone (an operation abandoned it), or its warm read found no room instance.
-// A cold write's shadow measures from the room instance's first commit, and names that instance
-// at its commit (installShadowLocked).
 func (w *liveWrite) newShadow() *roomShadow {
 	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
 		return nil
@@ -82,7 +76,7 @@ func (w *liveWrite) newShadow() *roomShadow {
 // earlier write's last published update, which the write's read held. A cold write's shadow names
 // the instance resident now, else the load under way; with neither, the room that loads next reads
 // the write from the store and needs none. A shadow it does not install lets go of its document,
-// so a cold write's fork is collected at releaseFork, before the publish loads the room. The
+// so a cold write's fork is collected at releaseFork, before the publish. The
 // caller holds state.mu.
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
@@ -141,7 +135,6 @@ func (state *roomState) shadowWindowLocked() shadowWindow {
 	return shadowWindow{shadow: shadow, cursor: shadow.cursorLocked(), from: shadow.from, until: shadow.until, repairs: shadow.repairs}
 }
 
-// provisional is whether the update at seq of the instance cursor names lies inside the window.
 func (w shadowWindow) provisional(cursor *roomCursor, seq uint64) bool {
 	return w.cursor != nil && cursor == w.cursor && seq > w.from && (w.until == 0 || seq < w.until)
 }

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery } from "../../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { decisionsDocumentId } from "../../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -12,7 +12,6 @@ import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import type { PageIssue } from "../slot-props";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueAsksQuery } from "../useIssueTree";
 import { VIEW_READS } from "../view-reads";
 import {
   askIdOf,

@@ -38,6 +38,7 @@ func answering(grant natsgrant.Permissions) decideFunc {
 // empty one; a whitespace entry names no subject any client could be granted. OpenDirection counts
 // both as an open direction, so each is refused naming the direction, and no user is encoded.
 func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -63,6 +64,7 @@ func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
 // A grant with an empty allow list in either direction is refused by the guard every answer passes
 // (admit), naming the direction, and no user is encoded for it.
 func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -88,7 +90,8 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(),
+			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
+			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(),
 			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
 			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
 			"Edge": edge,
@@ -106,6 +109,7 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 // the real service, its decision replaced by one answering that grant, refuses it in admit, the
 // guard every answer passes.
 func TestAnEmptyAllowListIsRefused(t *testing.T) {
+	t.Parallel()
 	requireAnEmptyPublishListRefused(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
 		return testnats.StartWithCallout(t, keys, static...)
 	})

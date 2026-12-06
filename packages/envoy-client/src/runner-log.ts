@@ -28,7 +28,7 @@
 /** The characters `printable` writes as an escape: each control character (Cc: C0, DEL and C1),
  *  each format character (Cf), the line separator (Zl), the paragraph separator (Zp), and each
  *  lone surrogate (Cs). */
-const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+export const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
 
 /** The characters JSON.stringify writes as they are that `printable` escapes: DEL, the C1
  *  controls, each format character and the two separators. It writes C0 and a lone surrogate as
@@ -46,7 +46,8 @@ const SHORT_ESCAPES: Readonly<Partial<Record<string, string>>> = {
   "\v": "\\v",
 };
 
-function hex(value: number, digits: number): string {
+/** `value` in hexadecimal, padded with zeros to `digits` digits. */
+export function hex(value: number, digits: number): string {
   return value.toString(16).padStart(digits, "0");
 }
 
@@ -89,12 +90,15 @@ export function printableLine(text: string): string {
  * ever inside a string of JSON text, where an escape is valid.
  */
 export function printableJson(json: string): string {
-  return json
-    .replace(JSON_ESCAPED, (character) =>
-      Array.from(
-        { length: character.length },
-        (_, unit) => `\\u${hex(character.charCodeAt(unit), 4)}`
-      ).join("")
-    )
-    .replaceAll("##[", "##\\u005b");
+  return json.replace(JSON_ESCAPED, jsonEscape).replaceAll("##[", "##\\u005b");
+}
+
+/** `character` as JSON's `\uNNNN` escape of each of its UTF-16 code units, which a JSON reader
+ *  reads back as `character`: the escape `printableJson` writes, which a command that escapes
+ *  more characters inside JSON text writes for them too. */
+export function jsonEscape(character: string): string {
+  return Array.from(
+    { length: character.length },
+    (_, unit) => `\\u${hex(character.charCodeAt(unit), 4)}`
+  ).join("");
 }

@@ -2,7 +2,7 @@ import { lazy, type ReactNode, Suspense, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { pageInkText } from "../../../theme/classes";
+import { pageInkText } from "../../../theme/shell-classes";
 import { issueAddress } from "../issue-address";
 import { readsAddress, useViewReads } from "../view-reads";
 import type { ViewSlotProps } from "./stage";

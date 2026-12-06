@@ -23,7 +23,7 @@ import { answerRequests } from "../../../__tests__/network";
 import { answerIssueStates } from "../../../__tests__/send-answers";
 import { issueHeadMarkQuery } from "../../../api/queries";
 import type { UserIssueState } from "../../../api/types";
-import { buildIssuePath } from "../../refs/routes";
+import { buildIssuePath } from "../../refs/page-routes";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { IssueReadMark } from "../IssueReadMark";
 import { AppProviders } from "../slots/stage-fixtures";

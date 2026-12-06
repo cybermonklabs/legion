@@ -1,7 +1,7 @@
 // packages/envoy/internal/cipher/requests/profile_check_trouble_test.go
 // Trouble that is no verdict on a profile's scope — a GitHub that cannot be reached or answers no
 // verdict, a stored value that cannot be read, the check's own bounds — ends the check mint and
-// leaves the request on the path it took before the check existed: the person is asked, and the
+// leaves the request on the path of a request no check ran for: the person is asked, and the
 // release makes the refusal the check did not. An outage at GitHub must not stop every GitHub
 // App request of the fleet, which is a larger failure than the spent approval the check saves.
 //
@@ -16,19 +16,19 @@ package requests_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // failingSecretRead is the broker's secrets reader with one source's read failing, which is the
@@ -88,15 +88,15 @@ func answersInstallationsWith(stand *gitHubStand, status int, body string) {
 }
 
 // TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses: trouble of any kind leaves
-// Create exactly where it was before the check existed — the request is written pending and its
-// approver is asked — and the refusal the trouble earns is then read at the release, where it
-// always was. No token GitHub would not mint is handed over either way: the release is refused
-// too. The check logs one skipped line for each request, and its reason= is the one thing an
-// operator reads to tell a broken App, a slow GitHub and an outage apart
+// Create on the path of a request no check ran for — the request is written pending and its
+// approver is asked — and the refusal the trouble earns is then read at the release. No token
+// GitHub would not mint is handed over either way: the release is refused too. The check logs one
+// skipped line for each request, and its reason= is the one thing an operator reads to tell a
+// broken App, a slow GitHub and an outage apart
 // (docs/site/src/content/docs/broker/operate.md, the "narrowing check was skipped" row): each of
 // them leaves the request pending all the same, so the request's state cannot tell them apart.
 func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	// APP_KEY's profile names one repository; OTHER_APP_KEY's, one the stand-in refuses, which
 	// the spent-checks row asks for to spend the enrollment's checks.
 	profiles := map[string]string{
@@ -247,22 +247,17 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := policytest.CaptureLog(t)
 			f := newProfileFixture(t, map[string]int64{standInOwner: 7}, profiles)
+			capture := &logtest.Recorder{}
+			f.Log = slog.New(capture)
 			tc.trouble(t, f)
 
 			request, err := f.create(t, "APP_KEY")
 			if err != nil || request.State != "pending" || request.RecordID == nil {
 				t.Fatalf("Create(APP_KEY) while %s = %+v, %v; want it pending, as it was before the check existed", tc.name, request, err)
 			}
-			var skipped []string
-			for line := range strings.Lines(logged.String()) {
-				if strings.Contains(line, requests.NarrowingCheckSkippedMessage) {
-					skipped = append(skipped, line)
-				}
-			}
-			if want := "reason=" + strconv.Quote(tc.reason); len(skipped) != 1 || !strings.Contains(skipped[0], want) {
-				t.Fatalf("the skipped-check lines are %q; want one line holding %s, which tells the operator the check was skipped and why", skipped, want)
+			if skipped := skippedChecks(capture); len(skipped) != 1 || skipped[0]["reason"] != tc.reason {
+				t.Fatalf("the skipped-check lines are %v; want one line whose reason is %q, which tells the operator the check was skipped and why", skipped, tc.reason)
 			}
 			decision, err := f.ApplyDecision(t.Context(), *request.RecordID, true, checkOperator)
 			if err != nil || decision.GrantID == "" {

@@ -7,7 +7,6 @@ run-name: ${{ github.event.ref }}
 # why: .github/ci-notes/merge-group-removed.md#what-this-workflow-ends-and-why-on-the-delete-event
 on: delete
 
-# The job declares what it needs; nothing runs under this default.
 permissions: {}
 
 jobs:

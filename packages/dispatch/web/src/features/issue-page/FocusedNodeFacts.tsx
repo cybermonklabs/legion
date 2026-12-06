@@ -10,17 +10,16 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
-  pageHeaderControl,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -61,7 +60,7 @@ import {
   sentenceCase,
 } from "./page-words";
 import { useThreadsOpen } from "./threads-open";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The facts of whatever the reader's focus is on, in the panel: what it is, how it stands and

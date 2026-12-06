@@ -18,42 +18,36 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// reviewerAppID is DISPATCH_REVIEWER_APP_ID as a reconcile pass takes it (appIDSetting), which the
-// pass compares a verdict check's App against (contracts.ReviewerVerdictDecision). Unset it is
-// empty, and the pass then records no `tester` or `architect` check run at all.
-func reviewerAppID(env settingValues) (string, error) {
-	return appIDSetting(env, "DISPATCH_REVIEWER_APP_ID", "the review App's numeric ID")
-}
-
-// verdictAppID is DISPATCH_VERDICT_APP_ID as a reconcile pass takes it (appIDSetting), the App
-// whose check suites the pass leaves out of the record (contracts.VerdictAppsOwnSuite). Unset it
-// is empty, and the pass records every App's completed suite.
+// verdictAppID reads DISPATCH_VERDICT_APP_ID or, when it is blank, the former
+// DISPATCH_REVIEWER_APP_ID. Dispatch normalizes positive decimal IDs, including
+// leading zeros, which the listener rejects. A malformed current value refuses
+// startup. A malformed former value warns and matches no App, so deployments
+// with that value can still start during an upgrade. Set or empty, the pass records
+// only the completed suites whose App can hold a head, GitHub Actions' or one naming
+// no App (contracts.GithubSuiteCanHold).
 func verdictAppID(env settingValues) (string, error) {
-	return appIDSetting(env, "DISPATCH_VERDICT_APP_ID", "the verdict App's numeric ID")
-}
-
-// appIDSetting is the GitHub App id the setting name holds, as the text of the number GitHub's
-// own objects carry under app.id, and empty when it is unset or blank. Anything but a positive
-// decimal number refuses startup naming the variable, as DISPATCH_APP_ID's own reader does
-// (auth.LoadAppFromEnv); expected says what the value should be.
-func appIDSetting(env settingValues, name, expected string) (string, error) {
+	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return "", nil
 	}
-	id, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || id == 0 {
-		return "", fmt.Errorf("%s=%q (expected %s)", name, raw, expected)
+	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
+		return strconv.FormatUint(id, 10), nil
 	}
-	// The number as GitHub spells it, so a value written with a leading zero still matches the
-	// app.id of the objects that App posted.
-	return strconv.FormatUint(id, 10), nil
+	if name == "DISPATCH_REVIEWER_APP_ID" {
+		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
 }
 
 // registeredInstance carries this process's row in the registry of live server processes from
@@ -101,8 +95,13 @@ func (r *registeredInstance) get() string {
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
-func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+//
+// renames is the rename pairs the boot read. After its heads, each pass reads the CI-results runs
+// an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
+// pass's own App client, which reads each project's default repository under those pairs; the
+// pass lists the runs under the same pairs, which it reads from that reader.
+func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -130,16 +129,16 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return writer, nil
 	}
 	return &cireconcile.Reconciler{
-		Pool:          database.Pool,
-		GitHub:        github,
-		Limits:        limits,
-		Open:          open,
-		ReviewerAppID: reviewer,
-		VerdictAppID:  verdict,
-		Logger:        slog.Default(),
-		Pace:          cireconcile.RequestPace,
-		PassTimeout:   interval,
-		Instance:      instance.get,
+		Pool:         database.Pool,
+		GitHub:       github,
+		Limits:       limits,
+		Open:         open,
+		VerdictAppID: verdict,
+		Logger:       slog.Default(),
+		Pace:         cireconcile.RequestPace,
+		PassTimeout:  interval,
+		Instance:     instance.get,
+		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
 	}, nil
 }
 
@@ -193,11 +192,26 @@ func newCIVerifyWatch() *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
 }
 
-// endCIVerifyWatch ends requests at the shutdown, before the NATS client closes, so the consumer
-// its watcher reads through is deleted while the connection still carries the delete, rather than
-// left for the server to delete once its interest is gone (cistore.VerifyWatch.End).
-func endCIVerifyWatch(requests *cistore.VerifyWatch) {
-	ctx, cancel := context.WithTimeout(context.Background(), ciVerifyWatchEnd)
+// endCIVerifyWatch waits for the watch's consumer delete before the publisher closes.
+// Bound the whole wait: even taking the watch's lock can wait behind a stalled publisher.
+// A boot exit has no shared exit deadline and keeps the 5 s cap.
+func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
+	now := time.Now()
+	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
+		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
+		return
+	}
+	deadline := now.Add(ciVerifyWatchEnd)
+	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
+		deadline = exitDeadline
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	requests.End(ctx)
+	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
+		end(ctx)
+		return struct{}{}, nil
+	})
+	if !answered {
+		slog.Warn("dispatch: CI verify watch end timed out at exit", "error", err)
+	}
 }

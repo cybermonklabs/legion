@@ -1,7 +1,7 @@
 import type { VersionBrief } from "@legion/contracts";
 
 import type { ArtifactWithTrees, IssueDetails } from "../../api/types";
-import type { IssueRoute } from "../refs/routes";
+import type { IssueRoute } from "../refs/page-routes";
 
 /** An artifact of the page's issue, as either issue read holds it (`PageIssue`): with no
  *  `created_by`, and its versions with no `authors`. The brief read's `versions` holds the newest

@@ -34,6 +34,7 @@ type storeVarsChildOutput struct {
 // TestProxyTrustStoreVarsChild is the child process of runStoreVarsChild, skipped in every other
 // run: x509.SystemCertPool reads SSL_CERT_FILE and SSL_CERT_DIR once per process.
 func TestProxyTrustStoreVarsChild(t *testing.T) {
+	t.Parallel()
 	inputPath := os.Getenv("AGENT_SECRETS_STORE_VARS_CHILD_INPUT")
 	if inputPath == "" {
 		t.Skip("subprocess of runStoreVarsChild")
@@ -52,7 +53,7 @@ func TestProxyTrustStoreVarsChild(t *testing.T) {
 	files, err := prepareAirlock(in.Environ, release, "grant-one", nil)
 	if err == nil {
 		out.Bundle = files.bundle
-		out.Vars, err = airlockVars(in.Environ, release, files)
+		out.Vars, err = airlockVars(in.Environ, releasedOf(t, in.Environ, nil, release), release, files)
 	}
 	if err != nil {
 		out.Error = err.Error()
@@ -119,6 +120,7 @@ func runStoreVarsChild(t *testing.T, caPEM string, environ []string) storeVarsCh
 // it. The command carries all nine because one missing setting gets the bundle whatever the store
 // holds, which would hide a store read through SSL_CERT_FILE.
 func TestPrepareAirlockReadsTheStoreWithNoVariableWhereEveryClientSettingIsSet(t *testing.T) {
+	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root for the store with every setting")
 	system := ""
 	for _, path := range systemTrustFiles {

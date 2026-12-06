@@ -16,7 +16,8 @@ import type {
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
-import { buildDispatchReference, parseIssuePath } from "../../refs/routes";
+import { parseIssuePath } from "../../refs/page-routes";
+import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";

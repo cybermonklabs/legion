@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// loadCommentBlockNodes resolves the block nodes of comments, stored under kind comment_block and
-// addressed 'comment/<comment uuid>#<block id>', as loadItemBlockNodes resolves the blocks of any
-// item whose revisions are recorded.
 func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, ids, nodes)
 }
@@ -24,24 +21,28 @@ func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 // current blocks of their items. A block no current revision holds resolves to nothing, so every
 // edge at it is omitted until a revision holds its id again. The node's kind is block, as a
 // document block's is; its parent is its item. It carries no Text: only the node a reference read
-// names does (CurrentItemBlockText), as a document block's.
+// names does (CurrentItemBlockText), as a document block's. Beside its node, a part of an ask
+// carries its type, and a block of an item a project document owns that document's name
+// (itemBlockNode).
 func loadItemBlockNodes(ctx context.Context, q Queryer, who model.Actor, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
 	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false)
 	if err != nil {
 		return err
 	}
 	for _, block := range blocks {
-		nodes[[2]string{kind, block.node.ID}] = resolvedNode{GraphNode: block.node, text: block.excerpt}
+		nodes[[2]string{kind, block.node.ID}] = resolvedNode{
+			GraphNode: block.node, text: block.excerpt, askPart: block.askPart, documentName: block.documentName,
+		}
 	}
 	return nil
 }
 
-// itemBlockNode is one block of an item, its stored excerpt, and when a revision removed it
-// (nil while it is current).
 type itemBlockNode struct {
-	node      model.GraphNode
-	excerpt   string
-	removedAt *time.Time
+	node         model.GraphNode
+	excerpt      string
+	removedAt    *time.Time
+	askPart      string
+	documentName string
 }
 
 // itemBlockNodes reads the blocks of the item kind whose node ids are ids: current ones, and
@@ -53,6 +54,8 @@ type itemBlockNode struct {
 // edited before blocks were recorded) and changed at its changed revision's time. It belongs to
 // its item at that revision. A block of a comment carries its comment's EditedAt and delete mark
 // (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
+// A part of an ask carries its type (ask_blocks.type), and a block of an item a project document
+// owns that document's name, both read by the same statement (itemBlockNode).
 //
 // Only a kind that records its revisions is read here: a message records none, since it keeps no
 // per-revision block text and has no document of its own, and its blocks are resolved by
@@ -69,10 +72,14 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 	if tables.makers {
 		maker = "coalesce(b.made_by, t.author)"
 	}
+	part := "''"
+	if kind == ItemAsk {
+		part = "b.type"
+	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
-		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), `+maker+`,
-		       `+kind.postMarkColumns("t")+`
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
+		       `+part+`, `+kind.postMarkColumns("t")+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
 		left join issues i on i.key = t.issue_key
@@ -86,7 +93,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 	blocks := []itemBlockNode{}
 	for rows.Next() {
 		var block itemBlockNode
-		var nodeID, blockID, itemID, project, slug string
+		var nodeID, blockID, itemID, project, slug, name string
 		var issueKey *string
 		var madeAt *time.Time
 		var changedAt time.Time
@@ -94,9 +101,10 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 		var author []byte
 		var marks postMarks
 		if err := rows.Scan(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &author}, marks.targets()...)...); err != nil {
+			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
+		block.documentName = projectDocumentName(issueKey, project, slug, name)
 		authors, err := storedActor(author)
 		if err != nil {
 			return nil, fmt.Errorf("decode the author of block %s: %w", nodeID, err)
@@ -227,9 +235,6 @@ func CurrentItemBlockText(ctx context.Context, q Queryer, kind ItemKind, nodeID 
 	return messageBlockText(itemblocks.Split(body), position, sum, excerpt), nil
 }
 
-// messageBlockText is the whole text of the message block at position whose identity hash is sum,
-// from blocks, the message body's split: the block at position when its hash is sum, else the
-// first block whose hash is, else excerpt.
 func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
 	if position >= 0 && position < len(blocks) && blocks[position].Hash == sum {
 		return blocks[position].Text
@@ -250,9 +255,6 @@ func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.Node
 	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)}
 }
 
-// ItemBlockRevision is what the index recorded of one block of an item at one revision: a
-// comment's block (IndexItem writes comment_block_state and comment_block_texts) or a part of an
-// ask (PlanAskParts and ItemIndexing.Queue write ask_block_state and ask_block_texts).
 type ItemBlockRevision struct {
 	// Current is the item's current revision, 0 while no block-aware build indexed it.
 	Current int

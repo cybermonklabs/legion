@@ -36,7 +36,8 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER } from "./agent-stream-claude"
+import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
+import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
@@ -48,7 +49,6 @@ import type { UserTurnState } from "./user-turn-state"
  */
 const ACCEPT_TIMEOUT_MS = 10_000
 
-/** How long the pictures a message embeds have to load before it goes in as text alone. */
 const PICTURES_TIMEOUT_MS = 20_000
 
 /**
@@ -70,7 +70,6 @@ const AWAITED_ROWS_MAX = 16
  *  session's life. */
 const ANSWERED_DELIVERIES_MAX = 64
 
-/** What a person is told while a command they sent has not finished. */
 export function commandStillRunning(command: string): string {
   return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
 }
@@ -87,12 +86,60 @@ export function commandPrintedNothing(command: string): string {
   return `${command} ran in this session and printed nothing.`
 }
 
-/** What a person is told once their model pick is in force. */
 export function modelPicked(model: string): string {
   return `The session's model is now ${model}.`
 }
 
-/** What a person is told once their thinking pick is in force. */
+/**
+ * What a person is told of a pick of `model` Claude Code did not set: what it said of the pick,
+ * and the models this session offers, or why that list could not be read.
+ */
+export function modelNotSet(
+  model: string,
+  said: string,
+  offered: readonly string[] | { readonly error: string },
+): string {
+  const why = said.trim().replace(/[.!?\u2026]+$/u, "")
+  const models =
+    "error" in offered
+      ? `The models this session offers could not be read (${offered.error}).`
+      : offered.length === 0
+        ? "This session lists no model to pick."
+        : `The models this session offers: ${offered.join(", ")}.`
+  return `Claude Code did not set the model ${model} (${why === "" ? "it printed nothing" : why}). ${models}`
+}
+
+/**
+ * How Claude Code's own `/model <name>` starts the line that says it put a model in force.
+ * Measured on 2.1.310 in a `claude -p` session through a Legion pod's model gateway:
+ * `/model haiku` printed "Set model to `Haiku 5.5` for this session only", and
+ * `/model claude-haiku-4-5` "Set model to `Haiku 4.5` for this session only". The command takes an
+ * alias at once and probes any other name with a one-token request to the model API before it
+ * changes anything, so a name the API does not serve is answered with the refusal alone, the model
+ * left as it was: `/model probe-missing-model` printed "API error: 403 The requested model
+ * 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the
+ * models available to you and try again · model not changed". A refusal repeats the name it was
+ * given, and a name can hold these words and line breaks, so the line counts only where Claude
+ * Code itself writes it: first, or second behind its own notice that it put another model in force
+ * (`CLAUDE_MODEL_SUBSTITUTED`). What follows it is Claude Code's too: a line naming a settings file
+ * that pins another model, or the organization default that applies on restart, and a
+ * `PreModelSwitch` hook's messages (2.1.310 builds the answer as that notice, this line and
+ * those, read from its binary). The words are the constant both 2.1.310 and 2.1.311 build the line
+ * from.
+ */
+const CLAUDE_MODEL_SET = "Set model to "
+
+/** A name as Claude Code 2.1.310's notice prints one (`hb` in its binary): only these characters,
+ *  cut at 128 with an ellipsis, or "(unrecognized model name)" where none is left. */
+const NOTICE_NAME = String.raw`(?:[A-Za-z0-9._:/@[\]-]+…?|\(unrecognized model name\))`
+
+/** The line Claude Code 2.1.310's `/model` writes first when an organization's restriction made it
+ *  put another model in force than the one asked for (`bv` in its binary). It holds no line break,
+ *  and no refusal of that command starts with these words: each opens with Claude Code's own. */
+const CLAUDE_MODEL_SUBSTITUTED = new RegExp(
+  String.raw`^Model "${NOTICE_NAME}" is restricted by your organization's settings\. Using ${NOTICE_NAME} instead\.$`,
+)
+
 export function thinkingPicked(effort: ModEffort): string {
   return `The session's thinking level is now ${effort}.`
 }
@@ -122,13 +169,6 @@ function mayHaveBeenPosted(error: unknown): boolean {
   )
 }
 
-/** What stderr says of a reply to message `messageId` whose post ended in `error`. One Dispatch
- *  made and gave no copy of its answer for (`DispatchWriteLandedError`) is posted, and the
- *  error's message says what was made; one that may have landed (`mayHaveBeenPosted`: a
- *  `DispatchWriteUnsettledError`, a 5xx or a 408) may or may not have been posted, and the line
- *  says so; any other was not posted, whether Dispatch refused it (another `DispatchServiceError`,
- *  such as a 409) or it never reached Dispatch, and the error's message says which. Every host of
- *  this package says it in these words (`./codex/codex-user-turns`). */
 export function replyWarning(messageId: string, error: unknown): string {
   if (error instanceof DispatchWriteLandedError) {
     return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
@@ -197,9 +237,7 @@ export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
   readonly sessionId: () => string
-  /** What this session has already done with the attempts Dispatch sent it. */
   readonly state: UserTurnState
-  /** The Claude Code session itself (`./mod-session`). */
   readonly session: ModSession
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
    *  configured, and a rejection when its configuration cannot be read. */
@@ -233,19 +271,27 @@ export interface UserTurnRouterOptions {
   readonly effortPicked: (effort: ModEffort) => void
   /** Where a failure that must not stop the session is written. */
   readonly warn: (text: string) => void
-  /** How long a command runs before the person is told it is still running; `COMMAND_WAITING_MS`
-   *  by default, named by the tests that drive it. */
   readonly commandWaitingMs?: number
 }
 
+export type PreparedUserTurn =
+  | { readonly acceptedKind: "command"; readonly handoff: () => void }
+  | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
+
 export interface UserTurnRouter {
   /**
-   * What one live frame becomes: `true` when the router took it - the person's own message, a
-   * command, a pick or a BTW - and `false` when it keeps today's card. It throws when a message
-   * Dispatch has accepted could not be put into the session, so the frame is not answered and the
-   * listener sends it again.
+   * Prepares the frame without handing anything to the host. Undefined keeps its card.
+   * `handoff` runs in delivery order and throws if the host cannot take the frame.
+   * `acceptedKind` identifies a Dispatch-confirmed Send or Aside as plain text or a slash command.
+   * The channel uses it to record commands and decide what to reply when the relay closes.
+   * Check the recipient before accepting. For commands the channel guards the handoff itself;
+   * for other frames, call `startHandoff` after any reads and just before starting host work.
    */
-  route(rendered: RenderInboundResult): Promise<boolean>
+  prepare(
+    rendered: RenderInboundResult,
+    checkRecipient: () => void,
+    startHandoff: () => void,
+  ): Promise<PreparedUserTurn | undefined>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -288,13 +334,10 @@ function pickedEffort(value: string): ModEffort | undefined {
 
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
-  /** Whether this session is a Legion pane, which is exactly the session whose person messages
-   *  go to the bridge's inbox rather than to the mod. */
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
-  /** The messages whose row of the conversation has not arrived yet, oldest first. */
   const awaited: AwaitedRow[] = []
   /** The deliveries this session has already answered, oldest first: every answer after the
    *  first has to ask Dispatch to post it (`post`). */
@@ -315,16 +358,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
-  /**
-   * The turn Dispatch says this frame is, or undefined for every frame that keeps its card: the
-   * shared accept step (`@legion/pi-shared/accept-user-turn`), which both Envoy plugins take,
-   * with this session's record of handled attempts, its Dispatch and its stderr. The order of
-   * the steps is the rule itself, and it is stated where the step is written; the comment at
-   * the top of this file says what this host puts into it.
-   */
-  const accepted = (rendered: RenderInboundResult): Promise<AcceptedUserTurnDelivery | undefined> =>
+  const accepted = (
+    rendered: RenderInboundResult,
+    checkRecipient: () => void,
+  ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
+      checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       handle: state.handle,
       handled: state.handled,
@@ -363,6 +403,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
     eventId: string | undefined,
+    startHandoff: () => void,
   ): Promise<void> => {
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -371,6 +412,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       false,
       shownPictures,
     )
+    startHandoff()
     const blocks = claudeContentBlocks(pictures.content)
     // Expected before the message is handed over: the session reports the row as an event of its
     // own, which can reach this process before the call that delivered it answers.
@@ -442,19 +484,39 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - and the
    * live view draws no row of a run of this session's at all, so their own line reaches the
    * page as the message Dispatch stored and nothing beside it.
+   *
+   * Which names a session can use is Claude Code's to say, and it says so before any turn.
    */
   const pickModel = async (value: string): Promise<string> => {
     const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
       ? value.slice(CLAUDE_PROVIDER.length + 1)
       : value
-    // A pane's Claude Code runs in print mode, where the model is the command's to change; a
-    // terminal session's is a `/config` row.
+    // A pane's Claude Code runs in print mode, where the model is the command's to change and
+    // what the command printed says whether it did (`CLAUDE_MODEL_SET`); a terminal session's is
+    // a `/config` row, which takes only one of the models the row lists and denies every other
+    // value with its reason (`$.config.set`, measured on 2.1.310).
+    let refused: string
     if (inPane) {
-      await session.runCommand("model", model)
-      return modelPicked(`${CLAUDE_PROVIDER}/${model}`)
+      const printed = (await session.runCommand("model", model)).trim()
+      const lines = printed.split("\n")
+      const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
+      if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
+        // Any line beside the success line is Claude Code's own (`CLAUDE_MODEL_SET`): the model
+        // it put in force instead, a settings pin, a hook's messages. Its words are then the reply.
+        return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
+      }
+      refused = printed
+    } else {
+      const set = await session.setModel(model)
+      if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
+      refused = set.deny
     }
-    const stored = await session.setModel(model)
-    return modelPicked(`${CLAUDE_PROVIDER}/${String(stored)}`)
+    // The models the live view's picker lists, bounded as the live view bounds the same read.
+    const offered = await session
+      .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
+      .then(listedModels)
+      .catch((error: unknown) => ({ error: messageFor(error) }))
+    throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
   }
 
   /**
@@ -537,27 +599,34 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async route(rendered) {
+    async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
-        runBtw(btw)
-        return true
+        return {
+          handoff: () => {
+            startHandoff()
+            runBtw(btw)
+          },
+        }
       }
-      const accept = await accepted(rendered)
-      if (accept === undefined) return false
+      const accept = await accepted(rendered, checkRecipient)
+      if (accept === undefined) return undefined
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
-        // The command runs for as long as it runs: the frame is answered now, and its output
-        // reaches the person as a reply when it comes.
-        void runTyped(delivery, turn.body).catch((error: unknown) => {
-          warn(`a command from Dispatch failed — ${messageFor(error)}`)
-        })
-        return true
+        // The command starts in order but does not hold the queue until its reply.
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            void runTyped(delivery, turn.body).catch((error: unknown) => {
+              warn(`a command from Dispatch failed — ${messageFor(error)}`)
+            })
+          },
+        }
       }
-      // The frame's own Envoy event id, which is what makes the person's write and the card
-      // its resend becomes one write (`inject`).
-      await inject(delivery, turn, rendered.envelope?.event_id)
-      return true
+      return {
+        acceptedKind: "plain",
+        handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff),
+      }
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,

@@ -414,8 +414,8 @@ func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 
 // A row whose query or body the decoder cannot read, or whose authority rule could never hold,
 // is refused at mount (undecodableRoutes), naming what is wrong; so is a row the decoder does not
-// read that declares authorities, which no gate would hold a request to: one of the INFRA-979
-// tree, at either of its mounts.
+// read that declares authorities, which no gate would hold a request to: one marked OfINFRA979,
+// at either of its mounts.
 func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	t.Parallel()
 	if faults := undecodableRoutes(slices.Concat(mountRow(madeUpRow()), []apiRoute{widgetListRoute(listBounds{}), madeUpStateRoute()})); len(faults) > 0 {
@@ -591,10 +591,10 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 }
 
 // Every route the server's table mounts, test hooks included, is one undecodableRoutes refuses
-// nothing of. The INFRA-979 tree's rows, which that tree's spec decides and whose handlers read
-// their request as /api/v1 wrote it, are left out of the decoder and named by their /api/v1
-// mounts; TestABothVersionRowIsDecodedAndGatedAtBothPaths proves that both mounts of a
-// row served in both versions are decoded and gated.
+// nothing of. The rows marked OfINFRA979, whose handlers read their request as /api/v1 wrote it,
+// are left out of the decoder and named by their /api/v1 mounts;
+// TestABothVersionRowIsDecodedAndGatedAtBothPaths proves that both mounts of a row served in both
+// versions are decoded and gated.
 func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
 	t.Parallel()
 	served := &server{deps: Deps{TestHooksEnabled: true}}

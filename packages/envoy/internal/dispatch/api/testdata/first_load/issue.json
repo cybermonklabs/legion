@@ -32,6 +32,7 @@
     "route": null,
     "repo": null,
     "resolved_repo": "acme/widgets",
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",

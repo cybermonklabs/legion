@@ -21,8 +21,8 @@ func keeperPasses(t *testing.T, keepers []*Client, n int) {
 	for i, keeper := range keepers {
 		from[i] = keeper.keepPasses.Load()
 	}
-	if waiting := keeperPassesWaiting.Load(); waiting != nil {
-		(*waiting)()
+	for _, keeper := range keepers {
+		runKeeperHook(keeper, func(hooks keeperHooks) func() { return hooks.waiting })
 	}
 	testwait.Until(t, fmt.Sprintf("each of %d keepers to end %d passes begun after %v had ended", len(keepers), n, from), func() ([]uint64, bool) {
 		ended := make([]uint64, len(keepers))
@@ -35,15 +35,52 @@ func keeperPasses(t *testing.T, keepers []*Client, n int) {
 	})
 }
 
-// keeperPassesWaiting, when set, runs as keeperPasses has read the passes ended so far and is about
-// to wait for more: TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap releases a pass it
-// holds there, so that pass ends only while keeperPasses waits for it.
-var keeperPassesWaiting atomic.Pointer[func()]
+// keeperHooks are the hooks a test installs on a keeper of its own (setKeeperHooks). waiting, when
+// set, runs as keeperPasses has read the passes that keeper ended so far and is about to wait for
+// more: TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap releases a pass it holds there,
+// so that pass ends only while keeperPasses waits for it. swapping, when set, runs in
+// holdKeeperUpdates just before it swaps that keeper's JetStream context: the same row holds a
+// keeper pass begun there, with the context from before the swap.
+type keeperHooks struct {
+	swapping func()
+	waiting  func()
+}
 
-// keeperSwapping, when set, runs in holdKeeperUpdates just before it swaps a keeper's JetStream
-// context: TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap holds a keeper pass begun
-// there, with the context from before the swap.
-var keeperSwapping atomic.Pointer[func()]
+// keeperHooksByClient holds the hooks of each client whose own test installed some, read under
+// keeperHooksMu (runKeeperHook). They are keyed by client, so a keeper row that runs beside the
+// installing one, and natslive's heldFor, find none for the clients they pass and run neither
+// hook: the reads the installing row arms, and the release of the pass it holds, stay inside it.
+var (
+	keeperHooksMu       sync.Mutex
+	keeperHooksByClient = map[*Client]keeperHooks{}
+)
+
+// setKeeperHooks installs hooks on client for the rest of t, and takes them off when t ends.
+func setKeeperHooks(t *testing.T, client *Client, hooks keeperHooks) {
+	t.Helper()
+	keeperHooksMu.Lock()
+	defer keeperHooksMu.Unlock()
+	keeperHooksByClient[client] = hooks
+	t.Cleanup(func() {
+		keeperHooksMu.Lock()
+		defer keeperHooksMu.Unlock()
+		delete(keeperHooksByClient, client)
+	})
+}
+
+// runKeeperHook runs the hook pick names of keeper's own hooks, where keeper's test installed any.
+// It runs the hook under no lock: the hook waits for a keeper pass of the test that installed it.
+func runKeeperHook(keeper *Client, pick func(keeperHooks) func()) {
+	keeperHooksMu.Lock()
+	hooks, installed := keeperHooksByClient[keeper]
+	keeperHooksMu.Unlock()
+	if !installed {
+		return
+	}
+	if hook := pick(hooks); hook != nil {
+		hook()
+	}
+}
 
 // heldBucketReads holds every read of stream, once armed, until resume closes, and closes entered
 // at the first it holds: a keeper pass that reads it then waits there, sending its read again each
@@ -69,11 +106,13 @@ func (js *heldBucketReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.
 // takes its client's JetStream context once, as it starts, so one that began before the swap still
 // writes through the context with no hold, and it could put back the update the test makes next
 // before the test's read of it came back. The row starts holding the keeper's reads of a bucket at
-// the swap (keeperSwapping), waits there until a keeper pass is held in one, and releases that pass
-// only from inside a wait for passes that comes after the swap (keeperPassesWaiting). So a
+// the swap (keeperHooks.swapping), waits there until a keeper pass is held in one, and releases
+// that pass only from inside a wait for passes that comes after the swap (keeperHooks.waiting),
+// both of them hooks of this row's own client and reached by no other row. So a
 // holdKeeperUpdates with no wait, or with its wait before the swap, returns while that pass is
 // still held, and the row fails by name; no span decides it.
 func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_keeper_held_pass"
 	cluster, _ := startClusterJetStream(t)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(bucket), WithKeepInterval(testKeepInterval), heldKeeperStepGuard(t))
@@ -94,8 +133,6 @@ func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
 		testwait.Receive(t, "a keeper pass to begin its read of KV_"+bucket+" before the swap", held.entered)
 		endedBefore.Store(client.keepPasses.Load())
 	}
-	keeperSwapping.Store(&swapping)
-	t.Cleanup(func() { keeperSwapping.Store(nil) })
 	waiting := func() {
 		client.mu.Lock()
 		swapped := client.js != nats.JetStreamContext(held)
@@ -104,8 +141,7 @@ func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
 			release()
 		}
 	}
-	keeperPassesWaiting.Store(&waiting)
-	t.Cleanup(func() { keeperPassesWaiting.Store(nil) })
+	setKeeperHooks(t, client, keeperHooks{swapping: swapping, waiting: waiting})
 	open := holdKeeperUpdates(t, client)
 	defer open()
 	if ended := client.keepPasses.Load(); ended <= endedBefore.Load() {
@@ -176,9 +212,7 @@ func holdKeeperUpdates(t *testing.T, keepers ...*Client) func() {
 	open := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(open)
 	for _, keeper := range keepers {
-		if swapping := keeperSwapping.Load(); swapping != nil {
-			(*swapping)()
-		}
+		runKeeperHook(keeper, func(hooks keeperHooks) func() { return hooks.swapping })
 		keeper.mu.Lock()
 		keeper.js = &interleavedJetStream{JetStreamContext: keeper.js, beforeUpdate: func() { <-gate }}
 		keeper.mu.Unlock()

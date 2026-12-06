@@ -1,3 +1,4 @@
+import type { PendingState } from "@legion/proof-editor/transport";
 import type { ReactNode } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -6,13 +7,10 @@ import {
   connectionDotConnecting,
   connectionDotFailed,
   connectionDotOffline,
-  pageQuietText,
-  pageSegmentDoneBg,
   pageWaitingBg,
-  textMutedOnSurface,
 } from "../../theme/classes";
+import { pageQuietText, pageSegmentDoneBg, textMutedOnSurface } from "../../theme/shell-classes";
 import { type ConnectionState, connectionLabel, pendingNotice } from "./connection";
-import type { PendingState } from "./pending-sync";
 
 const DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
   connected: connectionDotConnected,

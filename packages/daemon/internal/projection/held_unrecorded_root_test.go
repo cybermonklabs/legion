@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// C2 of dispatch://INFRA-3107 names two kinds of issue that read `unclassified`: the issues at
-// `accepting`, which hold no slot and owe their worker no start, and "an issue whose tree root
-// the record does not hold". The second kind reads `design_gate` instead, with `heldBy` naming
-// the key no record holds, because record.treeRoots names only the issues that are their own
-// tree root, so ReadTreeGates builds no gate for a root the record does not hold and
-// TreeGate.Open() over no rows is false, which is the ladder's design_gate arm
+// C2 of dispatch://INFRA-3107 names two kinds of issue that read `unclassified`: an issue in
+// `accepting` with no live binding (record.SlotRule.KeepsSlotAt) and neither a slot nor an owed
+// start, and an issue whose tree root the record does not hold.
+// The second reads `design_gate` instead, with `heldBy` naming
+// the key no record holds. record.treeRoots names only issues that are their own tree root,
+// so ReadTreeGates builds no gate for an unrecorded root. TreeGate.Open() over no rows is
+// false, which is the ladder's design_gate arm
 // (record/held.go). The word is wrong twice over: it tells a reader of admission.held to wait
 // for a person's approval of a document of an issue that does not exist, and it keeps the
 // daemon's own log line for an unclassified issue — the one thing that names a record nothing

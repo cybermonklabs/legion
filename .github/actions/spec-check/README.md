@@ -1,6 +1,6 @@
 # Spec-file check
 
-This composite action checks the Dispatch spec files of a repository by the rules of the package `specgraph`.
+This composite action checks the Dispatch spec files of a repository by the rules of package `specgraph`.
 A repository that calls the action runs it in a workflow job, after a checkout of its own tree.
 The action builds the `spec-check` command (`packages/envoy/cmd/spec-check`) from this repository at the commit the caller pins.
 Then it runs `spec-check tree` over the spec directory of the caller's checkout.
@@ -12,7 +12,7 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 ## What it checks
 
-The command takes every rule from the package `packages/envoy/internal/dispatch/specgraph`.
+The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
 
 - **Which entries are spec files.**
   A spec file is a regular file whose name ends in `.yaml`, directly in the directory (`specgraph.IsFile`).
@@ -81,6 +81,12 @@ The command takes every rule from the package `packages/envoy/internal/dispatch/
   Say such a word in other words, for example "input and output" or "the client and the server".
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
+- **Model selectors.**
+  For a program check with a well-formed `models` selector, `specgraph` checks that the caller's `tests/models/manifest.json` lists the model and property.
+  `no-model-property` means the manifest does not list that model and property.
+  `model-manifest` means the manifest could not be found or read.
+  The command reads no manifest if there is no such selector.
+
 ## What it does not check
 
 - An id that the approved spec removed.
@@ -90,7 +96,7 @@ The command takes every rule from the package `packages/envoy/internal/dispatch/
 - Whether the statements are the statements that a person approved.
   The action reads only the files of the caller's checkout.
 
-- Whether the test that a check names exists, or ran and passed.
+- Whether the test that a `go` check names exists, or whether any check ran and passed.
 
 ## Inputs
 
@@ -180,7 +186,7 @@ The job must have no `container:`, as [Runners](#runners) says.
 
 The build ignores the user environment file of the go command (`GOENV=off`).
 A caller that needs `GOPROXY`, `GOPRIVATE` or `GONOSUMDB` sets them as environment variables of the job.
-The build also sets `GOWORK=off`, because the root `go.work` of this repository is above the action.
+The build also sets `GOWORK=off`, so it reads `packages/envoy/go.mod` and `go.sum` alone, whatever `go.work` lies in or above `packages/envoy` and whatever `GOWORK` the caller's job sets.
 It sets `GOTOOLCHAIN=local` and an empty `GOFLAGS`, and it unsets `GOOS` and `GOARCH`.
 So a Go flag or a target platform of the caller's job does not change the build.
 The script `.github/scripts/build-envoy-command.sh` of this repository makes this build, and the build of the [architecture-note check](../architecture-check/README.md#the-go-toolchain) too, so the two actions build with the same settings.

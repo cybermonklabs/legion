@@ -26,7 +26,8 @@ import (
 
 // The first-load options of dispatch://INFRA-6679 (the plan's K1 to K8 and its step t2): query
 // options that narrow what the new issue page's views read on their first load. These are the
-// three tests its step t1 writes first, against the base 6a3f3142, where no option exists yet:
+// three tests its step t1 originally wrote against 6a3f3142, where no option exists yet. The
+// default-answer goldens now use the merged main pin 213d0c339d6b, on the same fixture seed:
 //
 //   - TestFirstLoadOptionsLeaveTheDefaultAnswer holds every default answer an option branches
 //     from to the bytes the base answered (R3). It passes at the base and must keep passing.
@@ -571,15 +572,16 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 // what the golden holds is what the route answers on every read, the kept answer of the events
 // feed and the comment list (listAnswers) included.
 //
-// The goldens testdata/first_load/<route>.json were recorded once, on the base commit
-// 6a3f3142b89a9d8f68973ff506e520d45895ef6d with only this file and a recorder beside it in the
-// working copy: a test TestRecordFirstLoadDefaults in first_load_record_test.go, behind
-// `//go:build goldenrecord`, which seeded the world (seedFirstLoadWorld) and wrote each default
-// row's answer (firstLoadGoldenText), run as
-// `go test -count=1 -tags goldenrecord -run TestRecordFirstLoadDefaults ./internal/dispatch/api/`
-// from packages/envoy against a database server of its own. The recorder is gone: run at any later
-// head it would record that head's own answers, and the control would compare the code with
-// itself. The file's opening comment says how a value that varies by run is held.
+// The goldens testdata/first_load/<route>.json were recorded at the pinned main commit
+// 213d0c339d6b936cf04434e3537654369fa8be38, in an isolated git archive of that commit. A Go overlay
+// added only this unchanged fixture seed/test file and TestRecordFirstLoadDefaults, a recorder
+// that required two default reads to agree before writing firstLoadGoldenText's bytes:
+//
+//	go test -overlay=<seed-and-recorder.json> -count=1 -v -run '^TestRecordFirstLoadDefaults$' ./internal/dispatch/api/
+//
+// No route implementation was overlaid. The recorder and its output are merge evidence, not a
+// recorder in this package: recording defaults from the modified handlers would compare the
+// code with itself. A later main pin needs its own isolated recording on the same seed.
 func TestFirstLoadOptionsLeaveTheDefaultAnswer(t *testing.T) {
 	t.Parallel()
 	w := seedFirstLoadWorld(t)

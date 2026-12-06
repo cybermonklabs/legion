@@ -14,16 +14,15 @@ first sections below.
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `full-ci` or `lane:dispatch_browser`, and dispatch-references with the references lane
+labelled `lane:dispatch_browser`, and dispatch-references with the references lane
 on a pull request that changes what the reference rows test and whose run does not run that full
 lane; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
-starts every artifact name, so two callers of one run share no artifact. The rows are spread
-over the shard job's machines, the three `-alone` projects and the bus project `chromium-bus` get
-a machine each, the two-process job, the fake-embedder job and the containerised visual review
-take one each, and one merge job joins what the shard and alone legs wrote into a single report
-and publishes the run's flake rate.
+starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
+Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
+`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
+the reports from the shard and alone legs and publishes the run's flake rate.
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
@@ -198,6 +197,68 @@ One name per caller for the whole run, `<job>-binaries`, with no `github.run_att
 re-run of a run's failed jobs re-runs a shard or an alone leg without this one, and that attempt
 must find the artifact this job uploaded on the attempt before.
 
+## Why one job builds the dashboard every lane serves
+
+Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
+it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
+legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs.
+
+The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
+other consumers need only the dashboard. Adding the frontend build after the Go build would
+put both on the path to every shard. A separate job leaves the Go build and the job that fills
+its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
+
+The archive contains `index.html` and `assets/` at its root, not inside a `dist/` directory.
+The placement step therefore moves the completed download directory whole to
+`packages/dispatch/web/dist`. Unpacking it into `packages/dispatch/web` would scatter the
+bundle beside the SPA's sources. The artifact name carries no `github.run_attempt`, for
+the [same reason as the binaries artifact](#why-the-binaries-artifacts-name-holds-no-run-attempt).
+
+It builds the one bundle every lane serves and no second one. The two-process job's two-builds
+step serves a B that is no build of this source: the previous release's web dist, which that job
+restores or builds itself
+(.github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-the-previous-build-and-builds-it-on-a-miss),
+and every other two-process step serves this bundle from both processes. Until that step, the
+job built a second bundle of this source under another build id, read by its rows alone, so it
+built that one itself rather than taking it from here: an artifact of it would have been the same
+single build, uploaded and downloaded once for one reader, with its minute in front of every job
+that waits for this one.
+
+No contracts build before the build step, where every job that runs Playwright carries one:
+Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
+own `exports` to its `src/` (contracts by `packages/contracts/package.json#browser`), so this
+build reads no built dist/ at all. .github/workflows/docs-site.yaml builds this same SPA without
+one, and so does `packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+
+## The dashboard job's budget
+
+The frozen sample spans 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z.
+It includes 1,033 successful queue runs plus saved successful jobs from other runs.
+The [longest dashboard job](https://github.com/cybermonklabs/legion/actions/runs/46929397036/job/143634543101)
+took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/actions/runs/46928804842/job/143631866255)
+after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
+The wrapper allows up to 220 s for two attempts, each with a 105 s limit and 5 s before a forced kill.
+The 110 s measured remainder plus that bound fits in 6 minutes.
+This measurement does not guarantee future run times.
+
+## What a job that runs rows downloads in place of a dashboard build
+
+The shard, alone, two-process, embedder and visual jobs download the primary dashboard
+instead of running `bun run build:web`. The action writes to
+`packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
+`dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
+`packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+
+The first read uses `actions/download-artifact` and has a two-minute limit. In
+[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
+the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
+If the first read fails, the job has two minutes to read the same caller's artifact from the
+same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
+outside the served directory: a process that outlives its timeout cannot alter the fallback's
+files. The job moves only the successful attempt's directory into `web/dist`. Its budget
+allows one second for the move, using the shard census's binary placement as a reference.
+No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
+
 ## The shard job, its stacks and its container
 
 One leg of the lane's rows. Each leg runs the lane's projects with `--shard=N/M`, M the job's leg
@@ -240,7 +301,7 @@ count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-398fb2e8): Playwright's own browser host, which bakes Chromium, WebKit and
+tag browser-dfe68b20): Playwright's own browser host, which bakes Chromium, WebKit and
 Firefox and every host package they need under /ms-playwright - where its
 PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
@@ -320,7 +381,7 @@ which passed. The browser step over them, in seconds:
 
 The browser step's budget was its `timeout-minutes: 11`, that maximum by the rule in this file's
 head: 531 s, shard (2) of run 44917245139 (job 136888588252), and 531 x 1.15 = 611 s -> 11 min.
-It is a hang guard now, 18 minutes, read from the measured legs of the lane at its leg count
+It is a hang guard now, 34 minutes, read from the measured legs of the lane at its leg count
 rather than from this census's maximum, for the reason
 [the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
 gives with its derivation. The step grows with the suite, not with its rows getting slower: run
@@ -348,7 +409,8 @@ job of each (`run/job`):
   ./.github/actions/setup-bun                            7   44495468251/135462529348
   bun install --frozen-lockfile                         52   44495468251/135462529348
   Build contracts for dispatch e2e                       2   44495468251/135462529348
-  Build dispatch dashboard                              45   44430694686/135248042392
+  Build dispatch dashboard                              45   44430694686/135248042392   (the dashboard job makes it now)
+  Download dashboard, first and fallback attempts        -   not in this census         (each has a two-minute limit)
   Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815
   Wait for the S3-compatible server                     35   44495468251/135462529348
@@ -363,7 +425,8 @@ job of each (`run/job`):
   Complete job                                           1   44917238659/136889169686
 
 The three uploads are three steps of this job and not one, so the sum counts each of them.
-The steps without a budget sum to 565 s with the pull at 355 s.
+The steps without a budget total 565 s with the pull at 355 s, or 520 s without the dashboard
+build. Both dashboard download attempts have separate limits.
 
 The job's budget before this census was 540 s for the browser step plus the maxima of 24 legs
 in five runs at the two heads that pinned sha256:ba003193 (CI runs 42481141876 and
@@ -388,7 +451,7 @@ it is built again. So the download now carries a budget of its own and a second 
 (.github/ci-notes/dispatch-browser.md#what-the-shard-job-downloads-in-place-of-a-go-build),
 and the pull is counted at that 355 s, above the census's 176 s: no step holds it, so no step
 budget can cut it and no step can read it again, and Docker's own retry ("Retrying in 5
-seconds" in that log) answers a failed read, not a slow one. The job's budget is the
+seconds" in that log) answers a failed read, not a slow one. The job's budget was the
 browser step's 1,080 s, the two download attempts' 120 s each, and the steps without a
 budget at the census's 565 s: 1,885 s, 31 min 25 s, which rounded up to 32 minutes until the
 file store's two steps raised it (below). The browser step's own budget still fires before
@@ -405,9 +468,20 @@ still fits. "Check that no write grew the file store", after the browser step, i
 store's log, one request to its master and one `weed shell` command: under a second in each of
 CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own bounds, 10 s
 for the request and 60 s for the shell, so a store that stops answering fails it by the request
-that hung, not by the step's end. So the steps without a budget sum to 565 - 35 = 530 s, and the
-job's budget is 1,080 + 120 + 120 + 530 + 180 + 120 = 2,150 s, 35 min 50 s, rounded up to the
-36 minutes of the shard job's `timeout-minutes`.
+that hung, not by the step's end. Including dashboard placement, the steps without a budget sum
+to 565 - 35 - 45 + 1 = 486 s. The browser step (1,080 s), four artifact attempts (120 s each),
+and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allowed 40 minutes.
+
+THE BROWSER STEP'S 34 MINUTES, AFTER THAT READING. The browser step's guard was read again on
+2026-12-05 from main's own legs, as
+[the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
+records. Over the 72 legs of that 2026-12-05 census, the steps without a budget of their own
+sum to 424 s with the pull counted at 355 s (the image pull itself took at most 52 s, run
+47489224136, job 145585320707), under the 486 s the job counts. So the job keeps 486 s and
+changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s,
+or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
+one first download of the binaries reached its two-minute limit (run 47495844252, job
+145600978524) and its second attempt took 24 s.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -508,7 +582,7 @@ The action cannot be told to do better. Its download (streamExtract, the same in
 v8.0.2) ends a connection only after 30 s with no byte at all, starts again from byte 0, and
 takes no input for either: a connection that goes slow rather than silent is never ended,
 and one that is ended throws away what it read. So the second read is
-.github/scripts/dispatch-browser-fetch-binaries.sh, which reads the same artifact by its REST
+`.github/scripts/dispatch-browser-fetch-artifact.sh`, which reads the named artifact by its REST
 address with curl: an attempt whose connection stays under 1 MiB a second for 10 s ends
 (`--speed-limit`, `--speed-time`), the next one opens a new connection and asks for the bytes
 after the last one's (`--continue-at`), and the whole zip is held to the artifact's sha256
@@ -640,7 +714,7 @@ This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
 within it fails the step at once, by name, rather than holding it to the step's 3 minutes or
-the job's 36: a
+the job's 56: a
 store that is still starting refuses the connection at once instead, which the waits try again
 a second later. The store's answers come well inside 10 s. By the server's log of each of CI
 run 44425048628's four shard legs, the S3 port's first answer and prepare's first request to
@@ -666,7 +740,7 @@ port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole min
 minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
-some requests and not others; the step's 3 minutes end it first, well before the job's 36. The
+some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
 script is POSIX sh, as this job's own steps are, and packages/envoy's
 TestTheStoreStepsRunTheRuleWholeUnderTheirBounds (internal/tests3/storesteps_test.go) holds the
 two store steps to their `timeout-minutes`, the script to `set -eu` and to running
@@ -675,11 +749,8 @@ Go tests' bound for the same start.
 
 ## Why the shard job calls Playwright directly, and what its browser step's budget is
 
-`bun run e2e` builds the SPA itself, which would rebuild it a second time in this job.
-Calling Playwright directly reuses the "Build dispatch dashboard" step's dist and
-drops this job to one Vite build. Safe because that build and this one are now the same
-binary: `packages/dispatch` no longer has an E2E-only build flag (removed with its sole,
-unconsumed consumer, the `window.__dispatchDocument` inspection probe). The run starts
+The shard job calls Playwright directly so it uses the downloaded dashboard without rebuilding
+it. `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
 (e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
@@ -704,33 +775,64 @@ $RUNNER_TEMP beside the stacks' own run directory: a file this step wrote into t
 checkout would leave it dirty afterwards. The blob report goes beside the list
 reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 18`, is a hang guard. It is not the maximum plus 15 per
+The step's budget, `timeout-minutes: 34`, is a hang guard. It is not the maximum plus 15 per
 cent of this file's head, because on this step that rule made the limit a verdict on the
 runner: the 11 minutes it gave cut shard (4) of run 44985914477 (job 137096923636) with 401 rows
 passed and none failed, on a machine that ran them slower than another of the same minute.
-How the 18 minutes are read (the legs measured at six legs with the row-by-row placement on
-2026-11-27, and the lane's growth since, read on 2026-11-28):
+How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-12-05):
 
-- The legs: every shard leg of the 12 dispatched full-lane runs of the six-leg measurement arm
-  (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen), read from the jobs API: 72 legs, every one of which
-  passed. Runs 45958185479, 45958195928, 45960398549, 45960386754, 45962639657, 45962651147,
-  45965076698 and 45965064293 of dispatch-browser-nightly.yaml, and 45950654812, 45950666103,
-  45952714370 and 45952704161 of ci.yaml. The browser step: median 428 s, p90 502 s, maximum
-  555 s.
-- Measured, not rescaled. The four-leg guard before this placement, also 18 minutes, was read
-  from four-leg legs of 2026-11-21 and 2026-11-22, each rescaled to the balanced leg the time
-  split gives (step = 24.0 s + 0.2549 x row time over 68 legs of main), a p90 of 534 s. A rescale
-  runs low: the same method over 112 legs of 2026-11-26 (18.7 s + 0.2610 x row time) put the
-  four-leg p90 at 666 s, and the four-leg arm's own 48 legs measured 722 s. So the guard reads the
-  measured legs of the lane at its leg count, scaled only by how much the lane's row time has
-  grown since they ran.
-- The growth: 1.055. Run 45979370598 of ci.yaml, six legs at this placement on 2026-11-27 10:10Z,
-  held 10,070 s of shard-lane row time over 2,151 rows; main's 17 newest full-lane runs, of
-  2026-11-27 and 2026-11-28, the runs packages/dispatch/e2e/shard-weights.json was read from,
-  held a median 10,623 s over 2,203 to 2,255 rows. A leg's step is 18.7 s plus a part that grows
-  with its row time, so the p90 leg at that size is 18.7 + (502 - 18.7) x 1.055 = 529 s. This
-  scales measured legs at their own leg count by the lane's measured growth; it reads no leg of
-  another count.
+- The legs: the census rule of
+  [the shell-rule section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget), read
+  from the jobs API on 2026-12-05 near 12:30Z at main `650c28c403`. The queries:
+
+    gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=2026-12-01..2026-12-05&per_page=100'
+    gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/dispatch-browser-nightly.yaml/runs?branch=main&created=2026-11-28..2026-12-05&per_page=100'
+    gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>/jobs?per_page=30'
+
+  The newest 12 completed six-leg runs, each with one attempt: run 47510869649 of
+  dispatch-browser-nightly.yaml and the 11 runs of ci.yaml's merge groups below, created
+  2026-12-05 03:25Z to 10:44Z. There are 72 legs, every one passed, and none ended at the
+  18-minute limit, so no leg is counted as cut. A census leg whose step ends at its limit
+  counts at that time and is named as cut. The six browser steps' seconds, shard (1) to (6),
+  and each run's shard-lane row time:
+
+    run          workflow                       created            (1)   (2)   (3)   (4)  (5)   (6)  row time
+    47510869649  dispatch-browser-nightly.yaml  2026-12-05 10:44Z    798   998   793   813  629   655  17,235 s
+    47506628300  ci.yaml                        2026-12-05 09:54Z    766  1025  1024   731  993   975  20,217 s
+    47506626914  ci.yaml                        2026-12-05 09:54Z    845  1023   812   632  708   985  18,297 s
+    47504506878  ci.yaml                        2026-12-05 09:29Z   1048  1022   823   969  966   986  21,333 s
+    47496228177  ci.yaml                        2026-12-05 07:52Z    831   955   788   919  809  1010  19,472 s
+    47496226028  ci.yaml                        2026-12-05 07:52Z   1048   847   809   767  841   758  18,600 s
+    47495844252  ci.yaml                        2026-12-05 07:47Z   1061  1041   744  1061  713   784  19,851 s
+    47489224136  ci.yaml                        2026-12-05 06:29Z    763   838   983   969  954   800  19,451 s
+    47476720043  ci.yaml                        2026-12-05 04:05Z    971  1001   627  1029  717  1068  19,875 s
+    47473905769  ci.yaml                        2026-12-05 03:33Z    825   999   818   863  679   762  18,174 s
+    47473135977  ci.yaml                        2026-12-05 03:25Z    831  1006   975   788  814   801  19,120 s
+    47473133660  ci.yaml                        2026-12-05 03:25Z    747   917   960   963  826   930  19,580 s
+
+  The browser step: median 843 s, the mean of the 36th and 37th of the 72 sorted legs:
+  841 s (run 47496226028, job 145603367127) and 845 s (run 47506626914, job 145636722305).
+  Its p90 is 1,025 s (nearest rank, the 65th of 72: shard (2) of run 47506628300,
+  job 145636679338); its maximum is 1,068 s (shard (6) of run 47476720043,
+  job 145538665601). The same median and p90 readings over the 2026-11-27 legs give that
+  reading's 428 s and 502 s.
+- Measured, not rescaled. The four-leg guard before this placement, 18 minutes like the six-leg
+  reading before this one, was read from four-leg legs of 2026-11-21 and 2026-11-22, each
+  rescaled to the balanced leg the time split gives (step = 24.0 s + 0.2549 x row time over 68
+  legs of main), a p90 of 534 s. A rescale runs low: the same method over 112 legs of 2026-11-26
+  (18.7 s + 0.2610 x row time) put the four-leg p90 at 666 s, and the four-leg arm's own 48 legs
+  measured 722 s. So the guard reads the measured legs of the lane at its leg count, scaled only
+  by how much the lane's row time has grown since they ran.
+- The size: the legs and the row time come from the same 12 runs, so they are scaled by
+  nothing: the growth is 1. The shard projects' row time is every non-skipped attempt of each
+  row summed as `packages/dispatch/e2e/tools/shard-weights.ts#rowTimes` reads a row, from each
+  run's `dispatch-browser-report-1` report.json, over `chromium`, `iphone`, `webkit`,
+  `webkit-iphone`, `firefox`, `firefox-download-navigation`, `chromium-plain-http`,
+  `chromium-plain-http-sign-out`, `stub` and `stub-phone`. Its median is 19,462 s over 2,980 to
+  2,986 rows, from 17,235 s (run 47510869649) to 21,333 s (run 47504506878). The same sum over
+  main's 17 runs the 2026-11-28 table was read from gives the 10,623 s this section named then,
+  so the lane grew 1.83 times in about a week. Each leg's placement line put these runs at
+  18,204 s and 18,226 s by the table read 2026-12-03T13:36Z.
 - The factor: 1.75, the slowest runner seen. The leg that was cut ran its 401 rows at a
   per-row median 1.75 times the time job 137096931568 of run 44985911309 took for the same rows,
   started 3 s later (p10 1.42, p90 2.12; 660 s against 391 s of step).
@@ -752,31 +854,54 @@ How the 18 minutes are read (the legs measured at six legs with the row-by-row p
   smaller leg. A row no table holds is placed by its project's median row, and placed row by row
   such rows spread over the legs in about equal counts, so the error a table's age brings is
   shared rather than landing on one leg. 1.115 is the worse of the two maxima.
-- 529 s x 1.75 x 1.115 = 1,032 s, rounded up to 18 minutes, 1,080 s. At the 502 s the legs
-  measured it was 980 s and 17 minutes; the lane's growth since put it past them.
+- The result: 1,025 s x 1.75 x 1.115 = 2,000 s, rounded up to 34 minutes, 2,040 s.
+- The reading before this one, as history: 18 minutes, from the 72 legs of the 12 dispatched
+  full-lane runs of the six-leg measurement arm of 2026-11-27. Runs 45958185479, 45958195928,
+  45960398549, 45960386754, 45962639657, 45962651147, 45965076698 and 45965064293 of
+  dispatch-browser-nightly.yaml, and 45950654812, 45950666103, 45952714370 and 45952704161 of
+  ci.yaml: median 428 s, p90 502 s, maximum 555 s, grown by 1.055 to the 10,623 s of main's
+  17 full-lane runs of 2026-11-27 and 2026-11-28: 529 s x 1.75 x 1.115 = 1,032 s, rounded up
+  to 18 minutes. Main's lane passed the 11,140 s that reading named for its next read, and at
+  18 minutes pull requests' legs were cut at 1,080 s: cybermonklabs/legion#5198's shards (2),
+  (5) and (6) in run 47418040698 and (2), (3) and (4) in run 47438973660, and
+  cybermonklabs/legion#7075's shard (1) in run 47476614334.
+- Beside the census, not in it: run 47491265436 of cybermonklabs/legion#5198 at `4dfc40f9` is
+  a pull request's run, not main's. Its browser steps were shard (1) 1,080 s, cut at the
+  18-minute limit (job 145591061905), shard (2) 964 s, (3) 953 s, (4) 825 s, (5) 957 s and
+  (6) 879 s. No median, p90 or maximum above includes it.
+- What the census cannot hold: it takes runs whose commit landed, so a merge group that a cut
+  leg failed is outside it. Of the merge groups of ci.yaml created 2026-12-05 03:25Z to 10:45Z
+  whose head commit is not on main's first-parent history (101 runs, 42 with shard legs, 176
+  legs), none ended at 1,080 s; the longest was 1,057 s (run 47489227520, job 145585588746,
+  passed).
 
 What a hang looks like to it. A row cannot hang it: each row ends at its own budget, the 60 s of
 `packages/dispatch/e2e/playwright.config.ts#testTimeout` or the longer one a row sets, and the leg goes on. What
-reaches 18 minutes, besides a slow leg on a slow runner (below), is a leg that has stopped
+reaches 34 minutes, besides a slow leg on a slow runner (below), is a leg that has stopped
 running rows - a stack that never comes up in `globalSetup`, a teardown or a blob write that
 never returns, a worker that stops reporting - whose log has stopped gaining rows. The runner
-cancels the step and names it (`The action '<step name>' has timed out after 18 minutes.`). The
+cancels the step and names it (`The action '<step name>' has timed out after 34 minutes.`). The
 leg's blob report is never written, since Playwright writes it when the
 run ends: the always-run upload finds no file (run 44985914477's cut shard 4 logged `No files
 were found with the provided path: /__w/_temp/leg-report`), and the merge job says so by name -
 reading one's `no blob report arrived from: shard-4` and reading three's `... uploaded no blob
 report, so the merged report holds none of its rows` - and fails on the leg's result.
 
-What the guard does not establish. 529 s is a p90, not a bound on a healthy leg: the same factors
-on the 72 legs' maximum, 555 s, grown by 1.055 to 584 s, give 1,140 s, past the 1,080 s cap. So a
-leg cut at 18 minutes is not by itself evidence of a hang; it is a slow leg on a slow runner or a
-leg that stopped running rows, and its log says which.
+What the guard does not establish. 1,025 s is a p90, not a bound on a healthy leg: the same
+factors on the census's maximum, 1,068 s, give 2,084 s, past the 2,040 s cap. So a leg cut at
+34 minutes is not by itself evidence of a hang; it is a slow leg on a slow runner or a leg that
+stopped running rows, and its log says which.
 
 The suite grows, and the guard with it: the full lane's row time went from 6,792 s on 2026-11-22
 to a median 9,086 s on 2026-11-26, and its shard projects' row time to a median 10,623 s over
-main's 17 full-lane runs of 2026-11-27 and 2026-11-28. Read the guard again, from measured
-six-leg legs, once that row time passes about 11,140 s, the size at which the p90 leg reaches
-553 s (1,080 s / (1.75 x 1.115)).
+main's 17 full-lane runs of 2026-11-27 and 2026-11-28, then 19,462 s over the 12 runs of
+2026-12-05 above. Read the guard again, from measured six-leg legs, once that row time passes
+about 19,860 s, the size at which the p90 leg reaches 1,045.5 s (2,040 s / (1.75 x 1.115)):
+19,462 x (1,045.5 - 18.7) / (1,025 - 18.7). The 18.7 s a leg's step takes besides its rows is
+the intercept of the 2026-11-26 fit, `18.7 s + 0.2610 x row time`, in "Measured, not rescaled"
+above. Rounding 2,000 s up to 2,040 s leaves 2 per cent, and three of the twelve runs already
+held more row time than that next-read point (47506628300, 20,217 s; 47504506878, 21,333 s;
+47476720043, 19,875 s), so that read is near.
 
 The week is what the guard holds, so each leg says when its table is past it: below its
 placement line it prints a `::warning::` when e2e/shard-weights.json was read more than 7 days
@@ -784,7 +909,7 @@ before the run, or when a tenth of its rows sit in files the table has no entry 
 (`packages/dispatch/e2e/shard-split.ts#tableWarnings`). Either one means
 `bun e2e/tools/shard-weights.ts --main 17` is due (`--run <id>` adds a named full-lane run's
 report); past the week, at the count split's 1.21 (read at four legs), a p90 leg on that runner
-would end near 1,120 s.
+would end near 2,170 s (1,025 x 1.75 x 1.21).
 
 ## Why the file store's address is set on the step and not in the environment
 
@@ -924,7 +1049,7 @@ nine legs, in seconds:
   Make the downloaded binaries executable                0
   ./.github/actions/setup-bun                           20
   bun install --frozen-lockfile                          9
-  Build dispatch dashboard                              35
+  Build dispatch dashboard                              35   (the dashboard job makes it now)
   Read the lanes' PostgreSQL and time its provider       3
   Browser-test dispatch dashboard                       69   (carries its own budget)
   upload-artifact, this leg's blob report                2
@@ -951,10 +1076,9 @@ The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
-budget is the browser step's 180 s, the two download attempts' 120 s each, and the steps
-without a budget at 137 - 5 - 45 + 355 = 442 s: 862 s, 14 min 22 s, rounded up to the 15
-minutes of the alone job's `timeout-minutes`, whose 38 s left over hold the new step that places the binaries
-(.github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it).
+budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
+137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
+or 17 min 48 s, rounded up to 18 minutes.
 The browser step's own budget is unchanged, and it still
 fires first.
 
@@ -982,10 +1106,9 @@ Why a leg of this job and not a shard leg. A shard leg runs a lane's ten project
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
 runs one project on one stack
 (`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
-whole of what the bus project asks. Its rows read no clock, so the quiet machine is not what
-puts them here, but nothing of this job's rules works against them: they need the binaries
-download, the contracts and dashboard builds, one stack's Postgres and no file store, as the
-three other legs do. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
+whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
+downloads the binaries and the dashboard, builds the contracts, and starts one stack's Postgres
+without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
 holds the shard job's lanes to naming no bus project, and the shard split places none of its
 rows. The merge job reads the leg as it reads every alone leg, `alone (chromium-bus)` becoming
 `alone-chromium-bus`, so no reading of it changes.
@@ -1051,11 +1174,8 @@ four, since this job runs one worker.
 
 ## Why the alone job runs one stack and no file store, and what its browser step's budget is
 
-`bun run e2e` builds the SPA itself, which would rebuild it a second time in this job.
-Calling Playwright directly reuses the "Build dispatch dashboard" step's dist and
-drops this job to one Vite build. Safe because that build and this one are now the same
-binary: `packages/dispatch` no longer has an E2E-only build flag (removed with its sole,
-unconsumed consumer, the `window.__dispatchDocument` inspection probe). The run starts
+The alone job calls Playwright directly so it uses the downloaded dashboard without rebuilding
+it. `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
 (e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
@@ -1130,10 +1250,12 @@ fails fails the leg, and the trace it carries is of its one attempt, which the c
 ## What the two-process job runs
 
 The browser suite's two-process mode (packages/dispatch/e2e/harness-processes.ts): two
-envoy-dispatch processes against one Postgres, behind e2e/round-robin-proxy.ts, B serving a
-second build of the dashboard, which is what a rolling release puts in front of a browser. It
-runs only the *.multiprocess.e2e.ts specs, in Chromium, in a job of its own so the default
-suite's job does not wait on a second Vite build and two more servers.
+envoy-dispatch processes against one Postgres, behind e2e/round-robin-proxy.ts, which is what a
+rolling release puts in front of a browser. In the two-builds step B serves the previous
+release's web dist, so a tab of one build meets the other build's process; in the steps after it
+B serves the same dashboard as A. It runs only the *.multiprocess.e2e.ts specs, in Chromium, in a
+job of its own so the default suite's job does not wait on the previous release's build and two
+more servers.
 
 That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per Playwright run
 (e2e/harness-postgres.ts), as the visual job's is, and not a `services:` container. The
@@ -1192,6 +1314,59 @@ full-lane run after this job's Go cache restore moved from go-envoy to go-envoy-
 sign-in, 96 s in the steps without a budget, 219 s whole - and that restore reads
 go-envoy-test-Linux-go1.27.3, 677,668,128 bytes, 22 s of those 96.
 
+The two dashboard downloads have separate two-minute limits. Until the two-builds step, the job
+also built a second bundle of this source for B, counted at the previous dashboard build's 45 s,
+and the placement counted at 1 s: 135 + 45 + 1 = 181 s for the steps without a budget, and 4 +
+4 + 2 + 2 + 2 + 2 min plus 181 s and 120 s = 21 min 1 s -> 22 min. That build is gone. In job
+144795569993 (run 47255389186, main, 2026-12-04, 4 min 23 s whole) it took 47 s, beside 73 s
+for the dashboard step, 13 s for the sign-in step, 10 s for the install and 13 s for the pull.
+
+The job runs six steps more now: the fetch of main's history, the resolve, the restore and the
+build of the previous release, the retention tool and the two-builds step. The first four are the
+dispatch-two-builds job's steps of the same names, run the same way, so they count at that job's
+figures. Over its 13 jobs that concluded success in the 100 newest completed ci.yaml runs, read
+on 2026-12-04 (created 05:17Z to 06:23Z; the jobs of one more run could not be read), the fetch
+took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
+at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
+two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
+release (legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, which is above both misses and
+above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-dispatch-builds).
+Run 47309483970 (job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below
+that figure as well, and the rule in this file's head takes the measured maximum, so the 140 s
+stays while no run measures a miss above it.
+The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod figures too, which
+their own sections give.
+
+So the steps without a budget count at 135 + 1 + 1 + 3 + 140 = 280 s: every other step, the
+placement, the resolve, the restore and a missed build. The job is 2 + 2 + 2 + 3 + 4 + 2 + 5 +
+4 + 2 min - the fetch, the two downloads, the retention, the install, the connections, the
+two-builds, the dashboard and the sign-in steps - plus 280 s and 120 s, 32 min 40 s, rounded up
+to 33 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
+are measurements of another machine, two CPUs against the runner's four. Each is above every CI
+reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
+measuring its step above it.
+
+The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
+and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
+two kept-write rows. Run 47309483970 (job 144978598086) measured the step at 40 s with those two
+rows in it, and the 202 s is still the step's measured maximum, so by the rule in this file's head
+the budget stays at 4 minutes.
+
+## Why the two-process job fetches main's history and the release tags
+
+The bounded loop of the dispatch-two-builds job's step of the same name
+(.github/workflows/ci-job-dispatch-two-builds.yaml), copied as it is, for the reason the comment
+above that job's checkout gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main,
+the legion-envoy-v* tags and the history that joins them to HEAD, and the checkout takes this
+commit alone. The step fetches main and the release tags with their history but no file contents
+(--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches a
+release's files only when a build reads them, which a restored build does not. The repository is
+public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s and
+the step 2 minutes, and between attempts it ends every git process and deletes the locks a killed
+git can leave, as that job's does. e2e/tools/retention-pair.ts reads the same history and tags
+(`git merge-base HEAD origin/main`). The fetch took at most 5 s in the dispatch-two-builds jobs
+the job budget's section counts.
+
 ## Why the two-process job restores go-envoy-test
 
 go-envoy-test, restored only: this job's `go build -o ./dispatch-e2e ./cmd/dispatch` builds with
@@ -1200,12 +1375,74 @@ cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. 
 1cd586b462b): 6.2 s and 1 compile on a go-envoy-test entry, against 26.7 s and 250 compiles on a
 go-browser-binaries entry, whose objects are `CGO_ENABLED=0` ones. It saves none.
 
+## Which release the two-process job takes as the previous build
+
+The newest legion-envoy-v* release in the history of `git merge-base HEAD origin/main`, the release
+production ran before this change, which `build-dispatch-build.sh --previous-release --resolve`
+prints without building it, so the restore after it can key the entry on its commit. It is the
+release the dispatch-two-builds job takes as its previous build on every run that names none. This
+job names no other: a dispatch that names another previous build runs the dispatch-two-builds job
+alone (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+
+## Why the two-process job restores the previous build, and builds it on a miss
+
+Restored only, under the key and the path the dispatch-two-builds job restores, written the same:
+.github/workflows/ci-caches.yaml's dispatch-builds job fills that entry in main's scope on each
+push to main and again once a release is tagged, and every pull request and merge group reads it
+(.github/ci-notes/ci-caches.md#the-two-dispatch-builds). check_cache_round_trip in
+.github/scripts/ci_workflow_rules.py holds this restore to that save as it holds that job's. A save
+here would land in the run's own ref, which no later run reads. The build step after it leaves a
+complete restored build as it is, and builds the release on a miss, a release tagged since the
+last push to main among them. Both stand after the go-envoy-test restore, since the build runs go
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+The build's `web/` is the dist the two-builds step serves as B; the job runs neither the release's
+server nor its `dispatch` command, which the script builds with it, so a miss pays for those too.
+
 ## Why the two-process job builds contracts
 
 The shard job's step of this name, for the reason it gives: Playwright's Node runner
 reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs. `bun run e2e:multiprocess`
-in the "Browser-test dispatch dashboard against two server processes" step makes the same build again (packages/dispatch's build:contracts).
+loads, and the entries Dispatch imports are all it needs. The steps
+"Browser-test the two-builds rows against the previous release's dashboard" and
+"Browser-test dispatch dashboard against two server processes" run `bun run e2e:multiprocess:run`,
+which makes that build no second time; `bun run e2e:multiprocess`, the command a person runs,
+makes it (packages/dispatch's build:contracts).
+
+## How the two-process job finds the retention pair
+
+packages/dispatch/e2e/tools/retention-pair.ts reads the pair the two-builds step is given, this
+tree's web/dist as A and the previous release's `web/` as B, file by file (e2e/two-builds-pair.ts).
+Where each holds a lazily loaded file the other does not hold with the same bytes, a witness each
+way, it builds nothing and its last line is empty. Otherwise it builds the release tags newest
+first, below B's own release, with build-dispatch-build.sh into $RUNNER_TEMP/dispatch-retention,
+and takes the first whose web dist holds witnesses both ways with A; its last line is then that
+build's directory. The step prints the tool's report and hands its last line to the two-builds
+step as DISPATCH_E2E_RETENTION_BUILD, so that step's retention rows roll over the build this step
+took and build nothing inside the browser step's budget, and where the line is empty they skip
+with the pair's verdict as their reason. A walk the tool cannot finish - a candidate whose build
+failed, or none down to legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step,
+and the tool's stderr names each candidate it tried. It stands after the dashboard's placement,
+which it reads, and after the go-envoy-test restore, since a build it starts runs go.
+
+The budget: the previous release paired with this tree measured witnesses both ways, so the tool
+built nothing and ended in under a second (legion-envoy-v35.108.1's dist against this tree's, in
+a two-CPU pod on 2026-12-04). One candidate's build took 140 s in that pod, and 140 s x 1.15 =
+161 s -> 3 min. The tool walks down to its floor and counts no candidates of its own (its header
+says why), so this budget is its bound in CI: a walk that has to pass over a candidate runs past
+it and fails the step by name. No CI run has had to build a candidate, so the pod's 140 s is the
+step's measured maximum, and a run whose walk builds one measures the step.
+
+A build stamps its entry chunk with `DISPATCH_BUILD`, then GITHUB_SHA, then the clock
+(`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and every chunk that imports the
+entry carries that stamp in its hash. build-dispatch-build.sh sets `DISPATCH_BUILD` to the commit
+it builds, so a release builds to the same bytes in the push to main that fills the cache, in this
+job on a miss, and in each candidate the tool builds, and none of them carries the stamp of the run
+that builds it, which A's dashboard carries (GITHUB_SHA). A release that reads the same sources as
+this tree therefore still pairs with A as two builds with witnesses both ways, and the tool builds
+nothing, on a hit and on a miss. That holds only while the stamp exists: a release and this tree
+with the same sources are one build once a change removes `__DISPATCH_BUILD__`, and the tool then
+walks down to the newest release whose lazily loaded files differ, which can take many builds. The
+budget above re-derives from the first runs after that change.
 
 ## Why the two-process job builds the Dispatch server itself
 
@@ -1226,7 +1463,7 @@ apt source, which it carried only because that source's index intermittently fai
 
 The fonts are not needed: this job's specs are every *.multiprocess.e2e.ts there is --
 coedit, cross-build, read-marker-disk-stall, signin and two-builds today
-(`packages/dispatch/e2e/playwright.config.ts#multiprocessSpecs` matches them by that suffix, so a new
+(`packages/dispatch/e2e/configurations.ts#multiprocessSpecs` matches them by that suffix, so a new
 one joins without an edit here) -- and they run
 headless Chromium and compare no screenshot (none holds `toHaveScreenshot` or
 `toMatchSnapshot`), and fonts-liberation and fonts-noto-color-emoji are on the image
@@ -1252,8 +1489,8 @@ nothing can make it launch another engine, and so keeps this one download.
 
 The image the harness starts each Playwright run's Postgres from, pulled here so the
 browser steps of its job after it do not pay for it inside their own budgets, as the visual job pulls
-it. The digest is the browser steps', written three times, and the three must stay the
-same: a pull of another digest leaves the browser step to pull its own. Each new step's
+it. The digest is the browser steps', written four times with the pull's, and every copy must
+stay the same: a pull of another digest leaves a browser step to pull its own. Each new step's
 name carries the lane, as the embedder job's build step's does, for the reason
 .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-server-build-carries-the-lane-in-its-name gives.
 
@@ -1264,10 +1501,48 @@ e2e/harness-postgres.ts would otherwise compile it (DISPATCH_E2E_PG_CONNECTIONS)
 visual job reads it. Two processes fit in it: it is testlimits.ServerConnections, sized
 for four.
 
+## What the two-builds step runs against
+
+Runs e2e/two-builds.multiprocess.e2e.ts alone, with Dispatch A serving this tree's web/dist and
+Dispatch B, on this tree's server, the previous release's web dist (DISPATCH_E2E_WEB_DIST_B, the
+`web/` of $RUNNER_TEMP/dispatch-previous). B is a release, never a second build of this tree.
+Before any row the spec reads the pair file by file and prints its verdict: one build, where the
+two dists hold the same files with the same bytes, or two builds, with each direction's witnesses.
+Its roll rows stop every process of one build through the stack's control
+(e2e/process-control.ts) and have a tab of that build load each of its lazy files from the process
+left. Its retention rows roll over the build the retention step took
+(DISPATCH_E2E_RETENTION_BUILD) where the pair lacks a witness, and skip otherwise.
+
+It is a step of its own because only this spec reads a B of the previous release. The other
+multiprocess specs hold a page to this tree's preconditions: a released page is read-only on a
+fleet whose creatable elements grew (`pageWritable`, e2e/cross-build.multiprocess.e2e.ts), and
+e2e/schema-switch.multiprocess.e2e.ts needs two servers on this tree's schema. So the dashboard
+step after it runs them with B serving A's dist, and e2e/playwright.config.ts runs the two-builds
+spec only in a run that names a B. The cross-build spec runs against a previous release in the
+dispatch-two-builds job, with that release's server beside its dist.
+
+Its Postgres image and connection limit are the dashboard step's, for the reasons the two sections
+above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only
+e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
+
+The budget: run 47309483970 (job 144978598086, 2026-12-04) measured this step at 88 s, with the
+retention rows skipped because the pair holds witnesses both ways. The pod figures below are above
+that reading, and the rule in this file's head takes the measured maximum, so the 5 minutes stay
+from them. In a two-CPU pod on 2026-12-04, with B legion-envoy-v35.108.1's dist, the file took
+156 s whole with the retention rows skipped: the walks 43.9 s and 41.1 s, the focus rows 1.3 s and
+1.0 s, the rolls 19.2 s and 19.8 s and the missing asset 0.3 s. The two retention rolls add 60 s
+where they run. (156 s + 60 s) x 1.15 = 248 s -> 5 min. Those pod figures are of another machine,
+two CPUs against the runner's four.
+
 ## What the two-process dashboard step runs against
 
-Builds the dashboard twice (A's and B's, with distinct build ids) and runs the
-multiprocess specs through the round-robin proxy, against one Postgres the harness
+Runs the multiprocess specs through the round-robin proxy with both processes serving A's
+dashboard, downloaded from the dashboard job: the step names no DISPATCH_E2E_WEB_DIST_B, and
+e2e/playwright.config.ts leaves the two-builds spec out of a run that names no B, so the step
+before runs that one. `bun run e2e:multiprocess:run` runs the rows alone, where
+`bun run e2e:multiprocess`, the command a person runs, builds the contracts and the dashboard first
+(packages/dispatch/package.json).
+It runs against one Postgres the harness
 starts from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
 harness builds e2e/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
@@ -1321,14 +1596,16 @@ their own, as this file's head requires. Its Postgres then moved from a `service
 container to the harness's own, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
--> 15 min.
+-> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
+4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
 
 ## Why the embedder job builds contracts
 
 The e2e helpers the specs import read some of contracts' values from its built dist/,
 through Playwright's own Node resolution (the shard job's step of the same name), which
-takes the entries Dispatch imports alone. `bun run e2e:embedder`, the "Browser-test the bar's two tiers against a counting embedder" step, makes the same
-build again (packages/dispatch's build:contracts).
+takes the entries Dispatch imports alone. The "Browser-test the bar's two tiers against a counting embedder" step runs `bun run e2e:embedder:run`,
+which makes neither that build nor the dashboard's; `bun run e2e:embedder`, the command a person
+runs, makes both (packages/dispatch/package.json).
 
 ## Why the embedder job's server build carries the lane in its name
 
@@ -1428,7 +1705,10 @@ the section on the guard that took its place says why.
 #4383 counted the steps without a budget at 314 s, the five columns' figure before the sixth
 was added (240 + 314 + 120 = 674 s), where #2856 had already re-measured them at 333 s over the
 six columns above, the sixth being run 42614920253 (job 129152410516). So the sum is
-240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes.
+240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
+that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
+333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
+and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
 
 ## Why the visual job restores go-envoy-test
 
@@ -1486,7 +1766,7 @@ lower one moving the read back included, is stopped. The editor's own stamps as 
 document - a heading's id, an ordered list item's label, which Milkdown derives from the text and
 no rendering carries - are dropped without failing the row: the guard reads each frame against the
 server's document as the page was sent it and drops one that changes only those
-(`changesOnlyDerived`, web/src/features/doc/derived-attributes.ts, the classifier the editor's own
+(`changesOnlyDerived`, packages/proof-editor/src/sync-wire.mjs, the classifier the editor's own
 pending-edit store reads). The first run of the guard stopped an update of 34 to 54 bytes that each
 of four documents sent as it loaded, with no person typing (job 137537803811).
 
@@ -1555,13 +1835,13 @@ behind it, and the old head would collect a red ci-ok. ci.yaml writes `!cancelle
 own jobs for the same reason. The step-level `if: always()` inside this job are a different
 thing and stay: a step's condition is about the steps before it, not about the run.
 
-## Why the merge job needs the binaries job
+## Why the merge job needs the binaries and dashboard jobs
 
-Every job of this workflow, the binaries job among them: a build that failed leaves the
-shard and alone jobs skipped and no blob report anywhere, and without it in this list the
-run would be reported as legs that uploaded nothing rather than as the build that never
+Every job of this workflow, the binaries and dashboard jobs among them: a build that failed
+leaves the jobs that run rows skipped and no blob report anywhere, and without those two in this
+list the run would be reported as legs that uploaded nothing rather than as the build that never
 handed them anything. The verdict step, "Fail when a leg failed or the merged report holds a
-failed row", names it as it names the rest.
+failed row", names both as it names the rest.
 
 ## Why the merge job runs on arm64
 
@@ -1739,6 +2019,14 @@ of the job's four failures are here - an upstream job that neither succeeded nor
 skipped, the binaries job among them, and a failed row in the merged report - and the
 other two are in reading one, where they are found: a missing blob, and a row of the
 selection that no shard leg ran or that two ran.
+
+The dashboard job's result is read apart from the other five, and only `success` admits a run:
+that job carries no `if:` and every job that runs rows serves what it built, so a `skipped`
+there is a producer that did not run, and it leaves every one of those jobs skipped too - which
+the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
+that ran nothing. An empty result is read the same way. The lanes keep their own reading: the
+alone, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
+and that is still a pass.
 
 ## When the merge job posts ci-ok
 

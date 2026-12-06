@@ -21,36 +21,27 @@ function handoffIds(count: number, from = 1): string[] {
   return Array.from({ length: count }, (_, index) => `h${from + index}`);
 }
 
-/** The body a handoff of the rows is stored with. */
 function bodyOf(id: string): string {
   return JSON.stringify({ summary: `The body of ${id}` });
 }
 
-/** One request the loader sent, held until the row answers it. */
 interface Asked {
   readonly ids: readonly string[];
   readonly key: string;
   /** Answers each id asked with its body, but each of `left`, which the answer names as left,
    *  and each of `missing`, whose body is `null`, as for an id that is no handoff of the issue. */
   readonly answer: (left?: readonly string[], missing?: readonly string[]) => Promise<void>;
-  /** Fails the request, as a refusal or a network failure does. */
   readonly fail: () => Promise<void>;
 }
 
-/** What a row is handed: the loader of `KEY`, each request it sent in the order sent, and the
- *  query client that holds the bodies. */
 interface Loading {
   readonly asked: Asked[];
   readonly client: QueryClient;
   readonly loader: HandoffBodyLoader;
-  /** The ids of request `index`, or undefined where the loader sent no such request. */
   readonly idsOf: (index: number) => readonly string[] | undefined;
-  /** Whether the body of `id` is held for the page. */
   readonly held: (id: string) => boolean;
 }
 
-/** Runs `body` on the fake clock with a loader of `KEY`, each bodies read it sends held until the
- *  row answers it, and closes the loader and restores the read however the row ends. */
 async function withLoader(body: (loading: Loading) => Promise<void>): Promise<void> {
   const asked: Asked[] = [];
   const read = spyOn(api, "getHandoffBodies").mockImplementation((key, ids) => {
@@ -225,7 +216,6 @@ describe("the loader asks as its table says", () => {
       loader.scrolled();
       expect(asked, "a failed request was sent again with no Retry").toHaveLength(1);
 
-      // The entry of h2 is no longer drawn in the band; Retry is pressed on h3's.
       loader.band(["h1", "h3"]);
       loader.retry("h3");
       expect(idsOf(1)).toEqual(["h1", "h3"]);
@@ -269,7 +259,6 @@ describe("the loader asks as its table says", () => {
       loader.drawn();
       await tick(3_000);
       expect(asked, "a body held was asked for again").toHaveLength(1);
-      // Details shut and opened again: a loader of its own, over the bodies the page holds.
       loader.close();
       const again = new HandoffBodyLoader(KEY, client);
       try {
@@ -284,7 +273,6 @@ describe("the loader asks as its table says", () => {
 
   test("B11: a folded handoff, then the reader opens it: nothing is sent while it is folded, and its id at once when opened", async () => {
     await withLoader(async ({ asked, idsOf, loader }) => {
-      // h2 is folded, so its entry is drawn with no place in the band.
       loader.band(["h1"]);
       loader.landed();
       expect(idsOf(0)).toEqual(["h1"]);
@@ -309,7 +297,6 @@ describe("the loader asks as its table says", () => {
       expect(idsOf(0)).toEqual(["h3", "h1", "h2"]);
       expect(asked).toHaveLength(1);
     });
-    // Landed before the band is first told: the request waits for the band and leads with the id.
     await withLoader(async ({ asked, idsOf, loader }) => {
       loader.landed("h9");
       expect(asked, "the loader asked before the band was told").toHaveLength(0);
@@ -325,7 +312,6 @@ describe("the loader asks as its table says", () => {
       loader.landed();
       await asked[0]?.answer();
       loader.drawn();
-      // The timer for the 5 past 20 is set; a new entry's request goes out beside it.
       loader.band(handoffIds(26));
       expect(idsOf(1)).toEqual(["h26"]);
       loader.close();
@@ -347,7 +333,6 @@ describe("the loader asks as its table says", () => {
       loader.landed();
       await asked[0]?.answer();
       loader.drawn();
-      // The new handoff is drawn at the head of the history, in the band.
       loader.band(["h2", "h1"]);
       expect(idsOf(1)).toEqual(["h2"]);
       expect(asked).toHaveLength(2);
@@ -362,7 +347,6 @@ describe("the loader asks as its table says", () => {
       loader.band(["h1", "h2"]);
       loader.landed();
       await asked[0]?.answer();
-      // The entry of h1 draws its body, as `HandoffFields` does; h2's is folded.
       const drawing = new QueryObserver(client, handoffBodyQuery("h1"));
       const stop = drawing.subscribe(() => {});
       try {
@@ -380,7 +364,6 @@ describe("the loader asks as its table says", () => {
       await jump(2_000);
       expect(held("h1"), "a body was kept past 5 minutes after its entry went").toBe(false);
       expect(asked, "a body let go was asked for again with no entry drawn").toHaveLength(1);
-      // Both entries are drawn in the band again: their bodies are asked for, in the order drawn.
       loader.band(["h1", "h2"]);
       expect(idsOf(1)).toEqual(["h1", "h2"]);
     });

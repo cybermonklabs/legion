@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -381,34 +382,48 @@ func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
 // GitHub's tarball of a tag carries the modes git archive gives its members under its tar.umask of
 // 002: 0664 for a file and 0775 for a program. The install takes group and other write off each
 // member's mode, so the installed check's files have the modes they had when the umask of 022
-// made them, 0644 and 0755, whatever umask the launcher runs under: under 002 as well. The test
-// sets the process's umask, so it does not run beside another.
+// made them, 0644 and 0755; it makes every directory of the install 0755, a nested one and its
+// parent among them, and the tag file 0644. It does so whatever umask the launcher runs under:
+// under 002, and under 077, which a role's shell may run and under which a mkdir's mode would land
+// with no bit for group or other, though every role must read and run the check. The test sets the
+// process's umask, so it does not run beside another.
 func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
+	const deeper = "revert-gate/fixtures/case.txt"
 	members := theCheck(answersItsHelp)
-	want := map[string]os.FileMode{}
-	for name, archived := range map[string]int64{checkName: 0o775, theNeighbour: 0o664, leakguardtest.ReadmeName: 0o664, theFixture: 0o600, theNested: 0o664} {
+	members[deeper] = leakguardtest.Member{Body: "a case the revert gate reads\n"}
+	want := map[string]os.FileMode{
+		".":                    fs.ModeDir | 0o755,
+		"revert-gate":          fs.ModeDir | 0o755,
+		"revert-gate/fixtures": fs.ModeDir | 0o755,
+		tagFile:                0o644,
+	}
+	for name, archived := range map[string]int64{checkName: 0o775, theNeighbour: 0o664, leakguardtest.ReadmeName: 0o664, theFixture: 0o600, theNested: 0o664, deeper: 0o664} {
 		m := members[name]
 		m.Mode = archived
 		members[name] = m
 		want[name] = os.FileMode(archived) &^ 0o022
 	}
 	body := served(t, leakguardtest.GitHubTarball(t, members))
-	dir := filepath.Join(t.TempDir(), "leak-check")
-	umask := syscall.Umask(0o002)
-	_, err := install(t, dir, theTag, body)
-	syscall.Umask(umask)
-	if err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	for name, mode := range want {
-		info, err := os.Lstat(filepath.Join(dir, name))
-		if err != nil {
-			t.Errorf("the install is missing %s: %v", name, err)
-			continue
-		}
-		if got := info.Mode(); got != mode {
-			t.Errorf("the install holds %s as %s from the archive's %o, want %s", name, got, members[name].Mode, mode)
-		}
+	for _, umask := range []int{0o002, 0o077} {
+		t.Run(fmt.Sprintf("umask %03o", umask), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "leak-check")
+			previous := syscall.Umask(umask)
+			_, err := install(t, dir, theTag, body)
+			syscall.Umask(previous)
+			if err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			for name, mode := range want {
+				info, err := os.Lstat(filepath.Join(dir, name))
+				if err != nil {
+					t.Errorf("the install is missing %s: %v", name, err)
+					continue
+				}
+				if got := info.Mode(); got != mode {
+					t.Errorf("the install holds %s as %s, want %s", name, got, mode)
+				}
+			}
+		})
 	}
 }
 
@@ -954,6 +969,52 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 		}
 		if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 			t.Errorf("the refused install left %v (%v) in %s, want nothing", entries, err, parent)
+		}
+	})
+}
+
+// verifyServed is one of the guard's output-parsing reads, beside the five in
+// TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone and Guard.ownExecPath, which that
+// test's doc names: it reads the check's two invocation shapes (`check-public-text` and
+// `gh-guard`) from `--help`'s standard output alone, never from standard error, and quotes the
+// first line of standard error when the check fails to name them.
+//
+// The fixtures under testdata/served-check-help/ were captured on 2026-11-27 from the shared
+// check's repository at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`,
+// `leak-check-v33`): `leak-check/public-leak-check.sh` and `leak-check/public_leak_check.py`
+// beside it were fetched at each tag with
+// `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`
+// and run with `env -i PATH="$PATH" HOME=<dir> TMPDIR=<dir> bash ./public-leak-check.sh --help`
+// (exit 1, standard output only), as verifyServed runs it.
+func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
+	diagnostics := printsToStderr(
+		"* trace: starting public-leak-check.sh",
+		"> python3 -I public_leak_check.py --help",
+	)
+	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33"} {
+		t.Run(tag+" on stdout with diagnostics on stderr", func(t *testing.T) {
+			usage, err := os.ReadFile(filepath.Join("testdata", "served-check-help", tag+".stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher := "#!/bin/sh\nprintf '%s' " + shQuote(string(usage)) + "\n" + diagnostics + "exit 1\n"
+			dir := filepath.Join(t.TempDir(), "leak-check")
+			if _, err := install(t, dir, tag, served(t, wholeCheck(t, launcher))); err != nil {
+				t.Fatalf("install of %s with usage on stdout and diagnostics on stderr failed: %v", tag, err)
+			}
+		})
+	}
+
+	t.Run("both shapes on stderr alone", func(t *testing.T) {
+		const firstStderrLine = "# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL."
+		launcher := "#!/bin/sh\n" + printsToStderr(firstStderrLine, "diagnostic second line") + "exit 1\n"
+		dir := filepath.Join(t.TempDir(), "leak-check")
+		_, err := install(t, dir, theTag, served(t, wholeCheck(t, launcher)))
+		if err == nil {
+			t.Fatalf("install succeeded when --help wrote both shapes on stderr alone and nothing on stdout; want it refused")
+		}
+		if !strings.Contains(err.Error(), firstStderrLine) {
+			t.Fatalf("install = %v, want error naming the first line of stderr (%q)", err, firstStderrLine)
 		}
 	})
 }

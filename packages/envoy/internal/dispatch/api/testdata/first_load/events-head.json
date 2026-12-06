@@ -3,7 +3,7 @@
   "as": "alice, signed in",
   "headers": {"Dispatch-Trees": "1"},
   "status": 200,
-  "etag": "\"820ada1fe649202c91126c04b49aaf65ce193eea2b667c19273e8253252d827d\"",
+  "etag": "\"9845b88665e5eff974babd585ac4afa60499c40f400090b916cdf87bbcdc34c9\"",
   "body": [
     {
       "id": 264,
@@ -62,6 +62,7 @@
           "reason": "Not in this part."
         },
         "revision": 1,
+        "scope_artifact_id": "00000000-0000-4000-8000-000000000002",
         "state": "resolved",
         "thread_logins": [],
         "urgency": "med"

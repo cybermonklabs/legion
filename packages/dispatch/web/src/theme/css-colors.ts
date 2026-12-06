@@ -31,12 +31,9 @@ export type ColorNotation =
   | "named";
 
 export interface ColorUse {
-  /** The colour exactly as written. */
   readonly literal: string;
   readonly notation: ColorNotation;
-  /** The lowercased property of the declaration the colour sits in. */
   readonly property: string;
-  /** 1-based line the declaration starts on. */
   readonly line: number;
   /**
    * The swatch name of the `literal; /* swatch-name *\/` comment following the declaration, or
@@ -47,11 +44,6 @@ export interface ColorUse {
   readonly annotation: string | null;
 }
 
-/**
- * Properties that set a colour: CSS Color Module Level 4's `color`, the backgrounds, the border,
- * outline, text-decoration, column-rule, caret and accent colour properties (longhand and the
- * shorthands that can carry a colour), SVG's `fill`/`stroke`, and the two shadows.
- */
 const COLOR_PROPERTY_PATTERN =
   /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|block|inline|block-start|block-end|inline-start|inline-end))?(?:-color)?|outline(?:-color)?|text-decoration(?:-color)?|column-rule(?:-color)?|caret-color|accent-color|fill|stroke|box-shadow|text-shadow)$/;
 
@@ -233,7 +225,6 @@ const NAMED_COLORS: ReadonlySet<string> = new Set([
 const ANNOTATION_PATTERN = /^([a-z]+(?:-[a-z0-9]+)+)(?:\s+at\s+[\d.]+%\s+alpha)?$/;
 
 const HEX_DIGIT_PATTERN = /[0-9a-fA-F]/;
-/** Read a whole value token, including the non-ASCII and escaped characters of an identifier. */
 const VALUE_TOKEN_PATTERN =
   /(?:[\w\-\u0080-\uFFFF]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/y;
 const IDENT_ESCAPE_PATTERN = /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\f\r]))/g;
@@ -252,13 +243,11 @@ function identifierName(token: string): string {
 interface FoundColor {
   readonly literal: string;
   readonly notation: ColorNotation;
-  /** Offset just past the colour in the text it was found in. */
   readonly end: number;
 }
 
 interface ValueContents {
   readonly colors: readonly FoundColor[];
-  /** The text inside each `url(…)`, quotes included. */
   readonly urls: readonly string[];
 }
 
@@ -269,7 +258,6 @@ function colorsForProperty(property: string, colors: readonly FoundColor[]): rea
     : colors.filter(({ notation }) => notation === "hex6" || notation === "rgb");
 }
 
-/** Finds colour literals in stylesheet declarations. Each SVG paint reports its containing line. */
 export function findColors(css: string): readonly ColorUse[] {
   const uses: ColorUse[] = [];
   for (const { property, value, line, comment } of declarationsWithTrailingComment(css)) {
@@ -365,10 +353,8 @@ function readValue(text: string): ValueContents {
   return { colors, urls };
 }
 
-/** SVG presentation attributes whose values set paint colours. */
 const SVG_PAINT_PROPERTY = /^(?:color|fill|stroke|stop-color|flood-color|lighting-color)$/;
 
-/** Finds paint colours in an SVG data URI, including its inline and embedded CSS. */
 function readSvgColors(url: string): FoundColor[] {
   const data = /^data:image\/svg\+xml((?:;[^,]*)?),(.*)$/is.exec(
     url.trim().replace(/^["']|["']$/g, "")
@@ -384,7 +370,6 @@ function readSvgColors(url: string): FoundColor[] {
       ? new TextDecoder().decode(Uint8Array.fromBase64(payload))
       : payload;
   } catch {
-    // A payload that cannot be decoded as UTF-8 SVG has no paint attributes to read.
     return [];
   }
   const document = new DOMParser().parseFromString(svg, "image/svg+xml");
@@ -409,7 +394,6 @@ function readSvgColors(url: string): FoundColor[] {
   return colors;
 }
 
-/** Offset just past the `)` matching the `(` at `open`. */
 function readBalanced(text: string, open: number): number {
   let depth = 0;
   let index = open;

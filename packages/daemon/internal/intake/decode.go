@@ -225,11 +225,11 @@ func (e envoyEnvelope) factID() string {
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape
-// is `{"kind":..., "role":..., "session":..., "at":<epoch milliseconds>}`, the listener's own
-// clock in At's shape, because the stream's store time is the NATS server's. A report of a kind
-// this daemon does not know, and a role or agent report naming neither a role nor a session, is
-// no fact rather than poison: a listener of a later release can report a kind this build has no
-// wake for, and nothing is lost by acknowledging it.
+// is `{"kind":..., "role":..., "session":..., "topic":..., "at":<epoch milliseconds>}`, the
+// listener's own clock in At's shape, because the stream's store time is the NATS server's. A
+// report of a kind this daemon does not know, a role report naming no role, and an agent or
+// followed-topic report naming no session, is no fact rather than poison: a listener of a later
+// release can report a kind this build has no wake for, and nothing is lost by acknowledging it.
 //
 // A role report is no fact either when its token is not of project, the daemon's Dispatch
 // project. A role token is `legion-<project token>-<issue project>-<number>-<role>`
@@ -239,8 +239,8 @@ const legionWakeSubject = "notifications.legion.wake"
 // either form of a role's name, the token alone or a project and then the token
 // (roleOfProject), and the fact names the token alone. Every daemon reads every report, and
 // without this test each daemon would record each other project's role report in
-// processed_events, where nothing deletes it. An agent report names a session and no project,
-// and a `listener_ready` report names neither, so both decode for every project.
+// processed_events, where nothing deletes it. Agent and followed-topic reports name a session
+// and no project, and a `listener_ready` report names neither, so they decode for every project.
 //
 // The report's clock is bounded to the daemon's own: a payload naming a time in the future is
 // read as now. The subject is a stream subject, and a publisher that reaches it chooses every
@@ -250,12 +250,17 @@ const legionWakeSubject = "notifications.legion.wake"
 // publish could have pods released into a silence nothing wakes them out of. The listener
 // refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go), so
 // a forged report has to reach the bus directly; this is the half that holds whatever does.
+//
+// A topic reaches the woken role's task as text, so only a plain subject may appear there:
+// a single, bounded NATS publish subject made of printable ASCII without spaces or backticks.
+// Any other topic reads as empty, and the workflow names the session instead.
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
-		Kind    string `json:"kind"`
-		Role    string `json:"role"`
-		Session string `json:"session"`
-		At      int64  `json:"at"`
+		Kind    string          `json:"kind"`
+		Role    string          `json:"role"`
+		Session string          `json:"session"`
+		Topic   wakeReportTopic `json:"topic"`
+		At      int64           `json:"at"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -268,7 +273,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 			return nil, nil
 		}
 		report.Role = role
-	case ListenerWakeAgent:
+	case ListenerWakeAgent, ListenerWakeFollowed:
 		if report.Session == "" {
 			return nil, nil
 		}
@@ -282,7 +287,35 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, At: at, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Report: eventID}, nil
+}
+
+// maxWakeReportTopicBytes bounds the topic printed in a wake task to the NATS-recommended
+// subject length.
+const maxWakeReportTopicBytes = 255
+
+// wakeReportTopic reads a bounded, concrete NATS subject containing only ASCII bytes from
+// '!' through '~' except the backtick, so the topic can appear as a plain name in the woken
+// role's task. Any other value reads as empty.
+type wakeReportTopic string
+
+func (t *wakeReportTopic) UnmarshalJSON(raw []byte) error {
+	*t = ""
+	var subject string
+	if err := json.Unmarshal(raw, &subject); err != nil || subject == "" || len(subject) > maxWakeReportTopicBytes {
+		return nil
+	}
+	if subject[0] == '.' || subject[len(subject)-1] == '.' || strings.Contains(subject, "..") ||
+		strings.ContainsAny(subject, "*>") {
+		return nil
+	}
+	for i := range len(subject) {
+		if b := subject[i]; b < '!' || b > '~' || b == '`' {
+			return nil
+		}
+	}
+	*t = wakeReportTopic(subject)
+	return nil
 }
 
 // roleOfProject reads role in either form of a role's name (subjectforms.CanonicalRole): the
@@ -457,11 +490,16 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if event.Actor.Kind == "session" && !daemonActor {
 			actorSession = event.Actor.ID
 		}
+		// Only a user actor with an id is a person who wrote the event (DispatchIssue.PersonActor).
+		personActor := ""
+		if dispatch.Actor(event.Actor).Person() && event.Actor.ID != "" {
+			personActor = event.Actor.ID
+		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown}, nil
 	}
 	switch event.Type {
@@ -662,14 +700,53 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
+	case "result.recorded", "result.retracted":
+		// A result's events are appended on the issue whose Verification document holds the check
+		// (the event's issue_key), whichever issue the result was recorded on, which the payload's
+		// issue names. A field that cannot be read is named in unread rather than making the event
+		// poison: the event's one act is to have the issue's checks read again, which needs only
+		// its issue.
+		var result struct {
+			ResultID string `json:"result_id"`
+			Check    string `json:"check_block_id"`
+			Verdict  string `json:"verdict"`
+		}
+		if err := json.Unmarshal(event.Payload, &result); err != nil {
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+		}
+		if result.ResultID == "" {
+			*unread = append(*unread, event.Type+" has no result_id")
+		}
+		if result.Check == "" {
+			*unread = append(*unread, event.Type+" has no check_block_id")
+		}
+		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check}
+		if event.Type == "result.recorded" {
+			if result.Verdict == "" {
+				*unread = append(*unread, "result.recorded has no verdict")
+			}
+			changed.Verdict = result.Verdict
+		}
+		return changed, nil
+	case "issue.pull_request_attribution_changed":
+		// A pull request reached the issue or left it, which can change the commits Dispatch
+		// compares each check's results with. Dispatch appends the event on each issue the move
+		// concerns, so this one is the event's issue.
+		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
+	case "deploy.recorded":
+		// A new deploy of a program: Dispatch appends it on each open issue that holds a result,
+		// not retracted, of a live check that reads that program or names none, so this one is the
+		// event's issue. It can turn a pass of such a check into unknown, or unknown into a pass.
+		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	default:
 		return nil, nil
 	}
 }
 
 // issueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event
-// showed it at all: an absent field, or a claim naming no actor, is unknown, the latter named in
-// unread.
+// showed it at all: an absent field is unknown, and so is a claim that is no claim object or one
+// naming no actor, each of those two named in unread. The daemon's decoder reads every claim an
+// event carries by it.
 func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	if raw == nil {
 		return "", false
@@ -942,7 +1019,9 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 		merged, _ := rawString(raw, "merged")
 		if merged == "true" {
 			mergeSHA, _ := rawString(raw, "merge_commit_sha")
-			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha}, nil
+			// A merged_at that is absent or does not parse is left zero (rawTimestamp).
+			mergedAt, _ := rawTimestamp(raw, "merged_at")
+			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
 		}
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt}, nil
 	case "dequeued":

@@ -12,7 +12,8 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { IssueCheckResults, IssueCoverage } from "../../api/types";
-import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -75,7 +76,7 @@ function threadReads(
 }
 
 /**
- * Dashboard (dispatch://INFRA-5702/spec#b-r-today-tab, #b-r-new-page): one screen of where the
+ * Dashboard: one screen of where the
  * issue stands for the reader, drawn from the top as R3, R4, R6 and R7 say - the phase track,
  * what waits on the reader, the four tiles and the agents at work - inside `NoTooltips`, so its
  * words and colours are the issue page's; on today's page it carries no `data-issue-page`, and on
@@ -114,7 +115,7 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
     reads?.coverage
   );
   const [drawn, setDrawn] = useState(WAITING_STEP);
-  // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
+  // The header's count walks this list, one press after the other: it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
   // hands back the element that holds the list, whose items take the focus.
   const walkRoot = useWaitingWalk({
@@ -202,7 +203,7 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
           className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
           ref={walkRoot}
         >
-          <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
+          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
             decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}

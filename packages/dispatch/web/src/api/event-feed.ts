@@ -1,4 +1,5 @@
-import { type EventFeedMark, isEventType } from "@legion/contracts";
+import type { EventFeedMark } from "@legion/contracts";
+import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 

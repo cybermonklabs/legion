@@ -14,7 +14,8 @@
  * `dashboardRepliesQuery` (`features/dashboard/useWaitingItems.ts`), which the header's count
  * sends, so the page sends each once.
  */
-import { type EventFeedMark, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import type { EventFeedMark } from "@legion/contracts";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../../api/client";

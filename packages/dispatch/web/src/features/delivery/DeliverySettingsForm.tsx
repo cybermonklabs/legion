@@ -1,3 +1,4 @@
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
@@ -10,13 +11,9 @@ import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
-import { borderDefault, textMutedOnCanvas } from "../../theme/classes";
-import {
-  ownerRepoPattern,
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsSubmitButton,
-} from "../settings/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
+import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
@@ -380,7 +377,7 @@ function DeliverySettingsFields({
               className={settingsMonoInput}
               id={`${id}-deploy-repo`}
               onChange={(event) => setDraft({ ...draft, deploy_repo: event.target.value })}
-              pattern={ownerRepoPattern}
+              pattern={GITHUB_REPOSITORY_NAME_PATTERN}
               placeholder="owner/repo"
               required
               title={draft.deploy_repo === "" ? undefined : draft.deploy_repo}

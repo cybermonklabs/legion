@@ -25,7 +25,7 @@ import { http } from "msw";
 
 import { FIRST_LOAD_ISSUE, firstLoadRecord } from "../../../__tests__/first-load-fixtures";
 import { answerRequests } from "../../../__tests__/network";
-import { buildIssuePath } from "../../refs/routes";
+import { buildIssuePath } from "../../refs/page-routes";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { DASHBOARD_WORDS } from "../page-words";
 import { drawThreads, stubWindow } from "./threads-view-fixture";

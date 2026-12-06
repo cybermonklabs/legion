@@ -5,11 +5,11 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { StagedDocument } from "./StagedDocument";
 import type { PageIssue } from "./slot-props";
 import { useToolbarSink } from "./useDocumentToolbars";
-import type { OnEditing, OnEditor } from "./useNodeEditing";
+import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 
 /**
  * How a body that draws the outline's rows lets one be edited in its document's one editor:
@@ -29,12 +29,12 @@ export function useOutlineEditing(issue: PageIssue): {
   const navigate = useNavigate();
   const toolbarSink = useToolbarSink();
   const [editing, setEditing] = useState<
-    { readonly artifactId: string; readonly onEditor?: OnEditor } | undefined
+    { readonly artifactId: string; readonly handlers?: RowEditorHandlers } | undefined
   >(undefined);
   // Stable: the rows call it from an effect that depends on it.
   const onEditing = useCallback<OnEditing>(
-    (artifactId, onEditor) =>
-      setEditing(artifactId === undefined ? undefined : { artifactId, onEditor }),
+    (artifactId, handlers) =>
+      setEditing(artifactId === undefined ? undefined : { artifactId, handlers }),
     []
   );
   // The document the editor is drawn for, whole: the page's issue read lists each artifact with
@@ -52,9 +52,9 @@ export function useOutlineEditing(issue: PageIssue): {
     panels: (
       <IssuePresetPanels
         editedDocument={edited}
+        handlers={editing?.handlers}
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
-        onEditor={editing?.onEditor}
         onToolbarSink={toolbarSink}
         // A version picked in the edited document's own editor opens that document at it.
         onVersionChange={(artifact, version) =>
@@ -80,18 +80,19 @@ export function useOutlineEditing(issue: PageIssue): {
  */
 export function IssuePresetPanels({
   editedDocument,
+  handlers,
   isClosed,
   issueKey,
-  onEditor,
   onToolbarSink,
   onVersionChange,
 }: {
   /** The document a row of the outline is being edited in. */
   editedDocument: Artifact | undefined;
+  /** Takes that document's editor for the row: as it is constructed, before its build draws a
+   *  block, and again as it is made and torn down. */
+  handlers?: RowEditorHandlers;
   isClosed: boolean;
   issueKey: string;
-  /** Takes that document's live editor for the row, as the editor is made and torn down. */
-  onEditor?: OnEditor;
   onToolbarSink: (artifactId: string) => (next: DocumentToolbar | undefined) => void;
   onVersionChange: (artifact: Artifact, version: number | null) => void;
 }): ReactNode {
@@ -102,7 +103,8 @@ export function IssuePresetPanels({
       artifact={editedDocument}
       isClosed={isClosed}
       issueKey={issueKey}
-      onEditorHandle={onEditor}
+      onEditorConstructed={handlers?.constructed}
+      onEditorHandle={handlers?.handle}
       onToolbarChange={onToolbarSink(editedDocument.id)}
       onVersionChange={(version) => onVersionChange(editedDocument, version)}
       showDiff={false}

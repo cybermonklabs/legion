@@ -112,7 +112,7 @@
             "run": "go test ./internal/dispatch/api/",
             "observed": "Two cases failed and one was skipped.",
             "commit_sha": "1111111111111111111111111111111111111111",
-            "negative_control": "",
+            "negative_control": "Broke what the check proves and the run failed.",
             "failed": 2,
             "skipped": 1,
             "excluded": 1,

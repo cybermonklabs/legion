@@ -23,6 +23,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -188,6 +190,7 @@ var downloadWindow = time.After
 // access: it is a client of its own, so no request it sends carries the cache's bearer token or any
 // Google credential, and it reads no proxy from the container's environment. It follows no redirect,
 // since a signed address names its object at the one host StreamCache checked (PackManifest.check).
+// A fill downloads through a copy of it that records each TLS handshake timeout (bucketFillClient).
 var bucketClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
@@ -197,6 +200,25 @@ var bucketClient = func() *http.Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errBucketRedirect },
 	}
 }()
+
+// bucketFillClient is bucketClient for one fill of stream: a copy whose transport is bucketClient's
+// with a record of each TLS handshake timeout it meets (tlstimeout.Transport), which hands the
+// download the transport's own error. The copy shares bucketClient's transport, so its connection
+// pool, and keeps its redirect refusal. The record writes to the process's standard error, as
+// legion: the host, the phases of a fresh Go handshake and a curl handshake to it, this process's
+// CPU and the cgroup's, at most once a minute; its curl starts through stream.Start, which the
+// caller names (ForIssuePod), so no start of this package's own reaches a process, such as the
+// launcher's, whose walk of its starts tells no record from another.
+func bucketFillClient(stream CacheStream) *http.Client {
+	record := stream.tlsTimeouts
+	record.Client, record.Start = "legion", stream.Start
+	if record.Stderr == nil {
+		record.Stderr = os.Stderr
+	}
+	fill := *bucketClient
+	fill.Transport = tlstimeout.Transport(bucketClient.Transport, &record)
+	return &fill
+}
 
 // errBucketRedirect is a download's failure where the bucket answered a redirect.
 var errBucketRedirect = errors.New("the bucket answered a redirect, which a download from a signed address never follows")
@@ -235,7 +257,7 @@ func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheS
 	if err := manifest.check(stream); err != nil {
 		return &bucketFailure{reasonInvalid, err}
 	}
-	objects, size, err := downloadObjects(bounded, manifest, gitDir)
+	objects, size, err := downloadObjects(bounded, bucketFillClient(stream), manifest, gitDir)
 	if err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
 			return &bucketFailure{reasonDownload, fmt.Errorf("the bucket attempt's %s bound ran out", BucketFetchTimeout)}
@@ -466,12 +488,13 @@ func loopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// downloadObjects downloads every object of manifest into gitDir's objects/pack, at most
-// bucketDownloads at once (downloadObject), and answers each as it verified it, in the manifest's
-// order, with their bytes together. The packs start first, largest first, then the indexes, largest
-// first, so a large pack is never left waiting behind many small indexes until its address expires.
-// The first failure ends the rest, and is the answer.
-func downloadObjects(ctx context.Context, manifest PackManifest, gitDir string) ([]BucketObject, int64, error) {
+// downloadObjects downloads every object of manifest into gitDir's objects/pack with client, the
+// fill's bucketClient (bucketFillClient), at most bucketDownloads at once (downloadObject), and
+// answers each as it verified it, in the manifest's order, with their bytes together. The packs
+// start first, largest first, then the indexes, largest first, so a large pack is never left
+// waiting behind many small indexes until its address expires. The first failure ends the rest,
+// and is the answer.
+func downloadObjects(ctx context.Context, client *http.Client, manifest PackManifest, gitDir string) ([]BucketObject, int64, error) {
 	order := make([]int, len(manifest.Objects))
 	for i := range order {
 		order[i] = i
@@ -492,7 +515,7 @@ func downloadObjects(ctx context.Context, manifest PackManifest, gitDir string) 
 	for _, i := range order {
 		object := manifest.Objects[i]
 		group.Go(func() error {
-			got, err := downloadObject(downloading, object, filepath.Join(gitDir, "objects", "pack", path.Base(object.Name)))
+			got, err := downloadObject(downloading, client, object, filepath.Join(gitDir, "objects", "pack", path.Base(object.Name)))
 			verified[i] = got
 			return err
 		})
@@ -507,12 +530,13 @@ func downloadObjects(ctx context.Context, manifest PackManifest, gitDir string) 
 	return verified, size, nil
 }
 
-// downloadObject downloads object from its signed address with bucketClient into the new file
-// target, checking its size and SHA-256 as it streams: a body longer than the manifest's size is
-// stopped at its first byte past it, a shorter one, or one of another SHA-256, fails, and so does an
-// answer other than 200 or one that states another length. It holds the repository cache's
-// low-speed bound (countingReader.watchStall, downloadWindow): a bucket that answers nothing, or
-// whose body falls below the bound, is ended, naming it. No failure names the address or its query.
+// downloadObject downloads object from its signed address with client, the fill's bucketClient
+// (bucketFillClient), into the new file target, checking its size and SHA-256 as it streams: a
+// body longer than the manifest's size is stopped at its first byte past it, a shorter one, or one
+// of another SHA-256, fails, and so does an answer other than 200 or one that states another
+// length. It holds the repository cache's low-speed bound (countingReader.watchStall,
+// downloadWindow): a bucket that answers nothing, or whose body falls below the bound, is ended,
+// naming it. No failure names the address or its query.
 //
 // Three goroutines pass downloadChunks buffers of downloadChunk bytes round, each in order: one
 // does nothing but read the body into them (readChunks), this one writes each to the file, and one
@@ -525,7 +549,7 @@ func downloadObjects(ctx context.Context, manifest PackManifest, gitDir string) 
 // BucketFetchTimeout. The first failure, a write's, a read's or a byte past the size, is the answer:
 // no buffer after it reaches the file, the request's context is cancelled so the reader ends, and
 // both other goroutines have ended before this returns.
-func downloadObject(ctx context.Context, object PackObject, target string) (BucketObject, error) {
+func downloadObject(ctx context.Context, client *http.Client, object PackObject, target string) (BucketObject, error) {
 	fetching, stop := context.WithCancel(ctx)
 	defer stop()
 	stream := &countingReader{window: downloadWindow}
@@ -537,7 +561,7 @@ func downloadObject(ctx context.Context, object PackObject, target string) (Buck
 	if err != nil {
 		return failed(reasonDownload, errors.New("its address cannot be asked"))
 	}
-	response, err := bucketClient.Do(ask)
+	response, err := client.Do(ask)
 	if err != nil {
 		return failed(reasonDownload, downloadCause(err, object.URL, stream))
 	}

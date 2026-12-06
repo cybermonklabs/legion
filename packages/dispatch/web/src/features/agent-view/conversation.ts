@@ -1,24 +1,33 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
+import type {
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamMessage,
+  AgentStreamSettings,
+  AgentStreamSettingsReported,
+  AgentStreamToolResult,
+  AgentStreamTurnFrame,
+} from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
-  type AgentStreamCommand,
-  type AgentStreamFrame,
-  type AgentStreamMessage,
-  type AgentStreamSettings,
-  type AgentStreamSettingsReported,
-  type AgentStreamToolResult,
-  comparableLines,
+  completedShellOutput,
+  isAgentStreamTurnFrame,
   isTypableCommandName,
+} from "@legion/contracts/agent-stream";
+import {
+  comparableLines,
   PICTURE_PLACEHOLDER,
   pictureSyntax,
   trimmedLines,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make
  *  left to the viewer (`contextShare` in `components/ContextRing.tsx`). */
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
+
+type SequencedStreamMessage = AgentStreamMessage & { readonly firstSequence: number };
 
 /**
  * The live conversation a session is streaming, assembled from frames that arrive in whatever
@@ -30,7 +39,7 @@ export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context
  * arrival order.
  */
 export interface AgentConversation {
-  readonly messages: readonly AgentStreamMessage[];
+  readonly messages: readonly SequencedStreamMessage[];
   /** Tool results keyed by tool call id, which is how they find their call. */
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
   /** The slash commands the session takes from Dispatch, as its newest `commands` frame lists
@@ -44,9 +53,10 @@ export interface AgentConversation {
    *  of zero, sends `context-cleared` instead (INFRA-4325), which takes the figures away, and the
    *  view then draws no ring and no figure. */
   readonly context?: AgentStreamContextFrame;
-  /** The highest `seq` already applied per message id, per tool call id, to the command list, to
-   *  the settings and to the context figures, a `context` frame and a `context-cleared` frame
-   *  sharing that one slot. */
+  /** The session's newest report of whether a turn runs and can be stopped. */
+  readonly turn?: AgentStreamTurnFrame;
+  /** The highest `seq` applied per message id, per tool call id, and to each of the command,
+   *  settings and context slots. `context` and `context-cleared` share one slot. */
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -138,6 +148,7 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   // Read as the frame it claims to be; every field below is checked before anything trusts it.
   const frame = value as AgentStreamFrame;
   if (frame.v !== 1 || typeof frame.seq !== "number") return false;
+  if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -235,6 +246,10 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
       settings: frame,
     };
   }
+  if (frame.kind === "turn") {
+    if (state.turn !== undefined && state.turn.seq >= frame.seq) return state;
+    return { ...state, turn: frame };
+  }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     // One slot per session, last-writer-wins by `seq` as the settings and the list are: a reading
     // fills it and a clearing frame empties it, whichever of the two carries the higher `seq`.
@@ -247,18 +262,18 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   }
   const key = `m:${frame.message.id}`;
   if ((state.applied[key] ?? 0) >= frame.seq) return state;
+  const before = state.messages.find((message) => message.id === frame.message.id);
   // A settled message is final, whatever sequence number a later snapshot carries. The host
   // hands the extension a message's last few `message_update`s after its `message_end`, so the
   // late streaming snapshot is the one with the higher number; letting it win would leave a
   // finished turn rendered as still streaming.
-  const settled = state.messages.find(
-    (message) => message.id === frame.message.id && !message.streaming
-  );
-  if (settled !== undefined && frame.message.streaming) {
+  if (before?.streaming === false && frame.message.streaming) {
     return { ...state, applied: { ...state.applied, [key]: frame.seq } };
   }
   const others = state.messages.filter((message) => message.id !== frame.message.id);
-  const messages = [...others, frame.message].sort((left, right) =>
+  // A later snapshot of the same turn must not move it across a Send in the same millisecond.
+  const message = { ...frame.message, firstSequence: before?.firstSequence ?? frame.seq };
+  const messages = [...others, message].sort((left, right) =>
     left.at === right.at ? left.id.localeCompare(right.id) : left.at - right.at
   );
   return {
@@ -278,6 +293,14 @@ export function applyFrames(
 /** One content part of a message assistant-ui renders. */
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
+export interface StreamPosition {
+  readonly at: number;
+  readonly id: string;
+  readonly sequence: number;
+}
+
+export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
+
 /**
  * The conversation as assistant-ui renders it: a tool call carries its own result.
  *
@@ -288,7 +311,9 @@ type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
  * because a part type a future publisher adds would otherwise reach the library through a frame
  * this build did not know to refuse.
  */
-export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
+export function toThreadMessages(
+  state: Pick<AgentConversation, "messages" | "results">
+): StreamMessage[] {
   return state.messages.map((message) => ({
     content: message.parts.flatMap<ThreadPart>((part) => {
       if (part.type === "text") return [{ text: part.text, type: "text" as const }];
@@ -309,6 +334,7 @@ export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
+    stream: { at: message.at, id: message.id, sequence: message.firstSequence },
     // A status belongs to an assistant message alone: assistant-ui refuses one on a user
     // message, and a whole page would fail to render rather than one turn.
     ...(message.role === "assistant"
@@ -530,20 +556,26 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
   return next === lines.length;
 }
 
+/** True for the exact body, the parsed output for a completed shell report, or undefined. */
+export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
+  return completedShellOutput(turn.text, body) ?? (turnSaysBody(turn, body) ? true : undefined);
+}
+
 /**
  * The Dispatch message each streamed user message delivered, by streamed message id: a person's
  * direct message the session took as its own user turn is tagged with its Dispatch id, and the
- * view stops showing Dispatch's stored copy of it once the turn says what the person wrote
- * (`turnSaysBody`). A turn the session left untagged is not in the map, so its stored copy keeps
+ * view stops showing Dispatch's stored copy only on a body or completed report match
+ * (`matchTurnBody`). A turn the session left untagged is not in the map, so its stored copy keeps
  * showing beside it (`packages/pi-envoy/README.md`, "A person's message from Dispatch", says
  * which turns go untagged). The bus is open
  * to any client, so a tag counts only as the publisher's contract puts it, a string on a user
  * message; any other is ignored rather than taking the message with it, since a message shown
  * twice beats one lost. The text is read from the frame's own parts, which on a user message are
- * text alone (`isRenderableFrame`), every one of them: which of its lines the person wrote and
- * which the stream named is for `turnSaysBody` to tell, against the stored body.
+ * text alone (`isRenderableFrame`), and is checked against the stored body before takeover.
  */
-export function dispatchTurns(state: AgentConversation): Map<string, DispatchTurn> {
+export function dispatchTurns(
+  state: Pick<AgentConversation, "messages">
+): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role === "user" && typeof message.dispatchMessageId === "string") {

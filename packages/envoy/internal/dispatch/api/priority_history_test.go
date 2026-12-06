@@ -1,6 +1,7 @@
 // priority_history_test.go drives GET /api/v1/priorities/{id}/history (priorities.go) against
 // the database store/storetest's Open clones from this package's migrated template, through the
-// handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
+// server the neighbouring tests drive (newTestServer, dispatchRequest), whose clock's moment the
+// test holds and moves (clocktest.WithNow), so the moment each act carries is known.
 //
 // What it reads is the margin of the priority page: every act stated about one priority, newest
 // first, each naming what was stated, the value it wrote or the issue at its other end, whether
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -23,35 +26,48 @@ import (
 
 func TestPriorityHistory(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
+	// The server stamps each act with its own clock's moment (s.clock()). Its clock here keeps its
+	// timers on the real clock and reads its moment off a fake the test moves a second before each
+	// write (clocktest.WithNow), so each act must carry the moment of the write it states.
+	stamps := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: clocktest.WithNow(clock.Real(), stamps.Now)})
+	next := func() time.Time {
+		stamps.Advance(time.Second)
+		return stamps.Now()
+	}
 	createTestProject(t, handler, "CORE")
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
-	// The window every act of this test was written in, a minute either side of it, which is
-	// what each act's moment is read against.
-	opened := time.Now().UTC().Add(-time.Minute)
 
+	madeAt := next()
 	made := createTestPriority(t, handler, map[string]any{
 		"id": "ship-the-daemon", "title": "Ship the daemon", "owner": "alice",
 	}, "alice")
 	// A second priority, for the move below to land this one under. Its own acts are its own:
 	// no act of it is in this priority's history.
+	next()
 	createTestPriority(t, handler, map[string]any{"id": "cut-the-queue", "title": "Cut the queue"}, "bob")
 
+	renamedAt := next()
 	renamed := patchTestPriority(t, handler, made.ID, map[string]any{"title": "Ship the daemon everywhere"}, "bob")
+	describedAt := next()
 	described := patchTestPriority(t, handler, made.ID, map[string]any{
 		"description": "# Why\n\nThe daemon runs every workspace.",
 	}, "bob")
+	ownedAt := next()
 	owned := patchTestPriority(t, handler, made.ID, map[string]any{"owner": "bob"}, "alice")
+	movedAt := next()
 	moved := patchTestPriority(t, handler, made.ID, map[string]any{
 		"rank": map[string]any{"after": "cut-the-queue"},
 	}, "alice")
 
 	// An issue of one project advances the priority, and its relation is then retracted by
 	// somebody else: two acts of the same relation, asserted and not.
+	advancedAt := next()
 	issue := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Daemon work", "advances": []string{made.ID},
 	}, "alice")
+	retractedAt := next()
 	retracted := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"advances": []string{}, "advances_revision": readTestIssue(t, handler, issue.Key).AdvancesRevision,
 	}, "bob")
@@ -63,21 +79,22 @@ func TestPriorityHistory(t *testing.T) {
 	// The whole history, newest first: the two acts of the relation, the four writes above them
 	// in the order they were made, and the create's own six acts — the two the store states
 	// (its visibility and the state it was made in) and the four attributes it was written
-	// with, which Create states in the name order of the attributes.
+	// with, which Create states in the name order of the attributes. Each carries the moment
+	// the stamp clock stood at when its write was made.
 	acts := readPriorityHistory(t, handler, made.ID)
 	want := []model.PriorityAct{
-		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: false, Actor: bob},
-		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeRank, Value: moved.Rank, Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeOwner, Value: owned.Owner, Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeDescription, Value: described.Description, Asserted: true, Actor: bob},
-		{Field: prioritystore.AttributeTitle, Value: renamed.Title, Asserted: true, Actor: bob},
-		{Field: prioritystore.AttributeTitle, Value: made.Title, Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeRank, Value: made.Rank, Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeOwner, Value: "alice", Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeDescription, Value: "", Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeState, Value: prioritystore.StateLive, Asserted: true, Actor: alice},
-		{Field: prioritystore.AttributeVisibility, Value: prioritystore.VisibilityProject, Asserted: true, Actor: alice},
+		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: false, Actor: bob, At: retractedAt},
+		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: true, Actor: alice, At: advancedAt},
+		{Field: prioritystore.AttributeRank, Value: moved.Rank, Asserted: true, Actor: alice, At: movedAt},
+		{Field: prioritystore.AttributeOwner, Value: owned.Owner, Asserted: true, Actor: alice, At: ownedAt},
+		{Field: prioritystore.AttributeDescription, Value: described.Description, Asserted: true, Actor: bob, At: describedAt},
+		{Field: prioritystore.AttributeTitle, Value: renamed.Title, Asserted: true, Actor: bob, At: renamedAt},
+		{Field: prioritystore.AttributeTitle, Value: made.Title, Asserted: true, Actor: alice, At: madeAt},
+		{Field: prioritystore.AttributeRank, Value: made.Rank, Asserted: true, Actor: alice, At: madeAt},
+		{Field: prioritystore.AttributeOwner, Value: "alice", Asserted: true, Actor: alice, At: madeAt},
+		{Field: prioritystore.AttributeDescription, Value: "", Asserted: true, Actor: alice, At: madeAt},
+		{Field: prioritystore.AttributeState, Value: prioritystore.StateLive, Asserted: true, Actor: alice, At: madeAt},
+		{Field: prioritystore.AttributeVisibility, Value: prioritystore.VisibilityProject, Asserted: true, Actor: alice, At: madeAt},
 	}
 	if len(acts) != len(want) {
 		t.Fatalf("the history of %s holds %d acts, want the %d written: %+v", made.ID, len(acts), len(want), acts)
@@ -88,8 +105,9 @@ func TestPriorityHistory(t *testing.T) {
 			act.Asserted != wanted.Asserted || act.Actor != wanted.Actor {
 			t.Errorf("act %d = %+v, want %+v", index, act, wanted)
 		}
-		if act.At.IsZero() || act.At.Before(opened) || act.At.After(time.Now().UTC().Add(time.Minute)) {
-			t.Errorf("act %d carries the moment %v, want the moment it was written", index, act.At)
+		if !act.At.Equal(wanted.At) {
+			t.Errorf("act %d (%s, value %q, issue %q) carries the moment %v, want %v, the moment its write was made",
+				index, act.Field, act.Value, act.Issue, act.At, wanted.At)
 		}
 		if index > 0 && act.At.After(acts[index-1].At) {
 			t.Errorf("act %d was written at %v, later than the act above it at %v: the history is newest first",

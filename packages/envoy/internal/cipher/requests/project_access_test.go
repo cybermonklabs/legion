@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -91,7 +92,7 @@ func everyonesPod(t *testing.T, m *Machine, name, project string) (string, *ecds
 	t.Helper()
 	subject := "system:serviceaccount:example:" + name
 	if project != "" {
-		set, err := exchange.NewSet([]exchange.AccountEntry{{Account: subject, Project: project, Person: insider}}, nil, nil, nil, nil, "")
+		set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: subject, Project: project, Person: insider}})
 		if err != nil {
 			t.Fatalf("exchange.NewSet: %v", err)
 		}
@@ -114,16 +115,16 @@ type jobPod struct {
 // the fixture's service as its launcher's, as TestAPodOfThePrivateProjectGetsItsSecret's pods are.
 func jobPods(t *testing.T, m *Machine, lists ...string) []jobPod {
 	t.Helper()
-	entries := make([]exchange.AccountEntry, len(lists))
+	entries := make([]kubernetes.AccountEntry, len(lists))
 	for i, list := range lists {
 		job, err := exchange.ParseJobProjects(list)
 		if err != nil {
 			t.Fatalf("exchange.ParseJobProjects(%q): %v", list, err)
 		}
 		name := "job-" + strings.ToLower(strings.ReplaceAll(list, ",", "-"))
-		entries[i] = exchange.AccountEntry{Account: "system:serviceaccount:example:" + name, Job: job}
+		entries[i] = kubernetes.AccountEntry{Account: "system:serviceaccount:example:" + name, Job: job}
 	}
-	set, err := exchange.NewSet(entries, nil, nil, nil, nil, "")
+	set, err := kubernetesPolicy(entries)
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
@@ -168,6 +169,7 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Subjects:          identities(t),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
@@ -243,10 +245,11 @@ func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	const otherSubject = "system:serviceaccount:example:other-sa"
-	set, err := exchange.NewSet([]exchange.AccountEntry{
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{
 		{Account: fixtureSubject, Project: privProject, Person: insider},
 		{Account: otherSubject, Project: teamProject, Person: insider},
-	}, nil, nil, nil, nil, "")
+	})
+
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
@@ -500,7 +503,7 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 // (listApprovesSecrets); while it cannot say that either, the list holds none of those requests
 // (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
 func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	keyedService, keyedServiceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-keyed-"+t.Name())
 	_, keyedGrant := grantOf(t, m, keyedService, keyedServiceKey, "INFRA-13: deploy the broker", "SERVICE_KEY")
@@ -518,7 +521,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 	}
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetProjectsDown(true)
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 
 	pendingIDs := func() []string {
 		t.Helper()
@@ -548,12 +551,13 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 			t.Fatalf("%s's grants while Dispatch is down = %v; want %s (no issue named) and not %s (INFRA-13)", insider, ids, plainGrant, keyedGrant)
 		}
 	}
+	logged := loggedText(capture)
 	for _, id := range []string{*keyed.RecordID, keyedGrant} {
-		if n := strings.Count(logged.String(), id); n != 1 {
+		if n := strings.Count(logged, id); n != 1 {
 			t.Errorf("the log names %s %d times after two readings of its list; want once:\n%s", id, n, logged)
 		}
 	}
-	if !strings.Contains(logged.String(), "dispatch answered /api/v1/access/projects/INFRA 503") {
+	if !strings.Contains(logged, "dispatch answered /api/v1/access/projects/INFRA 503") {
 		t.Errorf("the log does not carry Dispatch's error:\n%s", logged)
 	}
 

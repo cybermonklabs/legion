@@ -3,7 +3,7 @@
   "as": "alice, signed in",
   "headers": {"Dispatch-Trees": "1"},
   "status": 200,
-  "etag": "\"cfd3440e1c2ed2777f581cdd8802e69bd606a50a51f1db859e6a6c3fe3ddc1e3\"",
+  "etag": "\"0fff8a6fa98cbcbf94d5dfe9eac7b5ffc8b31a5afd542ab89922a238fd5a0355\"",
   "body": {
     "threads": [
       {

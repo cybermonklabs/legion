@@ -3,7 +3,7 @@
   "as": "alice, signed in",
   "headers": {"Dispatch-Trees": "1"},
   "status": 200,
-  "etag": "\"e75b0809cb498cffd79e842d13f5e8c1a37f3de0fe86a4c402c6633527e0b584\"",
+  "etag": "\"3f386644248f157967717d07a49c4ff844154460f793268a30060d99e0696c63\"",
   "body": [
     {
       "id": 264,
@@ -62,6 +62,7 @@
           "reason": "Not in this part."
         },
         "revision": 1,
+        "scope_artifact_id": "00000000-0000-4000-8000-000000000002",
         "state": "resolved",
         "thread_logins": [],
         "urgency": "med"
@@ -170,6 +171,7 @@
         "question": "Should the summary read be cut too?",
         "referenced_by_count": 0,
         "revision": 1,
+        "scope_artifact_id": "00000000-0000-4000-8000-000000000002",
         "state": "open",
         "thread_logins": [],
         "urgency": "med"
@@ -234,11 +236,11 @@
       "notify": true,
       "created_at": "2000-01-01T00:00:04Z",
       "payload": {
-        "id": "00000000-0000-4000-8000-000000000002",
+        "id": "00000000-0000-4000-8000-000000000003",
         "body": "Quoting the question under an anchored ask.",
         "turn": "agent",
         "anchor": null,
-        "ask_id": "00000000-0000-4000-8000-000000000003",
+        "ask_id": "00000000-0000-4000-8000-000000000004",
         "author": {
           "id": "alice",
           "kind": "user",
@@ -258,8 +260,8 @@
         "suggestion": null,
         "artifact_id": null,
         "reply_block": {
-          "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000003#b-b1",
-          "node": "ask/00000000-0000-4000-8000-000000000003#b1",
+          "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000004#b-b1",
+          "node": "ask/00000000-0000-4000-8000-000000000004#b1",
           "text": "Is one mark enough?",
           "quote": "one mark",
           "removed": false,
@@ -325,9 +327,9 @@
       "created_at": "2000-01-01T00:00:06Z",
       "payload": {
         "anchor": {
-          "artifact_id": "00000000-0000-4000-8000-000000000004",
+          "artifact_id": "00000000-0000-4000-8000-000000000002",
           "block_id": "00000000-0000-4000-8000-000000000005",
-          "mark_id": "00000000-0000-4000-8000-000000000003",
+          "mark_id": "00000000-0000-4000-8000-000000000004",
           "orphaned": false,
           "quote": "marks what it left out",
           "version": 1
@@ -350,7 +352,7 @@
         "block_id": null,
         "created_at": "2000-01-01T00:00:06Z",
         "edited_at": null,
-        "id": "00000000-0000-4000-8000-000000000003",
+        "id": "00000000-0000-4000-8000-000000000004",
         "issue_key": "FLD-1",
         "kind": "question",
         "multiple": false,
@@ -368,6 +370,7 @@
         "question": "Is one mark enough?",
         "referenced_by_count": 0,
         "revision": 1,
+        "scope_artifact_id": "00000000-0000-4000-8000-000000000002",
         "state": "open",
         "thread_logins": [],
         "urgency": "med"
@@ -471,6 +474,7 @@
         "question": "Which day do we ship?",
         "referenced_by_count": 0,
         "revision": 2,
+        "scope_artifact_id": "00000000-0000-4000-8000-000000000002",
         "state": "answered",
         "thread_logins": [
           "alice"
@@ -739,6 +743,7 @@
         "question": "Which day do we ship?",
         "referenced_by_count": 0,
         "revision": 2,
+        "scope_artifact_id": "00000000-0000-4000-8000-000000000002",
         "state": "open",
         "thread_logins": [],
         "urgency": "med"
@@ -1552,7 +1557,7 @@
           "version": 1,
           "block_id": "00000000-0000-4000-8000-000000000023",
           "orphaned": false,
-          "artifact_id": "00000000-0000-4000-8000-000000000004"
+          "artifact_id": "00000000-0000-4000-8000-000000000002"
         },
         "ask_id": null,
         "author": {
@@ -2347,7 +2352,7 @@
             "id": "FLD-1/spec#r-one",
             "ref": "dispatch://FLD-1/spec#b-r-one",
             "kind": "block",
-            "artifact_id": "00000000-0000-4000-8000-000000000004"
+            "artifact_id": "00000000-0000-4000-8000-000000000002"
           },
           {
             "id": "FLD-1",
@@ -2392,7 +2397,7 @@
             "id": "FLD-1/spec#r-two",
             "ref": "dispatch://FLD-1/spec#b-r-two",
             "kind": "block",
-            "artifact_id": "00000000-0000-4000-8000-000000000004"
+            "artifact_id": "00000000-0000-4000-8000-000000000002"
           },
           {
             "id": "FLD-1",
@@ -2702,7 +2707,7 @@
           {
             "role": "tester",
             "session": "ses-tester",
-            "recorded_at": "2000-01-01T00:01:06Z"
+            "recorded_at": "2000-01-01T00:01:08Z"
           }
         ],
         "previous_holders": [
@@ -2726,7 +2731,7 @@
         "id": "ses-implementer"
       },
       "notify": false,
-      "created_at": "2000-01-01T00:01:08Z",
+      "created_at": "2000-01-01T00:01:09Z",
       "payload": {
         "role": "implementer",
         "when": "before_merge",
@@ -2752,7 +2757,7 @@
         "id": "legion-daemon:FLD"
       },
       "notify": false,
-      "created_at": "2000-01-01T00:01:07Z",
+      "created_at": "2000-01-01T00:01:10Z",
       "payload": {
         "key": "FLD-1",
         "holders": [
@@ -2778,7 +2783,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:09Z",
+      "created_at": "2000-01-01T00:01:11Z",
       "payload": {
         "artifact": {
           "id": "00000000-0000-4000-8000-000000000029",
@@ -2802,11 +2807,11 @@
                 }
               ],
               "summary": null,
-              "created_at": "2000-01-01T00:01:09Z"
+              "created_at": "2000-01-01T00:01:11Z"
             }
           ],
           "issue_key": "FLD-1",
-          "created_at": "2000-01-01T00:01:10Z",
+          "created_at": "2000-01-01T00:01:12Z",
           "created_by": {
             "id": "alice",
             "kind": "user",
@@ -2819,13 +2824,13 @@
             "id": "FLD-1/spec#r-one",
             "ref": "dispatch://FLD-1/spec#b-r-one",
             "kind": "block",
-            "artifact_id": "00000000-0000-4000-8000-000000000004"
+            "artifact_id": "00000000-0000-4000-8000-000000000002"
           },
           {
             "id": "FLD-1/spec#r-two",
             "ref": "dispatch://FLD-1/spec#b-r-two",
             "kind": "block",
-            "artifact_id": "00000000-0000-4000-8000-000000000004"
+            "artifact_id": "00000000-0000-4000-8000-000000000002"
           },
           {
             "id": "FLD-1",
@@ -2847,7 +2852,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:11Z",
+      "created_at": "2000-01-01T00:01:13Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -2865,6 +2870,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 206,
         "priority": null,
         "ancestors": [],
@@ -2877,20 +2883,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:13Z",
+        "updated_at": "2000-01-01T00:01:15Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -2908,7 +2914,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:14Z",
+      "created_at": "2000-01-01T00:01:16Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -2926,6 +2932,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 205,
         "priority": null,
         "ancestors": [],
@@ -2938,20 +2945,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:15Z",
+        "updated_at": "2000-01-01T00:01:17Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -2969,7 +2976,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:16Z",
+      "created_at": "2000-01-01T00:01:18Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -2987,6 +2994,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 204,
         "priority": null,
         "ancestors": [],
@@ -2999,20 +3007,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:17Z",
+        "updated_at": "2000-01-01T00:01:19Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3030,7 +3038,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:18Z",
+      "created_at": "2000-01-01T00:01:20Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3048,6 +3056,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 203,
         "priority": null,
         "ancestors": [],
@@ -3060,20 +3069,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:19Z",
+        "updated_at": "2000-01-01T00:01:21Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3091,7 +3100,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:20Z",
+      "created_at": "2000-01-01T00:01:22Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3109,6 +3118,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 202,
         "priority": null,
         "ancestors": [],
@@ -3121,20 +3131,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:21Z",
+        "updated_at": "2000-01-01T00:01:23Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3152,7 +3162,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:22Z",
+      "created_at": "2000-01-01T00:01:24Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3170,6 +3180,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 201,
         "priority": null,
         "ancestors": [],
@@ -3182,20 +3193,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:23Z",
+        "updated_at": "2000-01-01T00:01:25Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3213,7 +3224,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:24Z",
+      "created_at": "2000-01-01T00:01:26Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3231,6 +3242,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 200,
         "priority": null,
         "ancestors": [],
@@ -3243,20 +3255,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:25Z",
+        "updated_at": "2000-01-01T00:01:27Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3274,7 +3286,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:26Z",
+      "created_at": "2000-01-01T00:01:28Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3292,6 +3304,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 199,
         "priority": null,
         "ancestors": [],
@@ -3304,20 +3317,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:27Z",
+        "updated_at": "2000-01-01T00:01:29Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3335,7 +3348,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:28Z",
+      "created_at": "2000-01-01T00:01:30Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3353,6 +3366,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 198,
         "priority": null,
         "ancestors": [],
@@ -3365,20 +3379,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:29Z",
+        "updated_at": "2000-01-01T00:01:31Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3396,7 +3410,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:30Z",
+      "created_at": "2000-01-01T00:01:32Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3414,6 +3428,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 197,
         "priority": null,
         "ancestors": [],
@@ -3426,20 +3441,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:31Z",
+        "updated_at": "2000-01-01T00:01:33Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3457,7 +3472,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:32Z",
+      "created_at": "2000-01-01T00:01:34Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3475,6 +3490,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 196,
         "priority": null,
         "ancestors": [],
@@ -3487,20 +3503,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:33Z",
+        "updated_at": "2000-01-01T00:01:35Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3518,7 +3534,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:34Z",
+      "created_at": "2000-01-01T00:01:36Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3536,6 +3552,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 195,
         "priority": null,
         "ancestors": [],
@@ -3548,20 +3565,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:35Z",
+        "updated_at": "2000-01-01T00:01:37Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3579,7 +3596,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:36Z",
+      "created_at": "2000-01-01T00:01:38Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3597,6 +3614,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 194,
         "priority": null,
         "ancestors": [],
@@ -3609,20 +3627,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:37Z",
+        "updated_at": "2000-01-01T00:01:39Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3640,7 +3658,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:38Z",
+      "created_at": "2000-01-01T00:01:40Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3658,6 +3676,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 193,
         "priority": null,
         "ancestors": [],
@@ -3670,20 +3689,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:39Z",
+        "updated_at": "2000-01-01T00:01:41Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3701,7 +3720,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:40Z",
+      "created_at": "2000-01-01T00:01:42Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3719,6 +3738,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 192,
         "priority": null,
         "ancestors": [],
@@ -3731,20 +3751,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:41Z",
+        "updated_at": "2000-01-01T00:01:43Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3762,7 +3782,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:42Z",
+      "created_at": "2000-01-01T00:01:44Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3780,6 +3800,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 191,
         "priority": null,
         "ancestors": [],
@@ -3792,20 +3813,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:43Z",
+        "updated_at": "2000-01-01T00:01:45Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3823,7 +3844,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:44Z",
+      "created_at": "2000-01-01T00:01:46Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3841,6 +3862,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 190,
         "priority": null,
         "ancestors": [],
@@ -3853,20 +3875,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:45Z",
+        "updated_at": "2000-01-01T00:01:47Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3884,7 +3906,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:46Z",
+      "created_at": "2000-01-01T00:01:48Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3902,6 +3924,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 189,
         "priority": null,
         "ancestors": [],
@@ -3914,20 +3937,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:47Z",
+        "updated_at": "2000-01-01T00:01:49Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -3945,7 +3968,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:48Z",
+      "created_at": "2000-01-01T00:01:50Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -3963,6 +3986,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 188,
         "priority": null,
         "ancestors": [],
@@ -3975,20 +3999,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:49Z",
+        "updated_at": "2000-01-01T00:01:51Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4006,7 +4030,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:50Z",
+      "created_at": "2000-01-01T00:01:52Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4024,6 +4048,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 187,
         "priority": null,
         "ancestors": [],
@@ -4036,20 +4061,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:51Z",
+        "updated_at": "2000-01-01T00:01:53Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4067,7 +4092,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:52Z",
+      "created_at": "2000-01-01T00:01:54Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4085,6 +4110,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 186,
         "priority": null,
         "ancestors": [],
@@ -4097,20 +4123,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:53Z",
+        "updated_at": "2000-01-01T00:01:55Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4128,7 +4154,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:54Z",
+      "created_at": "2000-01-01T00:01:56Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4146,6 +4172,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 185,
         "priority": null,
         "ancestors": [],
@@ -4158,20 +4185,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:55Z",
+        "updated_at": "2000-01-01T00:01:57Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4189,7 +4216,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:56Z",
+      "created_at": "2000-01-01T00:01:58Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4207,6 +4234,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 184,
         "priority": null,
         "ancestors": [],
@@ -4219,20 +4247,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:57Z",
+        "updated_at": "2000-01-01T00:01:59Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4250,7 +4278,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:01:58Z",
+      "created_at": "2000-01-01T00:02:00Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4268,6 +4296,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 183,
         "priority": null,
         "ancestors": [],
@@ -4280,20 +4309,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:01:59Z",
+        "updated_at": "2000-01-01T00:02:01Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4311,7 +4340,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:00Z",
+      "created_at": "2000-01-01T00:02:02Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4329,6 +4358,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 182,
         "priority": null,
         "ancestors": [],
@@ -4341,20 +4371,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:01Z",
+        "updated_at": "2000-01-01T00:02:03Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4372,7 +4402,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:02Z",
+      "created_at": "2000-01-01T00:02:04Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4390,6 +4420,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 181,
         "priority": null,
         "ancestors": [],
@@ -4402,20 +4433,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:03Z",
+        "updated_at": "2000-01-01T00:02:05Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4433,7 +4464,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:04Z",
+      "created_at": "2000-01-01T00:02:06Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4451,6 +4482,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 180,
         "priority": null,
         "ancestors": [],
@@ -4463,20 +4495,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:05Z",
+        "updated_at": "2000-01-01T00:02:07Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4494,7 +4526,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:06Z",
+      "created_at": "2000-01-01T00:02:08Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4512,6 +4544,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 179,
         "priority": null,
         "ancestors": [],
@@ -4524,20 +4557,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:07Z",
+        "updated_at": "2000-01-01T00:02:09Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4555,7 +4588,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:08Z",
+      "created_at": "2000-01-01T00:02:10Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4573,6 +4606,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 178,
         "priority": null,
         "ancestors": [],
@@ -4585,20 +4619,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:09Z",
+        "updated_at": "2000-01-01T00:02:11Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4616,7 +4650,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:10Z",
+      "created_at": "2000-01-01T00:02:12Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4634,6 +4668,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 177,
         "priority": null,
         "ancestors": [],
@@ -4646,20 +4681,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:11Z",
+        "updated_at": "2000-01-01T00:02:13Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4677,7 +4712,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:12Z",
+      "created_at": "2000-01-01T00:02:14Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4695,6 +4730,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 176,
         "priority": null,
         "ancestors": [],
@@ -4707,20 +4743,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:13Z",
+        "updated_at": "2000-01-01T00:02:15Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4738,7 +4774,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:14Z",
+      "created_at": "2000-01-01T00:02:16Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4756,6 +4792,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 175,
         "priority": null,
         "ancestors": [],
@@ -4768,20 +4805,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:15Z",
+        "updated_at": "2000-01-01T00:02:17Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4799,7 +4836,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:16Z",
+      "created_at": "2000-01-01T00:02:18Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4817,6 +4854,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 174,
         "priority": null,
         "ancestors": [],
@@ -4829,20 +4867,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:17Z",
+        "updated_at": "2000-01-01T00:02:19Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4860,7 +4898,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:18Z",
+      "created_at": "2000-01-01T00:02:20Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4878,6 +4916,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 173,
         "priority": null,
         "ancestors": [],
@@ -4890,20 +4929,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:19Z",
+        "updated_at": "2000-01-01T00:02:21Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4921,7 +4960,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:20Z",
+      "created_at": "2000-01-01T00:02:22Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -4939,6 +4978,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 172,
         "priority": null,
         "ancestors": [],
@@ -4951,20 +4991,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:21Z",
+        "updated_at": "2000-01-01T00:02:23Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -4982,7 +5022,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:22Z",
+      "created_at": "2000-01-01T00:02:24Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5000,6 +5040,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 171,
         "priority": null,
         "ancestors": [],
@@ -5012,20 +5053,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:23Z",
+        "updated_at": "2000-01-01T00:02:25Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5043,7 +5084,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:24Z",
+      "created_at": "2000-01-01T00:02:26Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5061,6 +5102,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 170,
         "priority": null,
         "ancestors": [],
@@ -5073,20 +5115,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:25Z",
+        "updated_at": "2000-01-01T00:02:27Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5104,7 +5146,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:26Z",
+      "created_at": "2000-01-01T00:02:28Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5122,6 +5164,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 169,
         "priority": null,
         "ancestors": [],
@@ -5134,20 +5177,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:27Z",
+        "updated_at": "2000-01-01T00:02:29Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5165,7 +5208,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:28Z",
+      "created_at": "2000-01-01T00:02:30Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5183,6 +5226,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 168,
         "priority": null,
         "ancestors": [],
@@ -5195,20 +5239,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:29Z",
+        "updated_at": "2000-01-01T00:02:31Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5226,7 +5270,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:30Z",
+      "created_at": "2000-01-01T00:02:32Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5244,6 +5288,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 167,
         "priority": null,
         "ancestors": [],
@@ -5256,20 +5301,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:31Z",
+        "updated_at": "2000-01-01T00:02:33Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5287,7 +5332,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:32Z",
+      "created_at": "2000-01-01T00:02:34Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5305,6 +5350,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 166,
         "priority": null,
         "ancestors": [],
@@ -5317,20 +5363,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:33Z",
+        "updated_at": "2000-01-01T00:02:35Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5348,7 +5394,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:34Z",
+      "created_at": "2000-01-01T00:02:36Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5366,6 +5412,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 165,
         "priority": null,
         "ancestors": [],
@@ -5378,20 +5425,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:35Z",
+        "updated_at": "2000-01-01T00:02:37Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5409,7 +5456,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:36Z",
+      "created_at": "2000-01-01T00:02:38Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5427,6 +5474,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 164,
         "priority": null,
         "ancestors": [],
@@ -5439,20 +5487,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:37Z",
+        "updated_at": "2000-01-01T00:02:39Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5470,7 +5518,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:38Z",
+      "created_at": "2000-01-01T00:02:40Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5488,6 +5536,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 163,
         "priority": null,
         "ancestors": [],
@@ -5500,20 +5549,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:39Z",
+        "updated_at": "2000-01-01T00:02:41Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5531,7 +5580,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:40Z",
+      "created_at": "2000-01-01T00:02:42Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5549,6 +5598,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 162,
         "priority": null,
         "ancestors": [],
@@ -5561,20 +5611,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:41Z",
+        "updated_at": "2000-01-01T00:02:43Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5592,7 +5642,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:42Z",
+      "created_at": "2000-01-01T00:02:44Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5610,6 +5660,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 161,
         "priority": null,
         "ancestors": [],
@@ -5622,20 +5673,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:43Z",
+        "updated_at": "2000-01-01T00:02:45Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5653,7 +5704,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:44Z",
+      "created_at": "2000-01-01T00:02:46Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5671,6 +5722,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 160,
         "priority": null,
         "ancestors": [],
@@ -5683,20 +5735,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:45Z",
+        "updated_at": "2000-01-01T00:02:47Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5714,7 +5766,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:46Z",
+      "created_at": "2000-01-01T00:02:48Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5732,6 +5784,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 159,
         "priority": null,
         "ancestors": [],
@@ -5744,20 +5797,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:47Z",
+        "updated_at": "2000-01-01T00:02:49Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5775,7 +5828,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:48Z",
+      "created_at": "2000-01-01T00:02:50Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5793,6 +5846,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 158,
         "priority": null,
         "ancestors": [],
@@ -5805,20 +5859,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:49Z",
+        "updated_at": "2000-01-01T00:02:51Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5836,7 +5890,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:50Z",
+      "created_at": "2000-01-01T00:02:52Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5854,6 +5908,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 157,
         "priority": null,
         "ancestors": [],
@@ -5866,20 +5921,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:51Z",
+        "updated_at": "2000-01-01T00:02:53Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5897,7 +5952,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:52Z",
+      "created_at": "2000-01-01T00:02:54Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5915,6 +5970,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 156,
         "priority": null,
         "ancestors": [],
@@ -5927,20 +5983,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:53Z",
+        "updated_at": "2000-01-01T00:02:55Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -5958,7 +6014,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:54Z",
+      "created_at": "2000-01-01T00:02:56Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -5976,6 +6032,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 155,
         "priority": null,
         "ancestors": [],
@@ -5988,20 +6045,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:55Z",
+        "updated_at": "2000-01-01T00:02:57Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6019,7 +6076,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:56Z",
+      "created_at": "2000-01-01T00:02:58Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6037,6 +6094,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 154,
         "priority": null,
         "ancestors": [],
@@ -6049,20 +6107,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:57Z",
+        "updated_at": "2000-01-01T00:02:59Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6080,7 +6138,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:02:58Z",
+      "created_at": "2000-01-01T00:03:00Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6098,6 +6156,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 153,
         "priority": null,
         "ancestors": [],
@@ -6110,20 +6169,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:02:59Z",
+        "updated_at": "2000-01-01T00:03:01Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6141,7 +6200,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:00Z",
+      "created_at": "2000-01-01T00:03:02Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6159,6 +6218,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 152,
         "priority": null,
         "ancestors": [],
@@ -6171,20 +6231,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:01Z",
+        "updated_at": "2000-01-01T00:03:03Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6202,7 +6262,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:02Z",
+      "created_at": "2000-01-01T00:03:04Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6220,6 +6280,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 151,
         "priority": null,
         "ancestors": [],
@@ -6232,20 +6293,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:03Z",
+        "updated_at": "2000-01-01T00:03:05Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6263,7 +6324,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:04Z",
+      "created_at": "2000-01-01T00:03:06Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6281,6 +6342,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 150,
         "priority": null,
         "ancestors": [],
@@ -6293,20 +6355,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:05Z",
+        "updated_at": "2000-01-01T00:03:07Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6324,7 +6386,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:06Z",
+      "created_at": "2000-01-01T00:03:08Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6342,6 +6404,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 149,
         "priority": null,
         "ancestors": [],
@@ -6354,20 +6417,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:07Z",
+        "updated_at": "2000-01-01T00:03:09Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6385,7 +6448,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:08Z",
+      "created_at": "2000-01-01T00:03:10Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6403,6 +6466,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 148,
         "priority": null,
         "ancestors": [],
@@ -6415,20 +6479,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:09Z",
+        "updated_at": "2000-01-01T00:03:11Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6446,7 +6510,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:10Z",
+      "created_at": "2000-01-01T00:03:12Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6464,6 +6528,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 147,
         "priority": null,
         "ancestors": [],
@@ -6476,20 +6541,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:11Z",
+        "updated_at": "2000-01-01T00:03:13Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6507,7 +6572,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:12Z",
+      "created_at": "2000-01-01T00:03:14Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6525,6 +6590,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 146,
         "priority": null,
         "ancestors": [],
@@ -6537,20 +6603,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:13Z",
+        "updated_at": "2000-01-01T00:03:15Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6568,7 +6634,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:14Z",
+      "created_at": "2000-01-01T00:03:16Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6586,6 +6652,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 145,
         "priority": null,
         "ancestors": [],
@@ -6598,20 +6665,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:15Z",
+        "updated_at": "2000-01-01T00:03:17Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6629,7 +6696,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:16Z",
+      "created_at": "2000-01-01T00:03:18Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6647,6 +6714,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 144,
         "priority": null,
         "ancestors": [],
@@ -6659,20 +6727,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:17Z",
+        "updated_at": "2000-01-01T00:03:19Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6690,7 +6758,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:18Z",
+      "created_at": "2000-01-01T00:03:20Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6708,6 +6776,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 143,
         "priority": null,
         "ancestors": [],
@@ -6720,20 +6789,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:19Z",
+        "updated_at": "2000-01-01T00:03:21Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6751,7 +6820,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:20Z",
+      "created_at": "2000-01-01T00:03:22Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6769,6 +6838,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 142,
         "priority": null,
         "ancestors": [],
@@ -6781,20 +6851,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:21Z",
+        "updated_at": "2000-01-01T00:03:23Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6812,7 +6882,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:22Z",
+      "created_at": "2000-01-01T00:03:24Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6830,6 +6900,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 141,
         "priority": null,
         "ancestors": [],
@@ -6842,20 +6913,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:23Z",
+        "updated_at": "2000-01-01T00:03:25Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6873,7 +6944,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:24Z",
+      "created_at": "2000-01-01T00:03:26Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6891,6 +6962,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 140,
         "priority": null,
         "ancestors": [],
@@ -6903,20 +6975,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:25Z",
+        "updated_at": "2000-01-01T00:03:27Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6934,7 +7006,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:26Z",
+      "created_at": "2000-01-01T00:03:28Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -6952,6 +7024,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 139,
         "priority": null,
         "ancestors": [],
@@ -6964,20 +7037,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:27Z",
+        "updated_at": "2000-01-01T00:03:29Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -6995,7 +7068,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:28Z",
+      "created_at": "2000-01-01T00:03:30Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7013,6 +7086,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 138,
         "priority": null,
         "ancestors": [],
@@ -7025,20 +7099,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:29Z",
+        "updated_at": "2000-01-01T00:03:31Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7056,7 +7130,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:30Z",
+      "created_at": "2000-01-01T00:03:32Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7074,6 +7148,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 137,
         "priority": null,
         "ancestors": [],
@@ -7086,20 +7161,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:31Z",
+        "updated_at": "2000-01-01T00:03:33Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7117,7 +7192,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:32Z",
+      "created_at": "2000-01-01T00:03:34Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7135,6 +7210,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 136,
         "priority": null,
         "ancestors": [],
@@ -7147,20 +7223,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:33Z",
+        "updated_at": "2000-01-01T00:03:35Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7178,7 +7254,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:34Z",
+      "created_at": "2000-01-01T00:03:36Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7196,6 +7272,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 135,
         "priority": null,
         "ancestors": [],
@@ -7208,20 +7285,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:35Z",
+        "updated_at": "2000-01-01T00:03:37Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7239,7 +7316,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:36Z",
+      "created_at": "2000-01-01T00:03:38Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7257,6 +7334,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 134,
         "priority": null,
         "ancestors": [],
@@ -7269,20 +7347,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:37Z",
+        "updated_at": "2000-01-01T00:03:39Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7300,7 +7378,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:38Z",
+      "created_at": "2000-01-01T00:03:40Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7318,6 +7396,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 133,
         "priority": null,
         "ancestors": [],
@@ -7330,20 +7409,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:39Z",
+        "updated_at": "2000-01-01T00:03:41Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7361,7 +7440,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:40Z",
+      "created_at": "2000-01-01T00:03:42Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7379,6 +7458,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 132,
         "priority": null,
         "ancestors": [],
@@ -7391,20 +7471,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:41Z",
+        "updated_at": "2000-01-01T00:03:43Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7422,7 +7502,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:42Z",
+      "created_at": "2000-01-01T00:03:44Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7440,6 +7520,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 131,
         "priority": null,
         "ancestors": [],
@@ -7452,20 +7533,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:43Z",
+        "updated_at": "2000-01-01T00:03:45Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7483,7 +7564,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:44Z",
+      "created_at": "2000-01-01T00:03:46Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7501,6 +7582,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 130,
         "priority": null,
         "ancestors": [],
@@ -7513,20 +7595,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:45Z",
+        "updated_at": "2000-01-01T00:03:47Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7544,7 +7626,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:46Z",
+      "created_at": "2000-01-01T00:03:48Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7562,6 +7644,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 129,
         "priority": null,
         "ancestors": [],
@@ -7574,20 +7657,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:47Z",
+        "updated_at": "2000-01-01T00:03:49Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7605,7 +7688,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:48Z",
+      "created_at": "2000-01-01T00:03:50Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7623,6 +7706,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 128,
         "priority": null,
         "ancestors": [],
@@ -7635,20 +7719,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:49Z",
+        "updated_at": "2000-01-01T00:03:51Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7666,7 +7750,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:50Z",
+      "created_at": "2000-01-01T00:03:52Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7684,6 +7768,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 127,
         "priority": null,
         "ancestors": [],
@@ -7696,20 +7781,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:51Z",
+        "updated_at": "2000-01-01T00:03:53Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7727,7 +7812,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:52Z",
+      "created_at": "2000-01-01T00:03:54Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7745,6 +7830,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 126,
         "priority": null,
         "ancestors": [],
@@ -7757,20 +7843,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:53Z",
+        "updated_at": "2000-01-01T00:03:55Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7788,7 +7874,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:54Z",
+      "created_at": "2000-01-01T00:03:56Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7806,6 +7892,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 125,
         "priority": null,
         "ancestors": [],
@@ -7818,20 +7905,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:55Z",
+        "updated_at": "2000-01-01T00:03:57Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7849,7 +7936,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:56Z",
+      "created_at": "2000-01-01T00:03:58Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7867,6 +7954,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 124,
         "priority": null,
         "ancestors": [],
@@ -7879,20 +7967,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:57Z",
+        "updated_at": "2000-01-01T00:03:59Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7910,7 +7998,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:03:58Z",
+      "created_at": "2000-01-01T00:04:00Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7928,6 +8016,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 123,
         "priority": null,
         "ancestors": [],
@@ -7940,20 +8029,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:03:59Z",
+        "updated_at": "2000-01-01T00:04:01Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -7971,7 +8060,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:00Z",
+      "created_at": "2000-01-01T00:04:02Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -7989,6 +8078,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 122,
         "priority": null,
         "ancestors": [],
@@ -8001,20 +8091,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:01Z",
+        "updated_at": "2000-01-01T00:04:03Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8032,7 +8122,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:02Z",
+      "created_at": "2000-01-01T00:04:04Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8050,6 +8140,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 121,
         "priority": null,
         "ancestors": [],
@@ -8062,20 +8153,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:03Z",
+        "updated_at": "2000-01-01T00:04:05Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8093,7 +8184,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:04Z",
+      "created_at": "2000-01-01T00:04:06Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8111,6 +8202,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 120,
         "priority": null,
         "ancestors": [],
@@ -8123,20 +8215,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:05Z",
+        "updated_at": "2000-01-01T00:04:07Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8154,7 +8246,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:06Z",
+      "created_at": "2000-01-01T00:04:08Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8172,6 +8264,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 119,
         "priority": null,
         "ancestors": [],
@@ -8184,20 +8277,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:07Z",
+        "updated_at": "2000-01-01T00:04:09Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8215,7 +8308,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:08Z",
+      "created_at": "2000-01-01T00:04:10Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8233,6 +8326,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 118,
         "priority": null,
         "ancestors": [],
@@ -8245,20 +8339,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:09Z",
+        "updated_at": "2000-01-01T00:04:11Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8276,7 +8370,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:10Z",
+      "created_at": "2000-01-01T00:04:12Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8294,6 +8388,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 117,
         "priority": null,
         "ancestors": [],
@@ -8306,20 +8401,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:11Z",
+        "updated_at": "2000-01-01T00:04:13Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8337,7 +8432,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:12Z",
+      "created_at": "2000-01-01T00:04:14Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8355,6 +8450,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 116,
         "priority": null,
         "ancestors": [],
@@ -8367,20 +8463,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:13Z",
+        "updated_at": "2000-01-01T00:04:15Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8398,7 +8494,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:14Z",
+      "created_at": "2000-01-01T00:04:16Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8416,6 +8512,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 115,
         "priority": null,
         "ancestors": [],
@@ -8428,20 +8525,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:15Z",
+        "updated_at": "2000-01-01T00:04:17Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8459,7 +8556,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:16Z",
+      "created_at": "2000-01-01T00:04:18Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8477,6 +8574,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 114,
         "priority": null,
         "ancestors": [],
@@ -8489,20 +8587,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:17Z",
+        "updated_at": "2000-01-01T00:04:19Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8520,7 +8618,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:18Z",
+      "created_at": "2000-01-01T00:04:20Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8538,6 +8636,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 113,
         "priority": null,
         "ancestors": [],
@@ -8550,20 +8649,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:19Z",
+        "updated_at": "2000-01-01T00:04:21Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8581,7 +8680,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:20Z",
+      "created_at": "2000-01-01T00:04:22Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8599,6 +8698,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 112,
         "priority": null,
         "ancestors": [],
@@ -8611,20 +8711,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:21Z",
+        "updated_at": "2000-01-01T00:04:23Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8642,7 +8742,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:22Z",
+      "created_at": "2000-01-01T00:04:24Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8660,6 +8760,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 111,
         "priority": null,
         "ancestors": [],
@@ -8672,20 +8773,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:23Z",
+        "updated_at": "2000-01-01T00:04:25Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8703,7 +8804,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:24Z",
+      "created_at": "2000-01-01T00:04:26Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8721,6 +8822,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 110,
         "priority": null,
         "ancestors": [],
@@ -8733,20 +8835,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:25Z",
+        "updated_at": "2000-01-01T00:04:27Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8764,7 +8866,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:26Z",
+      "created_at": "2000-01-01T00:04:28Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8782,6 +8884,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 109,
         "priority": null,
         "ancestors": [],
@@ -8794,20 +8897,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:27Z",
+        "updated_at": "2000-01-01T00:04:29Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8825,7 +8928,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:28Z",
+      "created_at": "2000-01-01T00:04:30Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8843,6 +8946,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 108,
         "priority": null,
         "ancestors": [],
@@ -8855,20 +8959,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:29Z",
+        "updated_at": "2000-01-01T00:04:31Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8886,7 +8990,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:30Z",
+      "created_at": "2000-01-01T00:04:32Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8904,6 +9008,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 107,
         "priority": null,
         "ancestors": [],
@@ -8916,20 +9021,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:31Z",
+        "updated_at": "2000-01-01T00:04:33Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -8947,7 +9052,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:32Z",
+      "created_at": "2000-01-01T00:04:34Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -8965,6 +9070,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 106,
         "priority": null,
         "ancestors": [],
@@ -8977,20 +9083,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:33Z",
+        "updated_at": "2000-01-01T00:04:35Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9008,7 +9114,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:34Z",
+      "created_at": "2000-01-01T00:04:36Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9026,6 +9132,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 105,
         "priority": null,
         "ancestors": [],
@@ -9038,20 +9145,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:35Z",
+        "updated_at": "2000-01-01T00:04:37Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9069,7 +9176,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:36Z",
+      "created_at": "2000-01-01T00:04:38Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9087,6 +9194,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 104,
         "priority": null,
         "ancestors": [],
@@ -9099,20 +9207,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:37Z",
+        "updated_at": "2000-01-01T00:04:39Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9130,7 +9238,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:38Z",
+      "created_at": "2000-01-01T00:04:40Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9148,6 +9256,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 103,
         "priority": null,
         "ancestors": [],
@@ -9160,20 +9269,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:39Z",
+        "updated_at": "2000-01-01T00:04:41Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9191,7 +9300,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:40Z",
+      "created_at": "2000-01-01T00:04:42Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9209,6 +9318,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 102,
         "priority": null,
         "ancestors": [],
@@ -9221,20 +9331,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:41Z",
+        "updated_at": "2000-01-01T00:04:43Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9252,7 +9362,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:42Z",
+      "created_at": "2000-01-01T00:04:44Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9270,6 +9380,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 101,
         "priority": null,
         "ancestors": [],
@@ -9282,20 +9393,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:43Z",
+        "updated_at": "2000-01-01T00:04:45Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9313,7 +9424,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:44Z",
+      "created_at": "2000-01-01T00:04:46Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9331,6 +9442,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 100,
         "priority": null,
         "ancestors": [],
@@ -9343,20 +9455,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:45Z",
+        "updated_at": "2000-01-01T00:04:47Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9374,7 +9486,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:46Z",
+      "created_at": "2000-01-01T00:04:48Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9392,6 +9504,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 99,
         "priority": null,
         "ancestors": [],
@@ -9404,20 +9517,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:47Z",
+        "updated_at": "2000-01-01T00:04:49Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9435,7 +9548,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:48Z",
+      "created_at": "2000-01-01T00:04:50Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9453,6 +9566,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 98,
         "priority": null,
         "ancestors": [],
@@ -9465,20 +9579,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:49Z",
+        "updated_at": "2000-01-01T00:04:51Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9496,7 +9610,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:50Z",
+      "created_at": "2000-01-01T00:04:52Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9514,6 +9628,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 97,
         "priority": null,
         "ancestors": [],
@@ -9526,20 +9641,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:51Z",
+        "updated_at": "2000-01-01T00:04:53Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9557,7 +9672,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:52Z",
+      "created_at": "2000-01-01T00:04:54Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9575,6 +9690,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 96,
         "priority": null,
         "ancestors": [],
@@ -9587,20 +9703,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:53Z",
+        "updated_at": "2000-01-01T00:04:55Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9618,7 +9734,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:54Z",
+      "created_at": "2000-01-01T00:04:56Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9636,6 +9752,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 95,
         "priority": null,
         "ancestors": [],
@@ -9648,20 +9765,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:55Z",
+        "updated_at": "2000-01-01T00:04:57Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9679,7 +9796,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:56Z",
+      "created_at": "2000-01-01T00:04:58Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9697,6 +9814,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 94,
         "priority": null,
         "ancestors": [],
@@ -9709,20 +9827,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:57Z",
+        "updated_at": "2000-01-01T00:04:59Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9740,7 +9858,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:04:58Z",
+      "created_at": "2000-01-01T00:05:00Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9758,6 +9876,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 93,
         "priority": null,
         "ancestors": [],
@@ -9770,20 +9889,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:04:59Z",
+        "updated_at": "2000-01-01T00:05:01Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9801,7 +9920,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:00Z",
+      "created_at": "2000-01-01T00:05:02Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9819,6 +9938,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 92,
         "priority": null,
         "ancestors": [],
@@ -9831,20 +9951,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:01Z",
+        "updated_at": "2000-01-01T00:05:03Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9862,7 +9982,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:02Z",
+      "created_at": "2000-01-01T00:05:04Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9880,6 +10000,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 91,
         "priority": null,
         "ancestors": [],
@@ -9892,20 +10013,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:03Z",
+        "updated_at": "2000-01-01T00:05:05Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9923,7 +10044,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:04Z",
+      "created_at": "2000-01-01T00:05:06Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -9941,6 +10062,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 90,
         "priority": null,
         "ancestors": [],
@@ -9953,20 +10075,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:05Z",
+        "updated_at": "2000-01-01T00:05:07Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -9984,7 +10106,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:06Z",
+      "created_at": "2000-01-01T00:05:08Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10002,6 +10124,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 89,
         "priority": null,
         "ancestors": [],
@@ -10014,20 +10137,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:07Z",
+        "updated_at": "2000-01-01T00:05:09Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10045,7 +10168,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:08Z",
+      "created_at": "2000-01-01T00:05:10Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10063,6 +10186,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 88,
         "priority": null,
         "ancestors": [],
@@ -10075,20 +10199,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:09Z",
+        "updated_at": "2000-01-01T00:05:11Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10106,7 +10230,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:10Z",
+      "created_at": "2000-01-01T00:05:12Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10124,6 +10248,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 87,
         "priority": null,
         "ancestors": [],
@@ -10136,20 +10261,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:11Z",
+        "updated_at": "2000-01-01T00:05:13Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10167,7 +10292,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:12Z",
+      "created_at": "2000-01-01T00:05:14Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10185,6 +10310,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 86,
         "priority": null,
         "ancestors": [],
@@ -10197,20 +10323,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:13Z",
+        "updated_at": "2000-01-01T00:05:15Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10228,7 +10354,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:14Z",
+      "created_at": "2000-01-01T00:05:16Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10246,6 +10372,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 85,
         "priority": null,
         "ancestors": [],
@@ -10258,20 +10385,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:15Z",
+        "updated_at": "2000-01-01T00:05:17Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10289,7 +10416,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:16Z",
+      "created_at": "2000-01-01T00:05:18Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10307,6 +10434,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 84,
         "priority": null,
         "ancestors": [],
@@ -10319,20 +10447,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:17Z",
+        "updated_at": "2000-01-01T00:05:19Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10350,7 +10478,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:18Z",
+      "created_at": "2000-01-01T00:05:20Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10368,6 +10496,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 83,
         "priority": null,
         "ancestors": [],
@@ -10380,20 +10509,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:19Z",
+        "updated_at": "2000-01-01T00:05:21Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10411,7 +10540,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:20Z",
+      "created_at": "2000-01-01T00:05:22Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10429,6 +10558,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 82,
         "priority": null,
         "ancestors": [],
@@ -10441,20 +10571,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:21Z",
+        "updated_at": "2000-01-01T00:05:23Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10472,7 +10602,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:22Z",
+      "created_at": "2000-01-01T00:05:24Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10490,6 +10620,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 81,
         "priority": null,
         "ancestors": [],
@@ -10502,20 +10633,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:23Z",
+        "updated_at": "2000-01-01T00:05:25Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10533,7 +10664,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:24Z",
+      "created_at": "2000-01-01T00:05:26Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10551,6 +10682,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 80,
         "priority": null,
         "ancestors": [],
@@ -10563,20 +10695,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:25Z",
+        "updated_at": "2000-01-01T00:05:27Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10594,7 +10726,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:26Z",
+      "created_at": "2000-01-01T00:05:28Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10612,6 +10744,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 79,
         "priority": null,
         "ancestors": [],
@@ -10624,20 +10757,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:27Z",
+        "updated_at": "2000-01-01T00:05:29Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10655,7 +10788,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:28Z",
+      "created_at": "2000-01-01T00:05:30Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10673,6 +10806,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 78,
         "priority": null,
         "ancestors": [],
@@ -10685,20 +10819,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:29Z",
+        "updated_at": "2000-01-01T00:05:31Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10716,7 +10850,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:30Z",
+      "created_at": "2000-01-01T00:05:32Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10734,6 +10868,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 77,
         "priority": null,
         "ancestors": [],
@@ -10746,20 +10881,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:31Z",
+        "updated_at": "2000-01-01T00:05:33Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10777,7 +10912,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:32Z",
+      "created_at": "2000-01-01T00:05:34Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10795,6 +10930,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 76,
         "priority": null,
         "ancestors": [],
@@ -10807,20 +10943,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:33Z",
+        "updated_at": "2000-01-01T00:05:35Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10838,7 +10974,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:34Z",
+      "created_at": "2000-01-01T00:05:36Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10856,6 +10992,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 75,
         "priority": null,
         "ancestors": [],
@@ -10868,20 +11005,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:35Z",
+        "updated_at": "2000-01-01T00:05:37Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10899,7 +11036,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:36Z",
+      "created_at": "2000-01-01T00:05:38Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10917,6 +11054,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 74,
         "priority": null,
         "ancestors": [],
@@ -10929,20 +11067,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:37Z",
+        "updated_at": "2000-01-01T00:05:39Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -10960,7 +11098,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:38Z",
+      "created_at": "2000-01-01T00:05:40Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -10978,6 +11116,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 73,
         "priority": null,
         "ancestors": [],
@@ -10990,20 +11129,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:39Z",
+        "updated_at": "2000-01-01T00:05:41Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11021,7 +11160,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:40Z",
+      "created_at": "2000-01-01T00:05:42Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11039,6 +11178,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 72,
         "priority": null,
         "ancestors": [],
@@ -11051,20 +11191,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:41Z",
+        "updated_at": "2000-01-01T00:05:43Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11082,7 +11222,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:42Z",
+      "created_at": "2000-01-01T00:05:44Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11100,6 +11240,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 71,
         "priority": null,
         "ancestors": [],
@@ -11112,20 +11253,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:43Z",
+        "updated_at": "2000-01-01T00:05:45Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11143,7 +11284,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:44Z",
+      "created_at": "2000-01-01T00:05:46Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11161,6 +11302,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 70,
         "priority": null,
         "ancestors": [],
@@ -11173,20 +11315,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:45Z",
+        "updated_at": "2000-01-01T00:05:47Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11204,7 +11346,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:46Z",
+      "created_at": "2000-01-01T00:05:48Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11222,6 +11364,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 69,
         "priority": null,
         "ancestors": [],
@@ -11234,20 +11377,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:47Z",
+        "updated_at": "2000-01-01T00:05:49Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11265,7 +11408,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:48Z",
+      "created_at": "2000-01-01T00:05:50Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11283,6 +11426,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 68,
         "priority": null,
         "ancestors": [],
@@ -11295,20 +11439,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:49Z",
+        "updated_at": "2000-01-01T00:05:51Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11326,7 +11470,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:50Z",
+      "created_at": "2000-01-01T00:05:52Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11344,6 +11488,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 67,
         "priority": null,
         "ancestors": [],
@@ -11356,20 +11501,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:51Z",
+        "updated_at": "2000-01-01T00:05:53Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11387,7 +11532,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:52Z",
+      "created_at": "2000-01-01T00:05:54Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11405,6 +11550,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 66,
         "priority": null,
         "ancestors": [],
@@ -11417,20 +11563,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:53Z",
+        "updated_at": "2000-01-01T00:05:55Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11448,7 +11594,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:54Z",
+      "created_at": "2000-01-01T00:05:56Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11466,6 +11612,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 65,
         "priority": null,
         "ancestors": [],
@@ -11478,20 +11625,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:55Z",
+        "updated_at": "2000-01-01T00:05:57Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11509,7 +11656,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:56Z",
+      "created_at": "2000-01-01T00:05:58Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11527,6 +11674,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 64,
         "priority": null,
         "ancestors": [],
@@ -11539,20 +11687,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:57Z",
+        "updated_at": "2000-01-01T00:05:59Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
@@ -11570,7 +11718,7 @@
         "proven": true
       },
       "notify": true,
-      "created_at": "2000-01-01T00:05:58Z",
+      "created_at": "2000-01-01T00:06:00Z",
       "payload": {
         "key": "FLD-1",
         "rank": "U",
@@ -11588,6 +11736,7 @@
         "project": "FLD",
         "advances": [],
         "assignee": "alice",
+        "due_date": null,
         "last_seq": 63,
         "priority": null,
         "ancestors": [],
@@ -11600,20 +11749,20 @@
           "unknown": [],
           "inherited_from": null
         },
-        "created_at": "2000-01-01T00:01:12Z",
+        "created_at": "2000-01-01T00:01:14Z",
         "created_by": {
           "id": "alice",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2000-01-01T00:05:59Z",
+        "updated_at": "2000-01-01T00:06:01Z",
         "priority_from": null,
         "resolved_repo": "acme/widgets",
         "external_links": [],
         "plan_artifact_id": "",
         "advances_revision": 0,
         "resolved_priority": null,
-        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
         "decisions_artifact_id": "",
         "verification_artifact_id": ""
       }
