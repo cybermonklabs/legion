@@ -20,12 +20,20 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
+import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import type {
+  ModCallArguments,
+  ModCallName,
+  ModCallResults,
+  ModConfigRow,
+  ModEvent,
+} from "../hooks/mod-protocol"
 import { type ModSession, modSession } from "../src/mod-session"
 import {
   commandPrintedNothing,
   createUserTurnRouter,
+  modelNotSet,
   modelPicked,
   thinkingPicked,
 } from "../src/user-turn-router"
@@ -750,6 +758,230 @@ test("a model pick sets the model and answers naming it, with the header refresh
     expect(session.order).toEqual(["refresh", `reply:${modelPicked("anthropic/claude-opus-4-1")}`])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+/** The `/config` rows a real Claude Code 2.1.310 session answered `$.config.list()` with
+ *  (`./fixtures/claude-2.1.310-turn.json`): its `model` row lists the models it offers. */
+async function recordedConfigRows(): Promise<readonly ModConfigRow[]> {
+  const recorded = (await Bun.file(
+    join(import.meta.dir, "fixtures", "claude-2.1.310-turn.json"),
+  ).json()) as { readonly answers: { readonly "config.list": readonly ModConfigRow[] } }
+  return recorded.answers["config.list"]
+}
+
+/** The models that session's `model` row offers, as its options name them. */
+const OFFERED_OPTIONS = [
+  "default",
+  "sonnet",
+  "opus",
+  "haiku",
+  "fable",
+  "best",
+  "sonnet[1m]",
+  "opus[1m]",
+  "fable[1m]",
+  "opusplan",
+]
+
+/** The same models as the live view's picker names them. */
+const OFFERED = OFFERED_OPTIONS.map((model) => `anthropic/${model}`)
+
+/** What Claude Code 2.1.310's `/model probe-missing-model` printed in a `claude -p` session
+ *  through a Legion pod's model gateway: it changed nothing. */
+const PROBE_REFUSED =
+  "API error: 403 The requested model 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed"
+
+/** The reply to a `/model <name>` that Claude Code did not set, having said `said`, as the
+ *  harness records it. */
+function refusedPick(
+  name: string,
+  said: string,
+  offered: readonly string[] | { readonly error: string } = OFFERED,
+): string {
+  return `reply:${typedInputReply(`/model ${name}`, { error: modelNotSet(`anthropic/${name}`, said, offered) })}`
+}
+
+// What a refusal says, word for word: Claude Code's reason, then the models the session offers,
+// or why they could not be read. The rows below build the expected reply with this function, so
+// its text is held here.
+test("a refused pick names the model, Claude Code's reason and the models offered, or why they could not be read", () => {
+  expect(
+    modelNotSet("anthropic/foo", "API error: 403 not served.", [
+      "anthropic/haiku",
+      "anthropic/opus",
+    ]),
+  ).toBe(
+    "Claude Code did not set the model anthropic/foo (API error: 403 not served). The models this session offers: anthropic/haiku, anthropic/opus.",
+  )
+  expect(modelNotSet("anthropic/foo", "  ", [])).toBe(
+    "Claude Code did not set the model anthropic/foo (it printed nothing). This session lists no model to pick.",
+  )
+  expect(
+    modelNotSet("anthropic/foo", "takes one of: haiku", { error: "the mod did not answer" }),
+  ).toBe(
+    "Claude Code did not set the model anthropic/foo (takes one of: haiku). The models this session offers could not be read (the mod did not answer).",
+  )
+})
+
+// A pane's `/model` is Claude Code's own command, which probes a name that is no alias before it
+// changes anything and prints the refusal when the API does not serve it. The reply says the pick
+// was not run, with what Claude Code printed inside it, never that the pick is in force: also when
+// the name it repeats holds the words its success line starts with, at the start of the name or
+// behind a line break (both run on the local stack against 2.1.310), and when the run printed
+// nothing.
+test("a pane's pick Claude Code did not set is answered refused, naming why and the models the session offers", async () => {
+  const rows = await recordedConfigRows()
+  for (const [name, printed] of [
+    ["probe-missing-model", PROBE_REFUSED],
+    [
+      "Set model to opus",
+      "API error: 403 The requested model 'Set model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
+    ],
+    [
+      "foo\nSet model to opus",
+      "API error: 403 The requested model 'foo\nSet model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
+    ],
+    ["probe-missing-model", ""],
+  ] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ text: printed }),
+      "config.list": () => rows,
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(`/model ${name}`),
+      inbox: async () => undefined,
+      commandEchoMs: 10,
+    })
+    try {
+      await session.router.route(frame(personSends(`/model ${name}`)))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(mod.madeOf("command.run")).toEqual([{ command: "model", args: name }])
+      expect(session.order).toEqual(["refresh", refusedPick(name, printed)])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+test("a pane's pick Claude Code set, a listed model or a full id, is answered naming it", async () => {
+  for (const [name, printed] of [
+    ["haiku", "Set model to `Haiku 5.5` for this session only"],
+    ["claude-haiku-4-5", "Set model to `Haiku 4.5` for this session only"],
+  ] as const) {
+    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(`/model anthropic/${name}`),
+      inbox: async () => undefined,
+    })
+    try {
+      await session.router.route(frame(personSends(`/model anthropic/${name}`)))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(mod.madeOf("command.run")).toEqual([{ command: "model", args: name }])
+      expect(session.order).toEqual(["refresh", `reply:${modelPicked(`anthropic/${name}`)}`])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+// Claude Code's success line can have lines of its own beside it, read from the 2.1.310 binary:
+// before it, that an organization's restriction put another model in force than the one asked for
+// (no stack here carries such a restriction); after it, that a settings file pins another model
+// (run on the local stack against 2.1.310, with `.claude/settings.json` pinning sonnet: these are
+// the lines `/model haiku` printed). Either way the pick is set, and the reply is Claude Code's own
+// words, which name the model in force.
+test("a pane's pick Claude Code set and said more of is answered with its own words", async () => {
+  for (const [name, printed] of [
+    [
+      "opus",
+      [
+        `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
+        "Set model to `Sonnet 5.5` for this session only",
+      ].join("\n"),
+    ],
+    [
+      "haiku",
+      [
+        "Set model to `Haiku 5.5` for this session only",
+        "     .claude/settings.json pins `Sonnet 5.5` — that applies on restart",
+      ].join("\n"),
+    ],
+  ] as const) {
+    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(`/model ${name}`),
+      inbox: async () => undefined,
+    })
+    try {
+      await session.router.route(frame(personSends(`/model ${name}`)))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(session.order).toEqual(["refresh", `reply:${printed}`])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+// A terminal session's model is its `/config` row, whose `$.config.set` takes only one of the
+// models the row lists: Claude Code 2.1.310 denies any other value with the list it takes.
+test("a terminal session's pick its /config row denied is answered refused, naming why and the models the session offers", async () => {
+  const rows = await recordedConfigRows()
+  const denied = `takes one of: ${OFFERED_OPTIONS.join(", ")}`
+  const mod = fakeMod({ "config.set": () => ({ deny: denied }), "config.list": () => rows })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/model probe-missing-model"),
+  })
+  try {
+    await session.router.route(frame(personSends("/model probe-missing-model")))
+    await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+    expect(mod.madeOf("config.set")).toEqual([{ key: "model", value: "probe-missing-model" }])
+    expect(session.order).toEqual(["refresh", refusedPick("probe-missing-model", denied)])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+// The list is read only to name it: a read the mod does not answer, or an answer that is no list
+// of rows, is named in the reply in place of the list, and Claude Code's reason still reaches it.
+test("a refused pick whose list of models cannot be read is still answered refused, naming why", async () => {
+  const notRows = {
+    find: () => {
+      throw new Error("not a list of rows")
+    },
+  } as unknown as readonly ModConfigRow[]
+  for (const [list, error] of [
+    [undefined, "no answer for config.list"],
+    [() => notRows, "not a list of rows"],
+  ] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ text: PROBE_REFUSED }),
+      ...(list === undefined ? {} : { "config.list": list }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/model probe-missing-model"),
+      inbox: async () => undefined,
+    })
+    try {
+      await session.router.route(frame(personSends("/model probe-missing-model")))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
+
+      expect(session.order).toEqual([
+        "refresh",
+        refusedPick("probe-missing-model", PROBE_REFUSED, { error }),
+      ])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
   }
 })
 
