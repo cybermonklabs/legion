@@ -1,0 +1,16 @@
+tools:
+  - name: bun-linux-x64
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: bun-linux-x64-baseline
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: bun-linux-aarch64
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60

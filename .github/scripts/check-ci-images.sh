@@ -235,6 +235,7 @@ from ci_images import (
     row_kind,
     row_tag,
     split_reference,
+    upstream_go,
     upstream_parts,
 )
 
@@ -1094,8 +1095,9 @@ def judge(path: str, line: int, text: str, how: str) -> None:
     # carries no upstream tag to read a Go version out of.
     if row.kind != UPSTREAM:
         return
-    _, row_repository, carried, _ = upstream_parts(row.source)
-    if row_repository == GOLANG_REPOSITORY and carried.partition("-")[0] != go_pin:
+    claimed = upstream_go(row.source)
+    if claimed is not None and claimed != go_pin:
+        carried = upstream_parts(row.source)[2]
         version = one_line(carried) if carried else "no version this check can read"
         problems.append(
             f"{path}:{line}: {how} names the row for {one_line(row.source)} on line {row.line} of "

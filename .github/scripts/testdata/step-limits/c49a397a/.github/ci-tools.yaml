@@ -1,0 +1,76 @@
+tools:
+  - name: crane
+    primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: crane-aarch64
+    primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: gotestsum
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: gotestsum-aarch64
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: mise
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: mise-aarch64
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: jj
+    primary: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: jj-aarch64
+    primary: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: bun-linux-x64
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: bun-linux-x64-baseline
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: bun-linux-aarch64
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: quint
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: quint-aarch64
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: quint-evaluator
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: quint-evaluator-aarch64
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60

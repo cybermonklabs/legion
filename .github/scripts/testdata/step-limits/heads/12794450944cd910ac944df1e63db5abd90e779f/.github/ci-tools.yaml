@@ -1,0 +1,31 @@
+tools:
+  - name: gotestsum
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: gotestsum-aarch64
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: mise
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: mise-aarch64
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: jj
+    primary: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: jj-aarch64
+    primary: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60

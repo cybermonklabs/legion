@@ -65,6 +65,18 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
     return host, path, tag, digest
 
 
+def upstream_go(upstream: str) -> str | None:
+    """The Go version an upstream claims: for a library/golang upstream, the part of its tag before
+    the first `-` (`1.27.1` of `1.27.1-alpine`), "" where it names no tag; None for any other image.
+
+    mirror-ci-images.sh checks a row's bytes against this version, check-ci-images.sh's rule 7
+    holds a Go FROM's row to the pinned Go by it, and step-limits.py counts the copy's reads of a
+    config by it: a tag one of them read as another Go than the rest would let a row's label and
+    its bytes disagree unseen, or size the copy's step for reads it does not make."""
+    _, path, tag, _ = upstream_parts(upstream)
+    return tag.partition("-")[0] if path == "library/golang" else None
+
+
 # ---------------------------------------------------------------- a row's kind, and its tag
 # The two kinds of row, each saying where the row's bytes came from: a row carrying `upstream:`
 # is a copy .github/scripts/mirror-ci-images.sh makes with `crane copy`, and a row carrying

@@ -1,0 +1,96 @@
+tools:
+  - name: crane
+    primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: crane-aarch64
+    primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: changie
+    primary: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_amd64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: changie-aarch64
+    primary: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: gotestsum
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: gotestsum-aarch64
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: mise
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: mise-aarch64
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: jj
+    primary: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: jj-aarch64
+    primary: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: bun-linux-x64
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: bun-linux-x64-baseline
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: bun-linux-aarch64
+    primary: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+  - name: elan
+    primary: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: elan-aarch64
+    primary: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-aarch64-unknown-linux-gnu.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+  - name: uv
+    primary: https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz
+    primary_member: uv-x86_64-unknown-linux-gnu/uv
+    second_source: pypi
+    max_time: 60
+  - name: pulumi-docker
+    primary: https://github.com/pulumi/pulumi-docker/releases/download/v4.11.0/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
+    primary_member: ""
+    second_source: pulumi-releases
+    max_time: 60
+  - name: pulumi-cli
+    primary: https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-linux-x64.tar.gz
+    primary_member: ""
+    second_source: github-release
+    max_time: 60
+  - name: helm
+    primary: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60

@@ -83,9 +83,8 @@ fi
 rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
 import yaml
 
-from ci_images import BUILT, row_kind, upstream_parts
+from ci_images import BUILT, row_kind, upstream_go
 
-GOLANG = "library/golang"
 # Which kind a row is, is ci_images.row_kind's, the one reader of that every script of this
 # repository shares: a row carrying `upstream:` is one this script copies, and a row carrying
 # `built:` is one this repository builds. The kind travels to the loop below as the literal
@@ -118,11 +117,7 @@ for row in document["images"]:
     # digest, which is what the copy asks for: crane drops a tag written before the `@`.
     labelled = source.partition("@")[0]
     reference = f"{labelled}@{row['digest']}"
-    # The Go version this row's label claims, empty where the row copies another image or
-    # names no tag. The Go a `1.27.1-alpine` tag names is the part before the first `-`, which
-    # is how rule 7 of check-ci-images.sh reads the same tag.
-    _, repository, tag, _ = upstream_parts(source)
-    claimed_go = tag.partition("-")[0] if repository == GOLANG else ""
+    claimed_go = upstream_go(source) or ""
     print("\t".join((registry, row["tag"], row["digest"], reference, kind, claimed_go)))
 PY
 )

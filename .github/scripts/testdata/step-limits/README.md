@@ -86,6 +86,13 @@ The job logs, in `job-logs/<job>.txt` (the repository's `.gitignore` ignores a `
 `head-60502d9f/` holds files of commit `60502d9f`, from the local git store with `git show 60502d9f:<path>`: `.github/workflows/ci.yaml` trimmed to its jobs `claude-envoy` and `daemon-go`, `.github/workflows/ci-job-claude-envoy.yaml` to `claude-envoy`, `.github/workflows/ci-job-daemon-go.yaml` to `daemon-go-race-legs`, and `.github/actions/install-tmux/action.yml` and `.github/scripts/install-frozen-bun.sh` whole.
 It is the head the alias table maps the window's identities to (`install-frozen-bun.sh 90`, `install-tmux`), and the tree whose 5-minute `Install tmux` limit `audit` holds job 144788370169 against.
 
+## The files a tree's bounds are sized from
+
+`step-limits.py` sizes a step's ladders from the `.github/ci-tools.yaml` of the tree it reads, so each tree above whose steps fetch through `ci_tools_fetch` holds its commit's: `c49a397a/`, `head-60502d9f/`, and under `heads/` those of `12794450`, `1bd63079`, `64c76929`, `cbfe6ae4`, `cc0bdda1` and `f8b63c43`.
+Each is trimmed to the rows that tree's steps fetch, and each row to the keys a fetch's ladders are sized by, `name`, `primary`, `primary_member`, `second_source` and `max_time`, as the commit holds them.
+Each was captured on 2026-12-06 with `git show <commit>:.github/ci-tools.yaml`: `c49a397a`'s and `60502d9f`'s from the local git store, and each of `heads/` from a scratch repository after `git fetch --depth 1 --filter=blob:none https://github.com/cybermonklabs/legion.git <head>`.
+`heads/f8b63c43…/.github/scripts/ci-tools-proof.sh` holds that commit's `STAGED_ROWS` line, the one line of it `step-limits.py` reads, below a shebang and the ShellCheck directive a line used nowhere else in the file needs.
+
 ## Trees written for the cases
 
 `reads/` and `e2e-legs/` are copies of no commit: each is written for the cases of `step-limits.test.sh` that hold a rule of `list` on a tree of their own, not on the step names of the real tree.
