@@ -1,11 +1,8 @@
 name: Browser Image
 
 on:
-  # ci.yaml's browser-image job calls this file on every run of ci.yaml whose changes job selects
-  # browser_image; ci.yaml runs on no push to main. This is the one path that pushes this image.
-  # The build decides for itself whether to push (the decide step below), and that decision gates
-  # the build itself, so a run whose change leaves the image's bytes as they were builds nothing
-  # and pushes nothing.
+  # ci.yaml selects this workflow on a pull request or merge group. A manual dispatch also uses
+  # the build's recipe-label decision, so an unchanged recipe publishes no new image.
   workflow_call:
     inputs:
       ci-ok-changes:
@@ -431,12 +428,13 @@ jobs:
       # required on a pull request and a merge group, so this reports on every call rather than
       # on pull requests alone. This step and the checkout below run
       # on every call, whether or not this run built anything: a call that reported nothing
-      # would leave ci-ok waiting on a job of its `needs:` that never answered. The build
+      # would leave ci-ok waiting on a job of its `needs:` that never answered. A manual dispatch
+      # supplies no router payload and has no ci-ok to report, so it skips both steps. The build
       # checked out the pull request's head, which may predate that step, so the workspace is
       # first checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always()
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2 # 1.5 × 41 s
         with:
@@ -444,7 +442,7 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this is the run's last job
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image
