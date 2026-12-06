@@ -28,7 +28,7 @@ import { ThreadTitle } from "./ThreadTitle";
  * tag and the whole issue key and title - then the thread itself, exactly as the reading pane
  * draws it and collapsed the same way (`ThreadBody`), and the three controls a thread row offers:
  * **Open**, **Mark read**, and the **Dismiss** that takes the row out of the Inbox - **Move to
- * Inbox** in the Dismissed view - which the list it is drawn in provides (`DismissControl`). A
+ * Inbox** in Done - which the list it is drawn in provides (`DismissControl`). A
  * thread anchored in a document shows the text it is anchored to rather than the document: a card
  * is no place to open one. Mark read is held while its write is out (`heldPress`).
  */

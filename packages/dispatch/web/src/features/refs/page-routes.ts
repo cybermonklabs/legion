@@ -463,7 +463,8 @@ export function routeIsInbox(pathname: string): boolean {
   );
 }
 
-/** The signed-in person's answers and ask replies (`AnswersPage`), linked from the Inbox page. */
+/** Where the Answered by you page stood: an old link of it opens Done, the Inbox's view of the
+ *  asks the reader answered and the threads they dismissed (`/?show=done`, `app.tsx`). */
 export const ANSWERS_PATH = "/answers";
 
 /** One person's page (`PersonPage`), linked from the signed-in login in the rail. */

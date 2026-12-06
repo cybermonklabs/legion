@@ -18,7 +18,6 @@ import { AuthGate } from "./app";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
-import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/margin/Margin";
@@ -706,7 +705,9 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-test("the Inbox page links to the answers page, which renders at /answers", async () => {
+// The Answered by you page is Done now: the Inbox's head draws the Done control where its link
+// stood, and an old link to `/answers` opens the Inbox in Done.
+test("the Inbox page draws the Done control, and /answers opens the Inbox in Done", async () => {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -748,15 +749,26 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
   try {
     const inbox = renderRoute("/");
     await screen.findByRole("heading", { name: "Inbox" });
-    expect(screen.getByRole("link", { name: "Answered by you" })).toHaveAttribute(
-      "href",
-      "/answers"
+    expect(await screen.findByRole("button", { name: "Done" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
     );
+    expect(screen.queryByRole("link", { name: "Answered by you" })).not.toBeInTheDocument();
+    expect(listMyAnswers).not.toHaveBeenCalled();
     inbox.unmount();
 
     const answers = renderRoute("/answers");
-    expect(await screen.findByRole("heading", { name: "Answered by you" })).toBeTruthy();
-    expect(await screen.findByText("You have not answered or replied on an ask yet.")).toBeTruthy();
+    await screen.findByRole("heading", { name: "Inbox" });
+    expect(await screen.findByRole("button", { name: "Done" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(
+      await screen.findByText(
+        "Nothing here yet. The threads you dismiss and the asks you answer come here."
+      )
+    ).toBeTruthy();
+    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 });
     answers.unmount();
   } finally {
     getInbox.mockRestore();

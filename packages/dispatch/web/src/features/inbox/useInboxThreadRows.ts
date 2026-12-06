@@ -1,16 +1,40 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useMemo } from "react";
 
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import {
+  dismissedThreadsQuery,
+  inboxThreadsQuery,
+  myAgreementsQuery,
+  myAnswersQuery,
+} from "../../api/queries";
+import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
+import { doneRows } from "./done";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
 
 /** The Inbox read's answer where it holds no thread, which the route sends as `rows: null`: one
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
+
+/** No Agree mark at all: what Done holds before the reads of its marks answer, and what every
+ *  other view holds. One map, so a render that reads none hands its consumers the same one. */
+const NO_MARKS: ReadonlyMap<number, MyAgreementRow> = new Map();
+
+/** The Agree marks Done's reads of them answered, by the event id of the answer each endorses:
+ *  one function for every render, so the query layer hands back the same map until a read
+ *  changes. */
+function marksByAnswer(
+  results: readonly { readonly data?: { readonly rows?: readonly MyAgreementRow[] | null } }[]
+): ReadonlyMap<number, MyAgreementRow> {
+  if (results.length === 0) return NO_MARKS;
+  const byEvent = new Map<number, MyAgreementRow>();
+  for (const result of results) {
+    for (const mark of result.data?.rows ?? []) byEvent.set(mark.answer_event_id, mark);
+  }
+  return byEvent;
+}
 
 /** The thread side of the Inbox: the rows it lists, the mark a write over that list carries, and
  *  the page behind **Show more** where the list is paged. */
@@ -33,29 +57,44 @@ export interface InboxThreadRows {
    *  list holds none of its rows. */
   readonly ready: boolean;
   readonly rows: readonly InboxListRow[];
-  /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
-   *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
+  /** Reads the next page of Done, of whichever of its two reads is behind, or undefined where
+   *  there is none to read: the Inbox's own list is unpaged, and Done's reads are at their
+   *  ends. */
   readonly showMore: (() => void) | undefined;
   /** Whether the page **Show more** asks for is already on its way. */
   readonly showingMore: boolean;
+  /** In Done, the refusal of its answers read, the dismissed threads standing without the asks
+   *  the reader answered; undefined while it has none, and in every other view. */
+  readonly answersError: Error | undefined;
+  /** In Done, the refusal of its Dismissed read, the answered asks standing without the threads
+   *  the reader dismissed; undefined while it has none, and in every other view. */
+  readonly dismissedError: Error | undefined;
+  /** In Done, the reader's Agree marks on the asks it has loaded, by the event id of the answer
+   *  each endorses; none in every other view. */
+  readonly marks: ReadonlyMap<number, MyAgreementRow>;
 }
 
 /**
- * The reader's own threads as Inbox rows: the unpaged read of their Inbox, the paged read of what
- * they have dismissed out of it, and the pointer hold over whichever is showing.
+ * The reader's own threads as Inbox rows: the unpaged read of their Inbox, or Done - the paged
+ * read of what they have dismissed out of it and the paged read of the asks they answered or
+ * replied to (`doneRows`), with their Agree marks - and the pointer hold over whichever is showing.
  *
  * A thread stays in the Inbox, read or not, until it is dismissed, so the Inbox read answers for
  * every row the list draws and reading one takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and **Show more** follows its cursor.
+ * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and the answers read newest first, 50 at
+ * a time; **Show more** reads the next page of whichever is behind.
  */
 export function useInboxThreadRows({
   asksOnly,
+  keptAt,
   listRef,
   show,
 }: {
   /** Whether this list is narrowed to asks (an agent filter, or `?section=needs-you`), which
    *  lists no thread row at all. */
   asksOnly: boolean;
+  /** In Done, the place a row whose answer the reader changed from it keeps (`doneRows`). */
+  keptAt: ReadonlyMap<string, string>;
   /** The list the pointer travels across, which the motion hold watches. */
   listRef: RefObject<HTMLElement | null>;
   /** Which of the reader's two lists is showing. */
@@ -69,43 +108,89 @@ export function useInboxThreadRows({
     ...inboxThreadsQuery(),
     enabled: human && !asksOnly && show === "inbox",
   });
+  const done = show === "done";
   const dismissed = useInfiniteQuery({
     ...dismissedThreadsQuery(),
-    enabled: human && !asksOnly && show === "dismissed",
+    enabled: human && !asksOnly && done,
   });
+  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
   const pages = dismissed.data?.pages;
+  const answerPages = answers.data?.pages;
+  // The marks of the asks each page of the answers read holds, one read per page, so a page
+  // read later adds one read and refreshes none of the others.
+  const marks = useQueries({
+    combine: marksByAnswer,
+    queries: (done ? (answerPages ?? []) : []).map((page) => {
+      const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
+      return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
+    }),
+  });
   // One array per set of pages, and the same array until they change: the motion hold adopts what
   // it is given by identity (`motion-hold.ts`), so a fresh `flatMap` on every render would have it
   // adopt - and so re-render - for ever. The Inbox read above hands over its own `rows`, which the
   // query cache keeps for it. Either is undefined only while it has no answer.
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
-  const read =
-    show === "dismissed"
-      ? paged
-      : threads.data === undefined
+  const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
+  // Done waits for both of its reads, but for a refused one: the other's rows stand on their own,
+  // and the list says which read failed (`answersError`, `dismissedError`). Two refused reads
+  // draw no list, as a refused Inbox read draws none.
+  const doneRead = useMemo(() => {
+    if (!done) return undefined;
+    if (paged === undefined && !dismissed.isError) return undefined;
+    if (answered === undefined && !answers.isError) return undefined;
+    if (paged === undefined && answered === undefined) return undefined;
+    return doneRows({
+      answers: answered ?? [],
+      dismissed: paged ?? [],
+      keptAt,
+      more: { answers: answers.hasNextPage, dismissed: dismissed.hasNextPage },
+    });
+  }, [
+    answered,
+    answers.hasNextPage,
+    answers.isError,
+    dismissed.hasNextPage,
+    dismissed.isError,
+    done,
+    keptAt,
+    paged,
+  ]);
+  const inboxRows = useMemo(
+    () =>
+      threads.data === undefined
         ? undefined
-        : (threads.data.rows ?? NO_THREADS);
+        : (threads.data.rows ?? NO_THREADS).map(
+            (thread): InboxListRow => ({ kind: "thread", thread })
+          ),
+    [threads.data]
+  );
+  const read = done ? doneRead?.rows : inboxRows;
   // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adopted = useMotionHold(read, listRef);
-  const listed = asksOnly ? [] : (adopted ?? []);
   const reads = human && !asksOnly;
-  const shownRead = show === "dismissed" ? dismissed : threads;
+  const behind = doneRead?.behind;
+  const more = behind === "answers" ? answers : dismissed;
   return {
     answered: asksOnly || adopted !== undefined,
-    // The mark of the read these rows came from: the Dismissed view's is its first page's, the
-    // one snapshot its cursor walks on from.
-    asOf: show === "dismissed" ? pages?.[0]?.as_of : threads.data?.as_of,
+    answersError: done && answers.isError ? answers.error : undefined,
+    dismissedError: done && dismissed.isError ? dismissed.error : undefined,
+    // The mark of the read these rows came from: Done's is its dismissed read's first page's, the
+    // one snapshot that read's cursor walks on from, which a Move to Inbox of the whole narrowing
+    // carries.
+    asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
+    marks,
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
     // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
     // null`) has nothing to keep back.
     ready:
       !reads ||
-      (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
-    rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
-    showMore:
-      show === "dismissed" && dismissed.hasNextPage
-        ? () => void dismissed.fetchNextPage()
-        : undefined,
-    showingMore: dismissed.isFetchingNextPage,
+      (done
+        ? (dismissed.isFetched || dismissed.isError) &&
+          (answers.isFetched || answers.isError) &&
+          ((dismissed.isError && answers.isError) || adopted !== undefined)
+        : threads.isFetched && (threads.isError || read === undefined || adopted !== undefined)),
+    rows: asksOnly ? [] : (adopted ?? []),
+    showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
+    showingMore: done && more.isFetchingNextPage,
   };
 }

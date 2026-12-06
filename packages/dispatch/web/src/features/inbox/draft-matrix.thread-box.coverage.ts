@@ -282,7 +282,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ThreadCardRow | address prop | <ThreadCardRow {...shared}>", {
     reason: REASONS[13],
   }),
-  ...answers('InboxBody | ThreadCardRow | conditional | !(row.kind === "ask") ? …', {
+  ...answers('InboxBody | ThreadCardRow | early return | if (row.kind === "ask") return …', {
+    reason: REASONS[13],
+  }),
+  ...answers('InboxBody | ThreadCardRow | early return | if (row.kind === "answered") return …', {
     reason: REASONS[13],
   }),
   ...answers('InboxBody | ThreadCardRow | early return | if (mode !== "cards") return …', {

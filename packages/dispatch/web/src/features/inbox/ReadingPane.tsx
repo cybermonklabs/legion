@@ -35,6 +35,7 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
+import { AnsweredPane } from "./DonePane";
 import type { InboxListRow } from "./list-row";
 import {
   artifactQueryOptions,
@@ -70,7 +71,8 @@ function subjectOf(ask: InboxRow): PaneSubject {
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
   onAnswered: (askId: string) => void;
-  /** The selected row: an open ask, or a thread of the reader's own. */
+  /** The selected row: an open ask, a thread of the reader's own, or in Done an ask they
+   *  answered. */
   row: InboxListRow;
   viewer: string | undefined;
 }
@@ -591,6 +593,9 @@ function DecisionBody({
 export function ReadingPane({ onAnswered, row, viewer }: ReadingPaneProps): ReactNode {
   if (row.kind === "thread") {
     return <ThreadPane thread={row.thread} />;
+  }
+  if (row.kind === "answered") {
+    return <AnsweredPane answered={row.answered} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);

@@ -297,9 +297,9 @@ export const inboxThreadsQuery = () =>
     queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
-/** What the reader has dismissed out of their Inbox, newest dismissal first, which the View
- *  menu's **Dismissed** draws: `INBOX_DISMISSED_PAGE` rows a page, each next page read from the
- *  last one's `next_cursor` by the list's own **Show more**. */
+/** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
+ *  `INBOX_DISMISSED_PAGE` rows a page, each next page read from the last one's `next_cursor` by
+ *  Done's own **Show more**. */
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
@@ -643,6 +643,33 @@ export const nextOffsetPage = (last: {
   const read = last.offset + (last.rows ?? []).length;
   return read < last.total ? read : undefined;
 };
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and the record of each. The answer
+ *  and reply events refresh it (`api/event-refresh.ts`), and so does a change of answer
+ *  (`useAskAnswerForm`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
+
+/** The prefix of every read of the reader's own Agree marks, which an Agree press refreshes. */
+export const myAgreementsKey = ["me", "agreements"] as const;
+
+/** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
+ *  first, in one read of the route's largest page: Done reads the marks of the asks one page of
+ *  the answers read holds, 50 at most, and the route takes 200 ids
+ *  (`MY_AGREEMENTS_ASKS`). */
+export const MY_AGREEMENTS_ASKS = 200;
+export const myAgreementsQuery = (askIds: readonly string[]) =>
+  queryOptions({
+    queryKey: [...myAgreementsKey, askIds],
+    queryFn: () => api.listMyAgreements({ ask: askIds.join(","), limit: MY_AGREEMENTS_ASKS }),
+  });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
  *  project is its own entry: the Settings page's Legion section reads one entry per project

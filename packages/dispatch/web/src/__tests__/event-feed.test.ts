@@ -940,7 +940,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "rootComment", "comments"],
     spares: ["inbox", "projectInbox", "ask", "asks", "answers", "replies", "steps"],
   },
-  "a reply on an ask refreshes the ask, its Inbox row and the answers page": {
+  "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
     refreshes: ["ask", "inbox", "projectInbox", "asks", "answers"],
     spares: ["projects", "pinned"],
@@ -1723,9 +1723,9 @@ const rules: Record<string, Rule> = {
       refreshes: ["comment", "rootComment", "comments"],
       spares: ["inboxThreads", "replies"],
     },
-  // The answers page lists the viewer's answers and replies on asks: a comment on no ask is none
-  // of them, and neither is the ask list or the Inbox row of an ask.
-  "a delete of a comment on no ask leaves the answers page and every ask read alone": {
+  // Done's answers read lists the viewer's answers and replies on asks: a comment on no ask is
+  // none of them, and neither is the ask list or the Inbox row of an ask.
+  "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox", "projectInbox"],
@@ -1859,7 +1859,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
     commentCorrections,
     ["commentBlock", "commentBlockPinned"],
   ],
-  ["the answers page", commentCorrections, ["answers"]],
+  ["Done's answers read", commentCorrections, ["answers"]],
   ["every read of the message's blocks", messageCorrections, ["messageBlock"]],
   [
     "the Agents page's conversation the message is aimed at",

@@ -8,6 +8,7 @@ import {
   listMyAnswers,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
+import { DONE } from "./inbox-pane";
 import {
   ANCHOR,
   answeredQuestionPreview,
@@ -36,11 +37,10 @@ import { asUser } from "./users";
  * its author wrote keeps those words; and an address whose target does not exist reads as the
  * address, since there is no name to read it as.
  *
- * The one-line preview is read on the Answers page, whose row is a record and so draws live
- * links. The Replies page carried it until
- * INFRA-450 deleted that page, and the Inbox that took its rows draws a thread whole with live
- * links rather than a preview of it, so the preview a reader still meets is an answered ask's
- * question (`answeredQuestionPreview`).
+ * The one-line preview is read on an answered ask's row in Done, which is a record and so draws
+ * live links. The Replies page carried it until INFRA-450 deleted that page, and the Inbox that
+ * took its rows draws a thread whole with live links rather than a preview of it, so the preview
+ * a reader still meets is an answered ask's question (`answeredQuestionPreview`).
  */
 
 // Each row seeds the shared world, writes a second version of the host's spec, an anchored
@@ -70,7 +70,7 @@ interface Written {
   readonly thread: string;
   /** The reply holding the text, which is the turn the Inbox row draws it in. */
   readonly reply: string;
-  /** The answered ask whose question holds the text, which is its Answers row's id. */
+  /** The answered ask whose question holds the text, which is its row's id in Done. */
   readonly ask: string;
 }
 
@@ -99,7 +99,7 @@ function forms(kind: TargetKind, target: Target): readonly string[] {
  * version; then an anchored comment writing the bare and self-addressed forms and the missing
  * addresses; then, per form and per missing address, a thread whose reply is that text alone -
  * which the Inbox lists as a Reply row - and an ask whose question is that same text, answered
- * by the reader so the Answers page draws its one-line preview.
+ * by the reader so its row in Done draws its one-line preview.
  */
 async function seedTitles(): Promise<Seeded> {
   const world = await seedReferenceWorld();
@@ -165,8 +165,8 @@ async function seedTitles(): Promise<Seeded> {
       { body: text, reply_to: root.id },
       referenceAgent
     );
-    // The ask is the session's, the answer the reader's: that is what puts a row on their
-    // Answers page, and the row's preview is the question the session wrote.
+    // The ask is the session's, the answer the reader's: that is what puts a row in their Done,
+    // and the row's preview is the question the session wrote.
     const ask = await createAsk(
       world.host.key,
       { options: [{ label: "Yes" }, { label: "No" }], question: text },
@@ -175,7 +175,7 @@ async function seedTitles(): Promise<Seeded> {
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
     written.set(text, { ask: ask.id, reply: reply.id, thread: root.id });
   }
-  // Each answered ask is one row of alice's Answers page, under the question the session wrote.
+  // Each answered ask is one row of alice's Done, under the question the session wrote.
   const answers = await listMyAnswers({ limit: 50 });
   expect(new Map((answers.rows ?? []).map((row) => [row.ask_id, row.question]))).toEqual(
     new Map([...written].map(([text, where]) => [where.ask, text]))
@@ -300,11 +300,11 @@ for (const kind of KINDS) {
         );
       }
 
-      // The one-line preview the Answers page carries now that the Replies page is gone. The
-      // row is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so
-      // its references are live links, where a preview inside a control - the collapsed card
-      // above - draws them as spans.
-      await page.goto("/answers");
+      // The one-line preview an answered ask's row in Done carries now that the Replies page is
+      // gone. The row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
+      // `answers-subject`), so its references are live links, where a preview inside a control -
+      // the collapsed card above - draws them as spans.
+      await page.goto(DONE);
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const preview = answeredQuestionPreview(page, seeded.written.get(text)?.ask ?? "");
         const link = preview.locator(`a[data-dispatch-ref="${target.address}"]`);
@@ -409,9 +409,9 @@ test("a link its author worded keeps its words in the document, and an address w
 
     // The same preview for an address whose target is missing: it reads as written, since
     // there is no title to read it as.
-    const answersAnswered = missingAnswered(page, seeded);
-    await page.goto("/answers");
-    await answersAnswered;
+    const doneAnswered = missingAnswered(page, seeded);
+    await page.goto(DONE);
+    await doneAnswered;
     for (const { address } of seeded.missing) {
       const preview = answeredQuestionPreview(page, seeded.written.get(address)?.ask ?? "");
       await expectWordsWithNoLink(preview, address);

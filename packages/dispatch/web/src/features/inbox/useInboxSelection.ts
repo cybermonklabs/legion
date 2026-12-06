@@ -192,8 +192,8 @@ export interface InboxSelection {
  * have set its own moment since marking it - so the marks a press writes are the ones this view
  * is drawing. **Select all** is the other promise: every row the narrowing matches. The Inbox's
  * own thread read is unpaged, so one Dismiss under it names every matching thread id, the rows
- * behind **Show more** and inside a folded band with them (A12); only the paged Dismissed view
- * has ids it has not loaded, and there the press names the list's own narrowing instead (`asOf`).
+ * behind **Show more** and inside a folded band with them (A12); only Done's paged list has ids
+ * it has not loaded, and there the press names the list's own narrowing instead (`asOf`).
  * Snooze is unchanged by **Select all**: it defers the marked asks the view is drawing, never a
  * moment the reader set on a row they cannot see.
  */
@@ -384,8 +384,8 @@ export function useInboxSelection({
   };
   // One press over the threads the bar is counting, through the one dismiss write. The ids are
   // in hand wherever the list that holds them is unpaged, which the Inbox's own read is, so the
-  // press names them - a **Select all** of a band wider than a page included. The Dismissed view
-  // is the one list the server pages, and there a **Select all** has ids it never loaded: that
+  // press names them - a **Select all** of a band wider than a page included. Done's list is the
+  // one the server pages, and there a **Select all** has ids it never loaded: that
   // press names the list's own narrowing and the mark the list was read at instead, as **Mark
   // all read** does, which is offered only where nothing is typed in the search box (`asOf`).
   const dismissPick = () => {

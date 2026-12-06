@@ -1,0 +1,87 @@
+{
+  "items": [
+    {
+      "ask_id": "00000000-0000-4000-8000-000000000001",
+      "ask_kind": "question",
+      "ask_state": "open",
+      "at": "2026-01-01T00:00:03Z",
+      "current": false,
+      "edited_at": null,
+      "kind": "reply",
+      "owner": {
+        "issue": {
+          "key": "DONE-1",
+          "title": "The rows the Done view draws"
+        }
+      },
+      "question": "Which database?",
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000001",
+      "reply": {
+        "body": "Alice's reply.",
+        "id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "answer": {
+        "act": {
+          "scopes": [
+            "person",
+            "approve"
+          ],
+          "session": "session-owner-proxy",
+          "token_id": "00000000-0000-4000-8000-000000000003",
+          "token_name": "owner-proxy"
+        },
+        "at": "2026-01-01T00:00:02Z",
+        "selected": [
+          "No"
+        ],
+        "text": "The owner proxy's answer.",
+        "user": "alice"
+      },
+      "ask_id": "00000000-0000-4000-8000-000000000004",
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "at": "2026-01-01T00:00:02Z",
+      "current": true,
+      "edited_at": null,
+      "kind": "answer",
+      "owner": {
+        "issue": {
+          "key": "DONE-1",
+          "title": "The rows the Done view draws"
+        }
+      },
+      "question": "Which region?",
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000004"
+    },
+    {
+      "answer": {
+        "at": "2026-01-01T00:00:01Z",
+        "selected": [
+          "Yes"
+        ],
+        "text": null,
+        "user": "alice"
+      },
+      "ask_id": "00000000-0000-4000-8000-000000000005",
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "at": "2026-01-01T00:00:01Z",
+      "current": true,
+      "edited_at": null,
+      "kind": "answer",
+      "owner": {
+        "issue": {
+          "key": "DONE-1",
+          "title": "The rows the Done view draws"
+        }
+      },
+      "question": "Which transport?",
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005"
+    }
+  ],
+  "limit": 50,
+  "offset": 0,
+  "total": 3
+}

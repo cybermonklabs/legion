@@ -1,8 +1,4 @@
-import {
-  awaitsDecision,
-  INBOX_DISMISSED_PAGE,
-  INBOX_THREAD_KINDS,
-} from "@legion/contracts/dispatch-api-constants";
+import { awaitsDecision, INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -17,7 +13,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { Link } from "react-router-dom";
 
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
@@ -75,13 +70,14 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { ANSWERS_PATH, INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   buildReferencePath,
+  INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
-  INBOX_SHOWS,
   INBOX_SORTS,
+  type InboxAnsweredBy,
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
@@ -97,12 +93,12 @@ import {
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
-import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
+import { closestMatching, focusedMatching, focusOnDocument, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
 import {
   AskAssignWritesContext,
@@ -118,6 +114,18 @@ import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
+import {
+  DONE_AGREE_SELECTOR,
+  DONE_CHANGE_SELECTOR,
+  DoneActLine,
+  DoneActWords,
+  DoneControl,
+  type DoneView,
+  DoneViewContext,
+} from "./DoneControls";
+import { AnsweredCard } from "./DonePane";
+import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
+import { DONE_WORDS } from "./done-words";
 import { inboxEntryState } from "./entry-state";
 import {
   ALL_GROUP_KEY,
@@ -137,6 +145,8 @@ import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
+  type AnsweredAsk,
+  answeredReferenceRoute,
   type InboxListRow,
   rowId,
   rowLastActivityAt,
@@ -198,9 +208,9 @@ import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 
-/** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
- *  filter fields, or the assignee control beside them. */
-type InboxFilterPanel = InboxFilterField | "assignee";
+/** One of the **Filter** panel's controls that opens a popover of its own: one of the four
+ *  filter fields, the assignee control beside them, or Done's **Answered by**. */
+type InboxFilterPanel = InboxFilterField | "assignee" | "answered-by";
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
 const MARK_ALL_GLYPH = textGlyph("✓");
@@ -268,9 +278,6 @@ const GROUP_LABELS: Record<InboxGroupBy, string> = {
   none: "None",
   "waiting-on": "Waiting on",
 };
-
-/** Which list is showing, as the display menu names each choice. */
-const SHOW_LABELS: Record<InboxShow, string> = { dismissed: "Dismissed", inbox: "Inbox" };
 
 /** The choices of one display-menu section, in the order the menu lists them. */
 function menuOptions<T extends string>(
@@ -772,6 +779,93 @@ function ThreadShortRow({
 }
 
 /**
+ * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
+ * (`ShortRowFrame`), its Title the question and its Marks how the reader handled it - their
+ * handled word, or the agent that answered through their approve-scoped token (`DoneActWords`) -
+ * before the issue or document it belongs to; on a phone, line one says who answered and the
+ * question is the row's text, as a question's phone row names who asked. Under them stands the
+ * act line (`DoneActLine`): Agree, then Change answer or why it cannot change. While its thread
+ * is dismissed the row is that thread's too: its mark checkbox, and Move to Inbox among its
+ * Actions, beside Copy reference.
+ */
+function AnsweredShortRow({
+  answered,
+  group: groupKey,
+  marked,
+  onMark,
+  onRelease,
+  onSelect,
+  phone,
+  row,
+  section,
+  selected,
+}: InboxRowProps & ShortRowProps & { answered: AnsweredAsk }): ReactNode {
+  const [newest] = answered.entries;
+  const reference = answeredReferenceRoute(answered);
+  const question = (
+    <MarkdownPreview
+      className={phone ? "" : "inline"}
+      fullTitle
+      lines={phone ? 2 : 1}
+      markdown={newest.question}
+      source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
+      surface="answers-subject"
+      tree={newest.question_tree}
+    />
+  );
+  return (
+    <ShortRowFrame
+      actions={
+        <>
+          {reference === undefined ? null : <CopyRefButton route={reference} />}
+          {answered.thread === undefined ? null : (
+            <DismissControl shown={selected} thread={answered.thread} />
+          )}
+        </>
+      }
+      age={<Timestamp at={answered.handledAt} />}
+      check={
+        answered.thread === undefined ? (
+          <span aria-hidden="true" className="size-4 shrink-0" />
+        ) : (
+          <ThreadMarkCheckbox
+            marked={marked}
+            onMark={onMark}
+            pressSquare
+            row={row}
+            thread={answered.thread}
+          />
+        )
+      }
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      owner={
+        <>
+          {phone ? null : <DoneActWords answered={answered} />}
+          <AskOwnerLink askId={answered.id} className="grow" inboxOwner owner={newest.owner} />
+        </>
+      }
+      row={row}
+      section={section}
+      selected={selected}
+      text={phone ? question : undefined}
+      title={
+        phone ? (
+          <span className="flex min-w-0 grow font-semibold">
+            <DoneActWords answered={answered} />
+          </span>
+        ) : (
+          <span className="min-w-0 grow truncate text-sm">{question}</span>
+        )
+      }
+    >
+      <DoneActLine answered={answered} />
+    </ShortRowFrame>
+  );
+}
+
+/**
  * The drawer's row: the question's whole card, under a head of two lines, each a named group:
  *
  * - Line one, **Identity**: the mark checkbox, the kind's icon, the issue or document the
@@ -876,6 +970,45 @@ function ThreadCardRow({
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
       </div>
       <ThreadRowCard thread={thread} />
+    </InboxRowShell>
+  );
+}
+
+/** An answered ask of Done where the rows are cards, the drawer's: who it belongs to over the
+ *  act line and the ask's own card, in which Change answer opens the change form in place. */
+function AnsweredCardRow({
+  answered,
+  group: groupKey,
+  marked,
+  onMark,
+  onRelease,
+  row,
+  section,
+}: InboxRowProps & { answered: AnsweredAsk }): ReactNode {
+  return (
+    <InboxRowShell
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={undefined}
+      row={row}
+      section={section}
+      selected={false}
+    >
+      <div className="mb-1.5 flex min-w-0 items-center gap-2" data-inbox-card-identity="">
+        {answered.thread === undefined ? null : (
+          <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={answered.thread} />
+        )}
+        <RowKindIcon type={rowType(row)} />
+        <DoneActWords answered={answered} />
+        <AskOwnerLink
+          askId={answered.id}
+          className="grow"
+          inboxOwner
+          owner={answered.entries[0].owner}
+        />
+        {answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
+      </div>
+      <AnsweredCard answered={answered} />
     </InboxRowShell>
   );
 }
@@ -1019,6 +1152,7 @@ function heldRow(
 function emptyStateMessage({
   agent,
   agentTitle,
+  answeredBy,
   credentials,
   selection,
   show,
@@ -1027,6 +1161,8 @@ function emptyStateMessage({
 }: {
   agent: string | undefined;
   agentTitle: string | undefined;
+  /** Done's **Answered by**, as `?answered_by=` reads: empty is no narrowing. */
+  answeredBy: readonly InboxAnsweredBy[];
   credentials: CredentialRequests;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
   selection: readonly string[];
@@ -1036,7 +1172,13 @@ function emptyStateMessage({
   words: readonly string[];
 }): string | undefined {
   if (words.length > 0) return "Nothing matches this text";
-  if (show === "dismissed") return "Nothing dismissed";
+  if (show === "done") {
+    // Every answered ask is the reader's own record, and every thread too, so only a choice of
+    // Answered by, or a selection that leaves the reader out, can narrow Done to nothing.
+    return answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
+      ? "Nothing matches this filter"
+      : DONE_WORDS.empty;
+  }
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
   if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
     return undefined;
@@ -1047,11 +1189,10 @@ function emptyStateMessage({
 
 /**
  * What the Inbox's header line holds around its search box, by where the Inbox stands. On the
- * page, the title is the page's `h1` and the line ends in the **Answered by you** link: only the
- * page links to the answers page, and the drawer's Inbox stays a peek. In the drawer, the title
- * heads the dialog and the line ends in its close button, which the drawer hands `useDialog` as
- * the dialog's first focus (`initialFocusRef`), so the ref is the drawer's and the button is
- * drawn here.
+ * page, the title is the page's `h1` and the line ends in the **Done** control (`DoneControl`).
+ * In the drawer, the title heads the dialog and the line ends in the Done control and then its
+ * close button, which the drawer hands `useDialog` as the dialog's first focus
+ * (`initialFocusRef`), so the ref is the drawer's and the button is drawn here.
  */
 export type InboxHeader =
   | { readonly kind: "page" }
@@ -1221,10 +1362,21 @@ function InboxBody({
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
-  /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
-   *  it. A thread stays in the Inbox, read or not, until it is dismissed. */
+  /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
+   *  out of it and the asks they answered. A thread stays in the Inbox, read or not, until it is
+   *  dismissed. */
   const show: InboxShow = filter.show ?? "inbox";
-  const showDismissed = show === "dismissed";
+  const done = show === "done";
+  /** Done's **Answered by**: what the address chose, and nothing outside Done. */
+  const answeredByChosen: readonly InboxAnsweredBy[] = done ? (filter.answeredBy ?? []) : [];
+  /** Where a row whose answer the reader changed from Done stays: the time it was placed by
+   *  before the change, by ask, so the list keeps its place after a save (`doneRows`). Kept for
+   *  as long as the reader stays in Done. */
+  const [keptAt, setKeptAt] = useState<ReadonlyMap<string, string>>(() => new Map());
+  if (!done && keptAt.size > 0) setKeptAt(new Map());
+  /** The ask whose card Change answer opened in its change form, and that press. */
+  const [changing, setChanging] = useState<DoneView["changing"]>(undefined);
+  if (!done && changing !== undefined) setChanging(undefined);
   const listRef = useRef<HTMLElement>(null);
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
@@ -1287,6 +1439,15 @@ function InboxBody({
       goToRoute(next, next.item === filter.item ? entryState : undefined);
     }
   };
+  /** The Done control's press: into Done, or back to the Inbox from it. The row the address
+   *  names is the other view's, so it goes, and so does a section switch Done draws none of,
+   *  and Done's own narrowing on the way out. */
+  const toggleDone = () =>
+    changeFilter(
+      done
+        ? { ...filter, answeredBy: undefined, item: undefined, show: undefined }
+        : { ...filter, item: undefined, section: undefined, show: "done" }
+    );
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
   // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
@@ -1346,21 +1507,19 @@ function InboxBody({
           value={filter.q ?? ""}
         />
         {header.kind === "page" ? (
-          <Link
-            className={`flex shrink-0 items-center text-sm whitespace-nowrap ${linkText} ${linkHoverText}`}
-            to={ANSWERS_PATH}
-          >
-            Answered by you
-          </Link>
+          <DoneControl done={done} onPress={toggleDone} />
         ) : (
-          <button
-            className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-            onClick={header.onClose}
-            ref={header.closeRef}
-            type="button"
-          >
-            Close
-          </button>
+          <span className="flex shrink-0 items-center gap-2">
+            <DoneControl done={done} onPress={toggleDone} />
+            <button
+              className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
+              onClick={header.onClose}
+              ref={header.closeRef}
+              type="button"
+            >
+              Close
+            </button>
+          </span>
         )}
       </div>
     );
@@ -1552,15 +1711,16 @@ function InboxBody({
       : (adoptedInbox ?? []).filter(
           (ask) => ask.author.kind === "session" && ask.author.id === agent
         );
-  const askRows: InboxListRow[] = showDismissed
+  const askRows: InboxListRow[] = done
     ? []
     : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
         ask,
         kind: "ask",
       }));
-  // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
-  // it, the read mark a write over that list carries, and the page behind **Show more**.
-  const threads = useInboxThreadRows({ asksOnly, listRef, show });
+  // The thread side of this list, in one hook: the reader's Inbox, or Done - what they dismissed
+  // out of it and the asks they answered - with the read mark a write over that list carries,
+  // and the page behind **Show more**.
+  const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1576,23 +1736,27 @@ function InboxBody({
     (row) =>
       inAssigneeFilter(row, selection, viewer ?? "") &&
       matchesInboxSearch(row, words) &&
-      INBOX_FILTER_FIELDS.every((field) => inFieldFilter(row, field, filters[field], viewer ?? ""))
+      INBOX_FILTER_FIELDS.every((field) =>
+        inFieldFilter(row, field, filters[field], viewer ?? "")
+      ) &&
+      inAnsweredByFilter(row, answeredByChosen)
   );
-  // The Dismissed view keeps the server's own order, newest dismissal first, and bands nothing:
-  // it is one list of what the reader has already dealt with.
-  const shown = showDismissed ? narrowed : sortRows(narrowed, sort, viewer ?? "");
+  // Done keeps its own order, newest handled first (`doneRows`), and bands nothing: it is one
+  // list of what the reader has already dealt with.
+  const shown = done ? narrowed : sortRows(narrowed, sort, viewer ?? "");
   const byId = new Map(shown.map((row) => [rowId(row), row]));
   // What a press that names the list's own narrowing rather than ids carries: the read mark of
   // the list read the reader is looking at, and undefined where no such press may be made at
   // all - the server knows the list's five fields and nothing of the text typed in the search
-  // box, so a press that sent the narrowing under typed text would act on rows the text hid.
-  // **Mark all read** and a **Select all** dismiss read this one name.
-  const narrowingMark = words.length === 0 ? threads.asOf : undefined;
+  // box or of Done's Answered by, so a press that sent the narrowing under either would act on
+  // rows they hid. **Mark all read** and a **Select all** dismiss read this one name.
+  const narrowingMark =
+    words.length === 0 && answeredByChosen.length === 0 ? threads.asOf : undefined;
   // The bar's **Mark all read**, over exactly this list: its filters, the read mark of the list
-  // read it is showing, and the rows it is showing. The Dismissed view offers none, so it passes
-  // no read mark either: nothing there is left to mark.
+  // read it is showing, and the rows it is showing. Done offers none, so it passes no read mark
+  // either: nothing there is left to mark.
   const markAll = useMarkAllRead({
-    asOf: showDismissed ? undefined : narrowingMark,
+    asOf: done ? undefined : narrowingMark,
     filters,
     rows: shown,
   });
@@ -1605,7 +1769,7 @@ function InboxBody({
   const bands =
     place === undefined
       ? []
-      : showDismissed
+      : done
         ? [{ key: ALL_GROUP_KEY, label: undefined, rows: shown }]
         : group(shown, groupBy, { now: place, titles, viewer: viewer ?? "" });
   // A row in a band the reader has not opened is not on the page: the band renders its heading
@@ -1617,9 +1781,9 @@ function InboxBody({
     if (folded.has(bandKey)) {
       return rows.filter((row) => row.kind === "ask" && snoozing.has(row.ask.id));
     }
-    // The Dismissed view pages at the server: every row a page answered is drawn, and **Show
-    // more** reads the next 200 rather than revealing rows already here.
-    if (showDismissed) return rows;
+    // Done pages at the server: every row a page answered is drawn, and **Show more** reads the
+    // next page rather than revealing rows already here.
+    if (done) return rows;
     return rows.slice(0, (pages.get(bandKey) ?? 1) * GROUP_PAGE);
   };
   const drawnIds = new Set(
@@ -1665,7 +1829,7 @@ function InboxBody({
       return order;
     },
     rows: byId,
-    showDismissed,
+    showDismissed: done,
   });
   // What a row's checkbox does: a click marks or unmarks its row, a shift-click takes the range.
   const markRow = useCallback(
@@ -1762,6 +1926,38 @@ function InboxBody({
   const openFocused = (target?: ReadingViewTarget) => {
     const id = focusedRow()?.dataset.inboxRow;
     if (id !== undefined) openRow(id, target);
+  };
+  /** Change answer's press, on a row of Done or in its reading column's head (R4): the ask's card
+   *  opens in its change form with no page between - the row is selected and its card opens in
+   *  the reading column, or below 1280 px in the row's reading view, and in the drawer in the
+   *  card itself. The row keeps the place it had (`keptAt`), so a save moves no row. The form
+   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. */
+  const changeAnswer = (answered: AnsweredAsk) => {
+    const from = document.activeElement;
+    let taken = false;
+    setKeptAt((current) =>
+      current.has(answered.id) ? current : new Map(current).set(answered.id, answered.handledAt)
+    );
+    setChanging((current) => ({
+      askId: answered.id,
+      press: (current?.press ?? 0) + 1,
+      takeFocus: () => {
+        const take = !taken && (focusOnDocument() || document.activeElement === from);
+        taken = true;
+        return take;
+      },
+    }));
+    if (pane) openRow(rowId({ answered, kind: "answered" }));
+  };
+  /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
+  const doneView: DoneView | undefined = done
+    ? { changeAnswer, changing, marks: threads.marks }
+    : undefined;
+  /** The act line control `selector` names on the row the keys act on: the row the column or
+   *  the reading view shows, else the focused row; null where it draws none. */
+  const doneControlInHand = (selector: string): HTMLElement | null => {
+    const row = keysOnShownRow ? paneSelection.selectedRow() : focusedRow();
+    return row?.querySelector<HTMLElement>(selector) ?? null;
   };
   /** Below 1280 px with no row open, whether the focused short row is a question its view's head
    *  draws a Snooze for: one the reader has not snoozed already. */
@@ -2034,10 +2230,12 @@ function InboxBody({
     return id === undefined ? undefined : byId.get(id);
   };
   /** The row `x` marks, by its own `rowId`: asks and threads alike, since the bulk bar now offers
-   *  each kind its own press. */
+   *  each kind its own press. An answered ask of Done is marked only while it carries its
+   *  dismissed thread, which the bar's Move to Inbox can take: nothing else acts on it. */
   const markableRow = (): string | undefined => {
     const row = handRow();
-    return row === undefined ? undefined : rowId(row);
+    if (row === undefined) return undefined;
+    return row.kind === "answered" && row.answered.thread === undefined ? undefined : rowId(row);
   };
   /** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
    *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
@@ -2444,12 +2642,10 @@ function InboxBody({
       effect: "moves the reader",
       id: "dismiss",
       keys: "e",
-      // The row goes out of the Inbox, and in the Dismissed view back into it; the selection then
-      // moves to the next row, as it does after a snooze. An Ask or an Approval row has no
-      // Dismiss, so the key does nothing on one.
-      label: showDismissed
-        ? `Move the ${acted} thread back to the Inbox`
-        : `Dismiss the ${acted} thread`,
+      // The row goes out of the Inbox, and in Done back into it; the selection then moves to the
+      // next row, as it does after a snooze. An Ask or an Approval row has no Dismiss, so the key
+      // does nothing on one.
+      label: done ? `Move the ${acted} thread back to the Inbox` : `Dismiss the ${acted} thread`,
       run: () => {
         const named = dismissableRow();
         if (named !== undefined) dismissRows([named]);
@@ -2457,6 +2653,25 @@ function InboxBody({
       // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
       // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
       when: () => dismissableRow() !== undefined && (!keysOnShownRow || outsideAskCard()),
+    },
+    {
+      // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
+      // takes the mark off.
+      effect: "moves nothing",
+      id: "agree",
+      keys: "a",
+      label: `Agree with the ${acted} row's answer, or take the mark off`,
+      run: () => doneControlInHand(DONE_AGREE_SELECTOR)?.click(),
+      when: () => doneControlInHand(DONE_AGREE_SELECTOR) !== null && outsideAskCard(),
+    },
+    {
+      // Done's Change answer on the row the keys act on (R4): the card's change form opens.
+      effect: "moves the reader",
+      id: "change-answer",
+      keys: "r",
+      label: `Change the ${acted} row's answer`,
+      run: () => doneControlInHand(DONE_CHANGE_SELECTOR)?.click(),
+      when: () => doneControlInHand(DONE_CHANGE_SELECTOR) !== null && outsideAskCard(),
     },
     {
       effect: "moves the reader",
@@ -2849,7 +3064,7 @@ function InboxBody({
   // band the reader's hand holds a listed row in that has moved to another band, as a pick of the
   // row's own priority moves it: drawn in no band, the row would leave the page with the
   // reader's focus in it.
-  const layout = showDismissed ? "dismissed" : groupBy;
+  const layout = done ? "done" : groupBy;
   const sameLayout = presentedBands.current.layout === layout;
   const held: PlacedRow[] = [];
   const keptBands = new Set<string>();
@@ -2864,7 +3079,9 @@ function InboxBody({
     const written =
       placed.row.kind === "ask"
         ? askWriteOut(id)
-        : placed.row.thread.kind === "ask" && repliesOut.has(placed.row.thread.thread_id);
+        : placed.row.kind === "thread" &&
+          placed.row.thread.kind === "ask" &&
+          repliesOut.has(placed.row.thread.thread_id);
     if (written && placed.row.kind !== "ask") replying.add(id);
     if (!inHand && !out && !written) continue;
     const listed = byId.get(id);
@@ -2947,6 +3164,11 @@ function InboxBody({
   };
   const chooseAssignees = (next: readonly string[] | undefined) =>
     changeFilter({ ...filter, assignees: next });
+  /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
+  const chooseAnsweredBy = (next: readonly string[]) => {
+    const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
+    changeFilter({ ...filter, answeredBy: chosen.length === 0 ? undefined : chosen });
+  };
 
   /**
    * The five controls the one **Filter** panel holds: the four fields the address carries as
@@ -2962,11 +3184,19 @@ function InboxBody({
     // filters they have already set. The typed text is no filter here, as on `main`: the counts
     // leave it out, as Clear filters leaves it standing, so a value whose rows the text hides
     // still counts them.
-    const matchesOtherFields = (row: InboxListRow, field: InboxFilterField | "assignee"): boolean =>
+    const matchesOtherFields = (row: InboxListRow, field: InboxFilterPanel): boolean =>
       INBOX_FILTER_FIELDS.every(
         (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
       ) &&
-      (field === "assignee" || inAssigneeFilter(row, selection, viewer));
+      (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
+      (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
+    // How many answered asks each Answered by choice keeps, under every other narrowing.
+    const answeredByCounts = new Map<string, number>();
+    for (const row of done ? candidates : []) {
+      if (row.kind !== "answered" || !matchesOtherFields(row, "answered-by")) continue;
+      const by = answeredByOf(row.answered);
+      if (by !== undefined) answeredByCounts.set(by, (answeredByCounts.get(by) ?? 0) + 1);
+    }
     // A login equal to either reserved word would be a row that means the filter rather than
     // the person, so neither is offered among the people.
     const reservedLogins: readonly string[] = [UNASSIGNED_FILTER_VALUE, EVERYONE_FILTER_VALUE];
@@ -2989,6 +3219,13 @@ function InboxBody({
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
+    // Which reads the counts rest on have answered. In the Inbox that is the thread read
+    // (`threads.answered`), the asks' own read having answered before this panel was drawn. In
+    // Done it is each of its two reads: one refused leaves the other's rows standing
+    // (`answersError`, `dismissedError`), and counts no row of the refused one.
+    const threadsCounted = threads.answered && threads.dismissedError === undefined;
+    const answersCounted = threads.answered && threads.answersError === undefined;
+    const allCounted = threadsCounted && answersCounted;
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -2999,17 +3236,20 @@ function InboxBody({
             (row) => matchesOtherFields(row, field),
             viewer
           );
-          // A count is drawn only once the read of the rows it counts has answered. In the
-          // Dismissed view those rows are the pages read so far, the rows the list holds and a
-          // filter narrows, so a count there counts those pages while **Show more** has more to
-          // read. A Type value names the one read its rows come from: an ask kind's, the Inbox's
-          // own read, which answered before this panel was drawn; a thread kind's, the thread read.
-          // Every other field counts asks and threads together. So while the thread read is out or
-          // refused (`threads.answered`), the ask kinds keep their count and every other value is
-          // offered with no count, never a 0 or an asks-only count.
+          // A count is drawn only once the read of the rows it counts has answered. In Done
+          // those rows are the pages read so far, the rows the list holds and a filter narrows,
+          // so a count there counts those pages while **Show more** has more to read. A Type
+          // value names the one read its rows come from: a thread kind's, the thread read (in
+          // Done, the Dismissed read); an ask kind's, in the Inbox the Inbox's own read, and in
+          // Done the answers read. Every other field counts rows of every read together. So
+          // while a read is out or refused, the values it would count are offered with no
+          // count, never a 0 or a count of the other reads' rows alone.
           const counted = (value: string) =>
-            threads.answered ||
-            (field === "type" && !(INBOX_THREAD_KINDS as readonly string[]).includes(value));
+            field !== "type"
+              ? allCounted
+              : (INBOX_THREAD_KINDS as readonly string[]).includes(value)
+                ? threadsCounted
+                : !done || answersCounted;
           return (
             <MultiSelect
               {...filterPanel(field)}
@@ -3047,12 +3287,12 @@ function InboxBody({
           open={filterPanel("assignee").open}
           optionDetail={(value) => {
             const you = value === viewer;
-            if (!threads.answered) return you ? "you" : undefined;
+            if (!allCounted) return you ? "you" : undefined;
             return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
           }}
           optionDetailLabel={(value) => {
             // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!threads.answered) return undefined;
+            if (!allCounted) return undefined;
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
@@ -3063,6 +3303,30 @@ function InboxBody({
         >
           {assigneeTriggerText(selection, viewer)}
         </MultiSelect>
+        {/* Done's **Answered by** (R2): the answered asks an agent answered through an
+            approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
+            alone; a dismissed thread has no answer anyone made. */}
+        {done ? (
+          <MultiSelect
+            {...filterPanel("answered-by")}
+            emptyMessage="No matching choice."
+            label={DONE_WORDS.answeredBy.label}
+            onChange={(next) => chooseAnsweredBy(next)}
+            optionDetail={(value) =>
+              answersCounted ? `${answeredByCounts.get(value) ?? 0}` : undefined
+            }
+            optionDetailLabel={(value) =>
+              answersCounted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
+            }
+            optionLabel={(value) =>
+              value === "agent" ? DONE_WORDS.answeredBy.agent : DONE_WORDS.answeredBy.you
+            }
+            options={[...INBOX_ANSWERED_BY]}
+            searchLabel="Search choices"
+            selected={answeredByChosen}
+            triggerAriaLabel={`Filter by ${DONE_WORDS.answeredBy.label.toLowerCase()}`}
+          />
+        ) : null}
       </>
     );
   };
@@ -3080,6 +3344,13 @@ function InboxBody({
           ),
       });
     }
+  }
+  for (const value of answeredByChosen) {
+    tokens.push({
+      key: `answered-by:${value}`,
+      label: `${DONE_WORDS.answeredBy.label}: ${DONE_WORDS.answeredBy.chip[value]}`,
+      remove: () => chooseAnsweredBy(answeredByChosen.filter((current) => current !== value)),
+    });
   }
   if (filter.assignees !== undefined) {
     if (filter.assignees.length === 0) {
@@ -3104,14 +3375,21 @@ function InboxBody({
   // switch's choice is no narrowing of the panel's, so it draws no chip and is not counted.
   const chips: readonly FilterChip[] = agentChip === undefined ? tokens : [agentChip, ...tokens];
   // **Clear filters**, given while a chip is on: every narrowing of the Filter panel off at once
-  // - the four fields, who the list is for and the agent. What the reader typed, the order, the
-  // banding, which of the two lists is showing and the switch's choice are not narrowings of
-  // the panel and stay exactly as they are, so `section=needs-you` stays in the address.
+  // - the four fields, who the list is for, Done's Answered by and the agent. What the reader
+  // typed, the order, the banding, which of the two lists is showing and the switch's choice are
+  // not narrowings of the panel and stay exactly as they are, so `section=needs-you` stays in the
+  // address.
   const clearFilters =
     chips.length === 0
       ? undefined
       : () =>
-          changeFilter({ ...filter, agent: undefined, assignees: undefined, filters: undefined });
+          changeFilter({
+            ...filter,
+            agent: undefined,
+            answeredBy: undefined,
+            assignees: undefined,
+            filters: undefined,
+          });
 
   // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
   // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
@@ -3128,7 +3406,7 @@ function InboxBody({
   const waitingCounted = credentials.status === "listed" && waiting.count > 0;
   const blockedOnYou = filter.section === "needs-you";
   const inboxSwitch: SegmentedControlProps | undefined =
-    agent !== undefined || showDismissed
+    agent !== undefined || done
       ? undefined
       : {
           label: "Inbox section",
@@ -3210,18 +3488,6 @@ function InboxBody({
         value: groupBy,
       },
       {
-        id: "show",
-        label: "Show",
-        onChange: (next) =>
-          changeFilter(
-            next === "dismissed"
-              ? { ...filter, section: undefined, show: "dismissed" }
-              : { ...filter, show: undefined }
-          ),
-        options: menuOptions(INBOX_SHOWS, SHOW_LABELS),
-        value: show,
-      },
-      {
         id: "order",
         label: "Thread order",
         onChange: (next) => {
@@ -3238,7 +3504,7 @@ function InboxBody({
   // and the refusal that comes back has to land somewhere the reader can see. The phone uses
   // the existing 44 px slot; elsewhere the bar is drawn over the list. It stays mounted, with no
   // count and no state while not shown, so its focus hand-off runs even when the bar goes.
-  const dismissLabel = showDismissed ? "Move to Inbox" : "Dismiss";
+  const dismissLabel = done ? "Move to Inbox" : "Dismiss";
   const selectedCount = selectedAsks.length + selectedThreads.length;
   // In flight the count is the press's. While Later is folded the optimistic moment has taken
   // its rows out of the rows the selection counts as drawn (`drawnIds`), though the list keeps
@@ -3445,6 +3711,7 @@ function InboxBody({
                   // No number while a read it adds up has not answered (`useInboxCount`), as
                   // the navigation's badge draws none then.
                   count={inboxCount ?? 0}
+                  done={done}
                   main={main}
                   narrowingCount={chips.length}
                   onCloseSearch={() => {
@@ -3458,14 +3725,7 @@ function InboxBody({
                 />
               ),
               label: "Inbox options",
-              lead: (
-                <Link
-                  className={`inline-flex text-sm ${linkText} ${linkHoverText}`}
-                  to={ANSWERS_PATH}
-                >
-                  Answered by you
-                </Link>
-              ),
+              lead: <DoneControl done={done} onPress={toggleDone} />,
             }
           : undefined
       }
@@ -3511,6 +3771,16 @@ function InboxBody({
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
           {dismissWrite.refusal}
+        </p>
+      )}
+      {threads.answersError === undefined ? null : (
+        <p className={`text-sm ${dangerText}`} data-done-answers-failed="" role="alert">
+          {DONE_WORDS.answersFailed} {threads.answersError.message}
+        </p>
+      )}
+      {threads.dismissedError === undefined ? null : (
+        <p className={`text-sm ${dangerText}`} data-done-dismissed-failed="" role="alert">
+          {DONE_WORDS.dismissedFailed} {threads.dismissedError.message}
         </p>
       )}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
@@ -3560,99 +3830,101 @@ function InboxBody({
       >
         {/* Every Snooze this list draws - a row's, and the column head's - is held while the
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
-        <BulkSnoozingContext value={bulkSnoozing}>
-          {selectionStatus}
-          <div
-            className={
-              mode === "columns" || readingView
-                ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
-                : phonePage
-                  ? undefined
-                  : "space-y-4"
-            }
-            ref={regionRef}
-          >
-            {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
+        <DoneViewContext value={doneView}>
+          <BulkSnoozingContext value={bulkSnoozing}>
+            {selectionStatus}
+            <div
+              className={
+                mode === "columns" || readingView
+                  ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
+                  : phonePage
+                    ? undefined
+                    : "space-y-4"
+              }
+              ref={regionRef}
+            >
+              {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-            <div className="contents">{selectionBar}</div>
-            <div hidden={readingView}>{aboveList}</div>
-            {/* Leave the phone header mounted: its navigation button tells the shell
+              <div className="contents">{selectionBar}</div>
+              <div hidden={readingView}>{aboveList}</div>
+              {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
-            {notices}
-            {mode === "columns" ? (
-              // The two columns are a grid of two fractions, so the share the reader dragged the
-              // divider to is exactly the share the pane takes, at any width; the divider is the
-              // column between them and takes its own.
-              //
-              // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
-              // column, so a long document in the pane would make the row - and with it both
-              // columns' boxes - taller than the page, and neither column would scroll in
-              // itself. The page would scroll instead, which is how the pane came to show a
-              // document's top however far down it the reader's section sat.
-              <div
-                className="grid min-h-0 flex-1"
-                ref={columnsRef}
-                style={{
-                  gridTemplateColumns:
-                    subject === undefined
-                      ? "minmax(0, 1fr)"
-                      : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
-                  gridTemplateRows: "minmax(0, 1fr)",
-                }}
-              >
-                {listColumn}
-                {subject === undefined ? null : (
-                  <>
-                    <PaneDivider
-                      columns={columnsRef}
-                      onWidthChange={setPaneWidth}
-                      width={paneWidth}
-                    />
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                    <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
-                      {readingPane}
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : (
-              <>
-                <div hidden={readingView}>{listColumn}</div>
-                {readingView ? (
-                  phonePage ? (
-                    <PhoneReadingView
-                      itemControlsHost={phoneItemControlsHost}
-                      more={phoneMore}
-                      onBack={paneSelection.close}
-                      row={subject}
-                      selectionShown={bulkBarShown}
-                      steps={{
-                        // The rows the selection's own step goes to, so an arrow is enabled
-                        // exactly where it moves (`PaneSelection.neighbour`).
-                        next:
-                          paneSelection.neighbour(1) === undefined
-                            ? undefined
-                            : () => paneSelection.step(1),
-                        previous:
-                          paneSelection.neighbour(-1) === undefined
-                            ? undefined
-                            : () => paneSelection.step(-1),
-                      }}
-                      viewRef={holdPane}
-                    >
-                      {readingPane}
-                    </PhoneReadingView>
-                  ) : (
-                    <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
-                      {readingPane}
-                    </ReadingView>
-                  )
-                ) : null}
-              </>
-            )}
-          </div>
-        </BulkSnoozingContext>
+              {notices}
+              {mode === "columns" ? (
+                // The two columns are a grid of two fractions, so the share the reader dragged the
+                // divider to is exactly the share the pane takes, at any width; the divider is the
+                // column between them and takes its own.
+                //
+                // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
+                // column, so a long document in the pane would make the row - and with it both
+                // columns' boxes - taller than the page, and neither column would scroll in
+                // itself. The page would scroll instead, which is how the pane came to show a
+                // document's top however far down it the reader's section sat.
+                <div
+                  className="grid min-h-0 flex-1"
+                  ref={columnsRef}
+                  style={{
+                    gridTemplateColumns:
+                      subject === undefined
+                        ? "minmax(0, 1fr)"
+                        : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
+                    gridTemplateRows: "minmax(0, 1fr)",
+                  }}
+                >
+                  {listColumn}
+                  {subject === undefined ? null : (
+                    <>
+                      <PaneDivider
+                        columns={columnsRef}
+                        onWidthChange={setPaneWidth}
+                        width={paneWidth}
+                      />
+                      {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
+                      <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                        {readingPane}
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div hidden={readingView}>{listColumn}</div>
+                  {readingView ? (
+                    phonePage ? (
+                      <PhoneReadingView
+                        itemControlsHost={phoneItemControlsHost}
+                        more={phoneMore}
+                        onBack={paneSelection.close}
+                        row={subject}
+                        selectionShown={bulkBarShown}
+                        steps={{
+                          // The rows the selection's own step goes to, so an arrow is enabled
+                          // exactly where it moves (`PaneSelection.neighbour`).
+                          next:
+                            paneSelection.neighbour(1) === undefined
+                              ? undefined
+                              : () => paneSelection.step(1),
+                          previous:
+                            paneSelection.neighbour(-1) === undefined
+                              ? undefined
+                              : () => paneSelection.step(-1),
+                        }}
+                        viewRef={holdPane}
+                      >
+                        {readingPane}
+                      </PhoneReadingView>
+                    ) : (
+                      <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
+                        {readingPane}
+                      </ReadingView>
+                    )
+                  ) : null}
+                </>
+              )}
+            </div>
+          </BulkSnoozingContext>
+        </DoneViewContext>
       </RowDismissContext>
     );
   };
@@ -3661,6 +3933,7 @@ function InboxBody({
     const emptyMessage = emptyStateMessage({
       agent,
       agentTitle,
+      answeredBy: answeredByChosen,
       credentials,
       selection,
       show,
@@ -3748,17 +4021,32 @@ function InboxBody({
       section,
     };
     if (mode !== "cards") {
-      return row.kind === "ask" ? (
-        <AskShortRow
-          {...shared}
-          ask={row.ask}
-          key={id}
-          onSelect={openRow}
-          phone={phonePage}
-          selected={id === paneSelection.id}
-          viewer={viewer}
-        />
-      ) : (
+      if (row.kind === "ask") {
+        return (
+          <AskShortRow
+            {...shared}
+            ask={row.ask}
+            key={id}
+            onSelect={openRow}
+            phone={phonePage}
+            selected={id === paneSelection.id}
+            viewer={viewer}
+          />
+        );
+      }
+      if (row.kind === "answered") {
+        return (
+          <AnsweredShortRow
+            {...shared}
+            answered={row.answered}
+            key={id}
+            onSelect={openRow}
+            phone={phonePage}
+            selected={id === paneSelection.id}
+          />
+        );
+      }
+      return (
         <ThreadShortRow
           {...shared}
           key={id}
@@ -3770,18 +4058,22 @@ function InboxBody({
         />
       );
     }
-    return row.kind === "ask" ? (
-      <InboxCardRow
-        {...shared}
-        ask={row.ask}
-        key={id}
-        onAnswered={recordAnswered}
-        threadUpdatedAt={inbox.dataUpdatedAt}
-        viewer={viewer}
-      />
-    ) : (
-      <ThreadCardRow {...shared} key={id} thread={row.thread} />
-    );
+    if (row.kind === "ask") {
+      return (
+        <InboxCardRow
+          {...shared}
+          ask={row.ask}
+          key={id}
+          onAnswered={recordAnswered}
+          threadUpdatedAt={inbox.dataUpdatedAt}
+          viewer={viewer}
+        />
+      );
+    }
+    if (row.kind === "answered") {
+      return <AnsweredCardRow {...shared} answered={row.answered} key={id} />;
+    }
+    return <ThreadCardRow {...shared} key={id} thread={row.thread} />;
   };
 
   // One list, keyed by row id, with the band headings as items between the rows: a row that
@@ -3907,17 +4199,17 @@ function InboxBody({
             })
           )}
         </ul>
-        {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
-            cursor the last page named, rather than rows this page is holding back, held while
-            that page loads (`heldPress`). */}
+        {/* Done's own **Show more**: the next page of whichever of its two reads is behind,
+            read from that read's cursor or offset, rather than rows this page is holding back,
+            held while that page loads (`heldPress`). */}
         {threads.showMore === undefined ? null : (
           <button
             className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="dismissed"
+            data-inbox-show-more="done"
             {...heldPress(threads.showingMore, threads.showMore)}
             type="button"
           >
-            {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+            {threads.showingMore ? "Loading…" : "Show more"}
           </button>
         )}
       </ViewportAnchor>

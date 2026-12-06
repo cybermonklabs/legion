@@ -308,7 +308,7 @@ export interface ControlRowPhone {
   readonly bar: (parts: PhoneRowParts) => ReactNode;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
-  /** What the panel draws above the row's first line: the Inbox's Answered by you. */
+  /** What the panel draws above the row's first line: the Inbox's Done control. */
   readonly lead?: ReactNode;
 }
 

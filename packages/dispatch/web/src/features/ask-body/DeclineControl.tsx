@@ -264,7 +264,7 @@ interface DeclinePress extends AskPress {
  * an approval request is answered with Approve or Request changes, and the server refuses a
  * decline of one - and, since every surface that shows an ask shows `AskCard`, which draws this,
  * writing it here reaches all of them: the Inbox row, the reading pane, the Conversation, a
- * document's decision block, the margin and the Answers page.
+ * document's decision block and the margin.
  *
  * The write takes the row out of the Inbox the moment it goes, as the answer write does
  * (`useOutstandingAnswerWrite`). Inside an Inbox the Inbox holds the write, by ask, as it holds

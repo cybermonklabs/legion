@@ -441,7 +441,7 @@ function threadRowsOf(data: unknown): readonly MyReplyRow[] {
 }
 
 /** The Inbox's own thread reads (`inboxThreadsQuery` and `dismissedThreadsQuery`, so both the
- *  Inbox and the Dismissed view), when one of their rows is a thread on issue `key`: a Reply row
+ *  Inbox and Done), when one of their rows is a thread on issue `key`: a Reply row
  *  shows its issue's title and priority, and whether it is listed at all turns on who waits on
  *  the ask (`myRepliesOwner` in the server's replies.go leaves out an open ask on an open issue
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
@@ -579,13 +579,22 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
   }
 }
 
-/** The signed-in person's answers page lists every answer and every reply on an ask, and prints
- *  each reply's body with its edit and delete marks, so the two events that write one refresh
- *  it, and so do the edit and the delete of a reply on an ask. The query exists only while that
- *  page is open. */
-function appendAnswersPage(targets: RefreshTarget[], event: DispatchEvent): void {
+/** The signed-in person's answers read (`myAnswersQuery`), Done's second read, lists every answer
+ *  and every reply on an ask, with each ask's question, state and who it waits on now, and Done
+ *  prints each reply's body with its edit and delete marks and each answer's reason from the
+ *  ask's state. So the events that write an answer or a reply refresh it, as do the edit and the
+ *  delete of a reply on an ask, and so do the events that move an ask's state or its question -
+ *  its resolution, its reopening, its edit - or who it waits on - a hand-on, a hand-back, a
+ *  project's new default assignee. The query exists only while Done is open. */
+function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
   if (
     event.type === "ask.answered" ||
+    event.type === "ask.resolved" ||
+    event.type === "ask.opened" ||
+    event.type === "ask.edited" ||
+    event.type === "ask.asked_of" ||
+    event.type === "ask.handed_back" ||
+    event.type === "settings.project_default_assignee.updated" ||
     ((event.type === "comment.created" ||
       event.type === "comment.edited" ||
       event.type === "comment.deleted") &&
@@ -1354,7 +1363,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
   }
-  appendAnswersPage(targets, event);
+  appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
   if (event.type === "subscription.removed") {
@@ -1715,7 +1724,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (document !== undefined) {
       targets.push({ queryKey: ["artifact", document] });
     }
-    appendAnswersPage(targets, event);
+    appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
     return targets;
@@ -1742,7 +1751,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", document] });
     }
     appendCommentReads(targets, event);
-    appendAnswersPage(targets, event);
+    appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
     return targets;

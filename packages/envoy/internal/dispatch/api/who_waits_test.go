@@ -13,7 +13,7 @@ import (
 // which every project names. The Go half of dispatch://INFRA-1576's c-one-expression-decides is
 // two tests in two files: this file's TestOneExpressionDecidesWhoWaits, which reads every answer
 // for the same ask and the same person, and TestOneExpressionDecidesWhoWaitsInOneSpelling in
-// one_expression_guard_test.go, which holds the six reads to the one constant and, under
+// one_expression_guard_test.go, which holds the seven reads to the one constant and, under
 // `//go:build !race`, runs in the text-check job. The check's `run` names
 // TestOneExpressionDecidesWhoWaits and anchors nothing, so it matches both; that is why the test
 // and the file here carry that name rather than the package's sentence-style one, and why the

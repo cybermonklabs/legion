@@ -200,9 +200,6 @@ const PipelinePage = lazy(() =>
   import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
 );
 
-const AnswersPage = lazy(() =>
-  import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
-);
 const PersonPage = lazy(() =>
   import("./features/people/PersonPage").then((module) => ({ default: module.PersonPage }))
 );
@@ -1248,7 +1245,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               <Routes>
                 <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+                {/* The Answered by you page is Done now, the Inbox's view of what the reader
+                    answered and dismissed; an old link lands on it. */}
+                <Route
+                  element={<Navigate replace to={buildInboxPath({ show: "done" })} />}
+                  path={ANSWERS_PATH}
+                />
                 {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
                 <Route
                   element={

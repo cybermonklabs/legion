@@ -58,7 +58,7 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, inboxPane, inboxRow, readingView } from "./inbox-pane";
+import { askCard, DONE, inboxPane, inboxRow, pressChangeAnswer, readingView } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
@@ -260,8 +260,8 @@ async function changing(host: Locator): Promise<Locator> {
   return host.locator("[data-ask-header]").first();
 }
 
-// SLOW(>=2s): six asks seeded, then the Inbox and the Answers page each loaded once and three
-// headers swept through 187 widths each.
+// SLOW(>=2s): six asks seeded, then the Inbox and Done each loaded once and three headers swept
+// through 187 widths each.
 test("the Inbox card's header holds its layout from 216 px to its widest, whoever's turn it is and while an answer changes @phone", async ({
   browser,
 }) => {
@@ -280,13 +280,8 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
         `the Inbox card, ${state}`
       );
     }
-    await page.goto("/answers");
-    await page
-      .locator(`[data-answer-row="${answered.id}"]`)
-      .first()
-      .getByRole("button", { name: "Change answer" })
-      .click();
-    const card = page.locator(`[data-answer-card="${answered.id}"]`);
+    await page.goto(DONE);
+    const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
     await holds(
       card.locator("[data-ask-header]").first(),

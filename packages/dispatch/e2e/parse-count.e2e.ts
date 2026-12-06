@@ -34,6 +34,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { DONE, selectRow } from "./inbox-pane";
 import { modKey } from "./keyboard-palette";
 import {
   countParses,
@@ -78,6 +79,8 @@ const relatedDraft = "Zeppelin hangar for the blimps over winter";
 
 /** What the pages this spec opens were seeded with. */
 interface Seeded {
+  /** The ask alice answered once, whose answer Done draws in the record of its row. */
+  readonly answeredAskID: string;
   /** The comment beside the reference preview's target, whose id a second comment shares the
    *  first eight characters of, so the address that writes those eight names both. */
   readonly commentID: string;
@@ -143,8 +146,8 @@ async function seedStoredTexts(): Promise<Seeded> {
     "drop table twin_comment"
   );
   await createMessage(issue.key, { body: "A **message** body." }, session);
-  // An open ask, which the Inbox draws, and an answered one, whose answer the Answers page
-  // draws.
+  // An open ask, which the Inbox draws, and an answered one, whose answer Done draws in the
+  // record of its row.
   const openAsk = await createAsk(issue.key, { question: "An **open** question?" }, session);
   const ask = await createAsk(
     issue.key,
@@ -157,11 +160,12 @@ async function seedStoredTexts(): Promise<Seeded> {
     text: "An **answer** of mine.",
   });
   // An ask answered twice, whose options' labels hold markup and a reference, and whose second
-  // answer chose the option holding the palette's word. The Answers page lists both answers with
-  // the labels they chose; the palette's hit for that word says what was chosen; and the ask's
-  // card on the Conversation tab keeps the first answer under "Show 1 earlier answer", drawing
-  // the option it chose from the tree of that label, which the answer carries. The labels name
-  // the issue the ask is on, so no link to the reference preview's target is added to its page.
+  // answer chose the option holding the palette's word. Done's record of the ask lists both
+  // answers with the labels they chose; the palette's hit for that word says what was chosen;
+  // and the ask's card on the Conversation tab keeps the first answer under "Show 1 earlier
+  // answer", drawing the option it chose from the tree of that label, which the answer carries.
+  // The labels name the issue the ask is on, so no link to the reference preview's target is
+  // added to its page.
   const sextant = `The **sextant**, per dispatch://${issue.key}`;
   const astrolabe = `The **${searchTerm}**, as ${issue.key} keeps it`;
   const instrument = await createAsk(
@@ -184,7 +188,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     text: "The **brass** one after all.",
   });
   // A reply alice made to that ask: the Activity tab's line for it quotes the question it
-  // replies to (`replied to “…”`), and the Answers page lists it among her replies.
+  // replies to (`replied to “…”`), and Done's record of the ask lists it among her replies.
   await createComment(issue.key, {
     ask_id: instrument.id,
     body: "Which **mount** does it take?",
@@ -269,6 +273,7 @@ async function seedStoredTexts(): Promise<Seeded> {
   });
 
   return {
+    answeredAskID: ask.id,
     commentID: beside.id,
     documentSlug: document.artifact.slug,
     issueKey: issue.key,
@@ -426,9 +431,12 @@ function surfaces(seeded: Seeded): Surface[] {
       },
     },
     {
-      name: "the Answers page",
+      name: "Done",
       show: async (page) => {
-        await page.goto("/answers");
+        await page.goto(DONE);
+        // The answer is drawn in the record of the ask its row opens, chosen here rather than
+        // left to the column's own first pick, which is the ask answered last.
+        await selectRow(page, seeded.answeredAskID);
         await expect(bold(page, "answer")).toBeVisible();
       },
     },

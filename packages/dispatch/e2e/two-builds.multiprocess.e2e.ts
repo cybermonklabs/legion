@@ -352,14 +352,6 @@ function visits(seed: Seeded): readonly Visit[] {
   const agent = `/agents/${session.session_id}`;
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
-    {
-      route: "/answers",
-      shows: (page) => [
-        heading(page, "Answered by you"),
-        page.getByRole("region", { name: "Answers empty state" }),
-      ],
-      url: "/answers",
-    },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
       route: "/agents/workspace",

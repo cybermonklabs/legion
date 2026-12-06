@@ -237,8 +237,10 @@ type myAnswersV2Query struct {
 }
 
 // listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// (readMyAnswers), in the envelope, each row the item both versions carry (model.MyAnswerItem):
+// /api/v2 stands at its freeze, so the properties /api/v1 alone carries stay off it. A page past
+// the end holds no row to carry the list's total, so the total is read from the list's first row,
+// which every list but an empty one has.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -255,7 +257,11 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query))
+	items := make([]model.MyAnswerItem, len(answers.Rows))
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and

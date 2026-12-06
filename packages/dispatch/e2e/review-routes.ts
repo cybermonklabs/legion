@@ -155,10 +155,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: bothLayers,
-    name: "answers",
-    path: () => "/answers",
-    pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    name: "done",
+    path: () => "/?show=done",
+    // Done is the Inbox page's own view (`?show=done`), so it stands for the Inbox's route. The
+    // Done control pressed says the address opened Done and not the Inbox; the answered ask's
+    // act line, which only a row of Done draws, says its answers read has answered, so the list
+    // is drawn rather than the skeleton before it.
+    pattern: "/",
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar] h1").filter({ hasText: /^Done$/ }))
+        .first(),
+      page.locator("[data-inbox-row] [data-done-act-line]").first(),
+    ],
   },
   {
     kind: "reviewed",

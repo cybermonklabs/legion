@@ -269,13 +269,17 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     await expect(inboxSearchBox(page)).toHaveCount(0);
     await expect(search).toBeFocused();
 
-    // Inbox options holds the bar's fields and controls under it.
+    // Inbox options holds the bar's fields and controls under it, and the Done control.
     const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
     await options.click();
     for (const name of ["Filter", "View"]) {
       await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
     }
-    await expect(page.getByRole("link", { exact: true, name: "Answered by you" })).toBeVisible();
+    await expect(
+      page
+        .getByRole("dialog", { name: "Inbox options" })
+        .getByRole("button", { exact: true, name: "Done" })
+    ).toHaveAttribute("aria-pressed", "false");
     await options.click();
     await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
   } finally {

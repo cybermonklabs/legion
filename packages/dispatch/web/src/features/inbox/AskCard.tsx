@@ -84,7 +84,8 @@ export interface AskCardProps {
   /** Marks the ask's thread read through the shared thread read mark (`useMarkThreadRead`) once
    *  its newest write (the newest reply, or an answer given after every reply) has been on
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
-   *  decision block - so the Inbox, its drawer and the Answers page start no unread-set reads. */
+   *  decision block - so the Inbox, Done among its views, and its drawer start no unread-set
+   *  reads. */
   markRead?: boolean;
   /** The ids of the ask's replies the reader has not read, from a host that holds the fact
    *  itself: the Inbox, whose row carries the thread's read mark. Without it the card reads the
