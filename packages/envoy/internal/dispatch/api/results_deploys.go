@@ -24,11 +24,8 @@ var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // deployFingerprintMax is the longest config_fingerprint a deploy takes: a SHA-512 in hexadecimal.
 const deployFingerprintMax = 128
 
-// validDeployGeneration is whether generation is one a deploy takes: 1 or more.
 func validDeployGeneration(generation int64) bool { return generation >= 1 }
 
-// validDeployFingerprint is whether fingerprint is a config_fingerprint a deploy takes: 1 to
-// deployFingerprintMax characters.
 func validDeployFingerprint(fingerprint string) bool {
 	length := utf8.RuneCountInString(fingerprint)
 	return length >= 1 && length <= deployFingerprintMax

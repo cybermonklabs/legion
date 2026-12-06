@@ -157,7 +157,8 @@ const (
 	DeliveryRunConclusionCancelled = DeliveryRunConclusion(githubapp.ConclusionCancelled)
 )
 
-// DeliveryRunConclusions are the non-null conclusions of a workflow run.
+// DeliveryRunConclusions are the non-null conclusions delivery_runs stores (mapRunConclusion).
+// The table's check constraint accepts this set.
 var DeliveryRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
 
 // DeliveryJobConclusion is a concluded job's result as delivery_run_jobs stores it: the column's
@@ -172,15 +173,11 @@ const (
 	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(githubapp.ConclusionTimedOut)
 )
 
-// storedRunConclusions and storedJobConclusions are what the check constraints of delivery_runs and
-// delivery_run_jobs accept.
-var (
-	storedRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
-	storedJobConclusions = []DeliveryJobConclusion{
-		DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled,
-		DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
-	}
-)
+// DeliveryJobConclusions are the non-null conclusions delivery_run_jobs stores (mapJobConclusion).
+// The table's check constraint accepts this set.
+var DeliveryJobConclusions = []DeliveryJobConclusion{
+	DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled, DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
+}
 
 // CICaseNotCompleted is the case of a check whose CI run has not concluded (ProofOfCheckRun).
 const CICaseNotCompleted = "not_completed"
@@ -206,11 +203,6 @@ func ProofOfCheckRun(conclusion string) CheckRunProof {
 	default:
 		return CheckRunProof{Case: conclusion}
 	}
-}
-
-// DeliveryJobConclusions are the non-null conclusions of a workflow job.
-var DeliveryJobConclusions = []DeliveryJobConclusion{
-	DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled, DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
 }
 
 // DeliveryRun is one run of the deploy workflow or the PR-checks workflow on the configured
