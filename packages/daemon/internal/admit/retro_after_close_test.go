@@ -155,8 +155,9 @@ func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (
 // done-by-checks plan), a row each of the tests below, each set up on key's record before the
 // todo. "never merged" records a person's confirmation that key's work never merged, so the todo
 // re-admits key as today (readmit). "merged" records key's merge snapshot, so the todo starts key's
-// next change (admission's continueChange, workflow's StartRequestedChange).
-// Each door names the exact cause its transition records: the todo's rerun, or the next change.
+// next change (admission's continueChange, workflow's StartRequestedChange). Each door's cause is
+// the one its transition records on the open retro: record.RetroEndTodo for the re-admission and
+// record.RetroEndNextChange for the next change.
 var retroAfterCloseDoors = []struct {
 	name   string
 	before func(t *testing.T, pool *pgxpool.Pool, key string)
@@ -170,12 +171,11 @@ var retroAfterCloseDoors = []struct {
 // next generation, and the retro Legion runs after the root's close, still open, ends there (P10,
 // the readmit half of s7): its step row ends stopped with no rating, as a child's todo ends it
 // (the workflow's TestATodoOnAClosedIssueEndsItsOpenRetro), and the run's record ends stopped by
-// the todo's rerun or the next change. The root's run started at its first phase, which the
-// admission's own start of it (workflow.Engine.StartFirstPhase) began, and its close owed that
-// run its retro. The todo takes
-// either door (retroAfterCloseDoors), a row each: "never merged" re-admits the root (readmit), and
-// "merged" starts its next change (continueChange). Either leaves the root at admitted at
-// generation 2 with its linger cleared.
+// the re-admission's todo or by the next change's start. The root's run started at its first
+// phase, which the admission's own start of it (workflow.Engine.StartFirstPhase) began, and its
+// close owed that run its retro. The todo takes either door (retroAfterCloseDoors), a row each:
+// "never merged" re-admits the root (readmit), and "merged" starts its next change
+// (continueChange). Either leaves the root at admitted at generation 2 with its linger cleared.
 //
 // The retro is its tree's last, and a retro's wake has brought the root architect back, so its end
 // would stop that architect and queue its stop for the hour after, were the tree still read as

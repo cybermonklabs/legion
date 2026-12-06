@@ -645,8 +645,9 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // (RetireOpenLook), and a next change closes the check as not run, which ends it
 // (StartNextChange, markCheckClosed, retireLook). The start of a next change
 // (record.RetroEndNextChange, StartNextChange) takes the issue into its next generation, which
-// takes no task of the retro beside the merge that went on while the issue verified
-// (record.RetroTaskHolds), and that retro ends there. Its step row ends stopped at the fact's
+// takes no task of an earlier run's retro (record.RetroTaskHolds): the retro beside the merge that
+// went on while the issue verified, or the retro after the close when a request starts the change
+// at done, and that retro ends there. Its step row ends stopped at the fact's
 // settle. The end then takes the path every end of a retro of no phase takes
 // (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at either
 // cause: those are the new run's.

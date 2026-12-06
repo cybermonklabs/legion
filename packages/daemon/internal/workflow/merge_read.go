@@ -320,12 +320,6 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // is written, and the close waits from the change's start as a request's does. Every other request
 // writes its own row (ChangePlace.Request).
 //
-// The common transition (StartNextChange) ends the open retro of no phase of the run it follows
-// (EndOpenRetro, record.RetroEndNextChange), after a close or beside the merge. The end comes once
-// the change's record is written, so the issue's tree reads as running and the end stops nothing
-// of it, while a tree a child left stops as its own state says. A change the guard does not start
-// ends nothing.
-//
 // It answers the record StartNextChange started, nil where the issue has no record or the guard
 // started nothing.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) (*record.Issue, error) {
