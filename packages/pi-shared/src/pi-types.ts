@@ -39,7 +39,7 @@ export interface SessionContext {
   readonly taskDepth?: number;
   /** Which runner the event belongs to: the top-level session's is `main`, a `task` subagent's
    * `sub`. `id` is the host's agent registry id for that runner (`ExtensionAgentIdentity`,
-   * `extensibility/extensions/types.ts:613-630` at the pinned tag). */
+   * `extensibility/extensions/types.ts:641-658` at the pinned tag). */
   readonly agent?: { readonly kind: "main" | "sub"; readonly id?: string };
   readonly sessionManager: {
     readonly getSessionId: () => string;
