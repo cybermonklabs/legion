@@ -796,9 +796,30 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
-# The two-build job's step that builds the previous build, the first-rollout build and the
-# browser steps' dashboard at once, which the Go step and the browser steps read.
-TWO_BUILDS_BUILDS_STEP = "Build the previous build, the first-rollout build and the dashboard at once"
+# The two-build job's step that starts the build of the browser steps' dashboard, detached, and
+# then builds the previous build and the first-rollout build, which the Go step and the browser
+# steps read, compiles the Go step's test binary and installs Chromium, all at once. The compile's
+# -c and -o are outside the simple form, so dispatch-two-builds.py pins the step whole, with that
+# one go command: the closure of the Go step's own go test.
+TWO_BUILDS_BUILDS_STEP = "Start the dashboard build, then build the earlier builds, compile the two-build tests and install Chromium at once"
+TWO_BUILDS_BUILDS_SCRIPT = """\
+dashboard=$RUNNER_TEMP/dashboard
+mkdir "$dashboard"
+exec 9> "$dashboard/lock"
+flock 9
+setsid nice -n 19 bash -c 'start=$SECONDS status=0; env -C packages/dispatch bun run build:web 9>&- || status=$?; echo "dashboard: exit $status after $((SECONDS - start)) s"; echo "$status" > "$1/status"' dashboard "$dashboard" < /dev/null > "$dashboard/log" 2>&1 &
+exec 9>&-
+logs=$(mktemp -d "$RUNNER_TEMP/earlier-builds.XXXXXX")
+build() { local start=$SECONDS status=0; "${@:2}" > "$logs/$1.log" 2>&1 || status=$?; echo "$1: exit $status after $((SECONDS - start)) s" >> "$logs/$1.log"; return "$status"; }
+build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
+build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
+build chromium timeout 240 env -C packages/dispatch bunx playwright install chromium & lanes+=("chromium:$!")
+go_step="${{ inputs.dispatch_two_builds_go }}"
+if [[ "$go_step" == true ]]; then build tests env -C packages/envoy go test -tags twobuild -c -o "$logs/dispatch-twobuild.test" ./cmd/dispatch & lanes+=("tests:$!"); fi
+failed=()
+for lane in "${lanes[@]}"; do wait "${lane#*:}" || failed+=("${lane%%:*}"); echo "::group::${lane%%:*}"; cat "$logs/${lane%%:*}.log"; echo "::endgroup::"; done
+rm -f "$logs/dispatch-twobuild.test"
+((${#failed[@]} == 0)) || { echo "::error::These lanes failed, each with its log in its group above: ${failed[*]}"; exit 1; }"""
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
