@@ -14,7 +14,7 @@
   Finish each fix batch completely before pushing it.
 
 - **Pull request records.**
-  Preserve explicit `Replaces #N` and `Control:` records on replaced or control pull requests.
+  Preserve explicit `Replaces #N` records on replacing pull requests, `Superseded by #N` on replaced ones, and `Control:` records on control pull requests.
 
 - **CI lanes.**
   A pull request runs the fast checks.

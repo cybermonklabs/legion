@@ -4,7 +4,7 @@
 
 - **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge: a red job or a finding returns to you. A held phase stops the whole tree.
 - **The newest head.** The tester and the reviewer can push commits that change no behaviour. Build on the newest commit of your branch on origin.
-- **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve your answered threads and settled ones the reviewer names, including bot threads. With no reviewer step, resolve bot threads you answered. Change code only in your phase, which owns the workspace.
+- **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve settled threads the reviewer names, including bot threads. With no reviewer step, resolve bot threads you answered. Change code only in your phase, which owns the workspace.
 - **A team after the third round.** After the third review round that sends work back, the planner and the tester agree a revised plan on Envoy. Then you, the tester and the reviewer finish it together on Envoy, in place of a fourth round.
 
 ## Workflow
@@ -25,7 +25,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. Merge that branch forward only for GitHub conflicts, base rules that require it, or merged commits needed by the retarget.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
 - **`report_defect` after the close.** When it refuses a report because the issue closed, send each defect as the daemon's task for that retro says.
-- **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `subagent-driven-development` and `executing-plans`, run no `sdd-workspace`, `task-brief`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
+- **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `subagent-driven-development` and `executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
