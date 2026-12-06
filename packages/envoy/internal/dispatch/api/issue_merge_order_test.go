@@ -566,6 +566,64 @@ func TestMergeOrderRequiresEnforcedWindow(t *testing.T) {
 	})
 }
 
+// A move may carry a closed holder of a merge order to a repository whose window does not enforce
+// it, since a closed issue merges nothing more. The order must not come back to life there: once
+// the holder is open again, by whatever write, it must not hold a merge order in a repository that
+// DISPATCH_MERGE_WINDOW_REPOS does not name, where no window enforces the order and none reports
+// it. Either the move or the reopen is refused, or the reopened issue holds no order; this test
+// reads only the state the writes leave.
+func TestMergeOrderDoesNotReturnToLifeOutsideTheWindow(t *testing.T) {
+	t.Parallel()
+	// liveOutside fails the test when key is open, resolves to acme/elsewhere and holds a merge
+	// order.
+	liveOutside := func(t *testing.T, rig mergeOrderRig, key, after string) {
+		t.Helper()
+		response := rig.send(t, http.MethodGet, "/api/v1/issues/"+key, nil)
+		var read struct {
+			ClosedAt     *string  `json:"closed_at"`
+			ResolvedRepo *string  `json:"resolved_repo"`
+			MergeAfter   []string `json:"merge_after"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+			t.Fatalf("decode %s: %v %s", key, err, response.Body.String())
+		}
+		if read.ClosedAt == nil && read.ResolvedRepo != nil && *read.ResolvedRepo == "acme/elsewhere" && len(read.MergeAfter) > 0 {
+			t.Fatalf("after %s, %s is open in acme/elsewhere, which runs no merge window, and holds merge_after=%v", after, key, read.MergeAfter)
+		}
+	}
+	reopen := func(rig mergeOrderRig, t *testing.T, key string) {
+		t.Helper()
+		rig.patch(t, key, map[string]any{"status": "todo"})
+	}
+
+	t.Run("a move of its parent, then a reopen", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		parent := rig.create(t, "CORE", "An open parent", nil)
+		holder := rig.create(t, "CORE", "A child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		closeIssue(t, rig.handler, holder.Key)
+		rig.patch(t, parent.Key, map[string]any{"repo": "acme/elsewhere"})
+		reopen(rig, t, holder.Key)
+		liveOutside(t, rig, holder.Key, "a close, a move of its parent to acme/elsewhere and a reopen")
+	})
+
+	t.Run("a change of the project's default, then a reopen", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "SIDE", "Predecessor", nil)
+		holder := rig.create(t, "SIDE", "An issue holding an order", map[string]any{"merge_after": []string{predecessor.Key}})
+		closeIssue(t, rig.handler, holder.Key)
+		rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", map[string]any{"repo": "acme/elsewhere"})
+		reopen(rig, t, holder.Key)
+		liveOutside(t, rig, holder.Key, "a close, a change of its project's default to acme/elsewhere and a reopen")
+	})
+}
+
 // A create refused for its merge order makes no issue, so its refusal names no issue key: the key
 // the create would have taken goes to the project's next issue, and a caller that follows the
 // refusal's rule there ("Record the wait as blocked_by instead") on the key it names writes the
