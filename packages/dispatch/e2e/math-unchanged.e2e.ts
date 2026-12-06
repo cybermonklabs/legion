@@ -68,7 +68,9 @@ test("ordinary release preserves CLI writes, document disposition and drawing fr
     const schema = await alice.request.get(`${baseUrl}/api/v1/schema/blocks`);
     expect(schema.status()).toBe(200);
     expect(z.object({ version: z.number() }).parse(await schema.json()).version).toBe(
-      process.env.DISPATCH_MATH_BASELINE_MODE === "base" ? 14 : blockSchema.version
+      process.env.DISPATCH_MATH_BASELINE_MODE === "base"
+        ? blockSchema.version - 1
+        : blockSchema.version
     );
     await createProject({ key: "MATH", name: "Math release" });
     const issue = await createIssue({ project: "MATH", title: "Ordinary math writes" });
