@@ -23,7 +23,14 @@
       "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }],
       "children": [{ "child": "ACME-2", "at": "2001-03-05T10:30:00Z" }],
       "gates": [
-        { "at": "2001-03-05T10:00:00Z", "kind": "registered", "artifact": "art-1", "step": "spec", "version": 1, "open": true }
+        {
+          "at": "2001-03-05T10:00:00Z",
+          "kind": "registered",
+          "artifact": "art-1",
+          "step": "spec",
+          "version": 1,
+          "open": true
+        }
       ],
       "timeline": {
         "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],

@@ -51,7 +51,14 @@
       "priority": [{ "at": "2001-03-05T09:00:00Z", "priority": "P0" }],
       "rank": [{ "at": "2001-03-05T09:00:00Z", "rank": "a1" }],
       "gates": [
-        { "at": "2001-03-05T09:00:00Z", "kind": "registered", "artifact": "art-1", "step": "spec", "version": 1, "open": true }
+        {
+          "at": "2001-03-05T09:00:00Z",
+          "kind": "registered",
+          "artifact": "art-1",
+          "step": "spec",
+          "version": 1,
+          "open": true
+        }
       ]
     },
     "ACME-3": {
