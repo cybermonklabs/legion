@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,185 @@
+@@ -21,83 +21,186 @@
   * any app-shell singleton.
   */
  
@@ -177,6 +177,7 @@
 +  setActiveHighlights,
 +} from "./editor-highlights";
 +import { menuKeyDown } from "./editor-menu";
++import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 +import {
 +  type EditorInsertHost,
 +  fileIntakePlugin,
@@ -248,7 +249,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +207,80 @@ export type {
+@@ -105,22 +208,80 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -333,7 +334,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +297,19 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +298,19 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -356,7 +357,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +325,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +326,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -449,7 +450,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +416,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +417,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -545,7 +546,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +516,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +517,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -559,7 +560,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +547,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +548,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -576,7 +577,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +561,313 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +562,314 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -883,6 +884,7 @@
 +        : []
 +    )
      .use(blockIdPlugins)
++    .use(sublistOnMarkerLineSchema)
      .use(history)
 +    // The redo key redoes the last undo, whichever of the two undo histories took it: the undo
 +    // manager's redo while it took the last undo, ahead of prosemirror-history's. With nothing
@@ -909,7 +911,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +877,42 @@ export async function createProofEditor(
+@@ -304,24 +879,42 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -958,7 +960,16 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +927,42 @@ export async function createProofEditor(
+@@ -330,23 +923,51 @@ export async function createProofEditor(
+           proofMark: proofMarkHandler,
+           dispatchMark: dispatchMarkHandler,
+         },
++        // A blank line goes between an item's paragraph holding text and a sublist right after it
++        // that cannot interrupt it (./empty-list-paragraph.ts).
++        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
+       }));
+       ctx.set(heatmapCtx.key, { mode: heatMapMode });
+     })
      .create();
  
    editor.action((ctx) => {
@@ -1006,7 +1017,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +970,104 @@ export async function createProofEditor(
+@@ -354,53 +975,104 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1138,7 +1149,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1078,98 @@ export async function createProofEditor(
+@@ -411,34 +1083,98 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1248,7 +1259,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1179,169 @@ export async function createProofEditor(
+@@ -448,16 +1184,169 @@ export async function createProofEditor(
        }
        return null;
      },

@@ -226,13 +226,15 @@ func (w *window) admissionRank(i int) string {
 }
 
 // basisText is a pull request's readiness as a line prints it: the basis it holds others on
-// ("approved at <sha7>", "queued"), the fact its readiness could not read, or not ready.
+// ("approved at <sha7>", "queued"), the fact its readiness could not read, or why it is not ready.
 func basisText(r Readiness) string {
 	switch {
 	case r.Ready:
 		return r.Basis
 	case r.Unread != "":
 		return r.Unread + " not read"
+	case r.Reason != "":
+		return "not ready: " + r.Reason
 	}
 	return "not ready"
 }

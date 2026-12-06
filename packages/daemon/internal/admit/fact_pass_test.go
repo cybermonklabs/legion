@@ -96,6 +96,8 @@ func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T
 		}
 	})
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
+	// Take the rank without granting a slot, before counting the push's own pass.
+	tick(t, pool, quiet(t, 0), "rank")
 
 	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
 		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
@@ -155,6 +157,7 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	admission, reads := passCounted(t, 2)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-208", "A", phase.Testing, nil)
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
+	tick(t, pool, quiet(t, 0), "rank")
 
 	applyAsTheDaemon(t, pool, admission, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
 		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"}, admission.engine)

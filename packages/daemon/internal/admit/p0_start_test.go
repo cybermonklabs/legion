@@ -103,8 +103,8 @@ func TestAP0RootStartsAtAFullCapAndNoRootBelowP0Does(t *testing.T) {
 
 // Under a running tree's root of each priority, a released child of each priority waits for its
 // first phase at a cap two holders below P0 fill. Only the children whose own priority is P0 take a
-// slot: a P0 root makes none of its children P0 (it reads the child's own priority, never
-// record.PriorityOf's), and no child carries the legion label, which a child needs none of.
+// slot: a P0 root makes none of its children P0 (Issue.StartsNow reads the child's own priority,
+// never its tree root's), and no child carries the legion label, which a child needs none of.
 func TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)

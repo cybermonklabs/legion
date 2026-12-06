@@ -580,7 +580,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}

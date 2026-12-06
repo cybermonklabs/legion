@@ -196,10 +196,10 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 	}
 }
 
-// A tick's pass under a rule that admits by signals gives back each slot the daemon's own rule gives
-// back and starts each P0 issue outside the cap that it starts, and starts no issue below P0: the
-// holder that waits on an unfinished link gives its slot back, the P0 root starts outside the cap,
-// and the root at P1 waits for a pass of an event or of a signal's deadline, which then starts it.
+// A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link.
+// That release changes the line, so no issue starts until the daemon has a current decision.
+// With that decision, a tick starts the P0 issue but not the P1 issue. The signal deadline's
+// pass then starts the P1 issue.
 func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	pool := migratedPool(t)
 	const waiter, blocker, ranked, urgent = "ACME-280", "ACME-281", "ACME-282", "ACME-283"
@@ -209,7 +209,12 @@ func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) 
 	acmeQueuedRoot(t, pool, ranked, "b")
 	acmeQueuedRoot(t, pool, urgent, "c")
 	admission := signalAdmission(t, 3, signalsRule(), map[string]record.Priority{ranked: record.P1, urgent: record.P0}, killsSnapshot(1, 2))
-	tickThrough(t, pool, admission, "tick")
+	tickThrough(t, pool, admission, "tick-releases-slot")
+	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
+		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are []"; got != want {
+		t.Errorf("after the release changed the line: %s\nwant %s", got, want)
+	}
+	tickThrough(t, pool, admission, "tick-with-current-rank")
 	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
 		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
 		t.Errorf("after the tick: %s\nwant %s", got, want)

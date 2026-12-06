@@ -32,7 +32,7 @@ func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.
 	seedWaiting(t, pool, tree, "A")
 	tick := func(id string) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "controller", id, intake.ControllerTick{}, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "controller", id, intake.ControllerTick{}, admission); err != nil {
 			t.Fatalf("tick %s: %v", id, err)
 		}
 	}

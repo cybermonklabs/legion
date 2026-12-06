@@ -273,9 +273,9 @@ func wholeLinksAdded(room, repaired *Node, links []EmailLink) []EmailLink {
 func eachLinkRun(nodes []*Node, visit func(from, to int, href string, run []*Node)) {
 	offset := 0
 	for index := 0; index < len(nodes); {
-		link := linkOf(nodes[index])
+		link := linkMarkOf(nodes[index])
 		end, next := offset+inlineLength(nodes[index]), index+1
-		for link != nil && next < len(nodes) && sameLink(link, linkOf(nodes[next])) {
+		for link != nil && next < len(nodes) && sameLink(link, linkMarkOf(nodes[next])) {
 			end += inlineLength(nodes[next])
 			next++
 		}
@@ -533,13 +533,15 @@ func FallBackMisread(before, after *Node, written func() (*Node, error)) (tree *
 // writes them. An insert checks its write with it once for each operation of a batch, and a batch
 // holds as many as a request carries, where a budget of span cells for each read-back would let
 // one batch spend two for every operation. An insert writes markdown, which carries no span,
-// between document-level blocks, so it changes no table, and every table reads back the same way
-// before and after it under the same block ids: a table that reads back otherwise does so in
-// both, and newMisread's filter of misreads before already held, which keys on the block id, sets
-// it aside either way. Spanless, a render writes no more than the cells the tables hold, and its
-// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering). The
-// fallback's tiers, which run only where after newly reads back otherwise and its text holds an
-// `@`, read each tree they try as Render writes it, the rendering a write stores.
+// between blocks no table holds - the document's, a typed block's, a list item's, a blockquote's
+// or a list's children (ValidDocument.BlockBoundary, ValidDocument.ListBoundary) - so it changes no
+// table, and every table reads back the same way before and after it under the same block ids: a
+// table that reads back otherwise does so in both, and newMisread's filter of misreads before
+// already held, which keys on the block id, sets it aside either way. Spanless, a render writes no
+// more than the cells the tables hold, and its parse pads the rows a span leaves short on the
+// read-back's own budget (ParseRendering). The fallback's tiers, which run only where after newly
+// reads back otherwise and its text holds an `@`, read each tree they try as Render writes it, the
+// rendering a write stores.
 func FallBackMisreadWrite(before, after *Node, written func() (*Node, error)) (*Node, error) {
 	tree, misread, err := fallBackMisread(before, after, written, 0)
 	if err := refuseMisread(misread, nil, err); err != nil {
@@ -1189,7 +1191,7 @@ func linkPieces(align runAlignment, tree, back, base []*Node) []linkPiece {
 				}
 			}
 			node := cursors[reading].at(offset)
-			piece.links[reading] = linkOf(node)
+			piece.links[reading] = linkMarkOf(node)
 			end := cursors[reading].end
 			if reading == treeLink {
 				// The tree's node ends at end in the tree's text: in the prefix that is the
@@ -1255,8 +1257,8 @@ func linkGroups(pieces []linkPiece) [][2]int {
 	return groups
 }
 
-// linkOf is node's link mark, or nil where it holds none.
-func linkOf(node *Node) *Mark {
+// linkMarkOf is node's link mark, or nil where it holds none.
+func linkMarkOf(node *Node) *Mark {
 	for index := range node.Marks {
 		if node.Marks[index].Type == "link" {
 			return &node.Marks[index]

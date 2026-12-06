@@ -26,7 +26,7 @@ func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	t.Helper()
 	change := intake.P0BoundChanged{Change: store.P0BoundChange{Mode: mode, Bound: bound,
 		By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "the gateway refuses whole sessions", At: fixedNow}}
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", eventID, change, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", eventID, change, engineStub{}, admission); err != nil {
 		t.Fatalf("apply the P0 bound change %s: %v", eventID, err)
 	}
 }

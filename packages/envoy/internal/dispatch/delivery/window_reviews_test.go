@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
@@ -32,14 +33,26 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-// windowWritersPull is pull as GitHub answers it to query (windowWritersOnly of its reviews).
+// windowWritersPull applies windowWritersOnly to the reviews in a copy of pull.
+// It omits mergeable when query does not select that field.
+// It never changes the fixture map.
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
+	answered := maps.Clone(pull)
+	asked := false
+	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if word == "mergeable" {
+			asked = true
+			break
+		}
+	}
+	if !asked {
+		delete(answered, "mergeable")
+	}
 	reviews, ok := pull["latestOpinionatedReviews"].(map[string]any)
 	if !ok {
-		return pull
+		return answered
 	}
 	nodes, _ := reviews["nodes"].([]any)
-	answered := maps.Clone(pull)
 	answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
 	return answered
 }

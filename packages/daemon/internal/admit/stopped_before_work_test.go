@@ -29,7 +29,7 @@ func ownersVersion(t *testing.T, key string, version int, text string) intake.Pl
 // (Admission.Apply) gives one.
 func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, admission.engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, "api", id, fact, admission.engine, admission)
 	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
 		t.Fatalf("apply %s = %+v (%v), want it taken", id, result, err)
 	}

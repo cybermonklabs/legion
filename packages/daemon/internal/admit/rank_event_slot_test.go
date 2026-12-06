@@ -24,8 +24,8 @@ import (
 // rank alone moves, and it is the live fact path alone: no boot and no Reconcile runs here. The
 // re-ranked root is pushed down rather than up, so an observation that stopped writing the rank
 // would be caught: a fact whose rank is empty leaves that root first, since the empty rank sorts
-// before every other (record.RankLess), and it would take the slot the test says its neighbour
-// takes.
+// before every other in the board order the test's delivery rank decisions follow
+// (buildTestRank), and it would take the slot the test says its neighbour takes.
 func TestRankOnlyEventTakesTheFreeSlot(t *testing.T) {
 	pool := migratedPool(t)
 	// Two slots against one running root: one slot is free when the rank event lands, and the

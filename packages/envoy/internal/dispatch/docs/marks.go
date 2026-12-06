@@ -418,6 +418,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
 		budget := pmdoc.NewWriteBudget()
 		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
+		if err := refuseCutLink(tree, at, range_, with); err != nil {
+			return err
+		}
 		code := at.Node.Type == "code_block"
 		opens := opensDocument(tree, range_.From)
 		var replacement *pmdoc.Node
@@ -428,16 +431,24 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
 		// as an edit's replacement does, and the suggestion's own mark goes with the text it
-		// replaced. Only text that stays in the textblock carries them: a block replacement can
-		// land a code block, which an ask's mark cannot cover.
+		// replaced. It stays inside every bold, italic, struck, link or code span the suggestion
+		// lay wholly inside too, as an edit's replacement does (applyReplace), so the span stays
+		// whole; text that writes a mark of the span's type itself keeps its own. Only text that
+		// stays in the textblock carries them: a block replacement can land a code block, which an
+		// ask's mark cannot cover. A suggestion over part of a link written as its own text is
+		// refused before this (refuseCutLink), and one over the whole of it leaves the link to the
+		// replacement, as an edit's find does (pmdoc.WithoutWholeLinkWrittenAsItsText): an address
+		// in it is a link of its own, and words are written with no link.
 		inline := code || isInlineDocument(replacement)
-		var covering []pmdoc.Mark
+		var anchors, spans []pmdoc.Mark
 		if inline {
-			covering = slices.DeleteFunc(pmdoc.AnchorMarksCovering(tree, range_), func(mark pmdoc.Mark) bool {
+			covered, covering := pmdoc.MarksCovering(tree, range_)
+			anchors = slices.DeleteFunc(covered, func(mark pmdoc.Mark) bool {
 				return mark.Type == string(MarkSuggestion) && mark.Attrs["id"] == id
 			})
+			spans = pmdoc.WithoutWholeLinkWrittenAsItsText(tree, covering, range_)
 		}
-		next, found, err := spliceAccepted(valid, range_, at, inline, covering, replacement, budget)
+		next, found, err := spliceAccepted(valid, range_, at, inline, anchors, spans, replacement, budget)
 		if err != nil {
 			return err
 		}
@@ -465,7 +476,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if isInlineDocument(base) {
 				continueText(base.Children[0], with, edgesOf(at, range_))
 			}
-			baseNext, baseFound, err := spliceAccepted(valid, range_, at, inline, covering, base, pmdoc.NewWriteBudget())
+			baseNext, baseFound, err := spliceAccepted(valid, range_, at, inline, anchors, spans, base, pmdoc.NewWriteBudget())
 			if err != nil {
 				return nil, err
 			}

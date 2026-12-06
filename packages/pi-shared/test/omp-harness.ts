@@ -524,6 +524,49 @@ export const DEFAULT_STANDIN_PROVIDERS: readonly StandinProvider[] = [
   { provider: "standin", models: ["standin-model"] },
 ];
 
+/** The model roles a stand-in profile maps to its first model. A pane that asks for another role,
+ * such as `deep`, adds it. */
+export const STANDIN_MODEL_ROLES: readonly string[] = [
+  "default",
+  "smol",
+  "slow",
+  "plan",
+  "task",
+  "commit",
+  "tiny",
+  "vision",
+  "advisor",
+];
+
+/** The models.yml of a stand-in profile: each provider at `base`, keyed by a literal like a plain
+ * API-key caller, with its models. */
+export function standinModelsYml(
+  base: string,
+  providers: readonly StandinProvider[] = DEFAULT_STANDIN_PROVIDERS
+): string {
+  return [
+    "providers:",
+    ...providers.flatMap(({ provider, models, images, api }) => [
+      `  ${provider}:`,
+      `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
+      "    auth: apiKey",
+      `    api: ${api ?? "anthropic-messages"}`,
+      "    apiKey: standin-key",
+      "    models:",
+      ...models.flatMap((id) => [
+        `      - id: ${id}`,
+        `        name: Stand-in ${id}`,
+        "        reasoning: false",
+        `        input: ${images === true ? "[text, image]" : "[text]"}`,
+        "        contextWindow: 200000",
+        "        maxTokens: 8000",
+        "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
+      ]),
+    ]),
+    "",
+  ].join("\n");
+}
+
 /**
  * Writes the profile under `home`: the stand-in at `base` as its providers, each keyed by a
  * literal like a plain API-key caller, every model role on the first model of the first provider,
@@ -552,30 +595,7 @@ export async function writeStandinProfile(
   }
   // What every model role names: the first model of the first provider.
   const role = `${first.provider}/${firstModel}`;
-  await writeFile(
-    path.join(agent, "models.yml"),
-    [
-      "providers:",
-      ...providers.flatMap(({ provider, models, images, api }) => [
-        `  ${provider}:`,
-        `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
-        "    auth: apiKey",
-        `    api: ${api ?? "anthropic-messages"}`,
-        "    apiKey: standin-key",
-        "    models:",
-        ...models.flatMap((id) => [
-          `      - id: ${id}`,
-          `        name: Stand-in ${id}`,
-          "        reasoning: false",
-          `        input: ${images === true ? "[text, image]" : "[text]"}`,
-          "        contextWindow: 200000",
-          "        maxTokens: 8000",
-          "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
-        ]),
-      ]),
-      "",
-    ].join("\n")
-  );
+  await writeFile(path.join(agent, "models.yml"), standinModelsYml(base, providers));
   await writeFile(
     path.join(agent, "config.yml"),
     [
@@ -584,9 +604,7 @@ export async function writeStandinProfile(
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
       "modelRoles:",
-      ...["default", "smol", "slow", "plan", "task", "commit", "tiny", "vision", "advisor"].map(
-        (name) => `  ${name}: ${role}`
-      ),
+      ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
       "",
     ].join("\n")
@@ -1105,7 +1123,7 @@ export function isSummarization(request: Request): boolean {
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
-function systemText(request: Request): string {
+export function systemText(request: Request): string {
   const system = request.body.system;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";

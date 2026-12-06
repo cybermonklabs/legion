@@ -54,7 +54,7 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 	}
 	settle := func(eventID string, fact intake.PullRequestChecks) record.PullRequest {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", eventID, fact, engine, admission); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "github", eventID, fact, engine, admission); err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
 		var pr *record.PullRequest

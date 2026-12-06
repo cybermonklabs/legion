@@ -34,6 +34,8 @@ const KEYS = {
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
   "Shift-Enter": { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: true },
+  Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
+  "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
 } as const;
 
 export type Chord = keyof typeof KEYS;

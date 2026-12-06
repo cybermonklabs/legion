@@ -1,12 +1,12 @@
-/** What `two-builds.multiprocess.e2e.ts` walks: every route of the router in `web/src/app.tsx`,
- *  each with the page component it renders, and the lazily loaded pieces that are no route of
- *  their own. A page whose chunk no walked route loads is a chunk the walk never asks the other
- *  build's process for, so `e2e/__tests__/two-builds-routes.test.ts` holds this list to the
- *  router: every `lazy()` page and every `<Route>` of `app.tsx` must be here, and nothing else.
+/** What `two-builds.multiprocess.e2e.ts` walks: every page route in `web/src/app.tsx`, each with
+ *  the component it renders, and the lazily loaded pieces that are no route of their own. A page
+ *  whose chunk no walked route loads is a chunk the walk never asks the other build's process for.
+ *  `e2e/__tests__/two-builds-routes.test.ts` checks this list against the actual router declarations
+ *  and checks that every lazy dashboard page is mounted. The legacy Replies redirect has no page.
  *
  *  This module holds data only, so the bun test can import it without Playwright. */
 
-/** One `<Route>` of `app.tsx`: its `path` as the router writes it, and the component it renders. */
+/** One page route of `app.tsx`: its path pattern and the component it renders. */
 export interface WalkRoute {
   readonly path: string;
   readonly page: string;
