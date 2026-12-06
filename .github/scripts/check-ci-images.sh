@@ -319,12 +319,10 @@ CRANE_CONFIG = ("crane", "config", "--platform", "linux/amd64")
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
-# The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
-# pin, and rule 7 holds every reference on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
-# written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
-# out.
+# The upstream repository a pin of this repository names that rule 3 asks for a row of, written as
+# upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled out. The Go
+# pin's row is read through ci_images.upstream_go, as rule 7 reads it.
 BUN_REPOSITORY = "oven/bun"
-GOLANG_REPOSITORY = "library/golang"
 MIRROR = "mirror.gcr.io"
 # The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor) are every
 # directory this sweep skips but one, and this set holds that one.
@@ -1003,7 +1001,8 @@ for text in worker_text.splitlines():
 if not go_pin:
     fatal(f"{WORKER_DOCKERFILE} declares no ARG GO_VERSION=<version>, which a golang row copies")
 
-carried_by: dict[str, list[str]] = {BUN_REPOSITORY: [], GOLANG_REPOSITORY: []}
+carried_by: dict[str, list[str]] = {BUN_REPOSITORY: []}
+claimed_go: list[str | None] = []
 for _, kind, source, _, _ in readable:
     # A built row's source is a Dockerfile of this repository and no upstream repository at
     # all, so it is neither the oven/bun row nor the library/golang row this rule asks for.
@@ -1012,6 +1011,7 @@ for _, kind, source, _, _ in readable:
     _, repository, carried, _ = upstream_parts(source)
     if repository in carried_by:
         carried_by[repository].append(carried)
+    claimed_go.append(upstream_go(source))
 if not any(carried in {bun_pin, f"{bun_pin}-slim"} for carried in carried_by[BUN_REPOSITORY]):
     problems.append(
         f"{CI_IMAGES}:{key_line(document, 'images')}: no row copies oven/bun:{bun_pin}, and "
@@ -1019,7 +1019,7 @@ if not any(carried in {bun_pin, f"{bun_pin}-slim"} for carried in carried_by[BUN
         f"name its digest, and {MIRROR_JOB} publishes it. Raising Bun is two commits: this row "
         f"first, then {BUN_PIN}, the ARG and every FROM."
     )
-if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_REPOSITORY]):
+if go_pin not in claimed_go:
     problems.append(
         f"{CI_IMAGES}:{key_line(document, 'images')}: no row copies library/golang at the "
         f"version {WORKER_DOCKERFILE} pins ARG GO_VERSION={go_pin}. Add the row "

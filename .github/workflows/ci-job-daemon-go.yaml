@@ -322,10 +322,11 @@ jobs:
         timeout-minutes: 2 # 1.5 × 25 s
         env:
           STEP_TIMEOUT_MINUTES: 2
+        # why: .github/ci-notes/step-limits.md#the-attempt-bound-of-each-read
         run: |
           head=$(git rev-parse HEAD)
           source ../../.github/scripts/gh-read.sh
-          gh_read git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+          gh_read --bound 50 git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
           stamp=$(bash ../../scripts/daemon-contract-order.sh --stamp HEAD)
           echo "$stamp"
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"

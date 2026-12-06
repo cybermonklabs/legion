@@ -69,10 +69,9 @@ def upstream_go(upstream: str) -> str | None:
     """The Go version an upstream claims: for a library/golang upstream, the part of its tag before
     the first `-` (`1.27.1` of `1.27.1-alpine`), "" where it names no tag; None for any other image.
 
-    mirror-ci-images.sh checks a row's bytes against this version, check-ci-images.sh's rule 7
-    holds a Go FROM's row to the pinned Go by it, and step-limits.py counts the copy's reads of a
-    config by it: a tag one of them read as another Go than the rest would let a row's label and
-    its bytes disagree unseen, or size the copy's step for reads it does not make."""
+    The one reading of that version for every script: a reader that read a tag as another Go than
+    the rest would let a row's label and its bytes disagree unseen, or size the copy's step for
+    reads it does not make."""
     _, path, tag, _ = upstream_parts(upstream)
     return tag.partition("-")[0] if path == "library/golang" else None
 

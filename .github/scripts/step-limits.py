@@ -500,10 +500,10 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "case": "other work",
         "note": "go-install-archive.sh (ci_tools_curl): listing (130 + 15 s) + archive (130 + 45 s) + sha256/tar unpack",
     },
-    # A registry read's attempts and an image's pulls carry no bound of their own, so no window smaller than theirs
-    # is shown to keep a second attempt: a step's least is its whole bound, one window for each read it makes
-    # (_STEP_READ_COUNTS, _SCRIPT_READ_COUNTS) or each image it pulls (pull_images), and where that does not fit, one
-    # item's window is one fetch's bound.
+    # A registry read and an image's pulls each start new attempts until their 120-s window ends, so a step takes that
+    # window for each: its least is its whole bound, one window for each read it makes (_STEP_READ_COUNTS,
+    # _SCRIPT_READ_COUNTS) or each image it pulls (pull_images), and where that does not fit, one item's window is one
+    # fetch's bound.
     "registry-read": {
         "kind": "command",
         "window": 120,
@@ -1127,6 +1127,8 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "check-ci-images.sh registry_read_py implementation"),
     (".github/scripts/cancel-started-act.sh", r"^\s*timeout\s+30\s+git\s+ls-remote\b", "read:call:gh_read",
      "continuation line of report_read (which invokes gh_read) in cancel-started-act.sh"),
+    (".github/scripts/fetch-main-history.sh", r"^\s*exec\s+git\s+fetch\s", "read:call:gh_read",
+     "fetch-main-history.sh's --attempt mode, the command its own gh_read call runs for each attempt"),
     # --- Registry writes (pushes) ---
     (".github/scripts/mirror-ci-tools.sh", r"^\s*curl\s+-sS\s+-X\s+(?:POST|PUT)\b", "write:ghcr-upload",
      "mirror-ci-tools.sh OCI blob/manifest upload (write)"),
@@ -1198,7 +1200,7 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
     (".github/scripts/check-ci-images.sh", r"is what puts crane on PATH", "no-fetch:message",
      "check-ci-images.sh diagnostic message naming install-crane"),
     (".github/scripts/check-image-trigger-paths.sh",
-     r"'source \.github/scripts/gh-read\.sh && gh_read git fetch --filter=blob:none --unshallow origin",
+     r"'source \.github/scripts/gh-read\.sh && gh_read --bound 50 git fetch --filter=blob:none --unshallow origin",
      "no-fetch:pinned-text",
      "check-image-trigger-paths.sh pinned tuple of worker-image.yaml contract_order step text (its fetch through gh_read)"),
     (".github/scripts/check-image-trigger-paths.sh",

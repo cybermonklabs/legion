@@ -1938,7 +1938,7 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "stamp=" >> "$GITHUB_OUTPUT"',
             'exit 0',
             'fi',
-            'source .github/scripts/gh-read.sh && gh_read git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+            'source .github/scripts/gh-read.sh && gh_read --bound 50 git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
             'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
             'if [ -z "$stamp" ]; then',
             'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
