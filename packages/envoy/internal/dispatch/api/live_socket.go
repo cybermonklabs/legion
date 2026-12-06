@@ -24,13 +24,14 @@ import (
 // GET /ws/live is a page's one live socket. The page sends subscribe and unsubscribe frames
 // (LiveSubscribe, LiveUnsubscribe), each naming a subscription by a sub id of the page's own, and
 // the socket starts each by its view's kind (live_subscriptions.go): a delivery view's goes to the
-// delivery hub (LEGION-690), and an events or agent view's runs on a goroutine of its own. The
-// socket writes every frame they send; it keeps no view state of its own.
+// delivery hub (LEGION-690), a list view's to the list hub (INFRA-7334, live_list_hub.go), and an
+// events or agent view's runs on a goroutine of its own. The socket writes every frame they send;
+// it keeps no view state of its own.
 //
-// It holds two queues. queue takes the hub's frames and the socket's own refusals, which never wait
-// (Send); stream takes the frames an events or agent subscription waits for room to queue
+// It holds two queues. queue takes the hubs' frames and the socket's own refusals, which never
+// wait (Send); stream takes the frames an events or agent subscription waits for room to queue
 // (SendWait). The writer drains queue before stream, so a busy subscription can neither hold back
-// the hub's frames nor fill the hub's queue and close the socket.
+// the hubs' frames nor fill the hubs' queue and close the socket.
 //
 // It closes with:
 //   - 4001 (max age, contracts.LiveSocketMaxAgeClose) once it reaches its age, drawn as it opens
@@ -92,10 +93,11 @@ type liveSocket struct {
 	// resolves. Each events or agent subscription runs on a context derived from it.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// credential is the caller's credential as the upgrade resolved it, which is where every
+	// actor is the caller as the upgrade resolved it, credential and all, which is where every
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
-	// socket serves reads what the caller proved when it opened (holds).
-	credential *model.Credential
+	// socket serves reads what the caller proved when it opened (holds), and a list view is read
+	// for this caller (listReader, listViewer).
+	actor model.Actor
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait).
@@ -142,27 +144,27 @@ type liveSocket struct {
 	beforePick func(socket *liveSocket, takesStream bool)
 }
 
-func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
+func newLiveSocket(ctx context.Context, conn *gws.Conn, actor model.Actor, deadlines clock.Clock) *liveSocket {
 	ctx, cancel := context.WithCancel(ctx)
 	return &liveSocket{
-		conn:       conn,
-		ctx:        ctx,
-		cancel:     cancel,
-		credential: credential,
-		queue:      make(chan any, liveSocketQueue),
-		stream:     make(chan liveStreamFrame, liveSocketStream),
-		full:       make(chan struct{}),
-		shut:       make(chan struct{}),
-		closed:     make(chan struct{}),
-		subs:       map[string]*liveSub{},
-		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
+		conn:   conn,
+		ctx:    ctx,
+		cancel: cancel,
+		actor:  actor,
+		queue:  make(chan any, liveSocketQueue),
+		stream: make(chan liveStreamFrame, liveSocketStream),
+		full:   make(chan struct{}),
+		shut:   make(chan struct{}),
+		closed: make(chan struct{}),
+		subs:   map[string]*liveSub{},
+		clock:  cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
 }
 
 // holds reports whether the caller's credential holds scope: the socket's own test of what the
 // caller may watch, which is model.Credential.Holds over the credential the upgrade kept.
 func (socket *liveSocket) holds(scope string) bool {
-	return socket.credential.Holds(scope)
+	return socket.actor.Credential.Holds(scope)
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
@@ -410,14 +412,22 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 	}
 }
 
+// liveEncodedFrame is a frame its sender encoded already, whose bytes the writer sends as they
+// are: the list hub encodes each frame once, to count its bytes (listHub.send), and the socket
+// writes those bytes rather than encoding the frame again.
+type liveEncodedFrame []byte
+
 // writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
 // not encode closes it, and a failed write ends its reads.
 func (socket *liveSocket) writeFrame(frame any) bool {
-	data, err := json.Marshal(frame)
-	if err != nil {
-		slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
-		socket.close(gws.CloseInternalServerErr, "")
-		return false
+	data, encoded := frame.(liveEncodedFrame)
+	if !encoded {
+		var err error
+		if data, err = json.Marshal(frame); err != nil {
+			slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
+			socket.close(gws.CloseInternalServerErr, "")
+			return false
+		}
 	}
 	_ = socket.conn.SetWriteDeadline(time.Now().Add(liveSocketWriteWait))
 	if err := socket.conn.WriteMessage(gws.TextMessage, data); err != nil {
@@ -428,8 +438,8 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 }
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
-// that caller's credential may do: a frame carries no credential, so the credential the caller
-// proved here is what each of its views is answered against (liveSocket.credential). The upgrade
+// that caller's credential may do: a frame carries no credential, so the caller as it proved
+// itself here is what each of its views is answered against (liveSocket.actor). The upgrade
 // keeps gorilla's same-origin check, so another site's page cannot open the socket with a
 // person's cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
@@ -450,7 +460,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
-	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
+	socket := newLiveSocket(r.Context(), conn, actor, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
 	if retired {
 		// The request's own line names the page's build (web_build).
@@ -466,6 +476,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	defer socket.stopReadDeadline()
 	defer s.deliveryHub.Close(socket)
+	defer s.listHub.Close(socket)
 	defer s.endLiveSubscriptions(socket)
 
 	pongWait := 2 * s.deps.StreamHeartbeat

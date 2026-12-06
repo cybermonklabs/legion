@@ -276,6 +276,9 @@ type testServerOptions struct {
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
+	// listKinds adds list view kinds to the ones the list hub serves (live_list_hub.go), or
+	// replaces them, before any socket opens: a test kind whose read the test answers.
+	listKinds map[string]listKind
 	// dashboardEntry is the entry chunk of the dashboard build the server serves; empty is a
 	// server with no dashboard, as the Go test rigs are.
 	dashboardEntry string
@@ -592,6 +595,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
+	maps.Copy(served.listHub.kinds, options.listKinds)
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.claimWalkStatement = options.claimWalkStatement

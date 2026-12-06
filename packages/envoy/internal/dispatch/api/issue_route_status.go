@@ -213,9 +213,10 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	}
 	started := time.Now()
 	defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(started)) }()
-	if s.deps.ListenerRosterUncached {
-		// An end-to-end test process: every read asks the listener itself, with no stored answer,
-		// no shared fetch and nothing kept.
+	if !s.rosterStored() {
+		// An end-to-end test process (DISPATCH_TEST_ROSTER_UNCACHED, unless the list settings hook
+		// turned the stored answer back on): every read asks the listener itself, with no stored
+		// answer, no shared fetch and nothing kept.
 		return s.listRouteRoster(ctx), nil
 	}
 	roster, fresh, now, seen, err := s.storedRouteRoster(ctx)

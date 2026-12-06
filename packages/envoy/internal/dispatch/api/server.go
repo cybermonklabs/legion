@@ -255,7 +255,8 @@ type Deps struct {
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
+	// deployment leaves it false. It is the boot setting, which the list settings test hook's
+	// roster_stored overrides at run time (rosterStored).
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
@@ -778,6 +779,12 @@ type server struct {
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
+	// listHub keeps the open list views current (INFRA-7334, live_list_hub.go); every server
+	// register mounts has one, and only a server a test builds directly (directServer) has none.
+	listHub *listHub
+	// listSettings is this process's list view settings, which the list settings test hook sets
+	// and resets (PUT and DELETE /api/v1/live/_test/list-settings); its zero is each default.
+	listSettings listSettings
 
 	natsExit natsExitWait
 
@@ -1036,7 +1043,8 @@ type Background struct {
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
+// then on (liveSocketSet.wait), then for the delivery hub's goroutines, the list hub's worker and
+// reads, the relay's and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
@@ -1048,6 +1056,7 @@ func (s *server) waitBackground() {
 		slog.Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
 	}
 	s.deliveryHub.wait()
+	s.listHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
 	if s.testHooks != nil {
@@ -1245,6 +1254,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
+	// The list views a live socket serves beside the delivery views, by kind (live_list_hub.go).
+	s.listHub = newListHub(s, lifetime, hubClockOf{s.clock()}, map[string]listKind{})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
@@ -2487,10 +2498,34 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+	person, err := actingPersonOf(actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
+	}
+	if named := requestSession(r); named != "" && person.Act != nil {
+		if session := actor.Credential.Session; session != "" && named != session {
+			writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
+				"this request's credential acts for session %s; its session parameter names another session", session))
+			return model.Actor{}, false
+		}
+		// Only the session the credential itself proved; one a personal token's `?session=` names
+		// is the caller's word.
+		person.Act.Session, person.Act.SessionProven = named, named == actor.Credential.Session
+	}
+	return person, true
+}
+
+// actingPersonOf is the person actor acts for, as actingPerson answers it, for a caller whose
+// request names no session of its own: the canonical login of a cookie's person or of the owner
+// a credential names, and the act naming the credential that acted, with the session it proved.
+// A credential that does not hold the `person` scope is refused, OAUTH_SCOPE_REQUIRED
+// (missingScopeError). actingPerson calls it for a route, and the live socket's list views for
+// the actor its upgrade resolved (listReader), so a view's person is the person the route names.
+func actingPersonOf(actor model.Actor) (model.Actor, error) {
+	if !actor.Credential.Holds(model.ScopePerson) {
+		return model.Actor{}, missingScopeError(model.ScopePerson, fmt.Sprintf(
+			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 	}
 	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
 	// all.
@@ -2501,21 +2536,9 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
-		session := credential.Session
-		named := requestSession(r)
-		if named != "" {
-			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-					"this request's credential acts for session %s; its session parameter names another session", session))
-				return model.Actor{}, false
-			}
-			session = named
-		}
 		act = &model.ActorAct{
-			Session: session,
-			// Only the session the credential itself proved; one a personal token's `?session=`
-			// names is the caller's word.
-			SessionProven: session != "" && session == credential.Session,
+			Session:       credential.Session,
+			SessionProven: credential.Session != "",
 			TokenID:       credential.TokenID,
 			TokenName:     credential.TokenName,
 			Scopes:        actScopes(credential),
@@ -2523,7 +2546,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, nil
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the

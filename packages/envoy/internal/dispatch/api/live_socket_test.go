@@ -1170,9 +1170,14 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Run("without test hooks", func(t *testing.T) {
 		rig := newLiveSocketRig(t, testServerOptions{}, nil)
 		client := rig.dial(t, asUser("alice"))
-		for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
-			if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusNotFound {
-				t.Fatalf("POST %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook, response.Code)
+		for _, hook := range []struct{ method, path string }{
+			{http.MethodPost, "/api/v1/live/_test/disconnect"},
+			{http.MethodPost, "/api/v1/live/_test/rotate"},
+			{http.MethodPut, "/api/v1/live/_test/list-settings"},
+			{http.MethodDelete, "/api/v1/live/_test/list-settings"},
+		} {
+			if response := dispatchRequest(t, rig.handler, hook.method, hook.path, nil, "alice"); response.Code != http.StatusNotFound {
+				t.Fatalf("%s %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook.method, hook.path, response.Code)
 			}
 		}
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})

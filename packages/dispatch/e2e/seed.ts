@@ -1,9 +1,9 @@
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
+import { forgetSessions, quiesceDocuments, resetListSettings, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
-import { harnessProcessCount } from "./harness-processes";
+import { binaryB, harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
@@ -635,6 +635,11 @@ ${storeDeletes
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
  * (e2e/users.ts).
  *
+ * It sets the list views' settings back to their defaults on every process
+ * (`resetListSettings`), so a row that set one (`setListSettings`) leaves the next row none. A
+ * previous release's build (`DISPATCH_E2E_BINARY_B`) serves no such hook, and no row of a run that
+ * drives one sets them, so such a run resets none.
+ *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
  */
@@ -658,6 +663,7 @@ export async function resetDatabase(): Promise<void> {
       ]);
       for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
     }),
+    binaryB === undefined ? resetListSettings() : Promise.resolve(),
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();

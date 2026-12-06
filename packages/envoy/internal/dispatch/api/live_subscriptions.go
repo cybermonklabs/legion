@@ -19,11 +19,12 @@ import (
 
 // A live socket's subscriptions. Each subscribe frame names its subscription by a sub id of the
 // page's own and dispatches on its view's kind: a delivery view (timeline, measures, pipeline)
-// goes to the delivery hub, which holds the subscription and sends its frames through the socket's
-// queue; any other kind the server serves (liveKinds: the events view, an agent view) starts a
-// liveSubscription, which runs on a goroutine of its own and waits for room in the socket's stream
-// queue. The read loop never waits on a subscription: it starts one and returns, and stops one
-// beside itself.
+// goes to the delivery hub, and a list view (a kind of the list hub's: the credential requests,
+// the Inbox) to the list hub, each of which holds the subscription and sends its frames through
+// the socket's queue; any other kind the server serves (liveKinds: the events view, an agent
+// view) starts a liveSubscription, which runs on a goroutine of its own and waits for room in the
+// socket's stream queue. The read loop never waits on a subscription: it starts one and returns,
+// and stops one beside itself.
 //
 // The socket holds at most contracts.LiveSocketMaxSubscriptions, of every kind; one more is
 // refused TOO_MANY_SUBSCRIPTIONS and starts nothing. A subscribe for a sub the socket holds
@@ -125,10 +126,12 @@ type liveKind struct {
 	start func(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError)
 }
 
-// liveSub is one subscription a socket holds. A delivery view's is the hub's, and its streamed is
-// nil; an events or agent subscription's is streamed.
+// liveSub is one subscription a socket holds. A delivery view's is the delivery hub's, and a list
+// view's the list hub's (list), and the streamed of each is nil; an events or agent
+// subscription's is streamed.
 type liveSub struct {
 	streamed *streamedLiveSub
+	list     bool
 }
 
 // streamedLiveSub is an events or agent subscription a socket holds: what runs it, never nil, and
@@ -182,9 +185,10 @@ func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.s
 // names in place of any the socket holds under the frame's sub, or answers the error frame refusing
 // it. A frame the socket refuses itself (no sub, a kind it does not serve, a resume of another
 // kind's shape, a sub past the cap) changes nothing. Otherwise the subscription the sub held ends
-// first, so a refusal from the hub or the kind leaves the sub holding nothing; but a delivery view
-// in a delivery view's place is the hub's to replace, and the hub keeps the earlier one when it
-// refuses the new, as it always has.
+// first, so a refusal from a hub or the kind leaves the sub holding nothing; but a delivery view
+// in a delivery view's place is the delivery hub's to replace, and that hub keeps the earlier one
+// when it refuses the new, as it always has. A list view's resume is the list hub's to read: one
+// it cannot read is answered a snapshot of that view, never refused (listHub.Subscribe).
 func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	sub := frame.Sub
 	if sub == "" {
@@ -193,8 +197,9 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 	kind := frame.View.Kind
 	_, delivery := deliveryLiveKinds[kind]
+	list := s.listHub.serves(kind)
 	other, served := s.liveKinds[kind]
-	if !delivery && !served {
+	if !delivery && !list && !served {
 		socket.Send(liveRefusal(sub, "INVALID_FRAME", "view.kind "+strconv.Quote(kind)+" is not a view this socket serves"))
 		return
 	}
@@ -208,6 +213,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 			return
 		}
 		deliveryResume, err = decodeLiveResume[DeliveryLiveResume](frame.Resume)
+	case list:
 	case other.resumes:
 		eventsResume, err = decodeLiveResume[EventsLiveResume](frame.Resume)
 	case hasLiveResume(frame.Resume):
@@ -225,7 +231,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 
 	if delivery {
-		if held != nil && held.streamed != nil {
+		if held != nil && (held.streamed != nil || held.list) {
 			s.endLive(socket, sub, held)
 		}
 		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}) {
@@ -235,6 +241,12 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 	if held != nil {
 		s.endLive(socket, sub, held)
+	}
+	if list {
+		if s.listHub.Subscribe(socket.ctx, socket, socket.actor, frame) {
+			socket.subs[sub] = &liveSub{list: true}
+		}
+		return
 	}
 	ctx, err := store.ForConcurrentRead(socket.ctx)
 	if err != nil {
@@ -268,12 +280,17 @@ func (s *server) unsubscribeLive(socket *liveSocket, sub string) {
 	}
 }
 
-// endLive ends the subscription the socket holds under sub. The hub drops a delivery view's. An
-// events or agent subscription stops beside the read loop, which does not wait for it: its frames
-// still queued are no longer written, and the socket joins the stop when it ends.
+// endLive ends the subscription the socket holds under sub. The delivery hub drops a delivery
+// view's, and the list hub a list view's. An events or agent subscription stops beside the read
+// loop, which does not wait for it: its frames still queued are no longer written, and the socket
+// joins the stop when it ends.
 func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 	delete(socket.subs, sub)
-	if held.streamed == nil {
+	switch {
+	case held.list:
+		s.listHub.Unsubscribe(socket, sub)
+		return
+	case held.streamed == nil:
 		s.deliveryHub.Unsubscribe(socket, sub)
 		return
 	}
@@ -287,8 +304,8 @@ func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 
 // endLiveSubscriptions stops every events and agent subscription the socket holds, once it has
 // ended, and waits for each, including any stopped earlier. At shutdown only, an agent view
-// still in its NATS call can outlive this wait (natsExitWait). The hub drops the
-// delivery views' subscriptions (deliveryHub.Close).
+// still in its NATS call can outlive this wait (natsExitWait). The hubs drop the delivery and
+// list views' subscriptions (deliveryHub.Close, listHub.Close).
 func (s *server) endLiveSubscriptions(socket *liveSocket) {
 	for sub, held := range socket.subs {
 		if held.streamed != nil {

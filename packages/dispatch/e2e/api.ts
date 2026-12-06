@@ -1393,6 +1393,28 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 }
 
 /**
+ * `PUT /api/v1/live/_test/list-settings`: sets, on every process, each list view setting
+ * `settings` names (the Inbox view's bound, the read ahead's limit of open gaps, and whether a
+ * read of the listener's session list keeps the stored answer as production does, though the
+ * harness's server boots with `DISPATCH_TEST_ROSTER_UNCACHED`), and leaves the others as they
+ * are. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a
+ * person: its body takes no `actor`. Each row's reset sets every one back (`resetListSettings`).
+ */
+export function setListSettings(
+  settings: Body<"/api/v1/live/_test/list-settings", "put">,
+  options: ApiOptions = {}
+) {
+  return put("/api/v1/live/_test/list-settings", { body: settings }, options);
+}
+
+/** `DELETE /api/v1/live/_test/list-settings`: sets every list view setting back to its default on
+ *  every process, which `resetDatabase` does before each row. Test-only endpoint (mounted when
+ *  DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function resetListSettings(options: ApiOptions = {}) {
+  return del("/api/v1/live/_test/list-settings", {}, { as: "agent", ...options });
+}
+
+/**
  * Closes every live document on the server and waits for the settlements in flight, leaving it
  * able to load documents again. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
  * run-server.sh) that resetDatabase uses so its TRUNCATE cannot cross lock order with a
