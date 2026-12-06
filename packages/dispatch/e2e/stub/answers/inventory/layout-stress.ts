@@ -519,11 +519,12 @@ function stressAsk(ask: number, ids: IdMap, event: number, created: string) {
           ]
         : [],
     issue: { key, title: inboxStressTitle(ask), assignee: "alice" },
-    ...(reply === undefined
-      ? {}
-      : {
-          last_reply: { author: sessionAuthor(stress(0)), created_at: reply.created },
-          thread: thread(
+    last_reply:
+      reply === undefined ? null : { author: sessionAuthor(stress(0)), created_at: reply.created },
+    thread:
+      reply === undefined
+        ? thread([{ session_id: stress(ask).session_id, since: created }], {})
+        : thread(
             [
               { session_id: stress(ask).session_id, since: created },
               { session_id: stress(0).session_id, since: reply.following },
@@ -556,7 +557,6 @@ function stressAsk(ask: number, ids: IdMap, event: number, created: string) {
               ],
             }
           ),
-        }),
   });
 }
 
@@ -886,16 +886,7 @@ export const stressIssueAnswer = (ids: IdMap) =>
       ),
     ],
     open_asks: [
-      (({
-        issue,
-        document,
-        priority,
-        resolved_priority,
-        priority_from,
-        snoozed_until,
-        thread,
-        ...ask
-      }) => ({
+      (({ issue, priority, resolved_priority, priority_from, snoozed_until, thread, ...ask }) => ({
         ...ask,
         ...signIn(),
         last_reply: null,
