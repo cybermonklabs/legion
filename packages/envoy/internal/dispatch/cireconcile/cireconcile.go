@@ -28,7 +28,11 @@
 //     included (openHeadsQuery): a held head whose end webhook was lost reaches its record within
 //     a round, which each pass's bound and RequestPace hold to about what the listing pass spent.
 //     A process that does not know reads the unread heads alone (knowsTheLastHour). No pass clears
-//     the stamps of other heads.
+//     the stamps of other heads. A head whose record the CI bucket expired while its pull request
+//     stays open at that commit is read again once its row's deadline passes
+//     (ci_record_expires_at, checkExpired), and a head whose read brings no record marks the issues
+//     that hold its pull request (markHead), so the check states settler withdraws a state it
+//     computed from the record that is gone. No pass reads a former head of a pull request.
 //     The pass runs beside the older listener once no listener's webhook has written a mark the
 //     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the marking
 //     listener, whatever marks that listener left in the bucket and however often Dispatch
@@ -101,6 +105,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -141,7 +146,10 @@ const (
 type Reconciler struct {
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
-	// and reads the head a read request names (openHead).
+	// keeps when each head's record expires (ci_record_expires_at, checkExpired), reads the head a
+	// read or verify request names (headStanding), takes the lock of a pull request's head across
+	// the final check and the write of a read (delivery.LockPullRequestHead), and marks the issues
+	// that hold a pull request whose state a read cannot bring (markHead).
 	Pool *store.Pool
 	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
 	// credential of its own).
@@ -205,11 +213,27 @@ type Reconciler struct {
 	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
 	// about those runs.
 	CIResults *delivery.CIResults
+	// Renames is the rename pairs the boot read (refs.Renames). A pull request's rows are read
+	// under every name of its repository, and the one row that wins across them -- the canonical
+	// name first, then the repository in order, as check_states_owe_pull_request reads it --
+	// decides whether its head is current, so a row the boot's rename pass has not rewritten yet
+	// neither hides the pull request's head nor authorizes a read of a head it has left
+	// (authoritativeHead). The canonical name is what the pass locks the pull request's head by,
+	// marks its issues by and reads GitHub under, since GitHub answers 404 for the installation of
+	// a repository renamed away; a read or verify request keeps its own name for the writes of the
+	// record it was written for and for its own delete. The zero value holds no pair.
+	Renames refs.Renames
 	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
 	// is every Reconciler but a test's.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
+	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
+	// Reconciler but a test's.
+	hooks *passHooks
+	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
+	// it, and each pass starts it afresh.
+	recordAge recordAge
 
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
@@ -238,9 +262,9 @@ type Reconciler struct {
 	servedAt     time.Time
 	servingSince time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). Only Pass touches
-	// them.
+	// (learnGitHubName), keyed by the canonical name of the row's repository (Renames).
+	// appCheckedAt is when a pass last compared the repositories projects default to with the
+	// App's installations (checkApp). Only Pass touches them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
 	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
