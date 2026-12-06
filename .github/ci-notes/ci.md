@@ -516,9 +516,8 @@ The tooling-checks job: the Claude Code plugin build, check and pack, the plugin
 list check, the changelog fragments' render check, the guides' layout step, the typecheck of the
 guide checker and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of
 scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval and
-scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. All but the guide
-checker's typecheck were steps of the test job, beside its harnesses; this filter names what
-they read and none of the harness groups, which stay on the `test` filter.
+scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. This filter names what
+these steps read and none of the test job's harness groups, which stay on the `test` filter.
 
 ## tooling_checks: The guides' layout step's own gate, named here so the job runs
 
@@ -3105,16 +3104,15 @@ and its report, never to pick a job
 
 ## What the tooling-checks job runs
 
-The steps of the old test job that a pull request runs, and one step added since: the Claude
-Code plugin's build, check and pack as the release runs them, the check that the plugin's
-build-input list covers what the build reads, the render check of every changelog fragment
-with the changie it installs, the guides' layout step behind its own guide_layout filter, read
-out of the same list of matched filters (#one-list-for-the-test-jobs-step-gates), the
-typecheck of the guide checker and its tests (scripts/tsconfig.guide-layout.json), the step
-added since, and the lints and typechecks of
-scripts/dispatch, scripts/github-apps, scripts/sessions and scripts/approval-eval, with the
-typecheck of scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in
-scripts/e2e beside it. They are builds, lints and typechecks, which a pull request runs
+The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
+runs them, the check that the plugin's build-input list covers what the build reads, the render
+check of every changelog fragment with the changie it installs, the guides' layout step behind
+its own guide_layout filter, read out of the same list of matched filters
+(#one-list-for-the-test-jobs-step-gates), the typecheck of the guide checker and its tests
+(scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
+scripts/github-apps, scripts/sessions and scripts/approval-eval, with the typecheck of
+scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in scripts/e2e
+beside it. They are builds, lints and typechecks, which a pull request runs
 whatever their time, and they come to 1.0 minutes at the 90th percentile
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 The job shares ci-job-test.yaml with the test job
