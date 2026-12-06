@@ -130,9 +130,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # THROWAWAY, reverted by the next commit: the legs' wait meets a dashboard job that failed.
-      - name: Fail the dashboard job after 300 s
-        run: sleep 300 && exit 1
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
         run: .github/scripts/install-frozen-bun.sh 105
