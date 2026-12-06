@@ -61,24 +61,299 @@
   height: var(--foot-clearance);
 }
 
-/* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, which is
-   exactly Tailwind v4's default `dark:` variant (a `@media (prefers-color-scheme: dark)` query,
-   built into `@import "tailwindcss"` with no `@custom-variant` override here). Components import
-   named color composites from `web/src/theme/classes.ts`; this pre-hydration fallback is outside
-   that mechanism and stays in exact sync with the canvas/primary-text swatches so the document
-   edge does not flash the wrong scheme before React mounts. */
-:root {
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-  color: #0f172b; /* slate-900 */
-  background: #f8fafc; /* slate-50 */
-  color-scheme: light dark;
+/* The app's colour tokens, each named for what it is: every colour a class of
+   `theme/classes.ts` or `theme/shell-classes.ts` draws, and every colour of this file's own
+   rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one
+   (`var(--color-root-ink)`); the dark scheme's `:root` below sets the value behind each name that
+   changes with the scheme, so neither names a scheme of its own. `theme/classes.ts`'s
+   `THEME_COLORS` names the swatch of each class role in each scheme, which its contrast checks
+   read, and `theme/theme-colours.test.ts` holds this file and those swatches to each other. The
+   issue page's own palette is further down. */
+@theme {
+  /* The roles of the classes, each a Tailwind shade named as that shade's own token, so an
+     opacity modifier (`bg-backdrop/50`) mixes the shade's own OKLCH value. */
+  --color-canvas: var(--color-slate-50);
+  --color-surface: var(--color-white);
+  --color-surface-recessed: var(--color-white);
+  --color-surface-muted: var(--color-slate-100);
+  --color-surface-muted-strong: var(--color-slate-200);
+  --color-ink-primary: var(--color-slate-900);
+  --color-ink-secondary: var(--color-slate-700);
+  --color-ink-muted: var(--color-slate-500);
+  --color-ink-muted-strong: var(--color-slate-600);
+  --color-ink-disabled: var(--color-slate-400);
+  --color-status-pill-ink: var(--color-slate-800);
+  --color-line: var(--color-slate-200);
+  --color-line-strong: var(--color-slate-300);
+  --color-dot-unknown: var(--color-slate-400);
+  --color-focus: var(--color-sky-600);
+  --color-accent: var(--color-sky-500);
+  --color-accent-soft: var(--color-sky-400);
+  --color-link: var(--color-sky-700);
+  --color-link-hover: var(--color-sky-900);
+  --color-switch-on: var(--color-sky-600);
+  --color-filter-active-ink: var(--color-sky-700);
+  --color-resize-hover: var(--color-sky-300);
+  --color-callout-info: var(--color-sky-50);
+  --color-callout-info-line: var(--color-sky-200);
+  --color-callout-info-title: var(--color-sky-950);
+  --color-badge-info: var(--color-sky-100);
+  --color-badge-info-ink: var(--color-sky-800);
+  --color-badge-info-raised: var(--color-sky-100);
+  --color-danger: var(--color-rose-700);
+  --color-danger-hover: var(--color-rose-900);
+  --color-danger-hover-line: var(--color-rose-300);
+  --color-callout-danger: var(--color-rose-50);
+  --color-callout-danger-line: var(--color-rose-200);
+  --color-badge-danger: var(--color-rose-100);
+  --color-badge-danger-ink: var(--color-rose-800);
+  --color-badge-danger-raised: var(--color-rose-100);
+  --color-diff-removed-ink: var(--color-rose-950);
+  --color-dot-danger: var(--color-rose-500);
+  --color-code-error: var(--color-white);
+  --color-code-error-ink: var(--color-slate-900);
+  --color-warning-ink: var(--color-amber-800);
+  --color-warning-line: var(--color-amber-700);
+  --color-callout-warning: var(--color-amber-50);
+  --color-callout-warning-line: var(--color-amber-200);
+  --color-callout-warning-title: var(--color-amber-950);
+  --color-badge-warning: var(--color-amber-100);
+  --color-badge-warning-raised: var(--color-amber-100);
+  --color-search-hit-ink: var(--color-amber-950);
+  --color-dot-warning: var(--color-amber-500);
+  --color-success: var(--color-emerald-700);
+  --color-success-hover: var(--color-emerald-900);
+  --color-success-strong: var(--color-emerald-600);
+  --color-callout-success: var(--color-emerald-50);
+  --color-callout-success-line: var(--color-emerald-200);
+  --color-callout-success-body: var(--color-emerald-800);
+  --color-diff-added: var(--color-emerald-100);
+  --color-diff-added-ink: var(--color-emerald-950);
+  --color-dot-success: var(--color-emerald-500);
+  --color-chart-empty: var(--color-slate-300);
+  --color-chart-target: var(--color-slate-500);
+
+  /* The roles that are the same in both schemes: the text on an accent, the primary button, the
+     quote and reference rules, the backdrop, the navigation rail and the status scale. */
+  --color-on-accent: var(--color-white);
+  --color-primary: var(--color-sky-700);
+  --color-primary-hover: var(--color-sky-800);
+  --color-checkbox: var(--color-sky-600);
+  --color-quote-accent: var(--color-sky-400);
+  --color-quote-accent-success: var(--color-emerald-400);
+  --color-reference-line: var(--color-sky-300);
+  --color-backdrop: var(--color-slate-950);
+  --color-rail: var(--color-slate-950);
+  --color-rail-raised: var(--color-slate-800);
+  --color-rail-ink: var(--color-slate-100);
+  --color-rail-ink-secondary: var(--color-slate-300);
+  --color-rail-ink-muted: var(--color-slate-400);
+  --color-rail-accent: var(--color-sky-300);
+  --color-rail-accent-hover: var(--color-sky-200);
+  --color-rail-danger: var(--color-rose-300);
+  --color-rail-badge: var(--color-sky-500);
+  --color-rail-needs-you: var(--color-amber-500);
+  --color-status-triage: var(--color-sky-100);
+  --color-status-icebox: var(--color-sky-200);
+  --color-status-backlog: var(--color-sky-300);
+  --color-status-todo: var(--color-sky-400);
+  --color-status-in-progress: var(--color-sky-500);
+  --color-status-testing: var(--color-sky-700);
+  --color-status-needs-review: var(--color-sky-800);
+  --color-status-retro: var(--color-sky-900);
+  --color-status-done: var(--color-sky-950);
+  --color-status-ink: var(--color-sky-950);
+
+  /* The translucent shadows and the details scrim, the same in both schemes. */
+  --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
+  --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
+  --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */
+  --color-menu-shadow: rgb(28 25 23 / 0.18); /* page-ink at 18% alpha */
+  --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
+  --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
+  --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
+
+  /* The colours of Markdown's `prose`, which `.dispatch-markdown` reads below: Tailwind
+     Typography's slate scale with the app's link blue. The dark scheme's `:root` overrides each
+     with its inverted slate colour and the dark link blue. */
+  --color-prose-link: #0069a8; /* sky-700 */
+  --color-prose-counters: var(--color-slate-500);
+  --color-prose-bullets: var(--color-slate-300);
+  --color-prose-hr: var(--color-slate-200);
+  --color-prose-quote-borders: var(--color-slate-200);
+  --color-prose-kbd: var(--color-slate-900);
+  --color-prose-kbd-shadows: color-mix(in oklab, var(--color-slate-900) 10%, transparent);
+  --color-prose-code: var(--color-slate-900);
+  --color-prose-pre-code: var(--color-slate-200);
+  --color-prose-pre-bg: var(--color-slate-800);
+  --color-prose-th-borders: var(--color-slate-300);
+  --color-prose-td-borders: var(--color-slate-200);
+
+  /* The colours of this file's own rules below, each as the rule wrote it. */
+  --color-root-ink: #0f172b; /* slate-900 */
+  --color-root-canvas: #f8fafc; /* slate-50 */
+  --color-editor-code-bg: #f1f5f9; /* slate-100 */
+  --color-editor-pre-bg: #0f172b; /* slate-900 */
+  --color-editor-pre-ink: #f1f5f9; /* slate-100 */
+  --color-editor-quote-line: #cad5e2; /* slate-300 */
+  --color-editor-quote-ink: #45556c; /* slate-600 */
+  --color-editor-table-head-bg: #f8fafc; /* slate-50 */
+  --color-doc-active-mark: #0084d1; /* sky-600 */
+  --color-block-meta-ink: #62748e; /* slate-500 */
+  --color-block-badge-ink: #45556c; /* slate-600 */
+  --color-search-highlight: #fee685; /* amber-200 */
+  --color-mark-comment: var(--color-amber-300);
+  --color-mark-comment-active-line: var(--color-amber-400);
+  --color-mark-compose-line: var(--color-amber-500);
+  --color-mark-insert: var(--color-green-500);
+  --color-mark-delete: var(--color-red-500);
+  --color-mark-delete-ink: var(--color-slate-500);
 }
 
+/* The colours a script reads with `getComputedStyle` (the delivery charts' axes, marks and series,
+   and a collaborator's presence colour), and the two class roles that only a contrast check of
+   `theme/classes.ts` reads. `static` keeps each in the built stylesheet, though no class names
+   it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`, and a presence
+   colour reaches the other collaborators as `#rrggbb`. */
+@theme static {
+  --color-chart-axis: #cbd5e1; /* slate-300-v3 */
+  --color-chart-label: #64748b; /* slate-500-v3 */
+  --color-chart-split: #e2e8f0; /* slate-200 */
+  --color-chart-outline: #ffffff; /* pure-white */
+  --color-chart-deploy: #22c55e; /* green-500-v3 */
+  --color-chart-failure: #ef4444; /* red-500-v3 */
+  --color-chart-waiting: #f59e0b; /* amber-500-v3 */
+  --color-series-1: #38bdf8; /* sky-400-v3 */
+  --color-series-2: #f472b6; /* pink-400-v3 */
+  --color-series-3: #a3e635; /* lime-400-v3 */
+  --color-series-4: #fb923c; /* orange-400-v3 */
+  --color-series-5: #c084fc; /* purple-400-v3 */
+  --color-series-6: #facc15; /* yellow-400-v3 */
+  --color-series-7: #2dd4bf; /* teal-400-v3 */
+  --color-series-8: #f87171; /* red-400-v3 */
+  --color-series-9: #818cf8; /* indigo-400-v3 */
+  --color-series-10: #4ade80; /* green-400-v3 */
+  --color-series-placeholder: #64748b; /* slate-500-v3 */
+  --color-series-other: #a8a29e; /* stone-400-v3 */
+  --color-presence-1: #0284c7; /* sky-600-v3 */
+  --color-presence-2: #7c3aed; /* violet-600-v3 */
+  --color-presence-3: #c2410c; /* orange-700-v3 */
+  --color-presence-4: #047857; /* emerald-700-v3 */
+  --color-presence-5: #be123c; /* rose-700-v3 */
+  --color-presence-6: #4338ca; /* indigo-700-v3 */
+
+  --color-callout-danger-title: var(--color-rose-950);
+  --color-status-connected: var(--color-emerald-100);
+}
+
+/* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
+   to its dark value. A token missing here is the same in both schemes. */
 @media (prefers-color-scheme: dark) {
   :root {
-    color: #f1f5f9; /* slate-100 */
-    background: #020618; /* slate-950 */
+    --color-canvas: var(--color-slate-950);
+    --color-surface: var(--color-slate-900);
+    --color-surface-recessed: var(--color-slate-950);
+    --color-surface-muted: var(--color-slate-800);
+    --color-surface-muted-strong: var(--color-slate-700);
+    --color-ink-primary: var(--color-slate-100);
+    --color-ink-secondary: var(--color-slate-300);
+    --color-ink-muted: var(--color-slate-400);
+    --color-ink-muted-strong: var(--color-slate-400);
+    --color-ink-disabled: var(--color-slate-600);
+    --color-status-pill-ink: var(--color-slate-200);
+    --color-line: var(--color-slate-800);
+    --color-line-strong: var(--color-slate-700);
+    --color-dot-unknown: var(--color-slate-500);
+    --color-focus: var(--color-sky-400);
+    --color-accent: var(--color-sky-400);
+    --color-accent-soft: var(--color-sky-300);
+    --color-link: var(--color-sky-400);
+    --color-link-hover: var(--color-sky-300);
+    --color-switch-on: var(--color-sky-500);
+    --color-filter-active-ink: var(--color-sky-300);
+    --color-resize-hover: var(--color-sky-700);
+    --color-callout-info: var(--color-sky-950);
+    --color-callout-info-line: var(--color-sky-900);
+    --color-callout-info-title: var(--color-sky-300);
+    --color-badge-info: var(--color-sky-950);
+    --color-badge-info-ink: var(--color-sky-300);
+    --color-badge-info-raised: var(--color-sky-900);
+    --color-danger: var(--color-rose-400);
+    --color-danger-hover: var(--color-rose-300);
+    --color-danger-hover-line: var(--color-rose-800);
+    --color-callout-danger: var(--color-rose-950);
+    --color-callout-danger-line: var(--color-rose-900);
+    --color-callout-danger-title: var(--color-rose-300);
+    --color-badge-danger: var(--color-rose-950);
+    --color-badge-danger-ink: var(--color-rose-300);
+    --color-badge-danger-raised: var(--color-rose-900);
+    --color-diff-removed-ink: var(--color-rose-100);
+    --color-dot-danger: var(--color-rose-400);
+    --color-code-error: var(--color-rose-950);
+    --color-code-error-ink: var(--color-rose-300);
+    --color-warning-ink: var(--color-amber-300);
+    --color-warning-line: var(--color-amber-400);
+    --color-callout-warning: var(--color-amber-950);
+    --color-callout-warning-line: var(--color-amber-900);
+    --color-callout-warning-title: var(--color-amber-300);
+    --color-badge-warning: var(--color-amber-950);
+    --color-badge-warning-raised: var(--color-amber-900);
+    --color-search-hit-ink: var(--color-amber-100);
+    --color-dot-warning: var(--color-amber-400);
+    --color-success: var(--color-emerald-400);
+    --color-success-hover: var(--color-emerald-300);
+    --color-success-strong: var(--color-emerald-400);
+    --color-callout-success: var(--color-emerald-950);
+    --color-callout-success-line: var(--color-emerald-900);
+    --color-callout-success-body: var(--color-emerald-300);
+    --color-diff-added: var(--color-emerald-900);
+    --color-diff-added-ink: var(--color-emerald-100);
+    --color-status-connected: var(--color-emerald-950);
+    --color-dot-success: var(--color-emerald-400);
+    --color-chart-empty: var(--color-slate-600);
+    --color-chart-target: var(--color-slate-300);
+
+    --color-chart-axis: #334155; /* slate-700-v3 */
+    --color-chart-label: #94a3b8; /* slate-400-v3 */
+    --color-chart-split: #1e293b; /* slate-800-v3 */
+    --color-chart-outline: #0f172a; /* slate-900-v3 */
+
+    --color-prose-link: #00bcff; /* sky-400 */
+    --color-prose-counters: var(--color-slate-400);
+    --color-prose-bullets: var(--color-slate-600);
+    --color-prose-hr: var(--color-slate-700);
+    --color-prose-quote-borders: var(--color-slate-700);
+    --color-prose-kbd: var(--color-white);
+    --color-prose-kbd-shadows: rgb(255 255 255 / 10%); /* pure-white at 10% alpha */
+    --color-prose-code: var(--color-white);
+    --color-prose-pre-code: var(--color-slate-300);
+    --color-prose-pre-bg: rgb(0 0 0 / 50%); /* pure-black at 50% alpha */
+    --color-prose-th-borders: var(--color-slate-600);
+    --color-prose-td-borders: var(--color-slate-700);
+
+    --color-root-ink: #f1f5f9; /* slate-100 */
+    --color-root-canvas: #020618; /* slate-950 */
+    --color-editor-code-bg: #1d293d; /* slate-800 */
+    --color-editor-pre-bg: #020618; /* slate-950 */
+    --color-editor-quote-line: #45556c; /* slate-600 */
+    --color-editor-quote-ink: #cad5e2; /* slate-300 */
+    --color-editor-table-head-bg: #1d293d; /* slate-800 */
+    --color-doc-active-mark: #00bcff; /* sky-400 */
+    --color-block-meta-ink: #90a1b9; /* slate-400 */
+    --color-block-badge-ink: #90a1b9; /* slate-400 */
+    --color-search-highlight: #973c00; /* amber-800 */
   }
+}
+
+/* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, and the dark
+   scheme's `:root` above gives each token its dark value. The document's own ink and canvas are
+   the root's two tokens, the swatches of the primary text and the canvas, so the document edge
+   draws before React mounts the scheme it keeps after, and never flashes the other one. */
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  color: var(--color-root-ink);
+  background: var(--color-root-canvas);
+  color-scheme: light dark;
 }
 
 body {
@@ -721,21 +996,11 @@ html:has([data-issue-page])
   --bg-color: transparent;
   --text-color: currentColor;
   --font-family: inherit;
-  --code-bg: #f1f5f9; /* slate-100 */
-  --pre-bg: #0f172b; /* slate-900 */
-  --pre-color: #f1f5f9; /* slate-100 */
-  --blockquote-border: #cad5e2; /* slate-300 */
-  --blockquote-color: #45556c; /* slate-600 */
-}
-
-@media (prefers-color-scheme: dark) {
-  .dispatch-doc .proof-editor {
-    --code-bg: #1d293d; /* slate-800 */
-    --pre-bg: #020618; /* slate-950 */
-    --pre-color: #f1f5f9; /* slate-100 */
-    --blockquote-border: #45556c; /* slate-600 */
-    --blockquote-color: #cad5e2; /* slate-300 */
-  }
+  --code-bg: var(--color-editor-code-bg);
+  --pre-bg: var(--color-editor-pre-bg);
+  --pre-color: var(--color-editor-pre-ink);
+  --blockquote-border: var(--color-editor-quote-line);
+  --blockquote-color: var(--color-editor-quote-ink);
 }
 
 /* A wide code block scrolls inside a node's words instead of widening its row. */
@@ -755,7 +1020,7 @@ html:has([data-issue-page])
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
-  border: 1px solid #cad5e2; /* slate-300 */
+  border: 1px solid var(--color-editor-quote-line);
   padding: 0.375rem 0.75rem;
   text-align: left;
   vertical-align: top;
@@ -771,7 +1036,7 @@ html:has([data-issue-page])
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) th {
   font-weight: 600;
-  background-color: #f8fafc; /* slate-50 */
+  background-color: var(--color-editor-table-head-bg);
 }
 
 /* The paragraph sets the column's minimum width, up to the editor's 24em reference cap.
@@ -790,16 +1055,6 @@ html:has([data-issue-page])
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="right"] > p {
   margin-left: auto;
-}
-
-@media (prefers-color-scheme: dark) {
-  :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
-    border-color: #45556c; /* slate-600 */
-  }
-
-  :is(.dispatch-doc .milkdown, .dispatch-markdown) th {
-    background-color: #1d293d; /* slate-800 */
-  }
 }
 
 /* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
@@ -842,14 +1097,7 @@ html:has([data-issue-page])
 
 .dispatch-doc .dispatch-mark-active,
 .dispatch-doc .dispatch-block-active {
-  box-shadow: inset 0 -2px 0 #0084d1; /* sky-600 */
-}
-
-@media (prefers-color-scheme: dark) {
-  .dispatch-doc .dispatch-mark-active,
-  .dispatch-doc .dispatch-block-active {
-    box-shadow: inset 0 -2px 0 #00bcff; /* sky-400 */
-  }
+  box-shadow: inset 0 -2px 0 var(--color-doc-active-mark);
 }
 
 /* What an approval request changed since the last approved version, drawn over the rendered
@@ -859,66 +1107,50 @@ html:has([data-issue-page])
    beside it, which hides no word of its text; the words it gained are drawn as the change view's
    `ins`, and as its `del`, struck through where it stood, both a block removed since the baseline
    and a run of words a changed block lost, which stands inside that block's surviving text.
-   `theme/classes.ts`'s `diffAdded*` and `diffRemoved*` are those two swatch pairs. */
+   The words read the tokens of `theme/classes.ts`'s `diffAdded*` and `diffRemoved*`, and the bar
+   the green of its live dot (`--color-dot-success`). */
 .dispatch-doc .dispatch-change-block {
-  box-shadow: inset 2px 0 0 var(--color-emerald-500);
+  box-shadow: inset 2px 0 0 var(--color-dot-success);
   padding-left: 0.5rem;
 }
 
 .dispatch-doc .dispatch-change-added {
-  background-color: var(--color-emerald-100);
-  color: var(--color-emerald-950);
+  background-color: var(--color-diff-added);
+  color: var(--color-diff-added-ink);
 }
 
 .dispatch-doc .dispatch-change-removed,
 .dispatch-doc .dispatch-change-removed-words {
-  background-color: var(--color-rose-100);
-  color: var(--color-rose-950);
+  background-color: var(--color-badge-danger-raised);
+  color: var(--color-diff-removed-ink);
   text-decoration: line-through;
-}
-
-@media (prefers-color-scheme: dark) {
-  .dispatch-doc .dispatch-change-block {
-    box-shadow: inset 2px 0 0 var(--color-emerald-400);
-  }
-
-  .dispatch-doc .dispatch-change-added {
-    background-color: var(--color-emerald-900);
-    color: var(--color-emerald-100);
-  }
-
-  .dispatch-doc .dispatch-change-removed,
-  .dispatch-doc .dispatch-change-removed-words {
-    background-color: var(--color-rose-900);
-    color: var(--color-rose-100);
-  }
 }
 
 /* Proof's mark decorations are document DOM. Class rules avoid Dark Reader rewriting inline
    colours into ProseMirror-observed attribute mutations. */
 .dispatch-doc .mark-comment {
-  background-color: color-mix(in oklab, var(--color-amber-300) 30%, transparent);
-  border-bottom: 2px solid var(--color-amber-300);
+  background-color: color-mix(in oklab, var(--color-mark-comment) 30%, transparent);
+  border-bottom: 2px solid var(--color-mark-comment);
 }
 
 .dispatch-doc .mark-comment.mark-active {
-  background-color: color-mix(in oklab, var(--color-amber-300) 50%, transparent);
-  border-bottom-color: var(--color-amber-400);
+  background-color: color-mix(in oklab, var(--color-mark-comment) 50%, transparent);
+  border-bottom-color: var(--color-mark-comment-active-line);
 }
 
 .dispatch-doc .mark-compose-anchor {
-  background-color: color-mix(in oklab, var(--color-amber-300) 22%, transparent);
-  border-bottom: 2px dashed var(--color-amber-500);
+  background-color: color-mix(in oklab, var(--color-mark-comment) 22%, transparent);
+  border-bottom: 2px dashed var(--color-mark-compose-line);
 }
 
 .dispatch-doc .mark-insert {
-  background-color: color-mix(in oklab, var(--color-green-500) 25%, transparent);
-  border-bottom: 2px solid var(--color-green-500);
+  background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
+  border-bottom: 2px solid var(--color-mark-insert);
 }
 
 .dispatch-doc .mark-delete {
-  background-color: color-mix(in oklab, var(--color-red-500) 20%, transparent);
-  color: var(--color-slate-500);
+  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
+  color: var(--color-mark-delete-ink);
   text-decoration: line-through;
 }
 
@@ -930,7 +1162,7 @@ html:has([data-issue-page])
    `MarkdownBody` draws a typed block the same way). The scope outranks the unlayered library
    typography in a document, the way the decision block's own rules below do, and in a body
    the Typography rules, whose `.prose :where(…)` selectors carry one class to this scope's two.
-   Colours are the palette swatches their comments name; the pin test holds them to it. */
+   Colours are tokens of the `@theme` block at the top of this file, so each follows the scheme. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-summary] {
   display: flex;
   flex-wrap: wrap;
@@ -945,7 +1177,7 @@ html:has([data-issue-page])
   line-height: 1rem;
   letter-spacing: 0.025em;
   text-transform: uppercase;
-  color: #62748e; /* slate-500 */
+  color: var(--color-block-meta-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
@@ -954,8 +1186,8 @@ html:has([data-issue-page])
   font-size: 12px;
   font-weight: 500;
   line-height: 1.25rem;
-  background-color: #f1f5f9; /* slate-100 */
-  color: #45556c; /* slate-600 */
+  background-color: var(--color-editor-code-bg);
+  color: var(--color-block-badge-ink);
 }
 
 /* The block's own leading text, so it takes the primary-body role: 15px medium, the same as
@@ -964,7 +1196,7 @@ html:has([data-issue-page])
   font-size: 15px;
   font-weight: 500;
   line-height: 1.625;
-  color: #0f172b; /* slate-900 */
+  color: var(--color-root-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] {
@@ -974,7 +1206,7 @@ html:has([data-issue-page])
   margin: 0;
   font-size: 12px;
   line-height: 1rem;
-  color: #62748e; /* slate-500 */
+  color: var(--color-block-meta-ink);
 }
 
 /* A label and its value sit on one line, the value 0.5rem after the label's colon. Typography
@@ -995,22 +1227,6 @@ html:has([data-issue-page])
   padding: 0;
 }
 
-@media (prefers-color-scheme: dark) {
-  :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name],
-  :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] {
-    color: #90a1b9; /* slate-400 */
-  }
-
-  :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
-    background-color: #1d293d; /* slate-800 */
-    color: #90a1b9; /* slate-400 */
-  }
-
-  :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title] {
-    color: #f1f5f9; /* slate-100 */
-  }
-}
-
 /* The library paints a document's links in a blue of its own (`.milkdown a`,
    `@legion/proof-editor`'s `lib.css`), which is 3.9:1 on the light document surface - under
    WCAG AA's 4.5:1 for body text, and a serious finding of `e2e/accessibility.e2e.ts`. A
@@ -1019,13 +1235,7 @@ html:has([data-issue-page])
    outranks `.milkdown a` (0,1,1) and stays under the ask slots' rollback further down, so a
    card the app draws inside a block keeps the colours its own utilities give it. */
 .dispatch-doc .milkdown a {
-  color: #0069a8; /* sky-700 */
-}
-
-@media (prefers-color-scheme: dark) {
-  .dispatch-doc .milkdown a {
-    color: #00bcff; /* sky-400 */
-  }
+  color: var(--color-prose-link);
 }
 
 /* A node's words in the issue page's outline (part G, R1) stand flush in
@@ -1216,27 +1426,29 @@ html:has([data-issue-page])
   }
 }
 
-::highlight(dispatch-search) {
-  background-color: #fee685; /* amber-200 */
-  color: #0f172b; /* slate-900 */
-}
-
-@media (prefers-color-scheme: dark) {
-  ::highlight(dispatch-search) {
-    background-color: #973c00; /* amber-800 */
-    color: #f1f5f9; /* slate-100 */
-  }
+/* `ProofDocument.tsx` (`setSearchHighlights`) registers `dispatch-search` ranges inside
+   `.dispatch-doc`. Firefox does not inherit `::highlight()` styles from `:root` or an ancestor
+   element, so the rule matches each element inside `.dispatch-doc` itself. It is scoped under
+   `.dispatch-doc` rather than written bare (`::highlight(...)`, which is `*::highlight(...)`), so
+   no element outside `.dispatch-doc` matches a universal selector and recalculates its style for
+   it under `html:has([data-issue-page])` (`e2e/issue-page-d.e2e.ts`, "adding one row to a page
+   of many rows"). */
+.dispatch-doc ::highlight(dispatch-search) {
+  background-color: var(--color-search-highlight);
+  color: var(--color-root-ink);
 }
 
 /* MarkdownBody (features/refs/MarkdownBody.tsx) renders every Markdown-bearing field - ask
    questions and answers, options, comments, replies, and messages - through Tailwind
-   Typography's `prose`. Its fixed slate palette, fixed font size, and page-scale heading sizes
+   Typography's `prose`. Its fixed palette, fixed font size, and page-scale heading sizes
    are built for a full document, not a card's own text (or, for the `inline` variant, a
    `text-xs` metadata line like a resolution reason), so `.dispatch-markdown` overrides
    body/heading/bold/quote/lead/caption text and font size to inherit from the surrounding
-   element and caps headings to a bold version of that inherited size; code keeps its own
-   accent color and links keep the app's link blue (sky-700, sky-400 in dark) rather than
-   prose's own near-black default. */
+   element and caps headings to a bold version of that inherited size. Every other colour of
+   `prose` reads its `--color-prose-*` token, whose dark value the dark scheme's `:root` sets, so
+   the text follows the scheme with no `prose-invert`: links keep the app's link blue (sky-700,
+   sky-400 in dark) rather than prose's own near-black default. The rule is in no cascade layer,
+   so it outranks `prose`'s own values, which are in Tailwind's. */
 .dispatch-markdown {
   font-size: inherit;
   line-height: inherit;
@@ -1246,23 +1458,18 @@ html:has([data-issue-page])
   --tw-prose-bold: inherit;
   --tw-prose-quotes: inherit;
   --tw-prose-captions: inherit;
-  --tw-prose-links: #0069a8; /* sky-700 */
-  --tw-prose-invert-body: inherit;
-  --tw-prose-invert-headings: inherit;
-  --tw-prose-invert-lead: inherit;
-  --tw-prose-invert-bold: inherit;
-  --tw-prose-invert-quotes: inherit;
-  --tw-prose-invert-captions: inherit;
-  --tw-prose-invert-links: #00bcff; /* sky-400 */
-}
-
-/* `dark:prose-invert` would flip links by setting `--tw-prose-links` to the invert value, but it
-   does so inside a Tailwind cascade layer, and the unlayered rule above always beats a layered
-   one, so without this the links stay sky-700 on a dark card. */
-@media (prefers-color-scheme: dark) {
-  .dispatch-markdown {
-    --tw-prose-links: var(--tw-prose-invert-links);
-  }
+  --tw-prose-links: var(--color-prose-link);
+  --tw-prose-counters: var(--color-prose-counters);
+  --tw-prose-bullets: var(--color-prose-bullets);
+  --tw-prose-hr: var(--color-prose-hr);
+  --tw-prose-quote-borders: var(--color-prose-quote-borders);
+  --tw-prose-kbd: var(--color-prose-kbd);
+  --tw-prose-kbd-shadows: var(--color-prose-kbd-shadows);
+  --tw-prose-code: var(--color-prose-code);
+  --tw-prose-pre-code: var(--color-prose-pre-code);
+  --tw-prose-pre-bg: var(--color-prose-pre-bg);
+  --tw-prose-th-borders: var(--color-prose-th-borders);
+  --tw-prose-td-borders: var(--color-prose-td-borders);
 }
 
 .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
@@ -1482,10 +1689,10 @@ html:has([data-issue-page])
    takes the surrounding colour as it does in the Inbox: there `--tw-prose-body: inherit` has no
    ancestor value to inherit, so `prose`'s `color` falls back to the parent's; here the editor
    root's `prose` supplies one (gray-700), so the colour is inherited explicitly. The rest of the
-   palette comes from the `--tw-prose-*` variables `.dispatch-markdown` and `prose-invert` set on
-   the element, and from the editor root for the ones they leave alone (pre, quote border). A
-   card inside a Markdown body has `not-prose` slots too, so the footer's `MarkdownBody` (an
-   option's description, a reply) loses `prose-sm` the same way there. */
+   palette comes from the `--tw-prose-*` variables `.dispatch-markdown` sets on the element from
+   the `--color-prose-*` tokens, which follow the scheme. A card inside a Markdown body has
+   `not-prose` slots too, so the footer's `MarkdownBody` (an option's description, a reply)
+   loses `prose-sm` the same way there. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
