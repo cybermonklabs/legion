@@ -17,20 +17,21 @@ Run the block below with every daemon of the database stopped and before the rel
 ```sql
 begin;
 delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'child-architect-silent';
-update claims set silent_reported_at = null where silent_reported_at is not null;
+alter table claims drop column if exists silent_reported_at;
+delete from schema_version where version = 20261203120000;
 delete from outbox where kind = 'supervise' and payload ? 'exitWake';
 commit;
 ```
 
-The header of `20261203120000_child_architect_silent.up.sql` carries the first two statements as its last paragraph, which `migrations.WayBack` returns.
-The third is the way back of a payload key, which no migration writes, and the doc of `record.SuperviseRequest.ExitWake` names this section for it.
+The header of `20261203120000_child_architect_silent.up.sql` carries the first three statements as its last paragraph, which `migrations.WayBack` returns.
+The fourth is the way back of a payload key, which no migration writes, and the doc of `record.SuperviseRequest.ExitWake` names this section for it.
 The outbox deletes the rows it finished, so each row the deletes take is one still to run.
-The block drops no column, deletes no version row and no kind of `outbox_kinds`, so a roll forward finds the column and applies nothing.
+The block drops the column, and every mark with it, and deletes the migration's version row and no kind of `outbox_kinds`, so a roll forward applies the migration again.
 A second run changes nothing.
 
 **What the rollback costs.**
 Each report still queued is lost: the architect above the child, or the controller, is not told of it.
-With the marks cleared, the silence sweep of a roll forward reports a child's architect claim that is still silent past the bound again.
+With the column dropped, the silence sweep of a roll forward reports a child's architect claim that is still silent past the bound again.
 Each exit's wake still queued is lost too: its tree root's architect stays suspended, marked for its message, until an operator or the controller resumes it, as the release before leaves every such architect.
 
 **Every daemon sharing the database moves together.**

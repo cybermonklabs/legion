@@ -13,12 +13,13 @@
 -- An earlier release names its columns in every write, so it runs over the migrated database, but
 -- it decodes outbox notices strictly and refuses the child-architect-silent notice kind, and it
 -- never clears silent_reported_at. The way back below deletes any unsent child-architect-silent
--- notices and clears every standing mark. It drops no column and deletes no version row, so a roll
--- forward finds the column and applies nothing. Run it with every daemon that shares the database
--- stopped, before the earlier release starts.
+-- notices, drops the column, and every standing mark with it, and deletes the migration's version
+-- row, so a roll forward applies the migration again. Run it with every daemon that shares the
+-- database stopped, before the earlier release starts.
 --
 -- delete from outbox where kind in ('notice', 'controller_notice')
 --   and payload->>'kind' = 'child-architect-silent';
--- update claims set silent_reported_at = null where silent_reported_at is not null;
+-- alter table claims drop column if exists silent_reported_at;
+-- delete from schema_version where version = 20261203120000;
 
 alter table claims add column silent_reported_at timestamptz;

@@ -34,6 +34,7 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		{waitedStartsVersion, waitedStartsRelease},
 		{stepWaitVersion, stepWaitRelease},
 		{taskHeldVersion, taskHeldRelease},
+		{childArchitectSilentVersion, childArchitectSilentRelease},
 		{claimSessionAgentVersion, claimSessionAgentRelease},
 		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},
