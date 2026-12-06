@@ -1107,8 +1107,9 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // nothing, and a mark of a higher rule written in between stays.
 //
 // settle is the forms queue's row the caller drains with this index (drainFormsDocument), nil for
-// the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed or
-// refs_decisions_forms_seed_owed. It is read under the document owner's lock, after every check
+// the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed,
+// refs_decisions_forms_seed_owed or refs_store_forms_owed. It is read under the document owner's
+// lock, after every check
 // above, and the index runs for it only while it holds the enqueued_at it was listed with
 // (refs.StillOwed): a row this index did
 // not run for - a document another process indexed first, one whose live text is ahead, one whose

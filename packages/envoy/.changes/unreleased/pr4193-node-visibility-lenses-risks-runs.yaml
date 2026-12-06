@@ -39,7 +39,9 @@ body: |-
   for a finding, `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>`,
   `dispatch://interaction/<uuid>` and `dispatch://lens_kind/<slug>`. The reference reads answer such
   an address where they answered `400 INVALID_REFERENCE`, and the text reader reads one in text as a
-  reference.
+  reference. During a roll beside the release before, a text that release indexes loses these
+  references until this release indexes it again, which its reference forms drain does from a
+  queue of its own (`refs_store_forms_owed`), so no such reference is lost once the roll ends.
 
   `POST /api/v1/issues/{key}/nodes/{id}/state` moves a node's state, `GET
   /api/v1/issues/{key}/proposed` lists the proposed nodes of an issue, and

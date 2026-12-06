@@ -183,6 +183,9 @@ const tables = [
   "refs_decisions_forms_owed",
   // kept for one release: decisions-ref-repair
   "refs_decisions_forms_seed_owed",
+  // The queue of the reference forms only this build reads carries no foreign key either, and the
+  // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
+  "refs_store_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -665,8 +668,9 @@ async function resetDatabaseOnce(): Promise<void> {
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
         -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
         -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
-        -- 20261126040100): its relay writes refs_decisions_forms_owed only for a source that still
-        -- exists, so once the sources are gone a later pass empties what it wrote.
+        -- 20261126040100, and refs_forms_owed_store_relay, migration 20261206140100): each relay
+        -- writes its queue only for a source that still exists, so once the sources are gone a
+        -- later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

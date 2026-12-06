@@ -4165,6 +4165,24 @@ It reserves the one connection of the lease pool it reserved for `refs-forms` (`
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
 
+Migration `20261206140000_refs_store_forms_owed` creates `refs_store_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reference forms this release adds for a node the store names by its own id
+— `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>`, `dispatch://interaction/<uuid>`, `dispatch://lens_kind/<slug>` and a lens's finding, `dispatch://lens/<uuid>#b-<id>` —
+which the release before reads as no reference, so its index of a text that holds them deletes their edges: its block pass deletes every block edge outside its own pairs, whatever its kind.
+It has the columns of `refs_forms_owed` and the index (`refs_store_forms_owed_enqueued`), and no `scope` kind.
+It is a queue of its own because neither `refs_forms_owed` nor `refs_decisions_forms_owed` can hold this debt:
+the release before settles a source's row of the first as soon as it has indexed the text itself, in the transaction that deleted the edges, and clears the row that settle relayed into the second in the statement after it, so nothing in either says the text was indexed without them.
+A row stays in the new queue until a build that reads these forms has indexed that text itself.
+It creates a table and its index and touches no row, and the release before neither reads nor writes them; its census answers `0`.
+
+Migration `20261206140100_refs_forms_store_relay_trigger` relays each row a delete from `refs_forms_owed` removes into `refs_store_forms_owed`, whoever sends the delete, through one statement trigger over the deleted rows (`refs_store_forms_relay`) that keeps a row already owed as it stands.
+Only the row of a source that still exists is relayed, by `20261126040100`'s predicate, so a gone source owes nothing and the orphan sweep's own delete relays nothing.
+Every way the release before indexes a text ends in a delete from `refs_forms_owed`, and that release knows nothing of this queue, so it never clears the row the relay writes: the source stays owed until this release indexes the text with its own grammar.
+This release clears the row in the statement that follows its delete from `refs_forms_owed` in every transaction that indexes a source's whole text, the one that clears the Decisions page's queues, as one more delete of that statement (`refs.queueSettleSourceOwed`, `ItemIndexing.queueRecordIndexed` and `refs.ForgetDocument`), so a write of this release costs no statement more, only the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone source.
+The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
+After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
+it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
+
 Migration `20261102110000_artifact_document_roles` gives `artifacts` a nullable `role`, `verification` for the document an issue holds as `verification.md` and `plan` for its `plan.md`, null for every other document.
 The upload route sets it from the slug when it creates the row and never changes it, as `is_primary` never changes, and the Verification and Plan tabs find their document by it rather than by reading names back.
 Two checks hold it to those two values and to a markdown document of an issue, and the partial unique index `artifacts_issue_role` holds an issue to one document per role.

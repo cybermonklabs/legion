@@ -81,7 +81,7 @@ func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestores
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the forms queue holds %v after this build's write, want it empty", owed)
 	}
-	requireNoDecisionsFormsOwed(t, tx, "after this build's write")
+	requireNoRelayedFormsOwed(t, tx, "after this build's write")
 
 	execAll(t, tx, []any{comment},
 		`delete from refs where from_kind = 'comment' and from_id = $1`,
@@ -114,7 +114,7 @@ func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestores
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the forms queue holds %v after the drain, want it empty", owed)
 	}
-	requireNoDecisionsFormsOwed(t, tx, "after the drain")
+	requireNoRelayedFormsOwed(t, tx, "after the drain")
 }
 
 // A comment can name the issue in the same block as the Decisions page's link, as a bare key, and
@@ -135,7 +135,7 @@ func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t 
 	if len(blocks) != 1 {
 		t.Fatalf("this build's index of the comment wrote the block edges %v, want one", blocks)
 	}
-	requireNoDecisionsFormsOwed(t, tx, "after this build's write")
+	requireNoRelayedFormsOwed(t, tx, "after this build's write")
 	blockID, _, _ := strings.Cut(blocks[0], " ")
 
 	execAll(t, tx, []any{comment, blockID, "comment/" + comment + "#" + blockID},
@@ -166,7 +166,7 @@ func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t 
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the forms queue holds %v after the drain, want it empty", owed)
 	}
-	requireNoDecisionsFormsOwed(t, tx, "after the drain, whose own delete of the edge owed the forms queue and whose settle relayed it")
+	requireNoRelayedFormsOwed(t, tx, "after the drain, whose own delete of the edge owed the forms queue and whose settle relayed it")
 }
 
 // A text stored before this release, indexed by a build that does not read the Decisions page, is
@@ -203,7 +203,7 @@ func TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts(t *test
 		if owed := formsOwed(t, tx); len(owed) != 0 {
 			t.Fatalf("the forms queue holds %v after %s, want it empty", owed, by)
 		}
-		requireNoDecisionsFormsOwed(t, tx, "after "+by)
+		requireNoRelayedFormsOwed(t, tx, "after "+by)
 	}
 
 	oweAsOlderBuildsLeaveIt()
