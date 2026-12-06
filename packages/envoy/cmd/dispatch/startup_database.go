@@ -41,7 +41,7 @@ func (startup *startupState) openDatabase() {
 	// clears it.
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
-		slog.Warn("dispatch: this test process creates the elements its block schema stages for the next version", "setting", "DISPATCH_TEST_CREATE_STAGED=1")
+		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
 	}
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
@@ -152,9 +152,10 @@ func (startup *startupState) openDatabase() {
 	// failure stops the boot, and the release before keeps serving in a roll until this process
 	// can. The process waits here for the step's lock only while the first phase owes a row, so a
 	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up and its later passes run on its own tick (decisionStep.Run, which startStoreLoops
-	// starts): the boot reads only what the first phase reads, so a table it does not need, held by
-	// another transaction, keeps no process from serving.
+	// catch-up, its count of what the restore and the conversion owe, and its later passes run on
+	// its own tick (decisionStep.Run, which startStoreLoops starts): the boot reads only what the
+	// first phase reads, so a table it does not need, held by another transaction, keeps no
+	// process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	// kept for one release: decisions-step
@@ -333,6 +334,11 @@ func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, 
 	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
 	return published, nil
 }
+
+// createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
+// makes every element its block schema stages for the next version creatable
+// (pmdoc.CreateStagedForTest).
+const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.
