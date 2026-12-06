@@ -168,10 +168,10 @@ const (
 var storeOpenRetry = bootprobe.Retry{Initial: time.Second, Max: 16 * time.Second, Attempts: 10}
 
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
-// limit (storeOpenAttempt), and every wait between two of them as bootprobe.Run waits it
-// (bootprobe.Retry.Delay).
-func storeOpenLongest(retry bootprobe.Retry) time.Duration {
-	longest := time.Duration(retry.Attempts) * storeOpenAttempt
+// limit, attempt (storeOpenAttempt in production), and every wait between two of them as
+// bootprobe.Run waits it (bootprobe.Retry.Delay).
+func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duration {
+	longest := time.Duration(retry.Attempts) * attempt
 	for transients := range retry.Attempts - 1 {
 		longest += retry.Delay(transients)
 	}
@@ -246,6 +246,17 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
+	// storeOpenAttempt bounds each of the boot's attempts to open the store; zero is the
+	// production storeOpenAttempt. A test whose database takes a connection and never answers it
+	// shortens it, so that attempt ends in milliseconds rather than 10 s.
+	storeOpenAttempt time.Duration
+	// bootTimeout is the bound of each of the boot's budgets (bootBudget): the cluster check's,
+	// and each the boot opens afresh after the store's open, the Apps' logins, the image probe and
+	// the readiness probes; zero is the production bootTimeout. A test of a step the boot runs
+	// outside those budgets shortens it, so that step outlasts a budget of milliseconds rather than
+	// one of 30 s. The bounds the boot gives a step of its own (bootTimeout in run's other uses)
+	// stay the production one.
+	bootTimeout time.Duration
 	// projectLockWait is the policy of the boot's tries of its project's hold
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
 	// try or two, milliseconds apart, so it waits out none of the production 92 s.
@@ -460,14 +471,15 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 	return func(string, string) (net.Listener, error) { return listener, nil }
 }
 
-// bootBudget is a budget of bootTimeout for a step of the boot, on ctx's values but not its
-// cancellation: a step run on it ends at that bound and not on the signal. It carries the boot's
-// hold mark (store.WithTransactionTracking), since the boot's steps run one after another on it: a
-// step that asks the pool for a connection while one of its own transactions holds one is refused
-// at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
-// Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
-func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
+// bootBudget is a budget of bound (bootTimeout, or overrides.bootTimeout) for a step of the boot,
+// on ctx's values but not its cancellation: a step run on it ends at that bound and not on the
+// signal. It carries the boot's hold mark (store.WithTransactionTracking), since the boot's steps
+// run one after another on it: a step that asks the pool for a connection while one of its own
+// transactions holds one is refused at that call (store.ErrNestedAcquire) rather than waiting out
+// a boot that can no longer finish. Which context each step of the boot runs on, this budget or
+// ctx, is said where run calls it.
+func bootBudget(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bound)
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
@@ -517,13 +529,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 
+	// Each budget of the boot (bootBudget) is bootTimeout, or a test's shorter one (overrides).
+	budget := o.bootTimeout
+	if budget == 0 {
+		budget = bootTimeout
+	}
 	// The cluster's refusals run before the store opens, so before any schema write, image probe or
 	// reconcile: Agent Sandbox must be installed, and no per-claim Sandbox of the layout before issue
 	// pods may remain. The claims' half of that layout fence runs once the store opens, before it
 	// migrates. The check has a budget of its own (bootTimeout), which starts once the plugin gate
 	// has passed, since no budget bounds the gate, and ends with the check.
 	if plan.clusterCheck != nil {
-		check, cancelCheck := bootBudget(ctx)
+		check, cancelCheck := bootBudget(ctx, budget)
 		err := plan.clusterCheck(check)
 		cancelCheck()
 		if err != nil {
@@ -533,22 +550,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 
 	// The store opens on ctx, outside the budget the cluster check spent: a connection error the
 	// next attempt can clear (store.OpenRetryable) is tried again within storeOpenRetry, each
-	// attempt bounded by storeOpenAttempt, and a stop ends the attempts at once. The steps after
-	// the open get a budget of their own.
+	// attempt bounded by storeOpenAttempt (or a test's shorter bound, overrides.storeOpenAttempt),
+	// and a stop ends the attempts at once. The steps after the open get a budget of their own.
 	openRetry := storeOpenRetry
 	if o.storeOpenRetry != nil {
 		openRetry = *o.storeOpenRetry
 	}
+	openAttempt := o.storeOpenAttempt
+	if openAttempt == 0 {
+		openAttempt = storeOpenAttempt
+	}
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
-		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
-		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
+		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
+		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
 	var st *store.Store
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.Open(attempt, cfg.PostgresDSN)
 			return err
-		}, storeOpenAttempt, store.OpenRetryable))
+		}, openAttempt, store.OpenRetryable))
 	if err != nil {
 		if st != nil {
 			// The stop came as the attempt that opened the store returned.
@@ -579,7 +600,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (store.ForConcurrentWorker).
-	boot, cancelBoot := bootBudget(ctx)
+	boot, cancelBoot := bootBudget(ctx, budget)
 	defer cancelBoot()
 	if plan.claimsCheck != nil {
 		if err := plan.claimsCheck(boot, st); err != nil {
@@ -664,7 +685,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		var cancelAfterMint context.CancelFunc
 		// A fresh budget for the rest of the boot, since the boot budget bounds neither the
 		// Apps' logins nor their key proof above.
-		boot, cancelAfterMint = bootBudget(ctx)
+		boot, cancelAfterMint = bootBudget(ctx, budget)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep = o.outboxSweep
@@ -845,7 +866,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The probe waits out a cold node and an image pull, which the boot budget does not bound,
 		// as it does not bound the plugin gate: the work after the probe has a budget of its own.
 		var cancelAfterProbe context.CancelFunc
-		boot, cancelAfterProbe = bootBudget(ctx)
+		boot, cancelAfterProbe = bootBudget(ctx, budget)
 		defer cancelAfterProbe()
 	} else if plan.modelFallback != nil {
 		// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
@@ -962,7 +983,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// what follows gets a budget of its own, as the App mint and the image probe's callers
 		// already do, for supervision's start (starting).
 		var cancelAfterReady context.CancelFunc
-		boot, cancelAfterReady = bootBudget(ctx)
+		boot, cancelAfterReady = bootBudget(ctx, budget)
 		defer cancelAfterReady()
 	}
 

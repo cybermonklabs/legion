@@ -202,15 +202,24 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 }
 
 // The store opens outside the start budget the cluster check spends, and the steps after the open
-// get a budget of their own (c-boot-db-retry case 7). Here the real cluster check uses 22 s of the
-// 30 s budget, and the database accepts the first connection and never answers it: the first
-// attempt ends at its own limit, the second opens the store, and the fresh database is migrated
-// to the binary's newest migration more than 30 s into the start. That is the start LINUX's
-// daemon could not make on 2026-10-26, which opened its store on what the cluster check had left
-// of the budget and exited with `context deadline exceeded`.
+// get a budget of their own (c-boot-db-retry case 7). The boot's budget here is 10 s in place of
+// production's 30 s (overrides.bootTimeout), and an attempt to open the store 3 s in place of 10 s
+// (overrides.storeOpenAttempt). The real cluster check uses 7 s of its 10 s budget, and the
+// database accepts the first connection and never answers it: the first attempt ends at its own
+// limit, the second, after storeOpenRetry's first wait of 1 s, opens the store 11 s into the start,
+// past the first budget whatever the migration takes, and the fresh database is migrated to the
+// binary's newest migration on the budget the steps after the open get. That budget is no shorter
+// because the migration runs on it, every migration from the first: a budget of 600 ms ended it in
+// a pod after 82 of its 237 migrations. That is the start LINUX's daemon could not make on
+// 2026-10-26, which opened its store on what the cluster check had left of the budget and exited
+// with `context deadline exceeded`.
 func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget(t *testing.T) {
 	t.Parallel()
-	const censusTakes = 22 * time.Second
+	const (
+		budget      = 10 * time.Second
+		openAttempt = 3 * time.Second
+		censusTakes = 7 * time.Second
+	)
 	var census sync.Once
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -258,7 +267,9 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	defer cancel()
 	done := make(chan error, 1)
 	started := time.Now()
-	go func() { done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen}) }()
+	go func() {
+		done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen, bootTimeout: budget, storeOpenAttempt: openAttempt})
+	}()
 	// What follows the migration is not this test's: the runtime this configuration builds may
 	// refuse it (it names no session store), and the test stops the start once it reads the
 	// migration, so run may return before or after the stop, with anything but a refusal of the
@@ -291,13 +302,13 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 		}
 	}
 	if version != newest {
-		t.Fatalf("run returned %v %s into the start, and its database's schema version is %d, want %d", ended, took.Round(time.Second), version, newest)
+		t.Fatalf("run returned %v %s into the start, and its database's schema version is %d, want %d", ended, took.Round(time.Millisecond), version, newest)
 	}
 	if ended != nil && strings.Contains(ended.Error(), "connect to Postgres") {
 		t.Errorf("run = %v, want no refusal of the store it opened", ended)
 	}
-	if took <= bootTimeout {
-		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, bootTimeout)
+	if took <= budget {
+		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, budget)
 	}
 }
 
