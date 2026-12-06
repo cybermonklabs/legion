@@ -65,6 +65,9 @@ Keeping the grant on the caller also leaves the other caller, `ci-filters`, with
 Each output of the called `changes` job has an output of the same name under `on.workflow_call.outputs`, whose value is exactly `${{ jobs.changes.outputs.<name> }}`.
 `ci.yaml` still reads them as `needs.changes.outputs.<name>`.
 
+To add a job's router output, add its expression under `jobs.changes.outputs` in `.github/workflows/ci-job-ci-filters.yaml#changes` and a same-name pass-through under that file's `on.workflow_call.outputs`.
+Put both entries beside the same neighboring job's output, preserving the corresponding order in the two mappings.
+
 `.github/scripts/workflow_paths.py#router` follows the `changes` caller's local `uses:` and returns the host path, its `changes` job and those outputs.
 It refuses a workflow output that maps to anything but the job output of the same name, or a job output with no workflow output.
 Rule 19 of `.github/scripts/check-ci-filters.sh` reports those refusals, so a dropped or swapped output cannot pass the check.

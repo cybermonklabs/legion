@@ -26,10 +26,13 @@ ci_filter_coverage does not import, is an `::error::` and exit 1, and each line 
 its paths matched says instead that whether its filter was widened is UNKNOWN.
 
 The computed header is the first line of ci_filter_coverage.GENERATED_HEAD, its owner's text, and
-it is imported only when the first line is none of the other three forms, which need no import.
-The fail-open file is what ci-filters-generate.sh writes when the filter engine fails, and on such
-a run the engine may not import at all, while this script must still read the fail-open line. A
-computed header is written only by an engine that ran, so its import is then safe; if it still
+it is imported only when the first line is none of the other three forms.
+The fail-open file is what ci-filters-generate.sh writes when the filter engine fails.
+This script reads the fail-open and FORCED forms without importing ci_filter_coverage, provided
+its own dependencies can load, including workflow_paths, imported here and by ci_router_outputs.
+The engine also imports workflow_paths; a broken shared reader dependency can prevent this
+script from writing a statement, so not every engine import failure leaves it able to run.
+A computed header is written only by an engine that ran; if importing GENERATED_HEAD still
 fails, that is the `::error::` above, never a header taken on trust.
 
 ci-router-outputs.test.sh hands the script the env the changes job's step evaluates to, checks that

@@ -60,9 +60,9 @@
 # or says why it stops.
 #
 # Each case builds a miniature repository under a temporary directory - a go.work binding one
-# module, a ci.yaml whose `changes` job gates one job and calls ci-job-ci-filters.yaml beside it,
-# which holds that job's steps, the gate of that job and two excluded
-# filters in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
+# module, a ci.yaml whose `changes` job gates one job and calls ci-job-ci-filters.yaml beside it
+# (that host file holds the changes job's steps), a gate file for the gated job and two excluded-filter
+# files in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
 # root package.json with one workspace, and a ci_job_reads.py that loads them - and symlinks the
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
 # (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
