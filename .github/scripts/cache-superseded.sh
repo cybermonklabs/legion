@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# cache-superseded.sh <mode> [<family>]: deletes Actions cache entries superseded by a fill,
-# keeping the one it names. The *-superseded jobs run it, each in a job of its own so the token
+# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a fill of
+# .github/workflows/ci-caches.yaml or ci-caches-changes.yaml superseded, keeping the one it names.
+# The fills' *-superseded jobs run it, each in a job of its own so the token that may delete caches
 # is in no job that builds code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
@@ -38,7 +39,7 @@ family=${2:-}
 case "$mode:$family" in
   commit:?* | hash:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, or build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build" >&2
     exit 2
     ;;
 esac
