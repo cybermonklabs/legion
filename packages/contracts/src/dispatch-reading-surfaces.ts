@@ -1441,7 +1441,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/evals/EvalsAcrossProjects.tsx",
     ],
     reach:
-      "/projects/<PROJECT>/evals, each eval's answer beside its charts, and /evals, each project's eval answers beside their charts",
+      "/projects/<PROJECT>/evals, each eval's answer above its charts, and /evals, each project's eval answers beside their charts",
     reason: EVAL_ANSWER_REASON,
     record: false,
     rendered: false,
