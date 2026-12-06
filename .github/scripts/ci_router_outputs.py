@@ -67,8 +67,8 @@ not model, is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
   [--checkout-sha <sha>] [--run-id <id>] [--run-attempt <n>] [--draft] [--base <sha>]
-  [--pull-base <sha>] [--producers <file>] [--pulls <file>] [--pull <file>] [--pulls-fail]
-  [--pull-fail] [--gh-log <file>] [--input <name>=<value>]... [--label <name>]...
+  [--pull-base <sha>] [--group-base <sha>] [--producers <file>] [--pulls <file>] [--pull <file>]
+  [--pulls-fail] [--pull-fail] [--gh-log <file>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--fail-step <step> [--kept-outputs <names|none>]] [--no-outputs] [--changes-result <result>]
   [--filter-step | --generate-step | --concurrency | --run-name | --step-env <step name>
@@ -91,11 +91,13 @@ else this script's own repository's, else `{}`, as at f3f6e061, which has none).
 404), and --gh-log appends the arguments of each call, one call a line, to <file>; a CI_SCOPE_GH_*
 variable in this process's environment reaches that gh as well (its header lists them), and a
 refused read costs no wait (GH_RETRY_SECONDS is 0 in a step's environment). --base is the commit
-the run is measured against, forty 3s by default: a merge group's base, or the commit the `base`
-step finds - the first parent of a pull request's merge commit, the merge base with main on a
+the run is measured against, forty 3s by default: the commit the `base` step finds - the first
+parent of a pull request's merge commit, the merge base with main on a merge group and on a
 dispatch. --pull-base is the pull request event's own base.sha, --base by default, which is older
-than the first parent when main has moved since the branch's base (98 of 149 pull-request runs on
-2026-11-26). --step-outputs gives the outputs of
+than the first parent whenever main has moved since the branch's base
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). --group-base is the merge group
+event's own base_sha, --base by default: the head of the group ahead of it, for any group behind
+the queue's front. --step-outputs gives the outputs of
 the changes job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>`
 or `<name><<DELIM` records, in place of running or modelling it (the generate step's, for one:
 ci-filters-generate.sh writes every_filter=true there when it falls open). --fail-step <step> runs
@@ -1144,6 +1146,7 @@ def main():
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
+    parser.add_argument("--group-base")
     parser.add_argument("--producers")
     parser.add_argument("--pulls")
     parser.add_argument("--pull")
@@ -1269,7 +1272,7 @@ def main():
                                                   "labels": [{"name": label} for label in args.label],
                                                  "base": {"sha": (args.pull_base or args.base) if pull_request else None},
                                                  "head": {"repo": {"full_name": REPOSITORY if pull_request else ""}}},
-                                 "merge_group": {"base_sha": args.base if args.event == "merge_group" else None}}},
+                                 "merge_group": {"base_sha": (args.group_base or args.base) if args.event == "merge_group" else None}}},
             "inputs": dispatch_inputs(document, args.event, args.input),
             "steps": {step_id: {"outputs": {}, "outcome": None} for step_id in ids},
         }
