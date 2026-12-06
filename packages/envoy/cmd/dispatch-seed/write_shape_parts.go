@@ -315,7 +315,7 @@ func (r *seedRun) answerQuestion(ctx context.Context, key, askID string, at time
 		if openedID, held := opened[ask.ID]; held {
 			ask.OpenedEventID = &openedID
 		}
-		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{})}
+		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, refs.AskScopeOf(ask, ""))}
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, ask.ID); err != nil {
 			return err
 		}
