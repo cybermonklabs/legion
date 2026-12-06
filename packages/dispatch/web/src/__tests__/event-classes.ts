@@ -40,7 +40,7 @@ export const EVENT_CLASS_RULES: Readonly<Record<EventClass, string>> = {
     "an issue write that gives the issue a title: its summary, and its parent's panel, whose edge shows the title",
   "issue status": "an issue write that moves the issue's status: its summary",
   "document inventory":
-    "a document of an issue made, renamed or removed: the issue's summary and the issue's panel",
+    "a document of an issue made, renamed, removed or retired: the issue's summary and the issue's panel",
   "document version":
     "a document's new version: its issue's summary, and each cited block it changed",
   "ask edit": "a write of an ask's own words or anchor: that ask's read",
@@ -102,6 +102,7 @@ export const EVENT_TYPE_CLASSES: Readonly<
   "comment.resolved": ["comment edit", ...MOVES_EDGES],
   "decision.kept": ["access change"],
   "deploy.recorded": ["access change"],
+  "document.retired": ["document inventory"],
   "handoff.recorded": ["access change"],
   "issue.claimed": ["access change"],
   "issue.closed": ["issue status", ...MOVES_EDGES],
