@@ -177,7 +177,16 @@ func (p *Pacer) wait(pl *Place) {
 	p.queues[pl.queue] = append(p.queues[pl.queue], pl)
 	pl.joinPassed = p.pass(pl)
 	ahead, _ := p.ahead(pl)
-	pl.join = Joined{Waited: true, Ahead: ahead, Due: p.pending.Add(time.Duration(ahead) * p.limiter.Pace())}
+	pl.join = Joined{Waited: true, Ahead: ahead, Due: p.dueAfter(ahead)}
+}
+
+// dueAfter is the moment the pacer estimates for the place with turns turns ahead of it: the
+// pending turn plus one turn of the limiter's pace for each (Limiter.Pace). It is the one
+// statement of the estimate, which a place's join takes (wait) and every later read recomputes
+// (Estimate), so the due time a join logs and the one a state read shows cannot drift apart. The
+// caller holds mu.
+func (p *Pacer) dueAfter(turns int) time.Time {
+	return p.pending.Add(time.Duration(turns) * p.limiter.Pace())
 }
 
 // letOut lets pl out at now, turns turns after its Join and late after the moment the limiter
@@ -488,9 +497,10 @@ func (pl *Place) Joined() Joined {
 // early, so each read of a waiting wake moved its due time later again with nothing in the daemon
 // having changed (dispatch://INFRA-8048).
 //
-// It holds while the queues stand; a Join, a Mark, a Leave or a late timer moves it, and each of
-// those is a move the daemon logs where it makes it (supervise's placeFor, markMessage,
-// dropWake). A place that left estimates the zero time.
+// It holds while the queues stand; a Join, a Mark or a Leave moves it, and so does a turn whose
+// timer comes late. The daemon logs each where it can see it: a join's own line (supervise's
+// wakeQueued), a mark's (markMessage), and the passes, leaves and lateness a wake's line names
+// when it runs (wakeRan). A place that left estimates the zero time.
 func (pl *Place) Estimate() time.Time {
 	p := pl.pacer
 	p.mu.Lock()
@@ -502,7 +512,7 @@ func (pl *Place) Estimate() time.Time {
 	if !ok {
 		return time.Time{}
 	}
-	return p.pending.Add(time.Duration(n) * p.limiter.Pace())
+	return p.dueAfter(n)
 }
 
 // TurnsAhead is how many turns the share rule, over the queues as they stand, lets out before
