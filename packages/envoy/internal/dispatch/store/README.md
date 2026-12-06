@@ -18,12 +18,23 @@ Where a pair exists, it seeds every table of a database migrated through the mig
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
 A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
-Where the foreign keys allow, the seed writes a table that has an insert trigger, and the tables it needs through their foreign keys, before a table that has none, so a table with no insert trigger that a trigger fills already holds the trigger's rows when the seed reaches it.
-It writes no row into a table that already holds rows when it reaches it, rows its migration or a trigger wrote, and drops a later row that a unique or check constraint refuses once a row of the table has landed, so neither a table a migration or a trigger fills nor a table that takes one row needs an entry; it logs each.
-A table the seed leaves with one row is compared on that row alone, with no null row for its nullable columns.
-A deferred constraint trigger fires at the table's commit, after each row's savepoint, so the seed drops no row that such a trigger refuses: the refusal rolls back every row of the table.
-The seed logs each refusal and goes on, since a later table's trigger may still fill the table; once every table is written, it fails naming each table that holds no row, with its refusal.
-A pull request that adds a table whose first row the seed still cannot write, one whose constraint or trigger refuses it or with a column of a type the seed has no value for, adds its entry to `applyOrderSeedValues` in `apply_order_test.go`, naming what the entry meets; `TestTheApplyOrderSeedWritesRowsIntoEveryTable` names each table the seed leaves with no row, with the refusal.
+The seed writes foreign-key parents before their children.
+Among ready tables, it first writes tables with a non-internal INSERT trigger, then their transitive parents, then the rest.
+Each group is ordered by name.
+Thus a source can fill a table before the seed reaches it, where the foreign keys allow.
+The seed skips tables that already hold rows and logs their row counts.
+Such tables need no seed entry.
+It writes each remaining table in one transaction, with a savepoint for each row.
+After one row succeeds, it drops a later row refused by the table's own unique or check constraint.
+The error must name a constraint and match the table's schema and relation name.
+The seed logs each dropped row.
+Any other refusal rolls back the table's transaction and is logged.
+A deferred constraint trigger fires at commit, after the row savepoints, so its refusal rolls back the table rather than one row.
+A table left with one row is compared on that row alone, with no null row for its nullable columns.
+The seed judges empty tables after all tables are processed, because a later trigger can still fill a table.
+`TestTheApplyOrderSeedWritesRowsIntoEveryTable` reports every empty table with the refusal that prevented its seed rows.
+A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
+The entry identifies the constraint, trigger or unsupported column type it handles.
 
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.

@@ -517,10 +517,11 @@ const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
 // applyOrderSeedValues are the values of seedEveryTable that a column's type cannot give: each
 // where the schema refuses the seed's own values, by a check, a unique key or a trigger, or where
 // the seed has no value for the column's type, written after the seed named the table and the
-// constraint, trigger or type it met. A table that its migration or a trigger fills before the
-// seed reaches it, and a table that takes one row, need no entry (seedRows). A pull request that
-// adds a table whose first row the seed cannot write, or a constraint that refuses it, adds its
-// entry here.
+// constraint, trigger or type it met. A table that already holds rows when the seed reaches it,
+// rows its migration or a trigger wrote, needs no entry, and nor does a later row that the
+// table's own unique or check constraint refuses once an earlier row of it has landed, which the
+// seed drops (seedRows). Any other refusal of a row rolls its table back, and a pull request whose
+// table, constraint, trigger or column type so leaves a table with no row adds its entry here.
 var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"access_groups": {
 		meets: "access_groups_name_check, a lower-case name, unique as the key",
@@ -734,9 +735,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 
 // seedTable is one table seedEveryTable writes, as the catalog describes it.
 type seedTable struct {
-	name    string
-	columns []seedColumn
-	keys    []seedForeignKey
+	// name is the table as regclass prints it, which the seed's statements name it by; schema
+	// and relname are its pg_namespace.nspname and pg_class.relname, which a refusal names it by
+	// (pgconn.PgError's SchemaName and TableName).
+	name, schema, relname string
+	columns               []seedColumn
+	keys                  []seedForeignKey
 	// triggered says the table has an insert trigger of its own: a pg_trigger row that is not
 	// tgisinternal and whose tgtype has the INSERT bit. The internal triggers of a foreign key,
 	// which every table with one has, do not count.
@@ -777,8 +781,9 @@ var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 // "seed: ". Parents come before their children, in the topological order of the foreign keys
 // (pg_constraint contype f). A table that already holds rows when the seed reaches it, rows its
 // migration or a trigger wrote, gets none; every other table gets two rows, or the rows its entry
-// of applyOrderSeedValues gives, less a row that a unique or check constraint refuses once an
-// earlier row of the table has landed (seedRows). Each value of a row comes, in this order, from:
+// of applyOrderSeedValues gives, less a later row that the table's own unique or check constraint
+// refuses once an earlier row of the table has landed (seedRows). Each value of a row comes, in
+// this order, from:
 //
 //  1. the table's entry, or the column's, in applyOrderSeedValues;
 //  2. the table itself, where the column has a default (identity and generated columns
@@ -792,16 +797,16 @@ var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 //  5. the column's type and the row's ordinal (seedTypeValue).
 //
 // A table on a cycle of foreign keys needs a table entry whose rows set the key that closes it. A
-// row fires the table's triggers, as production's writes do, and the order writes each table that
-// has an insert trigger, with the tables it needs, before the tables that have none (seedOrder),
-// so a table that a trigger fills holds the trigger's rows when the seed reaches it, unless it has
-// an insert trigger of its own and the order reaches it first. Each table is written in a
-// transaction of its own; a refusal that the seed does not drop rolls the table back and is
-// logged, and the seed goes on with the next table, whose trigger may still fill it. Once every
-// table is written, the seed answers an error that names each table holding no row, each with its
-// refusal where it had one: the table, the constraint or trigger Postgres names and the error. So
-// one run names every table it cannot fill. No constraint's text is read: the fix of such a
-// refusal is an entry.
+// row fires the table's triggers, as production's writes do, and among the tables whose parents
+// are written, the order takes first a table that has an insert trigger of its own, then a table
+// that such a table needs, then the rest (seedOrder), so that where the foreign keys allow, a
+// table with no insert trigger of its own that a trigger fills holds the trigger's rows when the
+// seed reaches it. Each table is written in a transaction of its own; a refusal that the seed
+// does not drop rolls the table back and is logged, and the seed goes on with the next table,
+// whose trigger may still fill it. Once every table is written, the seed answers an error that
+// names each table holding no row, each with its refusal where it had one: the table, the
+// constraint or trigger Postgres names and the error. So one run names every table it cannot
+// fill. No constraint's text is read: the fix of such a refusal is an entry.
 func seedEveryTable(logf func(format string, args ...any)) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
 		tables, err := seedTables(ctx, conn)
@@ -840,7 +845,7 @@ func seedEveryTable(logf func(format string, args ...any)) func(context.Context,
 // seedTables reads every table the seed writes, comparedTables' list without schema_migrations,
 // with its columns, its foreign keys and whether it has an insert trigger of its own.
 func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, error) {
-	read, err := conn.Query(ctx, `select c.oid::regclass::text, a.attname::text, a.attnotnull,
+	read, err := conn.Query(ctx, `select c.oid::regclass::text, n.nspname::text, c.relname::text, a.attname::text, a.attnotnull,
 			a.atthasdef or a.attidentity <> '' or a.attgenerated <> '',
 			t.typname::text, t.typcategory::text, format_type(a.atttypid, a.atttypmod),
 			coalesce(i.character_maximum_length::int, 0), a.atttypmod
@@ -856,15 +861,15 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 		return nil, fmt.Errorf("read the columns of the tables to seed: %w", err)
 	}
 	tables := map[string]*seedTable{}
-	var table string
+	var table, schema, relname string
 	var column seedColumn
-	if _, err := pgx.ForEachRow(read, []any{&table, &column.name, &column.notNull, &column.filled,
+	if _, err := pgx.ForEachRow(read, []any{&table, &schema, &relname, &column.name, &column.notNull, &column.filled,
 		&column.typeName, &column.category, &column.sqlType, &column.maxLength, &column.typmod}, func() error {
 		if table == versionTable {
 			return nil
 		}
 		if tables[table] == nil {
-			tables[table] = &seedTable{name: table}
+			tables[table] = &seedTable{name: table, schema: schema, relname: relname}
 		}
 		tables[table].columns = append(tables[table].columns, column)
 		return nil
@@ -928,13 +933,10 @@ func seedEntryValue(table, column string, row map[string]string) (string, bool) 
 }
 
 // seedWritesKey says whether the seed takes key's columns of table from a parent's row: not when
-// the table's entry writes it no row, nor when its entries give every column of the key in every
-// row, which then names no parent row the order must put first.
+// its entries give every column of the key in every row, which then names no parent row the
+// order must put first.
 func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	rows, ok := seedEntryRows(table.name)
-	if ok && len(rows) == 0 {
-		return false
-	}
 	if !ok {
 		rows = []map[string]string{nil}
 	}
@@ -950,11 +952,11 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 
 // seedOrder is the tables in the order the seed writes them: each after every table its foreign
 // keys take a parent row from (seedWritesKey). Among the tables whose parents are placed, it takes
-// first a table that has an insert trigger or that such a table needs through those keys, at any
-// depth, and then the first by name, so that where the keys allow, a trigger's table is written
-// before a table that has none and that the trigger fills, which then already holds rows when the
-// seed reaches it. A key to the table itself orders nothing. Tables on a cycle of such keys are
-// an error that names them.
+// first a table that has an insert trigger of its own, then a table that such a table needs
+// through those keys, at any depth, then any other, each tier by name, so that where the foreign
+// keys allow, a trigger's table is written before a table with no insert trigger of its own that
+// the trigger fills, which then already holds rows when the seed reaches it. A key to the table
+// itself orders nothing. Tables on a cycle of such keys are an error that names them.
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
@@ -964,19 +966,32 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			}
 		}
 	}
-	first := map[string]bool{}
-	var needed []string
+	// needed is every table that a table with an insert trigger needs through those keys, at any
+	// depth.
+	needed := map[string]bool{}
+	var next []string
 	for name, table := range tables {
 		if table.triggered {
-			needed = append(needed, name)
+			next = append(next, parents[name]...)
 		}
 	}
-	for len(needed) > 0 {
-		name := needed[len(needed)-1]
-		needed = needed[:len(needed)-1]
-		if !first[name] {
-			first[name] = true
-			needed = append(needed, parents[name]...)
+	for len(next) > 0 {
+		name := next[len(next)-1]
+		next = next[:len(next)-1]
+		if !needed[name] {
+			needed[name] = true
+			next = append(next, parents[name]...)
+		}
+	}
+	// tier is the rank of a table whose parents are placed: the lowest is written first.
+	tier := func(name string) int {
+		switch {
+		case tables[name].triggered:
+			return 0
+		case needed[name]:
+			return 1
+		default:
+			return 2
 		}
 	}
 	placed := map[string]bool{}
@@ -987,12 +1002,8 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			if placed[name] || slices.ContainsFunc(parents[name], func(parent string) bool { return !placed[parent] }) {
 				continue
 			}
-			if ready == "" {
+			if ready == "" || tier(name) < tier(ready) {
 				ready = name
-			}
-			if first[name] {
-				ready = name
-				break
 			}
 		}
 		if ready == "" {
@@ -1037,15 +1048,17 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 // none, and the log names it with the count of its rows. Every other table is written in one
 // transaction, and each row in a savepoint of it (pgx.BeginFunc on the transaction), so a refused
 // row is rolled back alone. A row that a unique constraint (SQLSTATE 23505) or a check constraint
-// (23514) refuses while the table already holds a row is dropped, and the log names the table,
-// the row's number, the constraint and the error: the table held no row when the seed reached it,
-// so it holds one exactly when an earlier row of this table's seed has landed. A refusal while no
-// row has landed, any other refusal, and a refusal at the commit roll the whole transaction back
-// and are the error seedRows answers, naming the table, the row or the commit, the error and the
-// constraint or trigger Postgres names. A deferred constraint trigger fires at that commit, after
-// the rows' savepoints, so a row it refuses is never dropped. The log also names each table the
-// seed leaves with one row, the one row it wrote, which is compared on that row alone, with no
-// null row for its nullable columns.
+// (23514) of the table itself refuses while the table already holds a row is dropped, and the log
+// names the table, the row's number, the constraint and the error: the table held no row when the
+// seed reached it, so it holds one exactly when an earlier row of this table's seed has landed.
+// The error must name a constraint and match the table's schema and relname (seedTable).
+// The code alone, or a constraint of another table, is not enough to drop the row.
+// A refusal while no row has landed, any other refusal, and a refusal at the commit roll the
+// whole transaction back and are the error seedRows answers, naming the table, the row or the
+// commit, the error and the constraint or trigger Postgres names. A deferred constraint trigger
+// fires at that commit, after the rows' savepoints, so a row it refuses is never dropped. The log
+// also names each table the seed leaves with one row, the one row it wrote, which is compared on
+// that row alone, with no null row for its nullable columns.
 func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
@@ -1058,9 +1071,6 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
 		rows = []map[string]string{nil, nil}
-	}
-	if len(rows) == 0 {
-		return nil
 	}
 	parentRows := map[string][][]string{}
 	for _, key := range table.keys {
@@ -1086,7 +1096,8 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 				return err
 			})
 			var refusal *pgconn.PgError
-			if err != nil && landed > 0 && errors.As(err, &refusal) && (refusal.Code == "23505" || refusal.Code == "23514") {
+			if err != nil && landed > 0 && errors.As(err, &refusal) && (refusal.Code == "23505" || refusal.Code == "23514") &&
+				refusal.ConstraintName != "" && refusal.SchemaName == table.schema && refusal.TableName == table.relname {
 				logf("seed: %s drops its row %d, which the constraint %s refuses once an earlier row of the table has landed: %v",
 					table.name, ordinal, refusal.ConstraintName, err)
 				continue
@@ -1369,18 +1380,13 @@ func requireNoSeedLine(t *testing.T, lines []string, text string) {
 // schema_migrations, so a reordered migration of a pull request meets rows in each table it reads
 // or writes: an empty table hides an order difference, an `insert … select` from it among them.
 // The test fails naming each table the seed leaves with no row, with the constraint, trigger or
-// type that refused it, so a pull request that adds a table whose first row the seed cannot write
-// adds its entry to applyOrderSeedValues. A table that its migration or a trigger fills, and a
-// table that takes one row, need no entry (seedEveryTable, seedRows). The crafted rows hold the
-// seed to its rules on tables of their own, each in an empty database and named by no entry,
-// whose refusals come from the tables themselves: a table its migration fills keeps its own row;
-// a second row that a unique or a check constraint refuses is dropped; a first row that a check
-// constraint refuses fails the table naming the constraint; a second row refused by a null in a
-// NOT NULL column, a foreign key or a trigger that raises fails the table; a deferred constraint
-// trigger's refusal is not dropped; an empty table with a column of a type the seed has no value
-// for fails; a trigger's table, with the parent it needs, is written before the table its trigger
-// fills; a filled table's internal foreign-key trigger does not move it first; and a table
-// refused when the seed reaches it, which a later table's trigger then fills, passes.
+// type that refused it. A table that already holds rows when the seed reaches it, rows its
+// migration or a trigger wrote, needs no entry in applyOrderSeedValues, and nor does a later row
+// that the table's own unique or check constraint refuses, which the seed drops; a pull request
+// whose table, constraint, trigger or column type refuses any other row, and so leaves a table
+// with no row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
+// rules on tables of their own, each in an empty database and named by no entry, so each refusal
+// comes from the crafted tables themselves.
 func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	t.Parallel()
 	t.Run("the real set", func(t *testing.T) {
@@ -1414,8 +1420,9 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 
 	// The shape of issue_resolved_fill: the creating statements insert the table's one row, whose
-	// xid8 column the seed has no value for, so a seed that read the column's type for a row of
-	// the table would fail.
+	// xid8 column the seed has no value for. A seed that read the column's type for a row of the
+	// table would log a refusal of its row 1 in place of the line that it writes the table none;
+	// the seed itself would still pass, since the table holds its own row when the seed judges it.
 	t.Run("a table its migration fills passes with no entry", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1471,7 +1478,10 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	// transaction back, so the table ends with no row, and the seed's error names it with the
 	// refusal. Each refusal comes from the table, by a sequence's volatile default or a trigger,
 	// never from an entry of applyOrderSeedValues, which the tests share while they run in
-	// parallel.
+	// parallel. A unique or a check violation's code is not enough for a drop: a trigger that
+	// raises one names no constraint, and a trigger's insert that another table's key refuses
+	// names that table, by its relname and its schema, so the source is refused and rolled back,
+	// and the other table, written later, takes the seed's own two rows.
 	for _, refused := range []struct {
 		reason, table string
 		statements    []string
@@ -1513,6 +1523,56 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			},
 			rows:    map[string]int{"seed_probe_raise": 0},
 			refusal: []string{"seed_probe_raise takes one row (SQLSTATE P0001)"},
+		},
+		{
+			reason: "a trigger that raises a check violation", table: "seed_probe_raise_check",
+			statements: []string{
+				"create table seed_probe_raise_check (n integer not null)",
+				`create function seed_probe_raise_check_one_row() returns trigger language plpgsql as $$
+				begin
+					if exists (select from seed_probe_raise_check) then
+						raise exception 'seed_probe_raise_check takes one row' using errcode = 'check_violation';
+					end if;
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_raise_check_one_row before insert on seed_probe_raise_check for each row execute function seed_probe_raise_check_one_row()",
+			},
+			rows:    map[string]int{"seed_probe_raise_check": 0},
+			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE 23514)"},
+		},
+		{
+			reason: "a trigger's insert that another table's key refuses", table: "seed_probe_other_b_source",
+			statements: []string{
+				"create table seed_probe_other_a_target (id integer primary key)",
+				"create table seed_probe_other_b_source (n integer not null)",
+				`create function seed_probe_other_b_source_fills_a() returns trigger language plpgsql as $$
+				begin
+					insert into seed_probe_other_a_target (id) values (1);
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_other_b_source_fills_a after insert on seed_probe_other_b_source for each row execute function seed_probe_other_b_source_fills_a()",
+			},
+			rows:    map[string]int{"seed_probe_other_b_source": 0, "seed_probe_other_a_target": 2},
+			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_other_a_target_pkey"},
+		},
+		{
+			reason: "a trigger's insert that the key of a table of its name in another schema refuses", table: "seed_probe_twin",
+			statements: []string{
+				"create schema seed_probe_twin_other",
+				"create table seed_probe_twin_other.seed_probe_twin (id integer primary key)",
+				"create table seed_probe_twin (n integer not null)",
+				`create function seed_probe_twin_fills_other() returns trigger language plpgsql as $$
+				begin
+					insert into seed_probe_twin_other.seed_probe_twin (id) values (1);
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_twin_fills_other after insert on seed_probe_twin for each row execute function seed_probe_twin_fills_other()",
+			},
+			rows:    map[string]int{"seed_probe_twin": 0, "seed_probe_twin_other.seed_probe_twin": 2},
+			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_twin_pkey"},
 		},
 	} {
 		t.Run("a second row refused by "+refused.reason+" fails the table", func(t *testing.T) {
@@ -1603,6 +1663,66 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_it_a_parent": 2, "seed_probe_it_b_filled": 2, "seed_probe_it_c_source": 2})
+	})
+
+	// The order's tiers: seed_probe_tier_a_filled has no trigger and sorts first by name, and
+	// seed_probe_tier_c_child, which has an insert trigger, needs a row of it, so it is a table a
+	// trigger's table needs. seed_probe_tier_b_source's insert trigger fills it, and the source,
+	// whose parents are placed from the start, is written before it all the same: the filled
+	// table holds only the source's two rows when the seed reaches it, and the child takes its
+	// two rows from them. Four rows in the filled table would mean the seed wrote it first.
+	t.Run("a ready trigger's table is written before a table another trigger's table needs", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_tier_a_filled (id integer primary key)",
+			"create table seed_probe_tier_b_source (n integer not null)",
+			`create function seed_probe_tier_b_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_tier_a_filled (id) values (new.n + 10);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_tier_b_source_fills_a after insert on seed_probe_tier_b_source for each row execute function seed_probe_tier_b_source_fills_a()",
+			"create table seed_probe_tier_c_child (filled_id integer not null references seed_probe_tier_a_filled (id))",
+			`create function seed_probe_tier_c_child_keep() returns trigger language plpgsql as $$
+			begin
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_tier_c_child_keep before insert on seed_probe_tier_c_child for each row execute function seed_probe_tier_c_child_keep()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_tier_a_filled": 2, "seed_probe_tier_b_source": 2, "seed_probe_tier_c_child": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_tier_a_filled already holds 2 row(s)")
+	})
+
+	// The order counts only the triggers whose tgtype has the INSERT bit (seedTables): a filled
+	// table with an update trigger of its own, which sorts before the source, is still written
+	// after the source, so it holds the trigger's two rows and none of the seed's.
+	t.Run("a filled table's update trigger does not move it first", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_upd_a_filled (n integer not null)",
+			`create function seed_probe_upd_a_filled_keep() returns trigger language plpgsql as $$
+			begin
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_upd_a_filled_keep before update on seed_probe_upd_a_filled for each row execute function seed_probe_upd_a_filled_keep()",
+			"create table seed_probe_upd_b_source (n integer not null)",
+			`create function seed_probe_upd_b_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_upd_a_filled (n) values (new.n);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_upd_b_source_fills_a after insert on seed_probe_upd_b_source for each row execute function seed_probe_upd_b_source_fills_a()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_upd_a_filled": 2, "seed_probe_upd_b_source": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_upd_a_filled already holds 2 row(s)")
 	})
 
 	// The judgment at the end: seed_probe_late_a_filled and seed_probe_late_b_source each have an
