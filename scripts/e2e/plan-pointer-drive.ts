@@ -59,13 +59,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { EditArtifactResponse, EditOp } from "@legion/contracts";
-// By path: the root package does not depend on @legion/contracts, so bun resolves no value from
-// it here. The type import above is erased before the driver runs.
-import {
-  IDEMPOTENCY_ANSWER_NOT_KEPT,
-  IDEMPOTENCY_KEY_COMMITTED,
-  IDEMPOTENCY_KEY_IN_FLIGHT,
-} from "../../packages/contracts/src/dispatch-api-constants";
 import {
   createHandoff,
   createIssue,
@@ -75,6 +68,13 @@ import {
   editArtifact,
   latestVersion,
 } from "@legion/dispatch-e2e/api";
+// By path: the root package does not depend on @legion/contracts, so bun resolves no value from
+// it here. The type import from @legion/contracts above is erased before the driver runs.
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+} from "../../packages/contracts/src/dispatch-api-constants";
 import { workerPane } from "../../packages/pi-legion/scripts/skill-scenarios/daemon-pane";
 
 /** The name of one of the four designs the staged plan carries. */
