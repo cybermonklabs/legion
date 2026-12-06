@@ -539,6 +539,28 @@ const RECORDED: readonly Sample[] = [
     name: "an event older than the change fields",
     frame: { title: "Older event" },
   },
+  // The update a board move between equal neighbours appends on each issue of their run: the
+  // event header carries its payload, cause and all, through to the payload's own parser.
+  {
+    parser: "event",
+    name: "an issue update a rank move caused",
+    frame: {
+      id: 81,
+      issue_key: "CORE-4",
+      project: "CORE",
+      seq: 6,
+      type: "issue.updated",
+      actor: SESSION,
+      notify: false,
+      created_at: "2026-12-06T00:00:00Z",
+      payload: {
+        key: "CORE-4",
+        rank: "Ukz",
+        changed: ["rank"],
+        cause: { kind: "rank", issue: "OTHER-2" },
+      },
+    },
+  },
   {
     parser: "comment",
     name: "thread logins",
@@ -1279,7 +1301,7 @@ const LOOSER: readonly Sample[] = [
 const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER];
 
 /** How many samples this file holds; stated so a sample lost to an edit is a failure. */
-const SAMPLE_COUNT = 538;
+const SAMPLE_COUNT = 539;
 
 /** Where the two parsers disagree on `sample`, in words; empty when they agree. */
 function disagreement(sample: Sample): string | null {

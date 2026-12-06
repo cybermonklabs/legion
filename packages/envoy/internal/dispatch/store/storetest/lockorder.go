@@ -233,7 +233,9 @@ var (
 	writeTable  = regexp.MustCompile(`\b(?:insert into|update|delete from) (?:only )?([a-z_][a-z_0-9.]*)`)
 	rowLockSQL  = regexp.MustCompile(`\bfor (?:no key update|key share|update|share)\b`)
 
-	boardRankLock            = normalizedSQL(advisorystore.IssueRank.Statements[0].SQL)
+	boardRankLock = normalizedSQL(advisorystore.IssueRank.Statements[0].SQL)
+	// The issue-rank row's second statement takes the rank locks of several projects at once.
+	boardRanksLock           = normalizedSQL(advisorystore.IssueRank.Statements[1].SQL)
 	priorityRankLock         = normalizedSQL(advisorystore.PriorityRank.Statements[0].SQL)
 	projectDependencyLock    = normalizedSQL(advisorystore.ProjectIssueDependencies.Statements[0].SQL)
 	deploymentDependencyLock = normalizedSQL(advisorystore.DeploymentIssueDependencies.Statements[0].SQL)
@@ -262,6 +264,18 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 		return StatementEffect{Class: DependencyLock, Keys: []string{"dependency:deployment"}}
 	case boardRankLock:
 		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.IssueRank.Key.First.Text + statementArg(s.Args, 0)}}
+	case boardRanksLock:
+		// One key for each project the take binds, in the order it binds them. The order in which
+		// PostgreSQL takes them, by key, is the statement's own, which advisorystore's key tests hold.
+		var projects []string
+		if len(s.Args) > 0 {
+			projects, _ = s.Args[0].([]string)
+		}
+		effect := StatementEffect{Class: RankLock}
+		for _, project := range projects {
+			effect.Keys = append(effect.Keys, "hashtext:"+advisorystore.IssueRank.Key.First.Text+project)
+		}
+		return effect
 	case priorityRankLock:
 		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.PriorityRank.Key.First.Text}}
 	case specTermsLock:

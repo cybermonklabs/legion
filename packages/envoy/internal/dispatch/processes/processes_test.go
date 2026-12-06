@@ -1043,3 +1043,44 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", PruneAge+time.Minute, PruneAge)
 	}
 }
+
+func TestRegisterRecordsThisBuildsRankLockOrder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "rank-owner-first", "K0")
+	var order int
+	if err := database.Pool.QueryRow(t.Context(), `select rank_lock_order from server_processes where instance = $1`, registration.ID).Scan(&order); err != nil {
+		t.Fatal(err)
+	}
+	if order != RankLockOrder || RankLockOrder != 1 {
+		t.Fatalf("registered rank_lock_order = %d, want 1", order)
+	}
+}
+
+func TestEarlierRankLockOrderCountsOnlyLiveEarlierRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustRegister(t, database, "rank-owner-first", "K0")
+	check := func(want bool) {
+		t.Helper()
+		got, err := EarlierRankLockOrder(t.Context(), database.Pool)
+		if err != nil || got != want {
+			t.Fatalf("EarlierRankLockOrder = %t, %v; want %t", got, err, want)
+		}
+	}
+	check(false)
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `insert into server_processes
+		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), 'earlier', '', $1, 1, now() + interval '1 hour')
+		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	// Lapsed, but not pruned: using PruneAge instead of LiveWindow must fail this row.
+	ageHeartbeat(t, database, id, LiveWindow+time.Second)
+	check(false)
+	if !rowExists(t, database, id) {
+		t.Fatal("the lapsed earlier process row disappeared")
+	}
+}

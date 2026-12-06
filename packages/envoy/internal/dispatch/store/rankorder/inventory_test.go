@@ -53,7 +53,7 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 				case *ast.SelectorExpr, *ast.Ident:
 					if src.dir != allocatorDir && src.dir != rankLockDir {
 						switch qualifiedFunction(node.(ast.Expr), lockQualifier) {
-						case "LockIssueRank", "LockPriorityRank":
+						case "LockIssueRank", "LockIssueRanks", "LockPriorityRank":
 							t.Errorf("%s:%d: references a rank lock constructor outside the allocator", where, positions.Position(node.Pos()).Line)
 						}
 					}

@@ -1,0 +1,22 @@
+-- 20261206124739_server_processes_rank_lock_order.up.sql
+-- Records which order of advisory locks each registered server process (migration 0135,
+-- internal/dispatch/processes) takes an issue write's locks in, so a process of the build that
+-- moves an issue between equal neighbours of several projects knows while a process of an earlier
+-- build serves the same database.
+--
+-- rank_lock_order 1 is a build that takes every owner lock of an issue write before its board rank
+-- locks, and the rank locks of several projects in the order of their advisory keys, each once
+-- (processes.RankLockOrder). 0, the default, is a row of a build before this one, which writes no
+-- such column: a release before cybermonklabs/legion#6825 takes a project's rank lock before the
+-- owner locks, and no release before this one records which order it takes. While a live row reads
+-- 0 (processes.EarlierRankLockOrder), a move between equal neighbours, which takes other projects'
+-- rank locks after its owner locks, is refused 409 RANK_CONTENDED before it takes any lock, and
+-- every other move goes on.
+--
+-- One column with a constant default: Postgres records the default in the catalog and rewrites no
+-- row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
+-- release before this one names its columns in every insert and select it makes on the table, so
+-- it neither reads nor writes this one and its rows read 0, which is what a rolling update requires
+-- of a migration (cmd/dispatch/README.md, "Database migrations").
+alter table server_processes
+  add column rank_lock_order integer not null default 0;

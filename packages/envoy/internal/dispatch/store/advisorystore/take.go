@@ -130,6 +130,21 @@ func LockIssueRank(project string) Take {
 	return take(&IssueRank, Exclusive, Transaction, project, project)
 }
 
+// LockIssueRanks takes the issue-rank key of each project in one statement: each distinct key
+// once, in ascending key order, which PostgreSQL computes (issueRanksSQL). The tracker names each
+// distinct project; two projects whose keys collide stay two identities there, as any colliding
+// inputs do.
+func LockIssueRanks(projects []string) Take {
+	keys := projects
+	if keys == nil {
+		keys = []string{}
+	}
+	return Take{
+		row: &IssueRank, statement: Statement{Exclusive, Transaction, issueRanksSQL},
+		keys: keys, args: []any{keys},
+	}
+}
+
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
 func LockPersonMarks(login string, mode Mode) Take {

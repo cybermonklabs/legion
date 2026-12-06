@@ -34,6 +34,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
+			"rank names before, after, or both: visible issues of any project in board order (rank bytes, "+
+			"created_at, key). A missing or hidden neighbour is 400 RANK_INPUT, rank neighbor does not exist; "+
+			"self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites "+
+			"only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet "+
+			"issue.updated on each rewritten issue with this move as its cause. While a live earlier release "+
+			"serves, or when placement changes at all three lock attempts, an equal-path move answers retryable "+
+			"409 RANK_CONTENDED with nothing applied. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
@@ -144,6 +151,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
+			apicode.Refusal{Condition: apicode.RankLockContended, Code: apicode.RankContended},
 			rankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			specWriterNotArchitectRefusal,

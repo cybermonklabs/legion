@@ -2,17 +2,27 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestEveryBadNeighbourAnswersAsToday(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createTestProject(t, handler, "ACME", "OTHER")
+	trace := &storetest.StatementTrace{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	createTestProject(t, handler, "ACME", "OTHER", "HIDDEN")
 	first := createOutcomeIssue(t, handler, "ACME", "First issue")
 	second := createOutcomeIssue(t, handler, "ACME", "Second issue")
 	issue := createOutcomeIssue(t, handler, "ACME", "Issue to move")
 	other := createOutcomeIssue(t, handler, "OTHER", "Other project's issue")
+	hidden := createOutcomeIssue(t, handler, "HIDDEN", "Hidden issue")
+	if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'bob', visibility = 'private' where key = 'HIDDEN'`); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"first", "second", "moving", "retired", "unkeyed"} {
 		createTestPriority(t, handler, map[string]any{"id": id, "title": id}, "alice")
 	}
@@ -38,8 +48,13 @@ func TestEveryBadNeighbourAnswersAsToday(t *testing.T) {
 			message    string
 		}{
 			{"issue/self", "/issues/" + issue, map[string]string{"before": issue}, "rank neighbor must name another issue"},
+			{"issue/empty", "/issues/" + issue, map[string]string{"before": ""}, "rank neighbor must name another issue"},
 			{"issue/missing", "/issues/" + issue, map[string]string{"before": "ACME-999"}, "rank neighbor does not exist"},
-			{"issue/other-project", "/issues/" + issue, map[string]string{"after": other}, "rank neighbor must be in the same project"},
+			{"issue/missing-after", "/issues/" + issue, map[string]string{"after": "ACME-999"}, "rank neighbor does not exist"},
+			{"issue/hidden-after", "/issues/" + issue, map[string]string{"after": hidden}, "rank neighbor does not exist"},
+			{"issue/hidden-before", "/issues/" + issue, map[string]string{"before": hidden}, "rank neighbor does not exist"},
+			{"issue/self-before-hidden", "/issues/" + issue, map[string]string{"after": issue, "before": hidden}, "rank neighbor must name another issue"},
+			{"issue/empty-before-hidden", "/issues/" + issue, map[string]string{"after": "", "before": hidden}, "rank neighbor must name another issue"},
 			{"issue/not-ordered", "/issues/" + issue, map[string]string{"after": second, "before": first}, "rank neighbors are not ordered"},
 			{"priority/self", "/priorities/moving", map[string]string{"before": "moving"}, "rank neighbor: moving must name another priority"},
 			{"priority/missing", "/priorities/moving", map[string]string{"before": "missing"}, "rank neighbor: missing is no priority"},
@@ -49,12 +64,29 @@ func TestEveryBadNeighbourAnswersAsToday(t *testing.T) {
 			{"priority/not-ordered", "/priorities/moving", map[string]string{"after": "second", "before": "first"}, "rank neighbor: second and first are not in that order"},
 		} {
 			t.Run(version+"/"+row.name, func(t *testing.T) {
-				response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+row.path, map[string]any{"rank": row.place}, "alice")
+				name := version + "/" + row.name
+				request := newDispatchRequest(t, http.MethodPatch, "/api/"+version+row.path, map[string]any{"rank": row.place}, "alice")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request.WithContext(storetest.MarkStatements(t.Context(), name)))
+				for _, statement := range trace.Statements(name) {
+					owners := storetest.ClassifyStatement(statement).Owners
+					for _, excluded := range []string{hidden, "ACME-999"} {
+						if slices.Contains(owners, store.IssueOwner(excluded).LockKey()) {
+							t.Errorf("missing or hidden named neighbour was owner-locked: %s", statement)
+						}
+					}
+				}
 				code, message := refusalOf(t, response)
 				if response.Code != http.StatusBadRequest || code != "RANK_INPUT" || message != row.message {
 					t.Errorf("rank refusal = %d %s %q, want 400 RANK_INPUT %q", response.Code, code, message, row.message)
 				}
 			})
 		}
+		t.Run(version+"/issue/other-project", func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+issue, map[string]any{"rank": map[string]string{"after": other}}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("visible cross-project neighbour: %d %s", response.Code, response.Body)
+			}
+		})
 	}
 }

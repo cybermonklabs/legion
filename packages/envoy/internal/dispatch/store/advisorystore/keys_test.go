@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
@@ -166,6 +168,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
 	case &IssueRank:
+		if statement.SQL == issueRanksSQL {
+			return LockIssueRanks([]string{in["project"]})
+		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
 		return LockSpecTerms(in["root"])
@@ -268,6 +273,8 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				name += "/trigger-function"
 			} else if statement.SQL == pullRequestLinkReadsSQL {
 				name += "/park"
+			} else if statement.SQL == issueRanksSQL {
+				name += "/projects"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
 		}
@@ -412,5 +419,87 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	must(t, err)
 	if len(problems) != 1 || !strings.Contains(problems[0], "issue-rank and planted-rank give one key") {
 		t.Fatalf("duplicate check returned %v, want one problem naming issue-rank and planted-rank", problems)
+	}
+}
+
+// The issue-rank take of several projects (LockIssueRanks) takes each distinct key once, in
+// ascending key order, whatever the names are. Of two projects whose names sort one way and whose
+// keys sort the other, a take waiting for the higher key, which another transaction holds, already
+// holds the lower one: a take in the order of names would wait for the higher key holding nothing.
+// And two project names that share one key take that key once.
+func TestTheIssueRanksTakeTakesEachKeyOnceInKeyOrder(t *testing.T) {
+	t.Parallel()
+	pool := testPool(t, false)
+	ctx := t.Context()
+	const keyOf = `hashtext('issue-rank:' || $1)::bigint`
+	var first, second string
+	if err := pool.QueryRow(ctx, `
+		with names as (select 'R' || g as p, hashtext('issue-rank:R' || g) as k from generate_series(1, 64) as g)
+		select a.p, b.p from names a join names b on a.p collate "C" < b.p collate "C" and a.k > b.k
+		order by a.p collate "C", b.p collate "C" limit 1`).Scan(&first, &second); err != nil {
+		t.Fatalf("find two names whose keys sort against their names: %v", err)
+	}
+	holder, err := pool.Begin(ctx)
+	must(t, err)
+	defer holder.Rollback(context.Background())
+	_, err = LockIssueRank(first).Exec(ctx, holder)
+	must(t, err)
+	waiting, err := pool.Acquire(ctx)
+	must(t, err)
+	defer waiting.Release()
+	pid := waiting.Conn().PgConn().PID()
+	waiter, err := waiting.Begin(ctx)
+	must(t, err)
+	defer waiter.Rollback(context.Background())
+	took := make(chan error, 1)
+	go func() {
+		tag, err := LockIssueRanks([]string{first, second}).Exec(ctx, waiter)
+		if err == nil && tag.RowsAffected() != 2 {
+			err = fmt.Errorf("the take of two keys answered %d rows", tag.RowsAffected())
+		}
+		took <- err
+	}()
+	holds := func(project string, granted bool) bool {
+		var found bool
+		must(t, pool.QueryRow(ctx, `select exists (select 1 from pg_locks
+			where pid = $2 and locktype = 'advisory' and objsubid = 1 and granted = $3
+				and database = (select oid from pg_database where datname = current_database())
+				and ((classid::bigint << 32) | objid::bigint) = `+keyOf+`)`, project, pid, granted).Scan(&found))
+		return found
+	}
+	testwait.Eventually(t, "the take of "+first+" and "+second+" to wait for "+first+"'s key", func() bool {
+		select {
+		case err := <-took:
+			t.Fatalf("the take finished while another transaction held %s's key: %v", first, err)
+		default:
+		}
+		var queued bool
+		must(t, pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity a
+			where a.datname = current_database() and a.pid = $1 and a.`+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&queued))
+		return queued && holds(first, false)
+	})
+	if !holds(second, true) {
+		t.Errorf("the take waits for %s's key holding no lock of %s, whose key is lower: it takes the keys in another order than theirs", first, second)
+	}
+	must(t, holder.Commit(ctx))
+	must(t, testwait.Receive(t, "the take once the higher key is free", took))
+	if !holds(first, true) || !holds(second, true) {
+		t.Errorf("the take does not hold both keys once it finished")
+	}
+
+	var shared []string
+	if err := pool.QueryRow(ctx, `
+		select array_agg(p order by p collate "C") from (
+			select 'K' || g as p, hashtext('issue-rank:K' || g) as k from generate_series(1, 300000) as g
+		) as names group by k having count(*) > 1 limit 1`).Scan(&shared); err != nil {
+		t.Fatalf("find two project names of one key: %v", err)
+	}
+	once, err := pool.Begin(ctx)
+	must(t, err)
+	defer once.Rollback(context.Background())
+	tag, err := LockIssueRanks(shared).Exec(ctx, once)
+	must(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Errorf("the take of %v, of one key, took %d keys, want the one key once", shared, tag.RowsAffected())
 	}
 }

@@ -449,6 +449,30 @@ func TestTheChangedListDecidesAResolvedOnlyUpdate(t *testing.T) {
 	}
 }
 
+// A Dispatch board move between equal neighbours appends on each issue of their run, in any
+// project, an issue.updated whose `changed` is ["rank"] and whose `cause` names the move
+// (`{"kind": "rank", "issue": <the moved issue>}`). The daemon keeps the issue's rank from that
+// event as from any update, and reads nothing of `cause`: the decoder the boot catch-up and the live
+// consumer share (DecodeDispatchEvent) names no such member, so the update decodes to the fact it
+// decodes to without it, its new rank included, and it is no resolved-only update.
+func TestAnIssueUpdateARankMoveCausedDecodesItsRank(t *testing.T) {
+	t.Parallel()
+	update := resolvedEventLog(t, "resolved-only.json")[0]
+	rewritten := map[string]json.RawMessage{"rank": json.RawMessage(`"Ukz"`), "changed": json.RawMessage(`["rank"]`)}
+	without := decodeIssueEvent(t, withPayloadFields(t, update, rewritten))
+	rewritten["cause"] = json.RawMessage(`{"kind":"rank","issue":"OTHER-5"}`)
+	caused := decodeIssueEvent(t, withPayloadFields(t, update, rewritten))
+	if caused.Rank != "Ukz" {
+		t.Errorf("an update a rank move caused decoded its rank as %q, want the rewritten %q", caused.Rank, "Ukz")
+	}
+	if caused.ResolvedOnly {
+		t.Error("an update a rank move caused decoded as a resolved-only update")
+	}
+	if !reflect.DeepEqual(caused, without) {
+		t.Errorf("an update a rank move caused decoded to %+v, want %+v as without its cause", caused, without)
+	}
+}
+
 // An issue event of a Dispatch release that resolves no priority carries no `resolved_priority`,
 // and each type the decoder takes (issueEventTypes) decodes to an unknown resolved priority, never
 // a present none, from the captured log; the issue, with no priority of its own, would not start

@@ -428,7 +428,11 @@ var (
 	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankLockContended is a board move between equal neighbours refused with nothing applied:
+	// the run it rewrites changed at each attempt to lock it, or a live process of an earlier
+	// release, which records no rank lock order, serves beside this one.
+	RankLockContended     = Condition{"rank lock contended"}
 	IssueRouteInvalid     = Condition{"issue route invalid"}
 	AdvancesFilterInvalid = Condition{"advances filter invalid"}
 	ClosedWindowInverted  = Condition{"closed window inverted"}

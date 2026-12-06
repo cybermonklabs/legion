@@ -32,19 +32,28 @@ A patch or create that names a repository locks no project row for it (its reads
 `store/rankorder` allocates fractional keys for both the issue boards and the priority list.
 `rankorder.Lock` takes one transaction advisory lock through the registry's `issue-rank` row, keyed by `hashtext('issue-rank:' || project)`, or its `priority-rank` row, keyed by `hashtext('priority-rank')`.
 `Allocate` reads the gap and calls `rank.Between` only in the transaction that holds that collection's lock.
-Boards read `issues.rank`, whose column has `C` collation.
+Board moves read all projects in one order: `issues.rank` in its column's `C` collation, then `created_at`, then `key`.
 The allocator and `prioritystore.List` both read `rankorder.PriorityRankKey`, which gives the rank in `priority_nodes.attributes` the same byte order.
 A deleted priority cannot be a named neighbour, but its existing key still counts in the gap.
-`AllocateNewIssue` reads the gap below a same-board parent's subtree in one statement and can batch independent create reads with it.
+Creates still read their own project's last rank; `AllocateNewIssue` reads the gap below a same-board parent's subtree in one statement and can batch independent create reads with it.
 For a parent in another project, `newIssueRank` allocates at the end of the new issue's board.
 
 The rank lock is the last new advisory lock of each rank write.
 An issue create (`createIssueFrom`) takes its project's owner lock, reads and then updates `next_number`, and takes the board's rank lock before it locks the parent row or inserts the issue.
 The update of the number is the exception to taking the rank lock before row locks and writes.
 The create's append to the new issue takes no owner lock (`events.Broker.QueueAppendForNewIssue`).
-A board PATCH (`writeIssue`) takes the issues' owner locks before the rank lock, leaving a proposed parent or rank neighbour out if it has no row at the first read.
-It keeps that absence for validation even if the row appears meanwhile.
-`CheckNeighbours` validates the named bounds during the read phase, and `Allocate` reads them and their gap again under the rank lock, after any spec-terms and document locks and before the write phase.
+A board PATCH (`writeIssue`) resolves its writer's credential once and reads `PlaceOnBoard` before taking locks.
+A missing or hidden named neighbour is left out of the owner-lock set and gets the same `400 RANK_INPUT` refusal, even if its row appears meanwhile.
+An unequal-rank move writes the moved issue alone and takes only its project's rank lock.
+An equal-path move rewrites only the suffix of that equal-rank run, including issues of hidden projects, while keeping every other issue's place.
+It takes all run owners in the same canonical owner-lock call as the moved issue and its named neighbours, then takes rank locks only for the moved and rewritten projects.
+`LockPlacement` takes each distinct advisory key once in ascending key order through the `issue-rank` registry row's multi-project statement, not in project-name order.
+`AllocateMove` reads the placement and ordered run again under those locks; a changed case or run restarts the entire transaction and discards its document ledger, events, writes and locks.
+After three changed attempts the PATCH answers retryable `409 RANK_CONTENDED` with nothing applied; pre-transaction close settlement runs only once.
+Each rewritten issue gets its own quiet `issue.updated`, with a full new issue payload, `changed: ["rank"]`, the writer as actor, and `cause: {kind: "rank", issue: <moved key>}`.
+The moved issue's answer and event name no rewritten issue.
+This build registers `server_processes.rank_lock_order = 1`; while `processes.EarlierRankLockOrder` finds a live row at the default 0, equal-path moves answer `409 RANK_CONTENDED` before any lock, and unequal moves continue.
+That check uses `processes.LiveWindow`, so a lapsed heartbeat does not prolong the rollout refusal until pruning.
 A priority create takes the list's rank lock in `prioritystore.RankAt` before its insert.
 A priority PATCH (`patchPriorityFrom`) takes the same lock before `prioritystore.ReadForWrite` or `SetAttributes` can lock or write the row, and passes the held lock to `prioritystore.Move`.
 `TestEachRankWriteTakesTheRankLockInTheOneOrder` (`api/rank_lock_order_test.go`) checks the SQL order.

@@ -390,6 +390,69 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
+// A board move between equal neighbours appends on each issue of their run an issue.updated whose
+// changed is ["rank"] and whose cause names the moved issue. WrittenIssueEventPayloadSchema, a
+// strict object, takes that cause and refuses a cause of a kind Dispatch does not write; the event
+// header carries the payload whole; the bus's reading keeps the cause beside the new rank, reads a
+// kind it does not know as it came, and reads an update with no cause as before.
+test("an issue update a rank move caused parses with its cause", () => {
+  const written = {
+    key: "ACME-3",
+    project: "ACME",
+    number: 3,
+    title: "Wire the exporter",
+    status: "todo",
+    priority: 1,
+    rank: "Ukz",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-11-30T00:00:00Z",
+    updated_at: "2026-12-06T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-3",
+    last_seq: 4,
+    changed: ["rank"],
+    cause: { kind: "rank", issue: "OTHER-2" },
+  };
+  expect<unknown>(WrittenIssueEventPayloadSchema.safeParse(written)).toEqual({
+    success: true,
+    data: written,
+  });
+  expect(
+    WrittenIssueEventPayloadSchema.safeParse({
+      ...written,
+      cause: { kind: "title", issue: "OTHER-2" },
+    }).success
+  ).toBe(false);
+  const read = { rank: "Ukz", changed: ["rank"], cause: { kind: "rank", issue: "OTHER-2" } };
+  const event = {
+    id: 81,
+    issue_key: "CORE-4",
+    project: "CORE",
+    seq: 6,
+    type: "issue.updated",
+    actor: { kind: "session", id: "session-1" },
+    notify: false,
+    created_at: "2026-12-06T00:00:00Z",
+    payload: { key: "CORE-4", ...read },
+  };
+  expect(DispatchEventSchema.parse(event).payload).toEqual(event.payload);
+  expect(IssueEventPayloadSchema.parse(read)).toEqual(read);
+  const later = { ...read, cause: { kind: "a-later-kind", issue: "OTHER-2" } };
+  expect(IssueEventPayloadSchema.parse(later)).toEqual(later);
+  const { cause: _cause, ...uncaused } = read;
+  expect(IssueEventPayloadSchema.parse(uncaused)).toEqual(uncaused);
+});
+
 test("keeps the thread logins on comment, message and ask event payloads", () => {
   const thread_logins = ["alice@example.com", "bob@example.com"];
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", thread_logins })).toMatchObject({

@@ -21,7 +21,10 @@
 // The database refuses registrations at protocol 0. The row also records whether the process
 // takes the Legion daemons' observations from their state events (LegionStateIntake, migration
 // 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and whether the process takes
+// the owner locks of an issue write before its board rank locks (RankLockOrder, migration
+// 20261206124739), which a board move between equal neighbours reads before it takes any lock
+// (EarlierRankLockOrder).
 package processes
 
 import (
@@ -185,6 +188,43 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	var earlier bool
 	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, PruneAge.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
+	}
+	return earlier, nil
+}
+
+// RankLockOrder is the rank lock order this build registers in server_processes (rank_lock_order,
+// migration 20261206124739_server_processes_rank_lock_order; admit): 1, a build that takes every
+// owner lock of an issue write before its board rank locks, and the rank locks of several projects
+// in the order of their advisory keys, each once. A row at 0, the column's default, is written by a
+// build before this one, which records no order: a release before cybermonklabs/legion#6825 takes
+// a project's rank lock before the owner locks. While such a row is live
+// (EarlierRankLockOrder), a board move between equal neighbours, which takes the rank locks of
+// other projects after its owner locks, is refused before it takes any lock, so it never waits
+// for a rank lock that build holds.
+const RankLockOrder = 1
+
+// selectEarlierRankLockOrder finds a row at rank_lock_order 0 whose heartbeat is within $1
+// seconds of the database's now().
+const selectEarlierRankLockOrder = `
+	select exists (
+		select from server_processes
+		where rank_lock_order = 0
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// RowQuerier is what EarlierRankLockOrder reads through: the shared pool, or a transaction its
+// caller holds.
+type RowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
+// server_processes row at rank_lock_order 0 that has heartbeated within LiveWindow of the
+// database's now(), as Live counts a process. A row whose heartbeat has lapsed does not count, so
+// the refusal it decides ends with the roll, not with the prune.
+func EarlierRankLockOrder(ctx context.Context, q RowQuerier) (bool, error) {
+	var earlier bool
+	if err := q.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
 	}
 	return earlier, nil
 }
@@ -381,7 +421,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // carries: the database refuses the column's default, 0. The row also names this build's Legion
 // state intake, LegionStateIntake. That column's default, 0, is an earlier build's, which
 // legion's startBlocked reads
-// (EarlierLegionIntake).
+// (EarlierLegionIntake). And it names this build's rank lock order, RankLockOrder, whose default,
+// 0, is an earlier build's too, which a board move between equal neighbours reads
+// (EarlierRankLockOrder).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -399,12 +441,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			legion_state_intake, rank_lock_order)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, RankLockOrder); err != nil {
 		return nil, err
 	}
 	return nil, nil

@@ -137,7 +137,12 @@ const (
 	deploymentIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
-	issueRankSQL             = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	// issueRanksSQL takes the issue-rank key of each project in $1 once, in ascending key order, as
+	// public.owner_lock takes owner keys: two project names can share one key, so an order of names
+	// could take one key twice, or two keys in opposite orders, and only PostgreSQL computes
+	// hashtext. Its key is issueRankSQL's, hashtext widened to bigint.
+	issueRanksSQL            = `select pg_advisory_xact_lock(k) from (select distinct hashtext('issue-rank:' || p) as k from unnest($1::text[]) as p) as keys order by k`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
 	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
@@ -247,8 +252,8 @@ var (
 	}
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Rank allocation and moves within one project's issue board.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}},
+		Guards: "Rank allocation and moves on one project's issue board, and the equal run of other projects that a move between equal neighbours rewrites.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}, {Exclusive, Transaction, issueRanksSQL}},
 	}
 	SpecTerms = Row{
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
