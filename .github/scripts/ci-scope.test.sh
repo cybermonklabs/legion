@@ -644,9 +644,9 @@ import sys
 host, out = sys.argv[1:3]
 body = open(host).read()
 for text, new in [
-    ("    outputs:\n      # why, for each output below with a hold term",
-     "    outputs:\n      exempt_report: ${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}\n"
-     "      # why, for each output below with a hold term"),
+    ("    outputs: &changes_outputs\n      # why: ci.md#requesting-a-held-back-slow-suite-on-a-pull-request",
+     "    outputs: &changes_outputs\n      exempt_report: ${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}\n"
+     "      # why: ci.md#requesting-a-held-back-slow-suite-on-a-pull-request"),
     ("    outputs:\n      typecheck:\n",
      "    outputs:\n      exempt_report:\n        value: ${{ jobs.changes.outputs.exempt_report }}\n      typecheck:\n"),
 ]:

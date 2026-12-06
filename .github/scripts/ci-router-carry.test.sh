@@ -5,9 +5,10 @@
 #
 # Each case builds a git repository from this tree's tracked files (the whole tree, or .github
 # alone where the case reads nothing else) and commits it as main, then branches off it:
-#   - two branches each add a gated job as ci.md's "A new job joins the router" says - its block,
-#     its changes output (in ci-job-ci-filters.yaml, the file ci.yaml's changes job calls, and in
-#     that file's workflow_call outputs) and its line in ci-ok's needs:, each beside the job it
+#   - two branches each add a gated job using ci.md's "A new job joins the router" recipe and
+#     ci-job-changes.md's "The outputs that ci.yaml reads" for the additional workflow_call mapping -
+#     its block, its changes output (in ci-job-ci-filters.yaml, the file ci.yaml's changes job calls,
+#     and in that file's workflow_call outputs) and its line in ci-ok's needs:, each beside the job it
 #     belongs with, and a gate file of its own - and their merge is clean; ci-ok-classes.sh reads
 #     both jobs' classes off the merged ci.yaml, and check-ci-filters.sh passes on the merged tree;
 #   - the control: the same two additions over a base that still carries the old env lists, each

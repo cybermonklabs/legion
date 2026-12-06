@@ -129,8 +129,8 @@ raw_record_dir() {
   printf '%s\n' "$3" > "$dir/zip-15805860071/$2"
   echo "$dir/artifacts.json"
 }
-# Existing producer-to-selector positives retain the old writer's record. Missing base_source
-# remains a real dependency failure, not repaired by adding a field to its output.
+# Existing positive rows use the real writer's output from zip-15805860071/merge-group-work.json
+# (produced by ci-replacement-record.test-helper.sh with base_source=changes-outputs).
 accepted_record=$(record_dir accepted '.event_base_sha = $event_base')
 record_of() { cat "${1%/artifacts.json}/zip-15805860071/merge-group-work.json"; }
 
@@ -221,10 +221,9 @@ scope() {
     git -c protocol.file.allow=always clone -q --shared --no-checkout "$history" "$root"
   fi
   mkdir -p "$root/.github/workflows" "$root/.git/objects" "$root/.git/refs" "$root/_bin" "$root/_temp" "$root/_tmp"
-  cp "$ci" "$root/.github/workflows/ci.yaml"
-  # The file ci.yaml's changes job calls for its steps and outputs, which the selector's router
-  # reading (workflow_paths.py) reads beside it.
-  cp "${ci%/*}/ci-job-ci-filters.yaml" "$root/.github/workflows/ci-job-ci-filters.yaml"
+  # Real classifier rows read the called workflows too; keep the whole checked-out workflow
+  # tree, rather than giving the classifier a router-only fixture.
+  cp -R "${ci%/*}/." "$root/.github/workflows/"
   cp "$producers" "$root/.github/wait-in-place-producers.yaml"
   ln -s "$SCRIPTS" "$root/.github/scripts"
   ln -s "$fixtures/gh" "$root/_bin/gh"
@@ -242,6 +241,7 @@ scope() {
   env[GITHUB_EVENT_PATH]=$root/event.json
   env[GITHUB_OUTPUT]=$root/output
   env[RUNNER_TEMP]=$root/_temp
+  env[CI_OK_WORKFLOW]=$root/.github/workflows/ci.yaml
   if [ -n "$choice_failure" ]; then
     : > "$root/not-a-directory"
     env[RUNNER_TEMP]=$root/not-a-directory
@@ -524,9 +524,8 @@ check "negative control: the copy that writes the step gates true fails it" \
   "$(held "$only" "$(against gates-true only_test_shape CI_RUNS_GH_WORK_RECORD="$only_test")")"
 
 
-# All rows below that need valid provenance use a separately constructed selector component
-# input, not an enriched writer record. Real producer positives above and below retain their
-# original input and stay failing until INFRA-7845 supplies its approved new manifest.
+# Refusal and synthetic component rows below use a separate synthetic input template, distinct from
+# the real writer-produced manifests tested in ci-replacement-writer-cases.sh.
 synthetic_outputs=$(jq -n --argjson flags "$all_flags" \
   'reduce $flags[] as $flag ({matched_filters: "test"}; .[$flag] = "true")')
 component_record=$(raw_record_dir synthetic-selector-component merge-group-work.json \
@@ -650,10 +649,16 @@ jq 'map(if .name == "changes" then .name = "changes / changes" else . end)
   + [{id: 146000000001, run_id: 47251097814, name: "changes / ci-filters", status: "completed", conclusion: "skipped", steps: []}]' \
   "$jobs_fixtures/jobs-47251097814.json" > "$work/jobs-leaf.json"
 leaf=(CI_RUNS_GH_REPLACED_JOBS="$work/jobs-leaf.json")
-scope "${leaf[@]}" JOB=changes CI_RUNS_GH_WORK_RECORD="$accepted_record" \
-  CI_REPLACEMENT_CLASSES="$(classes_like leaf-outside 'del(.changes) + {"changes / changes": "outside", "changes / ci-filters": "success"}')"
+leaf_record=$work/real-leaf/zip-15805860071/merge-group-work.json
+"$script_dir/ci-replacement-record.test-helper.sh" "$leaf_record" "$record_base" "$event_base" "$head" \
+  --loss=recorded-capture --leaf --ref="refs/heads/$queue_branch"
+cp "$fixtures/artifacts-one.json" "$work/real-leaf/artifacts.json"
+SCRIPTS=$script_dir scope JOB=changes GITHUB_REPOSITORY=o/r \
+  CI_RUNS_GH_REPLACED_RUN="$leaf_record.run.json" CI_RUNS_GH_REPLACED_JOBS="$leaf_record.jobs.json" \
+  CI_RUNS_GH_WORK_RECORD="$work/real-leaf/artifacts.json" \
+  CI_RUNS_GH_FALLBACK="$leaf_record.fixture/gh" WK_GH="$leaf_record.fixture"
 leaf_accepted=$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" "")" "$(is "$(out requested_jobs)" "")" \
-  "$(is "$(out merge_group_base)" "$(jq -r .base_sha <<<"$(record_of "$accepted_record")")")" \
+  "$(is "$(out merge_group_base)" "$(jq -r .base_sha "$leaf_record")")" \
   "$(is "$(out merge_group_event_base)" "$event_base")")
 check "changes / changes classed outside accepts job=changes, writing the recorded bases alone" "$leaf_accepted"
 # Negative control: the same jobs with the router leaf classed success and its skipped sibling
@@ -683,5 +688,9 @@ refused_row "job=shard, which is no job of ci.yaml" 2 reads-jobs shard "${browse
 # Component evidence only: these cases never establish producer/capture/recovery acceptance.
 # shellcheck source=.github/scripts/ci-replacement-component-cases.sh
 source "$script_dir/ci-replacement-component-cases.sh"
+
+# Real producer/capture/writer records are kept distinct from the synthetic component section.
+# shellcheck source=.github/scripts/ci-replacement-writer-cases.sh
+source "$script_dir/ci-replacement-writer-cases.sh"
 
 summary "the replacement selector accepts the queue's replacement run alone and runs exactly the work its record gives"

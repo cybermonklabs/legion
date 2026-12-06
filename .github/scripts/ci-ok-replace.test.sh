@@ -768,16 +768,16 @@ serve 143030674554
 touch "$stand_in/logs/143030674554.refused"
 expect_none 'dispatch-browser / shard (3)' 'GitHub refused the log of job 143030674554 at every attempt'
 
-# The wait step runs classify under GH_READ_DEADLINE (wait-in-place.sh), and under a deadline
-# gh-read.sh's gh_read runs each attempt under `timeout`, which runs a program and no shell
-# function. runner-shutdown.sh's log read is therefore a program, `bash -c` on a constant text
-# with positional arguments. old_reader holds a control's copy of the scripts whose
-# runner-shutdown.sh reads the log through the shell function it read through before.
+# The production reader uses a constant program under the real deadline. INFRA-7838's newer
+# gh_read also permits a shell function under its caller's outer deadline; the historical
+# negative therefore restores BOTH old pieces: the function and gh_read's unconditional timeout.
+# It must still reproduce the original failure, not falsely claim the new reader rejects functions.
 old_reader=$work/old-reader
 mkdir -p "$old_reader"
 for entry in "$script_dir"/*; do ln -s "$entry" "$old_reader/${entry##*/}"; done
-rm "$old_reader/runner-shutdown.sh"
-python3 - "$script_dir/runner-shutdown.sh" "$old_reader/runner-shutdown.sh" <<'PY'
+rm "$old_reader/runner-shutdown.sh" "$old_reader/gh-read.sh"
+python3 - "$script_dir/runner-shutdown.sh" "$old_reader/runner-shutdown.sh" \
+  "$script_dir/gh-read.sh" "$old_reader/gh-read.sh" <<'PY'
 import sys
 
 text = open(sys.argv[1]).read()
@@ -799,12 +799,20 @@ _runner_shutdown_log_read_fn() {
 }
 '''
 open(sys.argv[2], "w").write(text.replace(program_call, function_call) + function)
+reader = open(sys.argv[3]).read()
+guard = """    if declare -F -- "$1" > /dev/null; then
+      left=''
+    else
+      set -- timeout --foreground --kill-after=1 "$left" "$@"
+    fi"""
+assert reader.count(guard) == 1
+open(sys.argv[4], "w").write(reader.replace(guard, '    set -- timeout --foreground --kill-after=1 "$left" "$@"'))
 PY
 
 echo "case: class: CL8 form 2 under a future GH_READ_DEADLINE reads its log through gh_read's timeout"
 # F-b as GitHub recorded it, classed by the real classifier with a cold cache (this run of the
 # script's own), the real log reader and the real gh_read, ten minutes before a deadline. Negative
-# control: the copy whose log read is the shell function, which `timeout` cannot run.
+# control: the old function plus the old unconditional-timeout behavior, which cannot execute it.
 fresh
 run_jobs jobs-46755306161.json
 serve 143030674554
@@ -855,6 +863,19 @@ echo "case: class: CL8 form 2 of the probe's capture F-q"
 # annotation, and its log's shutdown line, which runner-shutdown.sh reads as form 2.
 fq_served
 expect probe CL8 outside
+
+echo "case: class: a lost runner whose log the cold cache must read is CL8 through the real reader"
+# F-q as corrected (fq_served), classed by the real `classify` with a RUNNER_SHUTDOWN_CACHE of the
+# case's own that starts empty, as the verdict job's cache does on a run with no wait. Form 2 needs
+# the log, so runner-shutdown.sh reads it through gh-read.sh's gh_read, once, into that cache.
+fq_served
+cold=$work/cold-cache
+rm -rf "$cold"
+mkdir "$cold"
+RUNNER_SHUTDOWN_CACHE=$cold expect probe CL8 outside
+check "the stand-in served the log read exactly once" "$(is "$(calls 'actions/jobs/145804728034/logs')" 1)"
+check "and the cache holds the log as GitHub served it" \
+  "$(cmp -s "$cold/145804728034.log" "$fixtures/f-q-job-145804728034.log" && echo true || echo false)"
 
 echo "case: class: a form-2 lost runner after a failing Bun summary is a failure"
 # Stated mutation: a Bun summary ` 1 fail` in F-q's step 3 before its shutdown line (194): a test

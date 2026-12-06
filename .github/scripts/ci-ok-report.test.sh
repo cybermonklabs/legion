@@ -465,7 +465,6 @@ check "posts one check run" "$(is "$(posted)" 1)"
 check "failing" "$(is "$(field .conclusion)" failure)"
 check "titled with typecheck, the job whose failure decided the run" \
   "$(contains "$(field .output.title)" '^typecheck decided this merge-group run: ')"
-check "warns that it cannot find its own job" "$(contains "$out" '::warning::ci-ok-report.sh has no RUNNER_NAME')"
 check "reads no annotation of its own unfinished job" "$(is "$(calls 'check-runs/0/')" 0)"
 check "nor its log" "$(is "$(calls 'actions/jobs/0/logs')" 0)"
 
@@ -562,8 +561,6 @@ check "and the reporting job at its own status" \
   "$(contains "$(field .output.summary)" '^typecheck: failure (selected')"
 check "warns why it posted on an unread run" \
   "$(contains "$out" "::warning::GitHub refused this run's job list at every attempt gh-read.sh made")"
-check "warns that it cannot read its own steps either" \
-  "$(contains "$out" '::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made, so this job.s own steps cannot be read')"
 
 echo "case: a decided merge_group run of more jobs than a page reads every page, thirty to a page"
 # A run of ci.yaml can have more than 100 jobs: run 46179591750, a pull-request run of every job,
@@ -1132,6 +1129,15 @@ check "posts one check run" "$(is "$(posted)" 1)"
 check "failing" "$(is "$(field .conclusion)" failure)"
 check "warns that its own steps cannot be read" \
   "$(contains "$out" "::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made, so this job's own steps cannot be read")"
+
+echo "case: report: a cancelled job with no RUNNER_NAME warns and posts as today"
+jobs typecheck=in_progress
+clock 2026-12-04T02:55:55Z
+run_report "$selects" merge_group cancelled
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "warns that it cannot find its own job" "$(contains "$out" '::warning::ci-ok-report.sh has no RUNNER_NAME')"
 
 # R1 of INFRA-7844 (its plan's D1): a job whose `if:` holds the request term with its own id,
 # `contains(needs.changes.outputs.requested_jobs, '"<id>"')`, starts only on a request naming it,

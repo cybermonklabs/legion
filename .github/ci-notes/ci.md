@@ -444,14 +444,15 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
+## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
-The six guides and every docs/rollbacks/*.md file, the README among them,
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
+the README among them, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it
+spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
+tooling-checks job's filter names them too, since a job's `if:` tests one changes output and that
+step runs in no job the tooling_checks filter did not select. No other step of the job reads a
+guide, a testing page or a rollback file, so the step's own gate is what keeps it off every other
+change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -513,11 +514,11 @@ makes one of those gates true. The engine adds each step gate's reads to its job
 ## tooling_checks: The tooling-checks job: the Claude Code plugin build, the changelog
 
 The tooling-checks job: the Claude Code plugin build, check and pack, the plugin's build-input
-list check, the changelog fragments' render check, the guides' layout step, and the lints and
-typechecks of scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval
-and scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. They were steps of
-the test job, beside its harnesses; this filter names what they read and none of the harness
-groups, which stay on the `test` filter.
+list check, the changelog fragments' render check, the guides' layout step, the typecheck of the
+guide checker and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of
+scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval and
+scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. This filter names what
+these steps read and none of the test job's harness groups, which stay on the `test` filter.
 
 ## tooling_checks: The guides' layout step's own gate, named here so the job runs
 
@@ -2419,7 +2420,7 @@ What `ci-scope.sh` refuses (exiting 0 with `requested_jobs=[]`, `refusal=<reason
 no work job started, and `ci-ok (dispatch)` failing with the reason):
 
 - empty `job`, or both `job` and `two-builds-previous`;
-- an unknown job id, any of `changes`, `ci-ok`, `cancel-started` or `pr-title`, any job whose `if:`
+- an unknown job id, any of `changes`, `ci-ok` or `pr-title`, any job whose `if:`
   admits no `workflow_dispatch` (`private-names`, `changelog-fragments`, `worker-image`), or any
   job whose closure holds one (each naming the
   refused member and `.github/scripts/ci-job-graph.jq#dispatch_reason`'s reason);
@@ -2447,7 +2448,7 @@ What Dispatch reads: Dispatch reads the named check run at the pull request's cu
 result at another SHA gives no pass, and a later push starts no run from an earlier request.
 
 The comments that stood on the changes job's outputs in ci.yaml are in ci-job-changes.md:
-[the outputs with a hold term](ci-job-changes.md#the-outputs-with-a-hold-term),
+[the outputs with a `lane:` term](ci-job-changes.md#the-outputs-with-a-lane-term),
 [dispatch_ui](ci-job-changes.md#dispatch_ui), [text_checks](ci-job-changes.md#text_checks) and
 [airlock_lean](ci-job-changes.md#airlock_lean).
 
@@ -3379,14 +3380,15 @@ and its report, never to pick a job
 
 ## What the tooling-checks job runs
 
-The steps of the old test job that a pull request runs: the Claude Code plugin's build, check
-and pack as the release runs them, the check that the plugin's build-input list covers what the
-build reads, the render check of every changelog fragment with the changie it installs, the
-guides' layout step behind its own guide_layout filter, read out of the same list of matched
-filters (#one-list-for-the-test-jobs-step-gates), and the lints and typechecks of
-scripts/dispatch, scripts/github-apps, scripts/sessions and scripts/approval-eval, with the
-typecheck of scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in
-scripts/e2e beside it. They are builds, lints and typechecks, which a pull request runs
+The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
+runs them, the check that the plugin's build-input list covers what the build reads, the render
+check of every changelog fragment with the changie it installs, the guides' layout step behind
+its own guide_layout filter, read out of the same list of matched filters
+(#one-list-for-the-test-jobs-step-gates), the typecheck of the guide checker and its tests
+(scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
+scripts/github-apps, scripts/sessions and scripts/approval-eval, with the typecheck of
+scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in scripts/e2e
+beside it. They are builds, lints and typechecks, which a pull request runs
 whatever their time, and they come to 1.0 minutes at the 90th percentile
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 The job shares ci-job-test.yaml with the test job
@@ -3467,7 +3469,7 @@ Go commands they build that the go-envoy entry does not hold
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need
 comes before it. That job uploads no harness-times record: each command's go test events file
-already holds the start and the end of each test it ran (docs/testing.md#which-tests-a-ci-job-ran).
+already holds the start and the end of each test it ran (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
 Each job that queues shell harnesses (envoy-go-checks, envoy-session-stall and test)
 also keeps a record of when each line of each harness's log was written.
@@ -3490,7 +3492,7 @@ times" (.github/actions/harness-times-upload, `if: always()`) keeps those files,
 entry's name, start, exact end (`.ended`), seconds, status and bound and the wait's count of what it judged, as the
 artifact `harness-times-<the job's check
 run id>` for 90 days, and .github/scripts/harness_case_times.py reads one run's cases out of
-them (docs/testing.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
+them (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
 stamper reads the log and never the harness, every file the record needs is written so that a
 failure to write it cannot end the recorder, the harness runs in a subshell of its own whose
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
@@ -4133,7 +4135,7 @@ Two steps around each job's tests print what the rows add up to:
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
-  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
@@ -5059,9 +5061,8 @@ A refused read is no class, not evidence of runner loss.
 | CL9 | Only its wait failed, its marker names a producer it waits for, and that producer is `outside` in the same run. | `outside`. |
 | CL10 | No preceding row applies. | Failure. |
 
-INFRA-7837 removed dispatch-browser.yaml's merge job, the one judged job that ran after a failed
-need, so no row classes such a job: no judged job of this tree runs after a failed need, and a
-job that would is classed by the rows above (dispatch://INFRA-7844/comment/675d7946-0218-4405-a33a-21e553f21b78).
+INFRA-7837 removed the browser merge job, the only judged after-failed-need aggregator.
+Decision13 therefore removes CL9b; it does not change CL6c, CL7, CL8, CL9 or failure precedence.
 
 A cancelled job's run time ends when its first cancelled step ended, not when its cleanup ended.
 With no cancelled step, use the job's end; the early reporter uses the current clock only while that end is absent.
@@ -5097,7 +5098,7 @@ The folded run must still finish, and its failure still fails the group.
 | WK2 | Another judged original job failed, or `pr-title` failed: main's ruleset requires it, though no work owes it. | Fail the group with `the group fails already: <job> failed`; dispatch nothing. A `pr-title` that succeeded, was skipped or still runs stops nothing, and one cancelled from outside is WK18's. |
 | WK1 | The tree declares no `replaces-run`, `job` or `attempt` input. | Name the missing inputs and make no request. |
 | WK3 | The queue branch no longer names the recorded head. | Make no request. |
-| WK4 | Original `changes` succeeded without its attempt-1 output artifact. | Fail with the missing-artifact cause. |
+| WK4 | Original `changes` succeeded without its attempt-1 output artifact, or that artifact holds no base output (missing or empty); or it did not succeed, and its `changes-base` is in one of four unknown states: the read of the run's artifact list failed, a listed `changes-base` failed to download at every attempt (a zip GitHub refused, or one that is no zip), its zip holds no `changes-base.txt`, or that file holds no commit sha. | Fail with that state's own cause: the missing artifact, the missing output base, the failed list read, the failed download, the missing base file or the missing sha; write no record. |
 | WK5–WK6 | The record needs uploading, or its upload failed. | Request the upload; on failure, fail without a dispatch. |
 | WK7 | The upload succeeded and the dispatch returns a run id. | Record one request and wait for that run. |
 | WK8–WK10 | The answer has no id, is 5xx or is lost. | Wait for the matching bot-created run; never repeat the request. A 4xx refusal is terminal. |
@@ -5150,10 +5151,29 @@ A call that has not taken the lock by then, or whose `flock` fails, exits 1, as 
 Every file under the state directory is written under a unique temporary name in its own directory and then moved into place, so no reader sees part of one.
 A pending dispatch is matched by workflow, branch, head, original actor and exact replacement title, never by `triggering_actor`.
 Each replacement read uses `actions/runs/<id>/attempts/1` and its jobs, so a later re-run cannot erase its first result.
-An output artifact counts for attempt 1 only when its creation time is inside that attempt's `changes` interval.
-`merge-group-work.json` holds `base_sha`, `event_base_sha`, `head_sha` and `changes.result`, with `changes.outputs` only when that result was `success`.
-`base_sha` is the commit against which the original `changes` measured the change: its output `base`, the sha of its `base` step (#the-commit-a-change-is-measured-against), which the artifact `changes-outputs` carries.
-Where the original `changes` did not succeed, or that output is empty, `base_sha` is null: the script makes no fetch and finds no base of its own.
+A `changes-outputs` artifact counts for attempt 1 only when its creation time is inside that attempt's `changes` interval.
+`merge-group-work.json` holds `base_sha`, `base_source`, `event_base_sha`, `head_sha` and `changes.result`, with `changes.outputs` only when that result was `success`.
+`base_sha` is the commit against which the original `changes` measured the change, the sha of its `base` step (#the-commit-a-change-is-measured-against), and `base_source` names where the script read it:
+
+- `changes-outputs` where the original `changes` succeeded: its nonempty output `base`, which the artifact `changes-outputs` carries.
+- `changes-base` where it did not succeed: the commit that its artifact `changes-base` holds, which the step right after its `base` step uploads (below).
+- `none`, with a null `base_sha`, where a complete read of the run's artifact list holds no `changes-base`: `changes` was lost before it committed a base, and the script finds no base of its own.
+
+A successful `changes` whose `changes-outputs` holds no `base`, missing or empty, is unknown too: the script writes no record and makes no dispatch, and the work's lines are `no-replacement` with the cause `changes succeeded on run <id> with no base output, so the base it measured against is unknown` (WK4).
+It never writes a null `base_sha` with `base_source` `changes-outputs`.
+
+The script reads `changes-base` only where `changes` did not succeed, once, before it writes the record.
+The list is the boundary: a `changes-base` that a complete read of the run's artifact list holds is the committed base, whenever it was made and whatever the step that uploads it concluded, and the script reads neither that step's conclusion nor the artifact's time.
+Where the list holds several, which attempt 1 does not make, the newest by `created_at` is read.
+An expired one counts as listed, and its download then fails.
+Four states are unknown, and none of them proves that `changes` committed no base:
+
+- the read of the run's artifact list failed at every attempt, with the cause `the read of run <id>'s artifacts failed, so whether changes committed its base is unknown`;
+- a listed `changes-base` has no usable download URL, failed to download at every attempt, or its zip is no zip, with the cause `the download of run <id>'s changes-base artifact failed, so the base changes committed is unknown`;
+- its zip holds no `changes-base.txt`, with the cause `run <id>'s changes-base artifact holds no changes-base.txt, so the base changes committed is unknown`;
+- that file holds no commit sha, anything but exactly one 40-character lower-case hex sha with an optional newline after it, with the cause `the changes-base.txt of run <id> holds no commit sha, so the base changes committed is unknown`.
+
+Each is a cause of no replacement (WK4), never a refused read and never `none`: the script writes no record and makes no dispatch, and each of the work's lines is `no-replacement` with that cause.
 `event_base_sha` is always the event's own `merge_group.base_sha`, and never null.
 For a group behind the queue's front that is the head of the group ahead, which `changes` does not measure against (#the-commit-a-change-is-measured-against).
 The probe always uses the event's own base and head, so a prior group's probe line cannot kill a later group's runner.
@@ -5162,19 +5182,26 @@ The probe always uses the event's own base and head, so a prior group's probe li
 
 - `attempt` is an optional string input with no default, the replacement number 1 or 2 for one work (WK7 and WK14).
   It is not GitHub's `run_attempt`, which counts re-runs of one run id.
-  ci.yaml declares `replaces-run`, `job` and `attempt`, the inputs a replacement dispatch names, and WK1 refuses a dispatch only in a tree that lacks one of them.
+  ci.yaml declares `replaces-run`, `job` and `attempt`; WK1 refuses a tree missing any of them.
 
 - The replacement branch of `run-name` comes first.
   It writes `CI replacement: run <replaces-run>, work <job>, attempt <attempt>, head <sha>`, which the replacement reader and removal act both parse.
   Every other run's run name is an empty string.
   The run name and key read the payload through `fromJSON(toJSON(github.event.inputs))`.
   This preserves its values while removing the static input shape that actionlint 1.7.12 otherwise checks even through `github.event.inputs`.
-  GitHub refuses a dispatch input the workflow does not declare, so nothing bypasses WK1 in a tree without those inputs.
+  GitHub refuses an input the workflow does not declare, so nothing bypasses WK1.
 
 - A dispatch that names `job` uses `ci-run-<run id>` as its concurrency key.
   Its `two-builds-previous` suffixes are disabled, so no second dispatch can displace its pending run.
   All other keys and `cancel-in-progress` keep their existing meaning.
   Duplicate replacements are prevented by the work state, not by a shared concurrency key (WK11, WK14 and WK15).
+
+- The step right after the `base` step of `changes` uploads that step's sha as the artifact `changes-base`, kept one day, on each merge group and each dispatch whose `base` step found a sha.
+  It runs on no pull-request run: neither on `pull_request` nor on `pull_request_review`, the event a large pull request's approval calls ci.yaml under.
+  The `base` step writes the sha to `changes-base.txt` under the runner's temporary directory, beside its output `sha`.
+  The upload comes before every step that selects on that base: the cache restore keyed on it, the filter generation and the filter step.
+  So a `changes` lost after this step has committed the base it selected, though it has no `changes-outputs`, whose upload is its last step; the record then takes `base_sha` from `changes-base` (#the-callers-contract).
+  The step has a 1-minute timeout and `continue-on-error: true`: an upload that fails leaves no listed `changes-base`, so the record holds `base_source` `none`, and it never fails `changes`.
 
 - The last step of `changes`, after the slow-suite statement, calls .github/actions/changes-outputs on every event but `pull_request`.
   Its environment is a YAML alias of the job's output map, so GitHub evaluates the same expressions over the same preceding steps.

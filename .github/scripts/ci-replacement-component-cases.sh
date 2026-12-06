@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by ci-replacement.test.sh, using its scope/records/record_dir/facts helpers.
-# SYNTHETIC SELECTOR INPUTS ONLY. Nothing here is a writer/capture/recovery proof. The unchanged
-# ff7f93d6 writer positives still run and fail separately until the real producer head arrives.
+# SYNTHETIC SELECTOR INPUTS ONLY. Nothing here is a writer/capture/recovery proof; the real
+# producer/capture/writer-to-selector proofs run separately in ci-replacement-writer-cases.sh.
 # The selector, base resolver, git fetch/deepening and shared workflow evaluator are real. Only
 # GitHub answers and classification are the existing harness stand-ins. No second evaluator.
 
@@ -15,9 +15,6 @@ echo 'case: component: strict successful-router selection, distinct from real wr
 scope
 check 'component changes-outputs selects exactly recorded test work and gates' \
   "$(accepted_shape test "$component_record")"
-scope CI_RUNS_GH_WORK_RECORD="$accepted_record"
-check 'component strict guard refuses the unchanged old writer missing base_source' \
-  "$(all_true "$(refusal_shape)" "$(holds "$(out refusal)" 'base_source')")"
 echo 'case: component: provenance, JSON types and router-state consistency'
 for source in missing unknown null; do
   case $source in

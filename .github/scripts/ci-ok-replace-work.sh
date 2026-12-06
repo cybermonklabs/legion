@@ -32,7 +32,8 @@
 #   It exits 0 when it read and classed every ended job, and 1 when it could not (a read GitHub
 #   refused at every attempt of gh-read.sh, an incomplete environment, or a lock of the state it
 #   could not take in time, below), with nothing on stdout: the caller counts that read as
-#   refused. Exit 2 is a wrong command line.
+#   refused. A read of the run's changes-base that ends in an unknown state is no refused read but
+#   a cause of no-replacement (the record, below). Exit 2 is a wrong command line.
 #
 #   Its environment: GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID (the merge-group run, which
 #   is the replaced run), BASE_SHA, HEAD_SHA, HEAD_REF (the merge_group event's fields),
@@ -72,12 +73,26 @@
 # own in its directory (mktemp) and then moved into place, so no reader sees part of one:
 #   merge-group-work/merge-group-work.json  the record of the group
 #                        (.github/ci-notes/ci.md#the-callers-contract):
-#                        {"base_sha", "event_base_sha", "head_sha", "changes": {"result",
-#                        "outputs"}}, `outputs` only for a changes that succeeded, whole from its
-#                        changes-outputs.json. `base_sha` is the commit the run before's changes
-#                        measured its change against, its output `base` (its base step's sha,
-#                        main's commit under the group), where changes succeeded, and null where
-#                        it did not or that output is empty; the script finds no base of its own.
+#                        {"base_sha", "base_source", "event_base_sha", "head_sha", "changes":
+#                        {"result", "outputs"}}, `outputs` only for a changes that succeeded,
+#                        whole from its changes-outputs.json. `base_sha` is the commit the run
+#                        before's changes measured its change against (its base step's sha,
+#                        main's commit under the group), and `base_source` where it was read:
+#                        `changes-outputs`, its nonempty output `base`, where changes succeeded;
+#                        else `changes-base`, the commit of the changes-base artifact that a
+#                        complete read of the run's artifact list
+#                        holds (the newest, where it holds several), whenever it was made and
+#                        whatever the step that uploads it concluded: the list is the boundary;
+#                        else `none`, with null, where that complete list holds no changes-base.
+#                        The script finds no base of its own. Four states are unknown, no proof
+#                        that changes committed no base, and write no record: the work's lines
+#                        are no-replacement with the cause base-read (the read of the list
+#                        failed), base-download (a listed changes-base whose zip GitHub refused
+#                        at every attempt, or that is no zip), base-file (its zip holds no
+#                        changes-base.txt) or base-sha (that file holds no commit sha) of
+#                        replace_work_cause.
+#                        A successful changes whose outputs hold no base, missing or empty, is
+#                        also unknown: outputs-base gives no replacement and writes no record.
 #                        `event_base_sha` is the merge_group event's base, BASE_SHA, which changes
 #                        does not measure against: for a group behind the queue's front it is the
 #                        head of the group ahead.
@@ -331,13 +346,19 @@ _replace_work_need() {
 
 # replace_work_cause <cause> <argument>...: the one line of text each cause of `no-replacement`
 # gives, so each cause has words of its own. The causes of a replacement that cannot be made are
-# `inputs`, `upload`, `outputs` and `refused`, and the third cancel is `third`. Returns 1, printing
-# nothing, for a cause it has no words for.
+# `inputs`, `upload`, `outputs`, `outputs-base`, `base-read`, `base-download`, `base-file`,
+# `base-sha` and `refused`, and the third cancel is `third`. Returns 1, printing nothing, for a
+# cause it has no words for.
 replace_work_cause() {
   case ${1:-} in
     inputs) echo "the group's ci.yaml declares no workflow_dispatch input $2, which a replacement run needs" ;;
     upload) echo "the upload of merge-group-work failed, so no replacement run was dispatched" ;;
     outputs) echo "changes succeeded on run $2 with no changes-outputs artifact, so no replacement run was dispatched" ;;
+    outputs-base) echo "changes succeeded on run $2 with no base output, so the base it measured against is unknown" ;;
+    base-read) echo "the read of run $2's artifacts failed, so whether changes committed its base is unknown" ;;
+    base-download) echo "the download of run $2's changes-base artifact failed, so the base changes committed is unknown" ;;
+    base-file) echo "run $2's changes-base artifact holds no changes-base.txt, so the base changes committed is unknown" ;;
+    base-sha) echo "the changes-base.txt of run $2 holds no commit sha, so the base changes committed is unknown" ;;
     refused) echo "GitHub refused the dispatch: $2 $3" ;;
     third) echo "the third cancel from outside of $2 in this group" ;;
     queue) echo "the queue no longer holds this group" ;;
@@ -476,57 +497,93 @@ _replace_work_classes() {
     | map(. + ($by[(.i | tostring)] // {}))' "$facts.base" > "$facts"
 }
 
-# _replace_work_zip <url> <file>: one read of an artifact's zip into the file, for gh_read's ladder.
-_replace_work_zip() { gh api "$1" > "$2"; }
-
-# _replace_work_outputs <run id> <changes job JSON>: prints the outputs of the run's
-# changes-outputs artifact, one JSON object of strings, or `null` when the run has none that was
-# made within that job of GitHub's run attempt 1, at or after its start and at or before its end.
-# GitHub lists a run's artifacts for the run and not for an attempt, so one a later attempt
-# uploaded is never read. Returns 1 when GitHub refused the list or the zip at every attempt.
-_replace_work_outputs() {
-  local run=$1 changes=$2 list url zip status=0 outputs
-  if ! list=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=changes-outputs&per_page=100" \
+# _replace_work_artifact <name> <run id> [<changes job JSON>]: prints what the run's artifact of
+# that name holds, as one JSON value, or `null` where the run lists none, and returns 0.
+#   changes-outputs  the one made within that changes job of GitHub's run attempt 1, at or after
+#                    its start and at or before its end, and not expired: GitHub lists a run's
+#                    artifacts for the run and not for an attempt, so one a later attempt
+#                    uploaded is never read. It prints its changes-outputs.json, an object of
+#                    strings, or `null` where the file is missing or holds no such object.
+#   changes-base     any one the complete list holds, whenever it was made and expired or not,
+#                    and whatever the step that uploads it concluded, which is never read: the
+#                    list is the boundary (.github/ci-notes/ci.md#the-callers-contract). It takes
+#                    no job. It prints the commit its changes-base.txt holds, as a JSON string.
+# Returns 1 when GitHub refused the list at every attempt gh-read.sh made, and 3 when it refused
+# the zip at every attempt (an expired artifact's among them) or the zip is no zip that could be
+# read; for changes-base, 4 when the zip holds no changes-base.txt, and 5 when that file holds no
+# commit sha: anything but exactly 40 lower-case hex digits with an optional newline after them.
+_replace_work_artifact() {
+  local name=$1 run=$2 changes=${3:-null} list url zip status=0 value
+  if ! list=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name&per_page=100" \
     --jq '.artifacts[]'); then
-    echo "::warning::GitHub refused the changes-outputs artifacts of run $run at every attempt gh-read.sh made" >&2
+    echo "::warning::GitHub refused the $name artifacts of run $run at every attempt gh-read.sh made" >&2
     return 1
   fi
+  # Several changes-base are not expected on attempt 1, where one step uploads it once: where the
+  # list holds several, the newest by created_at is the one read.
   url=$(_replace_work_jqr '
     ($job.started_at | rw_epoch) as $from | ($job.completed_at | rw_epoch) as $to
-    | [.[] | select(.name == "changes-outputs" and (.expired | not) and $from != null and $to != null
-        and ((.created_at | rw_epoch) as $t | $t >= $from and $t <= $to))]
-    | first | .archive_download_url // empty' -s -r --argjson job "$changes" <<<"$list") || return 1
+    | [.[] | select(.name == $name)]
+    | if $name == "changes-base" then max_by(.created_at | rw_epoch)
+      else [.[] | select((.expired | not) and $from != null and $to != null
+          and ((.created_at | rw_epoch) as $t | $t >= $from and $t <= $to))] | first end
+    | .archive_download_url // empty' -s -r --argjson job "$changes" --arg name "$name" <<<"$list") || return 1
   if [ -z "$url" ]; then
     echo null
     return 0
   fi
-  zip=$_rw_tmp/changes-outputs-$run.zip
-  if ! gh_read _replace_work_zip "$url" "$zip" > /dev/null; then
-    echo "::warning::GitHub refused the changes-outputs artifact of run $run at every attempt gh-read.sh made" >&2
-    return 1
+  zip=$_rw_tmp/$name-$run.zip
+  # A constant program with positional arguments can run under a command runner such as timeout;
+  # gh remains the first gh on PATH, so gh_read's shim still reads the answer for a rate limit.
+  if ! gh_read bash -c 'gh api "$1" > "$2"' replace-work-zip "$url" "$zip" > /dev/null; then
+    echo "::warning::GitHub refused the $name artifact of run $run at every attempt gh-read.sh made" >&2
+    return 3
   fi
-  # A zip that is no zip is a read that failed; a zip without the file, or with a file that is no
-  # object of strings, holds no outputs.
-  outputs=$(python3 - "$zip" <<'PY'
-import json, sys, zipfile
+  # A zip that is no zip is a read that failed (2).
+  value=$(python3 - "$zip" "$name" <<'PY'
+import json, re, sys, zipfile
 try:
     archive = zipfile.ZipFile(sys.argv[1])
 except zipfile.BadZipFile:
     sys.exit(2)
+name = sys.argv[2]
+member = {"changes-outputs": "changes-outputs.json", "changes-base": "changes-base.txt"}[name]
 try:
-    data = json.loads(archive.read("changes-outputs.json"))
-except (KeyError, ValueError):
+    data = archive.read(member)
+except KeyError:
     data = None
-if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
-    data = None
-print(json.dumps(data, separators=(",", ":")))
+if name == "changes-outputs":
+    try:
+        value = None if data is None else json.loads(data)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+        value = None
+else:
+    if data is None:
+        sys.exit(4)
+    match = re.fullmatch(rb"([0-9a-f]{40})\n?", data)
+    if not match:
+        sys.exit(5)
+    value = match.group(1).decode()
+print(json.dumps(value, separators=(",", ":")))
 PY
 ) || status=$?
-  if [ "$status" -ne 0 ]; then
-    echo "::warning::the changes-outputs artifact of run $run is no zip that could be read" >&2
-    return 1
-  fi
-  printf '%s\n' "$outputs"
+  case $status in
+    0) printf '%s\n' "$value" ;;
+    4)
+      echo "::warning::the $name artifact of run $run holds no changes-base.txt" >&2
+      return 4
+      ;;
+    5)
+      echo "::warning::the changes-base.txt of run $run holds no commit sha" >&2
+      return 5
+      ;;
+    *)
+      echo "::warning::the $name artifact of run $run is no zip that could be read" >&2
+      return 3
+      ;;
+  esac
 }
 
 # _replace_work_run <run id>: the replacement run at GitHub's run attempt 1, its run object and its
@@ -625,30 +682,52 @@ _replace_work_no() {
 
 # _replace_work_first <work> <ids JSON> <state>: a work before its first dispatch, in
 # replace_verdict's scope: WK1, WK4, then WK5 and WK6; WK3 is read just before the dispatch
-# itself. Its result goes to this read's results, or its dispatch waits in `posts`.
+# itself. Its result goes to this read's results, or its dispatch waits in `posts`. Where changes
+# did not succeed, the run's changes-base artifact is read once, before the record is written. A
+# complete list that holds none is `none`; a read of the list that failed, a listed changes-base
+# whose zip could not be read, one with no changes-base.txt and one whose file holds no commit sha
+# are each unknown, no proof that changes committed no base, so the work then has no replacement,
+# with that state's own cause, and no record is written.
 _replace_work_first() {
-  local work=$1 ids=$2 state=$3 cause upload_outcome record
+  local work=$1 ids=$2 state=$3 cause='' upload_outcome record base=null base_status=0
+  record=$(jq -r '.record // false' <<<"$state")
   if [ -n "$missing" ]; then
     cause=$(replace_work_cause inputs "$missing")
   elif [ "$changes_result" = success ] && [ "$outputs" = null ]; then
     cause=$(replace_work_cause outputs "$GITHUB_RUN_ID")
-  else
+  elif [ "$changes_result" = success ] && [ -z "$(jq -r '.base // ""' <<<"$outputs")" ]; then
+    cause=$(replace_work_cause outputs-base "$GITHUB_RUN_ID")
+  elif [ "$record" != true ] && [ "$changes_result" != success ]; then
+    base=$(_replace_work_artifact changes-base "$GITHUB_RUN_ID") || base_status=$?
+    case $base_status in
+      0) ;;
+      1) cause=$(replace_work_cause base-read "$GITHUB_RUN_ID") ;;
+      3) cause=$(replace_work_cause base-download "$GITHUB_RUN_ID") ;;
+      4) cause=$(replace_work_cause base-file "$GITHUB_RUN_ID") ;;
+      5) cause=$(replace_work_cause base-sha "$GITHUB_RUN_ID") ;;
+      *) return 1 ;;
+    esac
+  fi
+  if [ -z "$cause" ]; then
     upload_outcome=$(jq -r '.upload // empty' <<<"$state")
-    record=$(jq -r '.record // false' <<<"$state")
     if [ -z "$upload_outcome" ] && [ -n "${MERGE_GROUP_WORK_UPLOAD:-}" ] && [ "$record" = true ]; then
       upload_outcome=$MERGE_GROUP_WORK_UPLOAD
       _replace_work_put --arg u "$upload_outcome" '.upload = $u' || return 1
     fi
     if [ "$record" != true ]; then
       mkdir -p "$record_dir" || return 1
-      # base_sha is the commit the run before's changes measured its change against, its output
-      # `base`, where changes succeeded; null where it did not, or where that output is empty, as
-      # no base is known then. The script finds no base of its own. event_base_sha is the event's
-      # own base (the header says why the two differ).
+      # base_sha is the commit the run before's changes measured its change against, and
+      # base_source where it was read: the output `base` where changes succeeded
+      # (changes-outputs), else the commit of the changes-base artifact the run's complete list
+      # holds (changes-base), else null where that list holds none (none). The script finds no
+      # base of its own. event_base_sha is the event's own base (the header says why the two
+      # differ).
       _runner_shutdown_write "$record_dir/merge-group-work.json" jq -n -c --arg event "$BASE_SHA" --arg head "$HEAD_SHA" \
-        --arg result "$changes_result" --argjson out "$outputs" '
+        --arg result "$changes_result" --argjson out "$outputs" --argjson base "$base" '
         (if $result == "success" and $out != null then $out else null end) as $out
-        | {base_sha: (($out.base // "") | if . == "" then null else . end), event_base_sha: $event, head_sha: $head,
+        | {base_sha: (($out.base // $base // "") | if . == "" then null else . end),
+           base_source: (if $result == "success" then "changes-outputs" elif $base != null then "changes-base" else "none" end),
+           event_base_sha: $event, head_sha: $head,
            changes: ({result: $result} + (if $out != null then {outputs: $out} else {} end))}' || return 1
       _replace_work_put '.record = true' || return 1
       upload_outcome=
@@ -766,7 +845,7 @@ _replace_work_verdict() {
   # could still be dispatched.
   if [ "$works_count" -gt 0 ] && [ "$changes_result" = success ] && [ -z "$missing" ] && [ -z "$group_now" ] &&
     [ "$failures_count" -eq 0 ] && [ "$has_outputs" = false ]; then
-    outputs=$(_replace_work_outputs "$GITHUB_RUN_ID" "$changes_json") || return 1
+    outputs=$(_replace_work_artifact changes-outputs "$GITHUB_RUN_ID" "$changes_json") || return 1
     _replace_work_put --argjson o "$outputs" '.before_outputs = {outputs: $o}' || return 1
     state=$(<"$_rw_state")
     plan=$(_replace_work_jqr 'rw_plan($inv[0]; $classes; $state.before_outputs.outputs; ($state.works // {}))' -c \
@@ -950,7 +1029,7 @@ _replace_work_decide() {
   out_r=null
   if [ -z "$cause" ] && [ "$work" = changes ]; then
     if [ ! -e "$_rw_dir/runs/$run.outputs.json" ]; then
-      out_r=$(_replace_work_outputs "$run" "$changes") || return 1
+      out_r=$(_replace_work_artifact changes-outputs "$run" "$changes") || return 1
       _runner_shutdown_write "$_rw_dir/runs/$run.outputs.json" printf '%s\n' "$out_r" || return 1
     fi
     out_r=$(<"$_rw_dir/runs/$run.outputs.json")

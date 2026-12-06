@@ -8,8 +8,13 @@
 import { shortSessionId } from "@legion/contracts/actor-label";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
-import { isSessionId, SESSION_ID_PATTERN } from "@legion/contracts/dispatch-text-rules";
+import {
+  isPendingPictureAddress,
+  isSessionId,
+  SESSION_ID_PATTERN,
+} from "@legion/contracts/dispatch-text-rules";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
@@ -644,6 +649,21 @@ export function pictureReference(attrs: {
   const named = referencedArtifact(route);
   const alt = String(attrs.alt ?? "").trim();
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
+}
+
+/** Draws a pending picture's caption without loading an image. */
+export function pendingPictureSpec(attrs: {
+  readonly alt?: unknown;
+  readonly src?: unknown;
+}): DOMOutputSpec | undefined {
+  if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
+  const alt = String(attrs.alt ?? "");
+  const caption = alt.trim() === "" ? "picture" : alt;
+  return [
+    "span",
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": `Uploading ${caption}` },
+    caption,
+  ];
 }
 
 /** The project document an item with no issue belongs to: what `itemRoute` needs to name that

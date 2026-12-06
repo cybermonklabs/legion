@@ -15,6 +15,7 @@ GATE = harness("ci_ok_replace_work_test", "Test the replacement of a lost job's 
      "the captured job records, annotations, logs, runs, artifacts and dispatch answers the cases serve through the stand-in gh"),
     (".github/workflows/*.yaml",
      "the script reads ci.yaml and each file it calls for each job's names, limit, needs and steps, and the cases' trees copy them"),
+    (".github/wait-in-place-producers.yaml", "the work rig copies it beside the workflow tree for producer-consumer closure"),
     (f"{SCRIPTS}/ci-ok-replace-work-test-lib.sh",
      "`.github/scripts/ci-ok-replace-work.test.sh#ci-ok-replace-work-test-lib.sh` sources it: the stand-in gh, git, clock "
      "and sleep, the declared tree and the helpers the cases share"),

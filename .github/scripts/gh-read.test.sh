@@ -1513,6 +1513,30 @@ check "S41 (b), the run's cut NC: its gh was running and holding a socket when t
   "$(is "$(contains "$out" '^pid [0-9]* [RSD] [1-9][0-9]* api repos/o/r/pulls/1')|$(contains "$out" '^open$')" 'true|true')"
 rm -rf "$work/pidbin" "$work/held.sh" "$work/heldtmp"
 
+echo "case: under GH_READ_DEADLINE, a shell function runs as it is, since timeout cannot run one"
+# timeout execs a program, so the helper runs a function with no timeout of its own, and its caller
+# bounds that run (gh-read.sh's header); the deadline still keeps a run from starting once it has
+# passed. read_pull records each run in $PWD/fn-runs, then reads the route with gh, which is the
+# helper's own on PATH there, as for any command.
+read_pull='read_pull() { echo "$*" >> fn-runs; gh api "repos/o/r/pulls/$1"; };'
+fn_runs() { [ -f "$work/fn-runs" ] && wc -l < "$work/fn-runs" | tr -d ' ' || echo 0; }
+# fn_deadline <seconds from now>: gh_read read_pull 1, with GH_READ_DEADLINE that far off.
+fn_deadline() {
+  github never
+  rm -f "$work/fn-runs"
+  deadline=$(($(date +%s) + $1))
+  drive GH_READ_DEADLINE="$deadline" -- "$read_pull"' gh_read read_pull 1'
+}
+fn_deadline 30
+check "a function under a deadline 30 s off runs once, and gh_read prints its stdout and exits 0" \
+  "$(is "$status|$out|$(fn_runs)|$(calls /repos/o/r/pulls/1)|$(errors)" '0|{"title":"t"}|1|1|0')"
+fn_deadline -1
+check "a function under a deadline already passed runs zero times and fails as gh does there (G10): 75, printing nothing" \
+  "$(is "$status|$out|$(fn_runs)|$(cat "$work/state/log")" '75||0|')"
+check "and names the deadline, once" \
+  "$(is "$(contains "$err" "^::error::the run's deadline at $(utc "$deadline") (GH_READ_DEADLINE) has passed, so this call is not made$")|$(errors)" 'true|1')"
+rm -f "$work/fn-runs"
+
 echo "case: an error of the stand-in's own reaches the log as its traceback"
 # The stand-in drops one kind of error alone: a ConnectionError, its write into a socket gh
 # closed. Any other error is a fault of its own, and it prints the traceback, so a case the fault

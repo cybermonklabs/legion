@@ -1,10 +1,8 @@
 # Notes for the changes job's steps
 
-The derivations of the `changes` job of `.github/workflows/ci.yaml` that a `# why:` line of that
-job names. The rest of the router's notes are in `.github/ci-notes/ci.md`. A value's own
-arithmetic stays beside the value.
-The sections after the timeout's hold the comments that stood on the job, each in its own words,
-in the order they stood there.
+The derivations of the `changes` job of `.github/workflows/ci-job-ci-filters.yaml` that a `# why:` line names.
+`.github/workflows/ci.yaml` calls it as `changes`; every `needs.changes` read remains there.
+The rest of the router's notes are in `.github/ci-notes/ci.md`.
 
 ## The changes job's timeout, below the sum of its steps' own
 
@@ -17,15 +15,15 @@ bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 
 two cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
 upload and the paths filter; 2 for the queue's cancel act (`Cancel replaced runs`, with
 `STEP_TIMEOUT_MINUTES: 2`); and 1 each for `ref`, `schedule`, `filter-base`, the statement of what
-decided each slow suite and the record of the outputs (`./.github/actions/changes-outputs`). The
+decided each slow suite, the base capture and the record of the outputs (`./.github/actions/changes-outputs`). The
 steps that can run on each event sum to:
 
-- a merge group, which runs every step, the cancel act and the record among them: 48;
+- a merge group, which runs every step, the cancel act, base capture and output record among them: 49;
 - an approval's call, which runs every step but the cancel act: 46;
 - a pull request, which runs neither the cancel act nor the record: 45;
 - the merge queue's replacement run of `changes` (`job=changes`), which runs the cancel act,
   skips the merge base and reads the recorded base through `filter-base` instead: 45;
-- the release comparison, which skips the paths filter and the statement: 42;
+- the release comparison, which skips the paths filter and the statement, but captures its base: 43;
 - the merge queue's replacement run of another job (`job=<id>`), which skips the merge base, the
   paths filter and the statement and restores the recorded base's filters: 41;
 - explicit-none recovery of lost `changes`, which resolves and records the new base within
@@ -150,9 +148,9 @@ that SHA. Before any marker or work output, it records the choice separately in
 The original manifest keeps its null; every change consumer receives the same frozen choice
 even if main later advances. The event-base output remains the original event base.
 
-The supplied INFRA-7845 writer has no provenance/capture implementation yet. Its unchanged real
-records therefore fail the strict selector. The separately labelled synthetic component cases
-exercise selector policy, not the required producer-to-selector capture/recovery proof.
+The real INFRA-7845 writer records this provenance from the successful outputs or the published
+base capture. The separately labelled synthetic component cases exercise selector policy;
+the producer-to-selector cases use the real writer's records unchanged.
 
 - `job=changes` with a committed base: the two base markers. The later merge-base step is
   skipped; `filter-base` names the recorded base, so the paths filter, generation and base-cache
@@ -187,4 +185,76 @@ against; a step about the group's own entry, `priority-conflicts`, reads `merge_
 as `MERGE_GROUP_BASE`, and `merge_group_base` as `MERGE_GROUP_SELECTION_BASE`, main's commit under
 the group that `merge-group-entries.sh` starts the group's range from, so the replacement finds
 the range without computing the base again.
+
+## How the dispatch inputs reach the scope step
+
+`ci.yaml` passes `job: changes` to select this job of the shared file.
+That selector is not the dispatch's `job`, which names the work the dispatch requests.
+The caller passes the dispatch's value as `dispatch-job`, and the scope step reads `inputs.dispatch-job` for `JOB`.
+The other five scope environment inputs keep their names:
+
+| Scope variable | Input read in ci.yaml | The caller's with | Input read in the called job |
+| --- | --- | --- | --- |
+| `JOB` | `${{ inputs.job }}` | `dispatch-job: ${{ inputs.job }}` | `${{ inputs.dispatch-job }}` |
+| `PULL_REQUEST` | `${{ inputs.pull-request }}` | `pull-request: ${{ inputs.pull-request }}` | `${{ inputs.pull-request }}` |
+| `HEAD_SHA` | `${{ inputs.head-sha }}` | `head-sha: ${{ inputs.head-sha }}` | `${{ inputs.head-sha }}` |
+| `ISSUE` | `${{ inputs.issue }}` | `issue: ${{ inputs.issue }}` | `${{ inputs.issue }}` |
+| `CHECK` | `${{ inputs.check }}` | `check: ${{ inputs.check }}` | `${{ inputs.check }}` |
+| `TWO_BUILDS_PREVIOUS` | `${{ inputs.two-builds-previous }}` | `two-builds-previous: ${{ inputs.two-builds-previous }}` | `${{ inputs.two-builds-previous }}` |
+
+Each `with:` is evaluated in `ci.yaml`'s context; the called job reads its received inputs.
+`replaces-run` and `attempt` are forwarded so the queue cancel action can read them.
+The scope script reads replacement inputs from the original event payload.
+No step of `changes` reads `migration-base` or `round-trips`, so neither is passed as a called input.
+
+## The permissions come from the caller
+
+The `changes` caller grants `contents: read`, `actions: read`, `checks: write` and `pull-requests: read`.
+The called job declares no `permissions:` and inherits that grant.
+The other caller, `ci-filters`, keeps its three scopes: `contents: read`, `actions: read` and `checks: write`.
+
+## The outputs that ci.yaml reads
+
+Each called-job output has a same-name `on.workflow_call.outputs` entry with value `${{ jobs.changes.outputs.<name> }}`.
+Add both entries beside the same neighbor and keep their order; `ci.yaml` still reads `needs.changes.outputs.<name>`.
+`workflow_paths.router` follows the local `uses:` and refuses a dropped, swapped or differently named output.
+Rule 19 reports these refusals.
+
+The reusable-workflow probe, [run 47589088690](https://github.com/cybermonklabs/legion/actions/runs/47589088690), compared a call with plain jobs.
+Both delivered `set=yes` written before later failure or timeout, with results `failure` and `cancelled`.
+A failed-job rerun kept the successful call's outputs, as it kept the successful plain job's.
+The call included declared empty/unwritten outputs as `""`, where the plain job omitted them.
+Its skipped second job did not skip the three dependents.
+
+## The names in the Jobs API
+
+The probe listed `called-ok / one` successful and `called-ok / two` skipped.
+The API names each called job `<caller> / <called job>`, including the unselected half.
+Here the router is `changes / changes`; `changes / ci-filters` and `ci-filters / changes` are the unselected halves.
+A caller skipped by `ci.yaml` has only its caller name, as `tooling-checks` did in [run 47581036144](https://github.com/cybermonklabs/legion/actions/runs/47581036144).
+`large-pr-lanes.yaml` adds the prefix `approval / `.
+The shared router reader keeps historical flat `changes` distinct from the actual leaf, never matching every `changes / ` name.
+
+The report's `mine` and runner-shutdown reader accept a caller id or that id followed by ` / `.
+The report receives `toJSON(needs.changes)`, not a result inferred from the API name.
+`runner_shutdown_kills` reads each matching check's annotations until an ordinary failure ends the loop.
+Thus a failed router caller can add one conditional GET for its skipped half.
+
+## What a change to the host file selects
+
+`.github/scripts/ci_job_reads.py#CI_SELF` gets the host path from `workflow_paths.router`.
+Its gates and the three hand-maintained image gates read both files.
+A host-file change matches every filter that a `ci.yaml` change matches, not every filter:
+the hand-maintained `dispatch_references` filter names neither file.
+The two jobs share file-level paths, so a ci-filters-only edit also matches those filters.
+The callers' event conditions and slow-suite holds still apply.
+`docs-pages.yaml` push paths name both files; `check_push_workflows` holds them equal to the generated docs filter.
+
+## Where changes differs from the other jobs of a shared file
+
+Unlike the ordinary shape in [Two jobs that call one file](ci.md#two-jobs-that-call-one-file), `changes` has no own filter or ci-ok-report step.
+The caller's event/draft condition selects it, and it computes outputs for other jobs.
+`check_ci_ok` passes over `changes` by id before checking the report or ci-ok-changes input.
+The earlier checks of its `ref_is_main` output and `ref` step still read the called job.
+The `ci-filters` half keeps its own report and caller-supplied `toJSON(needs.changes)`.
 

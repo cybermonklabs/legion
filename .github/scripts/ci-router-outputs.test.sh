@@ -806,6 +806,34 @@ check "a refused dispatch of a branch: none" \
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "filters-base=")"
 check "a release comparison on a branch: the merge base the base step finds" \
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --base "$merge_base")" "filters-base=$merge_base")"
+echo "case: changes-base: the step after the base step keeps its commit on a merge group and a dispatch that found one, and on no pull request or review"
+# A merge group's verdict takes the record's base_sha from that artifact where changes did not
+# succeed (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run), so
+# the step runs on a merge group and on a dispatch whose base step wrote a sha, right after that
+# step and so before every step that selects on it; a merge group or a dispatch whose base step
+# wrote none, a pull request and an approval's run (pull_request_review) upload nothing.
+keep_base="Keep the base this run measures against"
+printf 'sha=%s\n' "$merge_base" > "$work/base.out"
+printf 'sha=\n' > "$work/no-base.out"
+check "a merge group whose base step wrote a sha runs it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event merge_group --step-outputs base="$work/base.out")" true)"
+check "a dispatch whose base step wrote a sha runs it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --step-outputs base="$work/base.out")" true)"
+check "a merge group whose base step wrote none skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event merge_group --step-outputs base="$work/no-base.out")" false)"
+check "a dispatch whose base step wrote none skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --step-outputs base="$work/no-base.out")" false)"
+check "a pull request skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event pull_request --step-outputs base="$work/base.out")" false)"
+check "an approval's run (pull_request_review) skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event pull_request_review --step-outputs base="$work/base.out")" false)"
+check "it is the step right after the base step" "$(is "$(python3 - "$host" "$keep_base" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["steps"]
+at = next(i for i, step in enumerate(steps) if step.get("id") == "base")
+print(str(steps[at + 1].get("name") == sys.argv[2]).lower())
+PY
+)" true)"
 
 echo "case: the output base is the base step's commit on a merge group and a dispatch, and empty where that step is skipped"
 # A merge group's verdict keeps it as the base_sha of the record of the group's work
@@ -814,9 +842,9 @@ echo "case: the output base is the base step's commit on a merge group and a dis
 check "a merge group: main's commit under it, which the base step finds, not the event's base_sha" \
   "$(is "$(value "$(outputs --event merge_group --base "$merge_base" --group-base "$group_ahead")" base)" "$merge_base")"
 check "a dispatch of a branch: the merge base the base step finds" \
-  "$(is "$(value "$(outputs --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" base)" "$merge_base")"
+  "$(is "$(value "$(outputs --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --base "$merge_base")" base)" "$merge_base")"
 for skipped in "--event workflow_dispatch --ref refs/heads/main" "--event schedule" \
-  "--event workflow_dispatch --ref refs/heads/feature --input every-job=true"; do
+  "--event workflow_dispatch --ref refs/heads/feature --input job=text-checks"; do
   # shellcheck disable=SC2086 # $skipped is the argument list, split on purpose
   check "$skipped, whose base step is skipped: base is there and empty" \
     "$(is "$(outputs $skipped --base "$merge_base" | grep -c -x 'base=')" 1)"
@@ -909,8 +937,8 @@ echo "case: a generation step handed no merge base fails the branch, pull-reques
 # The generation step's own line: the restore of the base's cached filters names the same
 # expression in its `if:` and its key. The copy is a generation step that reads the merge group
 # event's own base_sha and no step's commit.
-broken=$(copy_with "$work/no-merge-base" ci.yaml \
-  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+broken=$(copy_with "$work/no-merge-base" ci-job-ci-filters.yaml \
+  'CI_FILTERS_BASE: ${{ steps.filter-base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha }}')
 check "a release comparison on a branch then hands the generation no base" \
   "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --base "$merge_base")" "filters-base=")"
@@ -921,8 +949,8 @@ check "  and a merge group hands it the head of the group ahead" \
 
 echo "case: a generation step that reads the merge group event's base first fails the merge-group case"
 # The copy is a generation step that reads the merge group event's own base_sha first.
-broken=$(copy_with "$work/group-event-base" ci.yaml \
-  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+broken=$(copy_with "$work/group-event-base" ci-job-ci-filters.yaml \
+  'CI_FILTERS_BASE: ${{ steps.filter-base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}')
 check "a merge group then hands the generation the head of the group ahead" \
   "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$group_ahead")"
@@ -931,14 +959,14 @@ check "  while a release comparison on a branch still hands the merge base" \
 
 echo "case: a filter step that takes no base on a merge group fails the merge-group case"
 # paths-filter then reads the event's base_sha, the head of the group ahead.
-broken=$(copy_with "$work/filter-group-event-base" ci.yaml \
-  "github.event_name == 'merge_group' && steps.base.outputs.sha || ''" "''")
+broken=$(copy_with "$work/filter-group-event-base" ci-job-ci-filters.yaml \
+  "(github.event_name == 'merge_group' || steps.scope.outputs.merge_group_base) && steps.filter-base.outputs.sha || ''" "''")
 check "a merge group's filter step is then handed no base" \
   "$(is "$(filter_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "runs=true base= ref= ")"
 
 echo "case: a generation step that reads the pull request event's base fails the pull-request case"
-broken=$(copy_with "$work/event-base" ci.yaml \
-  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+broken=$(copy_with "$work/event-base" ci-job-ci-filters.yaml \
+  'CI_FILTERS_BASE: ${{ steps.filter-base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}')
 check "a pull request then hands the generation the event's older base" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$event_base")"
@@ -946,7 +974,7 @@ check "a pull request then hands the generation the event's older base" \
 # The base step's condition as the workflow holds it, which the copies below change.
 base_if="if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.merge_group_base) }}"
 echo "case: a base step that runs on no pull request fails the pull-request case"
-if broken=$(copy_with "$work/base-no-pull-request" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request' || "/}"); then
+if broken=$(copy_with "$work/base-no-pull-request" ci-job-ci-filters.yaml "$base_if" "${base_if/"github.event_name == 'pull_request' || "/}"); then
   check "a pull request then hands the generation no base" \
     "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
 else
@@ -954,7 +982,7 @@ else
 fi
 
 echo "case: a base step that runs on no approval's run fails the approval case"
-if broken=$(copy_with "$work/base-no-review" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request_review' || "/}"); then
+if broken=$(copy_with "$work/base-no-review" ci-job-ci-filters.yaml "$base_if" "${base_if/"github.event_name == 'pull_request_review' || "/}"); then
   check "an approval's run then hands the generation no base" \
     "$(is "$(generate_step_of "$broken" --event pull_request_review --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
 else
@@ -962,7 +990,7 @@ else
 fi
 
 echo "case: a base step that runs on no merge group fails the merge-group case"
-broken=$(copy_with "$work/base-no-merge-group" ci.yaml "$base_if" "${base_if/"github.event_name == 'merge_group' || "/}")
+broken=$(copy_with "$work/base-no-merge-group" ci-job-ci-filters.yaml "$base_if" "${base_if/"github.event_name == 'merge_group' || "/}")
 check "a merge group then hands the generation no base" \
   "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=")"
 
@@ -982,7 +1010,8 @@ echo "case: a generation step that starts before the base step is handed no merg
 # alone. In this copy the base step comes after the generation step, so on a pull request and on a
 # merge group the generation starts while steps.base.outputs.sha is still unwritten, and is handed
 # no base, though the base step runs later. A reader that evaluated the env after every step had
-# run would hand it the merge base here as in ci.yaml's own order; this case fails that reader.
+# run would hand it the merge base here as in ci-job-ci-filters.yaml's own order; this case fails
+# that reader.
 base_step=$(cat <<YAML
       # why: ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
@@ -992,6 +1021,7 @@ base_step=$(cat <<YAML
         run: |
           sha=\$(.github/scripts/edited-migrations-base.sh)
           echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
+          echo "\$sha" > "\$RUNNER_TEMP/changes-base.txt"
 YAML
 )
 generate_run='        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
@@ -1057,12 +1087,12 @@ check "an approval's call: the same steps and the record, 46 minutes" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event pull_request_review)") $(sum_of "$(step_limits_of "$ci" --event pull_request_review)")" \
     "${limits_start}base|filter-base|actions/cache/restore|${limits_generate}filter|$statement|${limits_record}sum adds up 46")"
 queue_ref=refs/heads/gh-readonly-queue/main/pr-1-$old
-check "a merge group: every step, the cancel act among them, 48 minutes" \
+check "a merge group: every step, the cancel act and base capture among them, 49 minutes" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event merge_group --ref "$queue_ref")") $(sum_of "$(step_limits_of "$ci" --event merge_group --ref "$queue_ref")")" \
-    "${limits_queue}base|filter-base|actions/cache/restore|${limits_generate}filter|$statement|${limits_record}sum adds up 48")"
-check "the release comparison: all but the paths filter and the statement, 42 minutes" \
+    "${limits_queue}base|$keep_base|filter-base|actions/cache/restore|${limits_generate}filter|$statement|${limits_record}sum adds up 49")"
+check "the release comparison: all but the paths filter and the statement, with base capture, 43 minutes" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old")") $(sum_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old")")" \
-    "${limits_start}base|filter-base|actions/cache/restore|${limits_generate}${limits_record}sum adds up 42")"
+    "${limits_start}base|$keep_base|filter-base|actions/cache/restore|${limits_generate}${limits_record}sum adds up 43")"
 check "a scheduled run: no base, no cached filters and no paths filter, 37 minutes" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event schedule)") $(sum_of "$(step_limits_of "$ci" --event schedule)")" \
     "${limits_start}filter-base|${limits_generate}$statement|${limits_record}sum adds up 37")"
@@ -4151,10 +4181,10 @@ r1_proofs() {
   rows=$(r1_steps "$1" dispatch-browser-pr "${r1_feature[@]}" --input job=dispatch-browser-pr)
   for shard in $r1_shards; do
     for step in "Check this leg's own blob report and row lists" "Compare the shard legs' row ids"; do
-      [ "$(r1_row "$rows" "shard[shard=$shard]/$step[pass]=true")" = true ] || missing+="shard $shard: $step; "
+      [ "$(r1_row "$rows" "shard[shard=$shard]/${step}[pass]=true")" = true ] || missing+="shard $shard: $step; "
     done
   done
-  [ "$(r1_row "$rows" "embedder/$r1_embedder_step[pass]=true")" = true ] || missing+="embedder: $r1_embedder_step; "
+  [ "$(r1_row "$rows" "embedder/${r1_embedder_step}[pass]=true")" = true ] || missing+="embedder: $r1_embedder_step; "
   printf '%s' "$missing"
 }
 check "the request starts dispatch-browser-pr" \
@@ -4303,8 +4333,7 @@ echo "case: probe: removing the event guard makes a pull request and a replaceme
 # and one of the declared ci.yaml, for the replacement run.
 guard="        if: github.event_name == 'merge_group'"
 unguarded=$(copy_with "$work/probe-no-guard" ci-job-test.yaml "$guard" "")
-copy_with "$work/probe-no-guard-declared" ci.yaml '      attempt:' "${extra_inputs}      attempt:" > /dev/null
-unguarded_declared=$(copy_with "$work/probe-no-guard-declared" ci-job-test.yaml "$guard" "")
+unguarded_declared=$unguarded
 status=0
 red=$(CI_ROUTER_PROBE_ONLY=1 CI_YAML="$unguarded" CI_REPLACEMENT_YAML="$unguarded_declared" CI_FILTERS_FILE="$filters" bash "$0") ||
   status=$?
@@ -4342,7 +4371,7 @@ PY
 )" "40 40 2 2 1")"
 echo "case: cancel: without its replaces-run term, a queue dispatch that names attempt alone runs the cancel step"
 # The guard the attempt-only case above holds: taken out of a copy, that dispatch runs the step.
-broken=$(copy_with "$work/queue-attempt-guard" ci.yaml \
+broken=$(copy_with "$work/queue-attempt-guard" ci-job-ci-filters.yaml \
   " && inputs.replaces-run != ''" "")
 check "attempt alone on a queue branch then runs it" \
   "$(is "$(step_if_of "$broken" 'Cancel replaced runs' --event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old" --input attempt=1)" true)"
@@ -4394,25 +4423,25 @@ end = text.index("\n      - name: Read what a scheduled run or a dispatch select
 print(text[start:end])
 PY
 )
-late=$(copy_with "$work/token-late" ci.yaml "$cancel_text"$'\n' "" \
+late=$(copy_with "$work/token-late" ci-job-ci-filters.yaml "$cancel_text"$'\n' "" \
   "$generate_run" "$generate_run"$'\n'"$cancel_text")
-job_token=$(copy_with "$work/token-job" ci.yaml $'    env:\n      JOB_TIMEOUT_MINUTES:' \
-  $'    env:\n      GH_TOKEN: ${{ github.token }}\n      JOB_TIMEOUT_MINUTES:' \
+job_token=$(copy_with "$work/token-job" ci-job-ci-filters.yaml $'    env:\n      JOB_TIMEOUT_MINUTES: 40' \
+  $'    env:\n      GH_TOKEN: ${{ github.token }}\n      JOB_TIMEOUT_MINUTES: 40' \
   $'          GH_TOKEN: ${{ github.token }}\n          STEP_TIMEOUT_MINUTES: 2' '          STEP_TIMEOUT_MINUTES: 2')
 token_step=$'      - name: Read a token\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: echo token\n'
 dependency_run='        run: bun install --frozen-lockfile'
-read_token=$(copy_with "$work/token-run" ci.yaml "$dependency_run" "$dependency_run"$'\n'"$token_step")
-before_token=$(copy_with "$work/token-before-install" ci.yaml '      - name: Install the Go packages/daemon/go.mod names' \
+read_token=$(copy_with "$work/token-run" ci-job-ci-filters.yaml "$dependency_run" "$dependency_run"$'\n'"$token_step")
+before_token=$(copy_with "$work/token-before-install" ci-job-ci-filters.yaml '      - name: Install the Go packages/daemon/go.mod names' \
   "${token_step}      - name: Install the Go packages/daemon/go.mod names")
 secret_step=${token_step/github.token/secrets.GITHUB_TOKEN}
-read_secret=$(copy_with "$work/token-secret" ci.yaml "$dependency_run" "$dependency_run"$'\n'"$secret_step")
-before_secret=$(copy_with "$work/secret-before-install" ci.yaml '      - name: Install the Go packages/daemon/go.mod names' \
+read_secret=$(copy_with "$work/token-secret" ci-job-ci-filters.yaml "$dependency_run" "$dependency_run"$'\n'"$secret_step")
+before_secret=$(copy_with "$work/secret-before-install" ci-job-ci-filters.yaml '      - name: Install the Go packages/daemon/go.mod names' \
   "${secret_step}      - name: Install the Go packages/daemon/go.mod names")
 echo "case: ci.yaml: a token reference before the first install is allowed without a pull-request guard"
 check "github.token before install" "$(is "$(token_reach "$before_token")" "")"
 check "secrets.GITHUB_TOKEN before install" "$(is "$(token_reach "$before_secret")" "")"
 checkout_text=$'        with:\n          persist-credentials: false\n      # why: ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table'
-kept=$(copy_with "$work/token-credential" ci.yaml "$checkout_text" \
+kept=$(copy_with "$work/token-credential" ci-job-ci-filters.yaml "$checkout_text" \
   '      # why: ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table')
 for pair in "late:$late" "job-env:$job_token" "github.token:$read_token" "secrets.GITHUB_TOKEN:$read_secret" "credential:$kept"; do
   echo "case: token row negative control ${pair%%:*}: the token row is red"

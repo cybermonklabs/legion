@@ -18,7 +18,9 @@
 #              case at a time. CI's test step queues the sweep as four such slices beside the
 #              other groups: as one harness of two clocks, this harness used 1,790 s of CPU, most
 #              of it the sweep's, and held the test job for 29 of its 30 minutes (run
-#              47600684306), where four slices of one clock each spread it over the pool's slots.
+#              47600684306); as seven entries the job took 22.5 minutes (run 47621621646), where
+#              the script group, queued after the slices, waited 530 s for a slot. So the step
+#              queues script first: it is the one group that runs its rows one after another.
 #   workflows  the inventory of the seven waiting jobs and the rows that run their workflow steps
 #              (S4 (2)-(5), the guard half of S30, the --tools half of S35, S43, S45, and the
 #              producers file); with job ids, those jobs' cases alone.
@@ -50,8 +52,8 @@
 #   settings GH_NO_UPDATE_NOTIFIER, GH_PROMPT_DISABLED, GH_TELEMETRY=false, DO_NOT_TRACK, NO_COLOR;
 #   STEP_TIMEOUT_MINUTES (35 for shard and alone, 31 for multiprocess, 50 for a fallback, as the
 #   plan sets them, or a row's shorter one), JOB_TIMEOUT_MINUTES, WAIT_CHECK_RUN_ID (the consumer
-#   job's id in the list), WAIT_MERGE_GROUP_WORK, BASE_SHA, HEAD_SHA, HEAD_REF, and in fallback
-#   mode WAIT_IN_PLACE_PRODUCERS=ci-images;
+#   job's id in the list), WAIT_MERGE_GROUP_WORK, and in fallback mode
+#   WAIT_IN_PLACE_PRODUCERS=ci-images;
 #   CI_OK_REPLACE_SCRIPT, the plan's seam for the classifier: the classifier stand-in below, or
 #   testdata/wait-in-place/classify-fault.sh in S19;
 #   PATH, with the fake clock's date, sleep and timeout first (S35's own tools before them, and
@@ -113,10 +115,9 @@
 # keeps its call: `classify <jobs file> <producer job name>`. It refuses (exit 2, naming each
 # fault on stderr) a call whose jobs file is not one JSON array of job objects each with its
 # steps, made from a directory without .github/workflows/ci.yaml, or without GH_TOKEN,
-# GITHUB_REPOSITORY, GITHUB_RUN_ID or GITHUB_SERVER_URL; else, after
-# the row's scripted delay on the fake clock, prints `<producer job name>\t<class>` with the row's
-# scripted class and exits 0. It logs each call: its time, arguments, environment and a copy of the
-# jobs file.
+# GITHUB_REPOSITORY, GITHUB_RUN_ID or GITHUB_SERVER_URL; else, after the row's scripted delay on the
+# fake clock, prints `<producer job name>\t<class>` with the row's scripted class and exits 0. It
+# logs each call: its time, arguments, environment and a copy of the jobs file.
 #
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -531,11 +532,10 @@ run_case() {
     expect "the stand-in GitHub started" false
     return 0
   fi
-  local port base_sha='' head_sha=$SHA_HEAD head_ref=$c_ref
+  local port
   port=$(< "$case_dir/http-port")
-  if [ "$c_event" = merge_group ] || [ "$c_event" = workflow_dispatch ]; then
-    base_sha=$SHA_BASE
-  fi
+  # No merge group base, head or ref: the wait steps bind none, so every case runs the wait and the
+  # classifier's classify mode without them, as a runner does.
   local -a env=(
     HOME="$work/home" LANG=C.UTF-8 PATH="${c_path_prefix:+$c_path_prefix:}$c_bin:$base_path"
     TMPDIR="$case_dir/tmp" RUNNER_TEMP="$case_dir/runner-temp" GITHUB_ACTIONS=true
@@ -549,7 +549,6 @@ run_case() {
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy=
     STEP_TIMEOUT_MINUTES="$c_minutes" JOB_TIMEOUT_MINUTES="$c_job_minutes"
     WAIT_CHECK_RUN_ID="$c_consumer" WAIT_MERGE_GROUP_WORK="$c_flag"
-    BASE_SHA="$base_sha" HEAD_SHA="$head_sha" HEAD_REF="$head_ref"
     CI_OK_REPLACE_SCRIPT="$c_classifier" WAIT_TEST_CLOCK="$case_dir" WAIT_TEST_CASE="$case_dir"
     WAIT_TEST_STAND_IN="$stand_in" PYTHONDONTWRITEBYTECODE=1
   )
@@ -2734,6 +2733,7 @@ report_S37_reporter() {
     c_cwd=$tree c_wait=$script_dir/ci-ok-report.sh c_args=()
     c_env+=(CI_OK_WORKFLOW="$tree/.github/workflows/ci.yaml")
     c_env+=(JOB=dispatch-browser JOB_STATUS=failure EVENT=merge_group BASE_REF=refs/heads/main
+      BASE_SHA="$SHA_BASE" HEAD_SHA="$SHA_HEAD"
       RUNNER_NAME="$(jq -r --arg name "$consumer" '.[] | select(.name == $name) | .runner_name' "$case_dir/jobs.json")"
       CHANGES='{"result":"success","outputs":{"dispatch_browser":"true"}}')
     run_case
@@ -2930,7 +2930,7 @@ done'
   c_cwd=$tree c_args=()
   c_env+=(CI_OK_REPLACE_STATE="$case_dir/replace-state" MERGE_GROUP_WORK_UPLOAD=
     CI_OK_WORKFLOW="$tree/.github/workflows/ci.yaml" GITHUB_SERVER_URL="file://$case_dir"
-    REAL_CLASSIFIER="$script_dir/ci-ok-replace.sh" HEAD_SHA="$head" HEAD_REF="$QUEUE_REF")
+    REAL_CLASSIFIER="$script_dir/ci-ok-replace.sh" BASE_SHA="$SHA_BASE" HEAD_SHA="$head" HEAD_REF="$QUEUE_REF")
   run_case
   expect_status 0
   local call kind expected actual

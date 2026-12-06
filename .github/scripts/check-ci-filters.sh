@@ -371,6 +371,8 @@
 #      `${{ steps.scope.outputs.merge_group_event_base }}`, the replacement run's two recorded
 #      bases, its values alone too, which rule 30's terms, the base fallbacks and priority-conflicts
 #      read (ref_is_main is rule 7's). The one name no filter holds that an output may read is the
+#      The output base is exactly `${{ steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}`:
+#      the frozen effective replacement base or the commit its base step found, never a flag.
 #      paths filter's own `changes`, the list of the filters that matched, in the output
 #      matched_filters alone, which must be exactly `${{ steps.scope.outputs.matched_filters ||
 #      !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all' ||
@@ -389,8 +391,8 @@
 #      `changes`, under which it would write that filter's verdict in place of the list, and which
 #      the fallback file leaves out, or `<another filter>_count` or `_files`. It reads the job as
 #      ci.yaml reads it (workflow_paths.router), and names the file that holds its outputs; it also
-#      refuses that reading: a ci.yaml job `changes` that calls no workflow file of this
-#      repository, a called file that holds no `changes` job, a `workflow_call` output whose value
+#      refuses that reading: `.github/workflows/ci.yaml#changes` when it calls no workflow file
+#      of this repository, a called file that holds no `changes` job, a `workflow_call` output whose value
 #      is not `${{ jobs.changes.outputs.<its own name> }}`, and an output of the job that no
 #      `workflow_call` output hands on, which ci.yaml reads empty,
 #  20. a step's vets for another platform - the Runs of mode vet whose env sets GOOS, one per

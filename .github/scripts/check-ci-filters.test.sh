@@ -61,9 +61,9 @@
 # or says why it stops.
 #
 # Each case builds a miniature repository under a temporary directory - a go.work binding one
-# module, a ci.yaml whose `changes` job gates one job and calls ci-job-ci-filters.yaml beside it,
-# which holds that job's steps, the gate of that job and two excluded
-# filters in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
+# module, a ci.yaml whose `changes` job gates one job and calls ci-job-ci-filters.yaml beside it
+# (that host file holds the changes job's steps), a gate file for the gated job and two excluded-filter
+# files in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
 # root package.json with one workspace, and a ci_job_reads.py that loads them - and symlinks the
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
 # (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
@@ -8088,7 +8088,7 @@ check "  naming the value it must have" \
 # leaves it without one.
 same_head_value="\${{ steps.scope.outputs.same_head_run }}"
 same_head_output() {
-  python3 - "$1/.github/workflows/ci.yaml" "${2:-$same_head_value}" <<'PY'
+  python3 - "$(router "$1")" "${2:-$same_head_value}" <<'PY'
 import re
 import sys
 
@@ -8098,6 +8098,7 @@ if value != "none":
     lines.insert(lines.index("    outputs:") + 1, f"      same_head_run: {value}")
 open(path, "w").write("\n".join(lines))
 PY
+  router_outputs "$1"
 }
 echo "case: same_head_run is the scope step's value alone, and the changes job hands it on"
 # Plan of INFRA-7844, D2 "Rule 19, rules 2 and 3, and the classes": same_head_run joins the scope
@@ -8118,7 +8119,7 @@ same_head_output "$root" none
 run_check "$root"
 check "a changes job without same_head_run fails" "$(is "$status" 1)"
 check "  naming the output and its value" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::the changes job has no output same_head_run: give it \`same_head_run: $same_head_value\`")"
+  "$(has "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job has no output same_head_run: give it \`same_head_run: $same_head_value\`")"
 
 # fallback_tree <root>: a filter tool_fallback, declared by hand, its output in its one value, and
 # the schedule step that value reads, between the ref step and the scope step.
@@ -8175,10 +8176,10 @@ check "  naming the run: it must have" \
 # The changes output base: the commit the base step finds, which a merge group's verdict keeps as
 # the base_sha of the record of the group's work and which no job tests. Rule 19 holds it to that
 # one value, with no every-job term. The fixture gains it beside ref_is_main (a stated addition).
-base_value='${{ steps.base.outputs.sha }}'
+base_value='${{ steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}'
 # base_output <root> <value>: the fixture's changes job with the output base holding that value.
 base_output() {
-  replace "$1/.github/workflows/ci.yaml" "      ref_is_main: \${{ steps.ref.outputs.is_main }}" \
+  router_replace "$1" "      ref_is_main: \${{ steps.ref.outputs.is_main }}" \
     "      ref_is_main: \${{ steps.ref.outputs.is_main }}"$'\n'"      base: $2"
 }
 echo "case: the changes output base holds the base step's commit, and no other value"
@@ -8188,6 +8189,7 @@ run_check "$root"
 check "base reading the base step's sha, with no every-job term, passes" "$(is "$status" 0)"
 base_n=0
 for shape in "\${{ github.event.merge_group.base_sha }}" \
+  "\${{ steps.base.outputs.sha }}" \
   "\${{ steps.scope.outputs.every_job && 'true' || steps.base.outputs.sha }}"; do
   base_n=$((base_n + 1))
   root=$(fixture "output-base-other-$base_n")
@@ -8195,7 +8197,7 @@ for shape in "\${{ github.event.merge_group.base_sha }}" \
   run_check "$root"
   check "$shape: fails" "$(is "$status" 1)"
   check "$shape: names base and the one value it must hold" \
-    "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output base is $(regex_of "$shape"), and it must be exactly $(regex_of "$base_value")")"
+    "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output base is $(regex_of "$shape"), and it must be exactly $(regex_of "$base_value")")"
 done
 
 echo "case: a changes job with no scope step fails, naming the step"
@@ -8329,7 +8331,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file it calls" "$(has "$out" "$router_file holds no changes job")"
 
-# router_second_caller <root>: a ci.yaml job `called`, gated on app, that calls the router file
+# router_second_caller <root>: a job named called in the fixture's ci.yaml, gated on app, that calls the router file
 # too, as `job: called`, as ci.yaml's ci-filters job does, and the file's job of that id, which
 # ends with the ci-ok report step.
 router_second_caller() {

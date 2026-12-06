@@ -97,3 +97,17 @@ The always step attempted no self-read because it did not run.
 | | `f-q-always-job-145831658362.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47570396746/jobs?per_page=100'`; the response's `.jobs[0]`, kept whole |
 | | `f-q-always-annotations-145831658362.json` | `gh api --paginate 'repos/cybermonklabs/legion/check-runs/145831658362/annotations?per_page=100' --jq '.[]'`, joined as one JSON array |
 | | `f-q-always-job-145831658362.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/145831658362/logs` |
+
+The recorded run of `c-base-capture` (2026-12-06) is a `workflow_dispatch` of this pull request's `ci.yaml` on the scratch branch `tmp/INFRA-7845-base-capture`, at commit a46c2914130796759dbf1b065a78bc15bd0eb743, whose capture step runs on a dispatch.
+Run 47647512949 was dispatched with `gh workflow run ci.yaml --repo cybermonklabs/legion --ref tmp/INFRA-7845-base-capture`.
+Its `changes` job, 146075747212, ended its capture step `Keep the base this run measures against` at 12:27:07Z, and `gh api --method POST repos/cybermonklabs/legion/actions/runs/47647512949/cancel` ran at 12:27:10Z.
+The job's step `Compute every filter from what each job reads` concluded `cancelled`, `changes` concluded `cancelled`, and its `changes-outputs` step was skipped.
+The run's artifact list then held one artifact, `changes-base`, whose file names bb52199cff82465100dfe1bc49bd1651fd220774: the sha that the base step's line `edited-migrations base: bb52199c…` names.
+The scratch branch was deleted after the reads.
+
+| Fixture | Files | Command |
+| --- | --- | --- |
+| The recorded run of `c-base-capture` | `base-capture-job-146075747212.json` | `gh api repos/cybermonklabs/legion/actions/jobs/146075747212` |
+| | `base-capture-artifacts-47647512949.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47647512949/artifacts?per_page=100' --jq '.artifacts[]'`, joined as one JSON array |
+| | `base-capture-changes-base-47647512949.zip` | `gh api https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15987302529/zip` |
+| | `base-capture-job-146075747212.base-step.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/146075747212/logs`, lines 25820 to 25842: the base step's segment, from its `##[group]Run` line to its `edited-migrations base:` line, with no byte of those lines changed; the whole log is 2.5 MB |

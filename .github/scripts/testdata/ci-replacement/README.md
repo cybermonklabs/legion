@@ -116,24 +116,19 @@ Biome check requires; formatting changes no value.
   cancelled") builds the commits B, H1 and H2 in a temporary repository itself and hands it to
   `ci_router_outputs.py --history`.
 
-## Synthetic selector component inputs
+## Real writer-to-selector proofs vs synthetic selector component inputs
 
-`ci-replacement-component-cases.sh`, sourced by `ci-replacement.test.sh`, constructs fresh JSON
-inputs with explicit `base_source` values and a separate local history B, H1, H2 and main snapshot
-M. These are synthetic selector inputs, not enriched writer outputs or historical captures.
-The only GitHub/classifier doubles are the existing selector harness stand-ins. The selector,
-canonical-base resolver, fetch/deepening code and shared workflow evaluator are the real scripts.
-`ci-replacement-component.test.py` compares the resulting work and test/tooling gates with a
-genuine merge-group all-filter selection and evaluates actual consumer inputs and checkout refs.
-It also checks the frozen choice after main advances and the original manifest's unchanged null.
+`ci-replacement-writer-cases.sh`, sourced by `ci-replacement.test.sh`, executes the real
+producer/capture/writer-to-selector sequence across loss before base, loss before publication,
+publication without upload acknowledgement, committed capture, the recorded `changes-base` zip
+(`tests/ci/ci-ok-replace/base-capture-changes-base-47647512949.zip`), and successful `changes-outputs`,
+handing each produced `merge-group-work.json` unchanged into `ci-replacement.sh` with the real
+`ci-ok-replace.sh classify` and exercising every explicit-none identity boundary against a real
+committed-only-identity negative copy of `ci-replacement.sh`.
 
-Later-stage refusal component rows use a separately constructed successful-router JSON input.
-Existing producer-to-selector positive rows still consume the old writer's manifest without
-adding `base_source`. That writer does not implement the approved capture/provenance contract:
-those rows remain failing, blocked on the new INFRA-7845 head. Neither these synthetic positives
-nor their identity/refusal controls pass Verification v31's real producer/capture/recovery check.
-Publication-without-acknowledgement and the other required producer loss boundaries still need
-real produced records passed unchanged into the selector and consumers.
+`ci-replacement-component-cases.sh`, also sourced by `ci-replacement.test.sh`, separately constructs
+synthetic JSON inputs to test provenance/type/state refusals and isolated selector component paths
+without modifying any writer-produced record or raw capture.
 
 ## Stand-ins
 

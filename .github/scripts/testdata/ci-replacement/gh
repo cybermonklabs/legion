@@ -29,6 +29,8 @@ read and rate_limit (gh-read.sh asks it after a refusal).
                                  CI_RUNS_GH_PULL_REQUEST_RUNS
   CI_SCOPE_GH_LOG                when set, each call this stand-in answers appends one line, its
                                  arguments (`$*`), to that file; ../ci-scope/gh logs the calls it gets
+  CI_RUNS_GH_FALLBACK           an optional existing work-rig gh for annotation/log reads of real
+                                 writer-to-selector cases; defaults to ../ci-scope/gh
 
 The layout of CI_RUNS_GH_PULL_REQUEST_RUNS. A read counts as answered when it is served; a refused
 read is not counted, so a read refused at every attempt of gh-read.sh stays refused.
@@ -85,7 +87,8 @@ CALL = " ".join(ARGS)
 
 
 def delegate():
-    os.execv(str(SCOPE_GH), [str(SCOPE_GH), *ARGS])
+    target = os.environ.get("CI_RUNS_GH_FALLBACK", str(SCOPE_GH))
+    os.execv(target, [target, *ARGS])
 
 
 def fail(message, status=2):

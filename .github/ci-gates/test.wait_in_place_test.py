@@ -5,6 +5,7 @@ GATE = harness("wait_in_place_test", "Test wait-in-place.sh and the steps around
     (f"{SCRIPTS}/wait-in-place-replacement-cases.sh", "replacement-callers executes W1-W4 with the shared fake clock"),
     (f"{SCRIPTS}/wait-in-place-replacement.test.py", "W1 walks the real callers, wait jobs and matrix paths"),
     (f"{SCRIPTS}/ci-replacement-record.test-helper.sh", "W2 produces its record through the real WK5 writer"),
+    (f"{SCRIPTS}/ci-replacement-capture.test-helper.py", "ci-replacement-record.test-helper.sh runs it for lost-router base-capture replay"),
     (f"{SCRIPTS}/ci-ok-replace-work-test-lib.sh", "the record producer reuses WK5's canonical HTTP rig"),
     (f"{SCRIPTS}/ci-ok-replace-work.sh", "WK5's real record writer"),
     (f"{SCRIPTS}/changes-outputs.sh", "the real changes output writer feeds WK5"),

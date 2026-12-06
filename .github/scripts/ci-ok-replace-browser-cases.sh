@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The `work:` cases of ci-ok-replace.sh's verdict for the work dispatch-browser: a lost shard, or a
-# lost dashboard and the legs it leaves skipped, a matrix job that GitHub lists once under its bare
-# id, a second replacement while the first runs on (WK14, WK14b), and a sibling of the run before
+# The `work:` cases of ci-ok-replace.sh's verdict for the work dispatch-browser: a lost shard, a
+# lost dashboard beside skipped legs, a matrix job that GitHub lists once under its bare id, a
+# second replacement while the first runs on (WK14, WK14b), and a sibling of the run before
 # that still runs, fails or passes beside the replacement (WK12b, WK22).
 #
 # Sourced, never run, by ci-ok-replace-work.test.sh after ci-ok-replace-work-test-lib.sh, whose
@@ -33,8 +33,7 @@ wb_as() {
     '"set(\($name | tojson); . as $j | \($job[0] | tojson) | .name = $j.name | .id = $j.id | .run_id = $j.run_id)"'
 }
 
-# A replacement run that has started: binaries and dashboard run, and no job that needs them is
-# listed yet, as GitHub lists a job only once its needs have ended.
+# A replacement run that has started: binaries and dashboard run, and the legs are not listed yet.
 wb_starting='map(select((.name | startswith("dispatch-browser / ") | not)
     or .name == "dispatch-browser / binaries" or .name == "dispatch-browser / dashboard"))
   | jobs("^dispatch-browser / (binaries|dashboard)$"; "in_progress")'
