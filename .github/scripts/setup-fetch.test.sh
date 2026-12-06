@@ -21,7 +21,13 @@
 #     500 for 60 s with real curl, a 404 one request and another digest one download, each of
 #     those two installing nothing; https alone handed to curl for the request and its redirects
 #     where CI_TOOLS_REDIRECT_HTTP is not 1) through ci-tools.sh's CI_TOOLS_URL_BASE seam, over
-#     http under CI_TOOLS_REDIRECT_HTTP=1, under stand-in dpkg, sudo, apt-get, zsh and tmux
+#     http under CI_TOOLS_REDIRECT_HTTP=1, under stand-in dpkg, sudo, apt-get, zsh and tmux; and
+#     its two sources on each architecture, each a stand-in server of its own behind a curl that
+#     sends each source's requests to one of them and runs the real curl under a shortened ladder
+#     (a first source that takes each connection and sends nothing asked for one package and the
+#     second for every package, a file of another sha256 from the second refused before dpkg, a
+#     first source that serves the only one asked; for zsh on amd64, a 503 to the end of the
+#     first's ladder leaving the packages to the second, and a 404 ending the install)
 #   - install-frozen-bun.sh (a stalled first attempt cut at its bound and tried again, an
 #     out-of-date frozen lockfile and a 404 one attempt, a 503 tried again, the extra arguments
 #     passed on) with captured Bun stderr, under a stand-in bun
@@ -47,6 +53,10 @@
 # index steps the listener cases run (this checkout's by default):
 #   git show main:.github/workflows/release-envoy-listener.yaml > "$TMPDIR/release-envoy-listener.yaml"
 #   RELEASE_LISTENER_WORKFLOW="$TMPDIR/release-envoy-listener.yaml" .github/scripts/setup-fetch.test.sh
+# NOBLE_INSTALLER names, the same way, the install-noble-packages.sh whose copy the zsh and tmux
+# cases run (this checkout's by default), beside this checkout's ci-tools.sh:
+#   git show main:.github/scripts/install-noble-packages.sh > "$TMPDIR/install-noble-packages.sh"
+#   NOBLE_INSTALLER="$TMPDIR/install-noble-packages.sh" .github/scripts/setup-fetch.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -694,9 +704,13 @@ done
 # runs without it.
 export CI_TOOLS_REDIRECT_HTTP=1
 noble="$work/noble"
+# The script the cases run a copy of: this checkout's, or the one NOBLE_INSTALLER names. The copy
+# is made executable, which a file `git show` wrote is not.
+noble_installer=${NOBLE_INSTALLER:-$script_dir/install-noble-packages.sh}
 mkdir -p "$noble/pool" "$noble/scripts"
 ln -s "$script_dir/ci-tools.sh" "$noble/scripts/ci-tools.sh"
-cp "$script_dir/install-noble-packages.sh" "$noble/scripts/install-noble-packages.sh"
+cp "$noble_installer" "$noble/scripts/install-noble-packages.sh"
+chmod +x "$noble/scripts/install-noble-packages.sh"
 noble_routes='{'
 while read -r _ pin path; do
   file="$noble/pool/${path##*/}"
@@ -706,12 +720,14 @@ while read -r _ pin path; do
   for mirror in ubuntu ubuntu-ports; do
     noble_routes+="\"/$mirror/$path\": {\"mode\": \"file\", \"path\": \"$file\"}, "
   done
-done < <(grep -E '^(zsh|tmux) [0-9a-f]{64} pool/' "$script_dir/install-noble-packages.sh")
+done < <(grep -E '^(zsh|tmux) [0-9a-f]{64} pool/' "$noble_installer")
 noble_routes="${noble_routes%, }}"
 
 # noble_run <dir> <tool> <arch> [<script>]: runs the script (the copy above by default) for <tool>
 # on a runner whose dpkg answers <arch>. The stand-in dpkg logs each call and marks <tool> installed
 # when it installs that tool's own package; the stand-in zsh and tmux run once marked so.
+# The run's CI_TOOLS_URL_BASE is the case's server, unless the call sets noble_seam: the cases of
+# the two sources set it empty, as that seam is in every job.
 noble_run() {
   local d=$1 tool=$2 arch=$3 script=${4:-$noble/scripts/install-noble-packages.sh} name
   mkdir -p "$d/bin" "$d/state" "$d/rt"
@@ -744,7 +760,7 @@ SH
   start_server "$d/srv"
   write_routes "$d/srv" "$noble_routes"
   set +e
-  out=$(PATH="$d/bin:$PATH" CI_TOOLS_URL_BASE="http://127.0.0.1:$server_port" RUNNER_TEMP="$d/rt" \
+  out=$(PATH="$d/bin:$PATH" CI_TOOLS_URL_BASE="${noble_seam-http://127.0.0.1:$server_port}" RUNNER_TEMP="$d/rt" \
     "$script" "$tool" 2>&1)
   rc=$?
   set -e
@@ -840,6 +856,177 @@ for tool in zsh tmux; do
   check "$tool: uses the runner's $tool with no request and no dpkg call" \
     "$(is "$rc|$(contains "$out" "^Using the runner's $tool: ")|$(noble_requests "$d")|$(cat "$d/state/dpkg.log")" '0|true||')"
 done
+
+# The two sources of a tool's packages, each a stand-in server of its own. The cases above reach one
+# pool through the CI_TOOLS_URL_BASE seam, which replaces a source's scheme and host, so under it
+# the script's two sources are one address. These cases leave that seam empty, as it is in every
+# job, so the script asks its own sources' https addresses, and a curl first on the case's PATH
+# sends each request to a stand-in by the place of its source in the run: the source the run asks
+# first is the first stand-in, the case's own server, and the next source it asks is the second,
+# noble_run's. The place decides and the source's name does not, so the same two stand-ins, in the
+# same order, stand for the sources of whichever script runs. A script from before the second
+# source (NOBLE_INSTALLER, above) asks its one source, which is the first stand-in, and has none
+# to reach the second with: against it, the cases whose first stand-in never serves fail because
+# the install does, and the checks of which address was asked and of the log's lines fail because
+# that script names another address and writes no such line, which says nothing of a stall.
+# That curl also writes down each address it was asked for, which is where a case reads which
+# sources the script asked, and in what order.
+# It then runs the real curl on the stand-in's address with the arguments the script wrote, the
+# `--proto` pair among them, and `--max-time 2 --retry-max-time 1` after them, which curl reads as
+# the last word on both: an attempt that receives nothing ends after 2 s, and curl starts no other
+# once 1 s has passed. So the ladder of a source that takes a connection and sends nothing is one
+# real request, held until curl's own time limit ends it, in 2 s where the unshortened ladder the
+# 60-s case above runs would take more than two minutes.
+real_curl=$(command -v curl)
+# noble_sources <dir> <routes>: the stand-in of the source a run asks first, a server in
+# <dir>/first/srv that answers <routes>, so that noble_requests <dir>/first reads its requests, with
+# its pid in noble_first; and that curl in <dir>/bin, where noble_run puts the case's other
+# stand-ins. <dir>/asked holds each address the curl was asked for, one to a line.
+noble_sources() {
+  local d=$1
+  mkdir -p "$d/bin"
+  : > "$d/asked"
+  : > "$d/origins"
+  start_server "$d/first/srv"
+  noble_first=$server_pid
+  write_routes "$d/first/srv" "$2"
+  {
+    printf '#!/usr/bin/env bash\ncase_dir=%q\nreal_curl=%q\n' "$d" "$real_curl"
+    cat <<'SH'
+arguments=("$@")
+last=$(($# - 1))
+url=${arguments[last]}
+printf '%s\n' "$url" >> "$case_dir/asked"
+rest=${url#*://}
+origin=${url%%://*}://${rest%%/*}
+grep -qxF -- "$origin" "$case_dir/origins" || printf '%s\n' "$origin" >> "$case_dir/origins"
+case $(grep -nxF -- "$origin" "$case_dir/origins") in
+  1:*) port=$(cat "$case_dir/first/srv/port") ;;
+  2:*) port=$(cat "$case_dir/srv/port") ;;
+  *)
+    echo "curl: (3) the stand-in curl reaches two sources, and $origin is a third" >&2
+    exit 3
+    ;;
+esac
+arguments[last]=http://127.0.0.1:$port/${rest#*/}
+exec "$real_curl" "${arguments[@]}" --max-time 2 --retry-max-time 1
+SH
+  } > "$d/bin/curl"
+}
+noble_asked() { tr '\n' ' ' < "$1/asked"; }
+# noble_named <out>: the address the script's log names for each package it held to its pin.
+noble_named() { sed -n 's/^install-noble-packages\.sh: .* came from //p' <<<"$1" | tr '\n' ' '; }
+
+# Each tool on each architecture, with the two sources its packages come from, in the order the
+# script asks them, and those packages' paths in the pool.
+noble_chains=(
+  'zsh amd64 https://azure.archive.ubuntu.com/ubuntu https://archive.ubuntu.com/ubuntu pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb'
+  'zsh arm64 https://azure.ports.ubuntu.com/ubuntu-ports https://ports.ubuntu.com/ubuntu-ports pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb pool/main/z/zsh/zsh_5.9-6ubuntu2_arm64.deb'
+  'tmux amd64 https://azure.archive.ubuntu.com/ubuntu https://archive.ubuntu.com/ubuntu pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2_amd64.deb pool/main/libu/libutempter/libutempter0_1.2.1-3build1_amd64.deb pool/main/t/tmux/tmux_3.4-1build1_amd64.deb'
+  'tmux arm64 https://azure.ports.ubuntu.com/ubuntu-ports https://ports.ubuntu.com/ubuntu-ports pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2_arm64.deb pool/main/libu/libutempter/libutempter0_1.2.1-3build1_arm64.deb pool/main/t/tmux/tmux_3.4-1build1_arm64.deb'
+)
+# noble_chain <row of noble_chains>: that row as tool, arch, cloud (the source asked first),
+# canonical (the second), root (the path both serve the pool under) and packages.
+noble_chain() {
+  local words
+  read -r -a words <<<"$1"
+  tool=${words[0]} arch=${words[1]} cloud=${words[2]} canonical=${words[3]}
+  packages=("${words[@]:4}")
+  root=/${cloud#https://*/}
+}
+# Every pinned path taken and never answered.
+noble_stalls=$(jq -c 'map_values({mode: "stall"})' <<<"$noble_routes")
+
+echo "case: a first source that takes each connection and sends nothing is left after one ladder, and the second source serves every package"
+for chain in "${noble_chains[@]}"; do
+  noble_chain "$chain"
+  d="$work/noble-stalled-$tool-$arch"
+  noble_sources "$d" "$noble_stalls"
+  noble_seam='' noble_run "$d" "$tool" "$arch"
+  stop_server "$noble_first"
+  want_asked="$cloud/${packages[0]} " want_requests='' want_installs=''
+  for path in "${packages[@]}"; do
+    want_asked+="$canonical/$path "
+    want_requests+="$root/$path "
+    want_installs+="${path##*/} "
+  done
+  check "$tool on $arch: succeeds and runs the installed $tool" \
+    "$(is "$rc|$(contains "$out" "^$tool [0-9.]* (stand-in)$")" '0|true')"
+  check "$tool on $arch: asks $cloud for the first package, then $canonical for it and for each package after it" \
+    "$(is "$(noble_asked "$d")" "$want_asked")"
+  check "$tool on $arch: the real curl's attempt at the first source reaches its time limit (exit 28), and the log says the next source is asked" \
+    "$(has_text "$out" "::warning::install-noble-packages.sh: ${packages[0]##*/} did not download from $cloud/${packages[0]} (exit 28), a fault of the network, so the next source is asked")"
+  check "$tool on $arch: the first source took one request, for that package" \
+    "$(is "$(noble_requests "$d/first")" "$root/${packages[0]} ")"
+  check "$tool on $arch: the second source served each package once" "$(is "$(noble_requests "$d")" "$want_requests")"
+  check "$tool on $arch: the log names $canonical as the source of each package" \
+    "$(is "$(noble_named "$out")" "${want_asked#* }")"
+  check "$tool on $arch: installs those packages in one dpkg call" "$(is "$(noble_installs "$d")" "$want_installs")"
+done
+
+# The second source answers the first package's path with the second package's bytes.
+echo "case: a file of another sha256 from the second source, after a first that sends nothing, fails before dpkg"
+for chain in "${noble_chains[@]}"; do
+  noble_chain "$chain"
+  d="$work/noble-stalled-wrong-$tool-$arch"
+  name=${packages[0]##*/}
+  pin=$(awk -v tool="$tool" -v path="${packages[0]}" '$1 == tool && $3 == path { print $2 }' "$noble/scripts/install-noble-packages.sh")
+  wrong_routes=$(jq -c --arg path "$root/${packages[0]}" --arg other "$noble/pool/${packages[1]##*/}" \
+    '.[$path].path = $other' <<<"$noble_routes")
+  noble_sources "$d" "$noble_stalls"
+  noble_seam='' noble_routes=$wrong_routes noble_run "$d" "$tool" "$arch"
+  stop_server "$noble_first"
+  check "$tool on $arch: fails naming $name's pin and the source that served other bytes" \
+    "$(is "$rc|$(has_text "$out" "from $canonical/${packages[0]}, $name is not the package its pin $pin names, so nothing is installed")" '1|true')"
+  check "$tool on $arch: asks $cloud and then $canonical for that package, and no source for anything after it" \
+    "$(is "$(noble_asked "$d")" "$cloud/${packages[0]} $canonical/${packages[0]} ")"
+  check "$tool on $arch: runs dpkg only to read the architecture, so nothing is installed" \
+    "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
+done
+
+# The second source holds no package, so a request to it would fail the install.
+echo "case: a first source that serves is the only source asked"
+for chain in "${noble_chains[@]}"; do
+  noble_chain "$chain"
+  d="$work/noble-first-serves-$tool-$arch"
+  noble_sources "$d" "$noble_routes"
+  noble_seam='' noble_routes='{}' noble_run "$d" "$tool" "$arch"
+  stop_server "$noble_first"
+  want_asked='' want_installs=''
+  for path in "${packages[@]}"; do
+    want_asked+="$cloud/$path "
+    want_installs+="${path##*/} "
+  done
+  check "$tool on $arch: succeeds and runs the installed $tool" \
+    "$(is "$rc|$(contains "$out" "^$tool [0-9.]* (stand-in)$")" '0|true')"
+  check "$tool on $arch: asks $cloud for each package" "$(is "$(noble_asked "$d")" "$want_asked")"
+  check "$tool on $arch: the second source is asked nothing" "$(is "$(noble_requests "$d")" '')"
+  check "$tool on $arch: the log names $cloud as the source of each package" \
+    "$(is "$(noble_named "$out")" "$want_asked")"
+  check "$tool on $arch: installs those packages in one dpkg call" "$(is "$(noble_installs "$d")" "$want_installs")"
+done
+
+# An answer decides whether the next source is asked: a 503 is one the ladder tries again, so one
+# that outlasts the ladder is a fault of the network, and a 404 is one no retry changes. The second
+# source holds every package in both runs, so after the 404 a request to it would install zsh.
+echo "case: a first source that answers 503 to the end of its ladder is left for the second, and one that answers 404 ends the install"
+noble_chain "${noble_chains[0]}"
+d="$work/noble-first-503"
+noble_sources "$d" "$(jq -c 'map_values({mode: "status", code: 503})' <<<"$noble_routes")"
+noble_seam='' noble_run "$d" "$tool" "$arch"
+stop_server "$noble_first"
+check "a 503: zsh installs, each package asked of $canonical after one ladder at $cloud" \
+  "$(is "$rc|$(noble_asked "$d")" "0|$cloud/${packages[0]} $canonical/${packages[0]} $canonical/${packages[1]} ")"
+d="$work/noble-first-404"
+noble_sources "$d" '{}'
+noble_seam='' noble_run "$d" "$tool" "$arch"
+stop_server "$noble_first"
+check "a 404: fails on that answer, naming the address that gave it" \
+  "$(is "$rc|$(has_text "$out" "${packages[0]##*/} did not download from $cloud/${packages[0]} (exit 22), so nothing is installed")" '1|true')"
+check "a 404: the first source took one request, and the second none" \
+  "$(is "$(noble_asked "$d")|$(noble_requests "$d/first")|$(noble_requests "$d")" "$cloud/${packages[0]} |$root/${packages[0]} |")"
+check "a 404: runs dpkg only to read the architecture, so nothing is installed" \
+  "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
 
 # install-frozen-bun.sh under a stand-in bun first on PATH, which logs each call (the second it
 # starts, its directory and its arguments) and answers the calls in turn from the lines of

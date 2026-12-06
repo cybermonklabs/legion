@@ -10,10 +10,14 @@ according to <state dir>/routes.json (reloaded on each request):
     {
       "/path": {"mode": "file", "path": "/abs/file"},
       "/path": {"mode": "status", "code": 404},
-      "/path": {"mode": "500-for", "seconds": 60, "path": "/abs/file"}
+      "/path": {"mode": "500-for", "seconds": 60, "path": "/abs/file"},
+      "/path": {"mode": "stall"}
     }
 
-Appends `<monotonic> <method> <path>` to <state dir>/log for every request.
+A `stall` route takes the request and sends nothing: it holds the connection until the client
+closes it, as a source that accepts a connection and never answers does.
+
+Appends `<monotonic> <method> <path>` to <state dir>/log for every request, before it answers it.
 """
 from __future__ import annotations
 
@@ -80,6 +84,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             with open(spec["path"], "rb") as fh:
                 self._send_bytes(200, fh.read(), head_only)
+            return
+        if mode == "stall":
+            try:
+                while self.connection.recv(4096):
+                    pass
+            except OSError:
+                pass
+            self.close_connection = True
             return
         self._send_bytes(500, b"unknown mode\n", head_only)
 
