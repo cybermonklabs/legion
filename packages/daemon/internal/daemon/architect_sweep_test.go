@@ -340,7 +340,7 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: issue.Repo,
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: issue.Repo, Branch: claim.IssueBranch(key),
 			Number: 91, HeadSHA: "head-91", ConflictingHead: "head-91", State: record.PullRequestOpen}); err != nil {
 			return err
 		}
