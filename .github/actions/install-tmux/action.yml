@@ -2,7 +2,9 @@ name: Install tmux
 description: >-
   Uses the runner's tmux if it can report its version. Otherwise installs Ubuntu 24.04's tmux
   packages for the runner's architecture (amd64 or arm64), held to the sha256 pins of
-  .github/scripts/install-noble-packages.sh, which reads no apt index.
+  .github/scripts/install-noble-packages.sh, which reads no apt index and fetches each package on
+  ci_tools_curl's whole ladder, from the cloud mirror of Ubuntu's pool and, after a fault of the
+  network there, from Ubuntu's own. The step's log names the address each package came from.
 runs:
   using: composite
   steps:

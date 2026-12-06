@@ -1,0 +1,110 @@
+name: Scratch native package controls
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  packages:
+    name: native packages (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Force the missing-tool path without removing runner packages
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          echo "architecture: $(dpkg --print-architecture)"
+          git rev-parse HEAD
+          git rev-parse HEAD:.github/scripts/install-noble-packages.sh
+          mkdir -p "$RUNNER_TEMP/native-probes"
+          cat > "$RUNNER_TEMP/native-probes/probe" <<'SH'
+          #!/usr/bin/env bash
+          tool=${0##*/}
+          marker="$RUNNER_TEMP/native-$tool-seen"
+          if [ ! -e "$marker" ]; then
+            : > "$marker"
+            exit 127
+          fi
+          exec "/usr/bin/$tool" "$@"
+          SH
+          cp "$RUNNER_TEMP/native-probes/probe" "$RUNNER_TEMP/native-probes/zsh"
+          cp "$RUNNER_TEMP/native-probes/probe" "$RUNNER_TEMP/native-probes/tmux"
+          cat > "$RUNNER_TEMP/native-probes/sudo" <<'SH'
+          #!/usr/bin/env bash
+          printf '%s\n' "$*" >> "$NATIVE_SUDO_LOG"
+          exec /usr/bin/sudo "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/native-probes/"*
+          rm -f "$RUNNER_TEMP/native-zsh-seen" "$RUNNER_TEMP/native-tmux-seen"
+          echo "NATIVE_SUDO_LOG=$RUNNER_TEMP/native-sudo.log" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/native-probes" >> "$GITHUB_PATH"
+      - name: Install zsh
+        timeout-minutes: 11
+        uses: ./.github/actions/install-zsh
+        env:
+          CI_TOOLS_RETRY_WINDOW: 119
+      - name: Install tmux
+        timeout-minutes: 14
+        uses: ./.github/actions/install-tmux
+        env:
+          CI_TOOLS_RETRY_WINDOW: 90
+      - name: Check native commands and the actual dpkg calls
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          /usr/bin/zsh --version
+          /usr/bin/tmux -V
+          cat "$NATIVE_SUDO_LOG"
+          grep -q 'dpkg -G -i .*noble-zsh' "$NATIVE_SUDO_LOG"
+          grep -q 'dpkg -G -i .*noble-tmux' "$NATIVE_SUDO_LOG"
+      - name: A changed pin fails before native dpkg on each tool
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          for tool in zsh tmux; do
+            d="$RUNNER_TEMP/bad-pin-$tool"
+            mkdir -p "$d"
+            TOOL="$tool" BAD_DIR="$d" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          tool = os.environ['TOOL']
+          root = Path(os.environ['GITHUB_WORKSPACE'])
+          dest = Path(os.environ['BAD_DIR'])
+          arch = subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()
+          text = (root/'.github/scripts/install-noble-packages.sh').read_text()
+          pattern = re.compile(r'(?m)^(' + tool + r' )([0-9a-f]{64})( pool/.*/' + tool + r'_[^/]*_' + arch + r'\.deb)$')
+          def change(m):
+              digest = m[2]
+              return m[1] + ('1' if digest[0] == '0' else '0') + digest[1:] + m[3]
+          text, count = pattern.subn(change, text)
+          assert count == 1, count
+          script = dest/'install-noble-packages.sh'
+          script.write_text(text)
+          script.chmod(0o755)
+          (dest/'ci-tools.sh').symlink_to(root/'.github/scripts/ci-tools.sh')
+          (dest/'url-fetch.sh').symlink_to(root/'.github/scripts/url-fetch.sh')
+          PY
+            rm -f "$RUNNER_TEMP/native-$tool-seen"
+            : > "$NATIVE_SUDO_LOG"
+            set +e
+            "$d/install-noble-packages.sh" "$tool" > "$d/output.log" 2>&1
+            status=$?
+            set -e
+            cat "$d/output.log"
+            grep -q 'is not the package its pin .* names, so nothing is installed' "$d/output.log"
+            test "$status" -eq 1
+            test ! -s "$NATIVE_SUDO_LOG"
+            echo "$tool: the changed pin failed before any sudo/dpkg install call"
+          done
