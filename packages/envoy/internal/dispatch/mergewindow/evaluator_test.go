@@ -502,13 +502,15 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 // check-token mint fails once GitHub has named its installation holds them back alike: with one
 // place left in the installation's hour, o/r, whose mint fails at the first pass, keeps o/q's
 // success from that place a second later, and once its mint works again, past its retry time, its
-// failure takes the place. Negative controls: skipping o/r until its retry time, as a repository
-// that waits out its backoff is skipped where nothing else of its installation is planned, posts
-// o/q's success while o/r's failure waits, and the first row fails; letting a repository the pass
-// could not read, or one its judgement settled, hold back nothing posts o/q's success a second
-// later, and the next two rows fail; putting a repository whose mint failed in a group of its
-// own, as one whose installation lookup failed is, posts o/q's success in the last place, and the
-// last row fails.
+// failure takes the place; where o/q's success is already planned at that first pass, o/r keeps it
+// back there too, and the pass after both backoffs posts the failure and then the success.
+// Negative controls: skipping o/r until its retry time, as a repository that waits out its backoff
+// is skipped where nothing else of its installation is planned, posts o/q's success while o/r's
+// failure waits, and the first row fails; letting a repository the pass could not read, or one its
+// judgement settled, hold back nothing posts o/q's success a second later, and the next two rows
+// fail; putting a repository whose mint failed in a group of its own, as one whose installation
+// lookup failed is, posts o/q's success in the last place, and the fourth row fails, and, at the
+// pass that could not mint, posts it before o/r's failure can, and the last row fails.
 func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -523,6 +525,9 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 		// installation, and placesLeft how many posts the installation's hour has left (all at 0).
 		mintRefused bool
 		placesLeft  int
+		// siblingFirst is whether o/q opens its free pull request before the first pass, not a
+		// second after it.
+		siblingFirst bool
 		// fault is what fails of o/r in the pass a second later: "load", its one load, or
 		// "verdicts", the read of its posted verdicts once o/r has changed.
 		fault string
@@ -535,6 +540,7 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 		{name: "a repository's posted verdicts cannot be read", fault: "verdicts",
 			later: []string{"POST failure o/q #2"}, after: []string{"POST failure o/r #2", second}},
 		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, after: []string{first}},
+		{name: "a repository whose mint fails in the pass that plans its sibling's success", mintRefused: true, siblingFirst: true, after: []string{first, second}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -593,6 +599,9 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 					t.Fatalf("the first pass attempted %d check writes, want o/r's failure alone", n)
 				}
 			case row.mintRefused:
+				if row.siblingFirst {
+					prs["o/q"] = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), failed)}
+				}
 				h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
 				h.Pass()
 				requirePosts("the pass that could not mint o/r's check token")
