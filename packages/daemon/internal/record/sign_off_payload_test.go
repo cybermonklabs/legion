@@ -17,8 +17,8 @@ import (
 const signOffRefusal = "is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task is marked so"
 
 // The mark of the owner's sign-off rides on the merger's start in merging alone, the start the
-// move into merging owes after the sign-off (dispatch://INFRA-8036 R1): the outbox marks the
-// claim a row carrying it starts, and its launch waits in the wake pacing's first queue. A row
+// move into merging owes after the sign-off: the outbox marks the claim a row carrying it starts,
+// and its launch waits in the wake pacing's first queue. A row
 // that carries the mark and is anything else — another role's start, the merger's start of
 // another phase, a start with no task, another op — is refused before it is queued and refused
 // again where a stored row is decoded, so no other start can take the first queue by it. The

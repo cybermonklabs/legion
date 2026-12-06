@@ -16,9 +16,9 @@ const (
 	// must.
 	Second Queue = iota
 	// First is the queue of the wakes that must not wait behind a backlog: the merger's start
-	// after the owner's sign-off (dispatch://INFRA-8036), a wake for a role with an Envoy message
-	// waiting, which Envoy drops once its keep window ends, and the relaunch after a death charged
-	// to the role's own process.
+	// after the owner's sign-off, a wake for a role with an Envoy message waiting, which Envoy
+	// drops once its keep window ends, and the relaunch after a death charged to the role's own
+	// process.
 	First
 )
 
@@ -29,9 +29,8 @@ const firstRun = 3
 
 // String is the queue's name in a log line: "message" for First and "other" for Second. "message"
 // is the first queue's name in the log, whichever wake waits there — the merger's start after the
-// owner's sign-off (dispatch://INFRA-8036) and the relaunch after a charged death as well as a
-// message wake — and the line a first-queue wake writes names that wake's reason beside it
-// (supervise's WakeRanFields).
+// owner's sign-off and the relaunch after a charged death as well as a message wake — and the
+// line a first-queue wake writes names that wake's reason beside it (supervise's WakeRanFields).
 func (q Queue) String() string {
 	switch q {
 	case First:

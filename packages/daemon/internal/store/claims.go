@@ -63,7 +63,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation, c.suspended_by,
 	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
 	coalesce(c.review_launch_head, ''), coalesce(c.review_launch_generation, 0), c.delivered_rows,
-	c.last_turn_start, c.last_turn_end, c.message_mark_at, c.sign_off_mark_at,
+	c.last_turn_start, c.last_turn_end, c.message_mark_at, coalesce(c.sign_off_mark_row, 0), c.sign_off_mark_at,
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.session_run,
@@ -88,10 +88,13 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // publication or state event it queues share one transaction (putClaim).
 //
 // It never writes the claim's message mark (claims.message_mark_at) or its sign-off mark
-// (claims.sign_off_mark_at): a machine writes the whole claim it holds in memory, so a mark
-// written here would undo one made since that machine read the claim, and MarkClaimMessageTx and
-// MarkClaimSignOff alone write them. The one thing this write does to either mark is clear it as
-// the claim retires, since a retired claim takes none (MarkClaimMessageTx, MarkClaimSignOff).
+// (claims.sign_off_mark_row, claims.sign_off_mark_at): a machine writes the whole claim it holds in
+// memory, so a mark written here would undo one made since that machine read the claim, and
+// MarkClaimMessageTx and MarkClaimSignOff alone write them. The one thing this write does to
+// either mark is clear it as the claim retires. A retired claim takes no message mark
+// (MarkClaimMessageTx), but it takes the sign-off mark of the start that brings it back
+// (MarkClaimSignOff), and that start's admission writes the claim still retired (AdmitClaim), so
+// only the move into retired clears the sign-off mark.
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -629,7 +632,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			from unnest(claims.delivered_rows || excluded.delivered_rows) as delivered),
 		last_turn_start = excluded.last_turn_start, last_turn_end = excluded.last_turn_end,
 		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
-		sign_off_mark_at = case when excluded.state = 'retired' then null else claims.sign_off_mark_at end,
+		-- Cleared on the move into retired alone: a retired claim holds the mark of the start that
+		-- brings it back, whose admission writes it still retired (PutClaim's doc).
+		sign_off_mark_row = case when excluded.state = 'retired' and claims.state <> 'retired'
+			then null else claims.sign_off_mark_row end,
+		sign_off_mark_at = case when excluded.state = 'retired' and claims.state <> 'retired'
+			then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -1261,7 +1269,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &by,
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
-		&turnStart, &turnEnd, &messageMark, &signOffMark,
+		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,

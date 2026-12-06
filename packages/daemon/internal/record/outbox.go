@@ -1733,16 +1733,12 @@ type SuperviseRequest struct {
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
-	// sign-off of the issue's head (dispatch://INFRA-8036 R1): the transition's start of the merger
-	// where that move follows the sign-off (workflow's followsSignOff, startMarks.afterSignOff), and
-	// no other start. The outbox marks the merger's claim before it runs such a row
-	// (store.MarkClaimSignOff) and tells the claim's machine (supervise.SignOffMarked), so the
-	// launch it raises waits in the wake pacing's first queue, and keeps that queue across a restart
-	// and the end of a pause, until the merger's session is ready or takes a turn
-	// (supervise.Claim.SignOffMarked). The validation refuses it on every row but a `start` of the
-	// merger in merging that carries a task. A release before this key refuses a row that carries
-	// it (DisallowUnknownFields), so the way back of store migration 20261206053940_sign_off_wake
-	// takes it off every supervise row.
+	// sign-off of the issue's head (workflow's followsSignOff), and no other start. The outbox
+	// marks the merger's claim for this row before it runs it (store.MarkClaimSignOff), so the
+	// launch it raises waits in the wake pacing's first queue (supervise.Claim.SignOffMarked). The
+	// validation refuses it on every row but a `start` of the merger in merging that carries a
+	// task. A release before this key refuses a row that carries it (DisallowUnknownFields), so the
+	// way back of store migration 20261206053940_sign_off_wake takes it off every supervise row.
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
 }
 

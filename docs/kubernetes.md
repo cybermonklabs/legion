@@ -13120,8 +13120,10 @@ each issue's pod (every role of it alike) and the image probe's.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
-  The move into `merging` that follows an architect's sign-off marks the merger's start, and the outbox stores that mark on the merger's claim (`claims.sign_off_mark_at`) before it runs the start.
-  The mark stands until the merger's session is ready or takes a turn, so a restart and the end of a pause keep the merger in the first queue, and a later start of the merger in `merging` reads no mark (dispatch://INFRA-8036).
+  The move into `merging` that follows an architect's sign-off marks the merger's start, and the outbox stores that mark on the merger's claim, tied to that start's outbox row (`claims.sign_off_mark_row`, `claims.sign_off_mark_at`), before it runs the start.
+  The mark stands until the merger's session is ready or takes a turn, or until a later start row runs against the claim (dispatch://INFRA-8036).
+  So a restart and the end of a pause, which run no start row, keep the merger in the first queue, and a later start of the merger in `merging`, such as a held merge's retry or a move back into `merging` with no new sign-off, reads no mark.
+  A start row that only tells the merger news ends the mark too: the merger's waiting launch keeps its place, and only a restart before it runs puts it in the second queue.
   A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
   A change to the queues or to the pace can move that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later.

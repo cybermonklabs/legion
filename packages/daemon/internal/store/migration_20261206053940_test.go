@@ -35,10 +35,10 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 		}
 		return got
 	}
-	if !read(`select sign_off_mark_at is null from claims`) {
+	if !read(`select sign_off_mark_row is null and sign_off_mark_at is null from claims`) {
 		t.Fatal("the migration marked a claim it found")
 	}
-	execAll(t, st, `update claims set sign_off_mark_at = now()`)
+	execAll(t, st, `update claims set sign_off_mark_row = 7, sign_off_mark_at = now()`)
 	const (
 		marked = `{"op":"start","tree":"LEGION-208","role":"merger","generation":1,"phase":"merging","task":"Merge LEGION-208.","entry":3,"afterSignOff":true}`
 		plain  = `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","task":"Test LEGION-208.","entry":2}`
@@ -70,7 +70,7 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 		t.Fatalf("the release before refuses the merger's start the way back left: %v", err)
 	}
 	keptAllBut(t, "the tester's start", plain, payloads[1], "afterSignOff")
-	if !read(`select sign_off_mark_at is null from claims`) {
+	if !read(`select sign_off_mark_row is null and sign_off_mark_at is null from claims`) {
 		t.Fatal("the way back left a claim's sign-off mark standing")
 	}
 }

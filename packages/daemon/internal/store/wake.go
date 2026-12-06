@@ -155,56 +155,60 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 // MarkClaimSignOff is markClaimSignOffTx in a transaction of its own: the write the outbox makes
 // before it runs a start row that carries the mark of the owner's sign-off
 // (record.SuperviseRequest.AfterSignOff).
-func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, at time.Time) (time.Time, error) {
-	var mark time.Time
+func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, row int64, at time.Time) (int64, time.Time, error) {
+	var (
+		markRow int64
+		markAt  time.Time
+	)
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		mark, err = markClaimSignOffTx(ctx, tx, token, at)
+		markRow, markAt, err = markClaimSignOffTx(ctx, tx, token, row, at)
 		return err
 	})
-	return mark, err
+	return markRow, markAt, err
 }
 
-// markClaimSignOffTx marks the claim token for the merger's start that the move into merging owes
-// after the owner's sign-off, made at at (claims.sign_off_mark_at, dispatch://INFRA-8036 R1), and
-// answers the mark that stands once it has run, the zero time for none. A mark stands while it is
-// later than both the claim's last ready and its last turn start (supervise.Claim.SignOffMarked):
-// the merger's session next being ready ends it, and so does a turn of a session that was live
-// when the start came. at is written where no mark is recorded or the recorded one is earlier,
-// so an earlier at never replaces a later mark, and of two sign-offs the later is the one kept.
-// An at at or before the claim's last ready or last turn start is written all the same where it
-// is the later, and the answer is then no mark, which moves no wake: a retry of the start row,
-// whose at is the row's own creation time, after the merger got ready marks nothing that stands.
+// markClaimSignOffTx marks the claim token for the merger's start that start row row, made at at,
+// carries after the owner's sign-off (claims.sign_off_mark_row, claims.sign_off_mark_at), and
+// answers the mark that stands once it has run, 0 and the zero time for none: one whose row is
+// still the claim's last start row and whose time is later than both its last ready and its last
+// turn start (supervise.Claim.SignOffMarked). Of two marks the newer is kept, by row and then by
+// time, so a retry of an older row never replaces the mark of a newer one. The outbox has run the
+// row against the claim (supervise.Machine.StartedBy) before it marks it, so a retry of the row
+// after the merger got ready writes a mark that does not stand, which moves no wake.
 //
-// A retired claim takes no mark, and neither does a token of no claim; each answers the zero
-// time. Nothing waits for a retired claim, and its token's next run is another run's
-// (PutClaim clears the mark a claim holds as it retires).
+// A retired claim takes the mark too, since the start that brings it back is the row the mark is
+// of, and the outbox marks it before that start launches anything. A token of no claim takes none.
 //
-// It is the only write of the column but that clear. A machine writes the whole claim it holds in
-// memory (PutClaim), so a mark written with the claim would be undone by the next write of a
-// machine that read the claim before the mark was made.
-func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
-	var mark *time.Time
+// It is the only write of the columns but PutClaim's clear as a claim retires. A machine writes the
+// whole claim it holds in memory (PutClaim), so a mark written with the claim would be undone by
+// the next write of a machine that read the claim before the mark was made.
+func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, row int64, at time.Time) (int64, time.Time, error) {
+	var (
+		markRow int64
+		markAt  time.Time
+	)
 	err := tx.QueryRow(ctx, `with marked as (
-			update claims set sign_off_mark_at = $2 where token = $1 and state <> $3
-				and (sign_off_mark_at is null or sign_off_mark_at < $2)
-			returning sign_off_mark_at, last_ready, last_turn_start),
+			update claims set sign_off_mark_row = $2, sign_off_mark_at = $3 where token = $1
+				and (sign_off_mark_row is null or sign_off_mark_row < $2
+					or (sign_off_mark_row = $2 and sign_off_mark_at < $3))
+			returning sign_off_mark_row, sign_off_mark_at, last_start_row, last_ready, last_turn_start),
 		recorded as (
-			select sign_off_mark_at, last_ready, last_turn_start from marked
+			select sign_off_mark_row, sign_off_mark_at, last_start_row, last_ready, last_turn_start from marked
 			union all
-			select sign_off_mark_at, last_ready, last_turn_start from claims where token = $1 and state <> $3
-				and not exists (select 1 from marked))
-		select case when sign_off_mark_at > coalesce(last_ready, '-infinity')
-			and sign_off_mark_at > coalesce(last_turn_start, '-infinity') then sign_off_mark_at end
-		from recorded`,
-		string(token), at, string(supervise.StateRetired)).Scan(&mark)
+			select sign_off_mark_row, sign_off_mark_at, last_start_row, last_ready, last_turn_start from claims
+				where token = $1 and not exists (select 1 from marked))
+		select sign_off_mark_row, sign_off_mark_at from recorded
+		where sign_off_mark_row = last_start_row and sign_off_mark_at > coalesce(last_ready, '-infinity')
+			and sign_off_mark_at > coalesce(last_turn_start, '-infinity')`,
+		string(token), row, at).Scan(&markRow, &markAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, nil
+		return 0, time.Time{}, nil
 	}
 	if err != nil {
-		return time.Time{}, fmt.Errorf("mark the sign-off wake of %s: %w", token, err)
+		return 0, time.Time{}, fmt.Errorf("mark the sign-off wake of %s: %w", token, err)
 	}
-	return orZero(mark), nil
+	return markRow, markAt, nil
 }
 
 // CloseOpenResumes closes every resume of issue no first turn has stamped: what the transaction

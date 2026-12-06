@@ -1082,9 +1082,10 @@ What each part is for:
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
-  settlement) among them. The daemon stores the sign-off's mark on the merger's claim
-  (`claims.sign_off_mark_at`), and it stands until the merger's session is ready or takes a turn,
-  so a restart and the end of a pause keep the merger in the first queue. At each turn the pacing
+  settlement) among them. The daemon stores the sign-off's mark on the merger's claim, tied to the
+  start's outbox row (`claims.sign_off_mark_row`, `claims.sign_off_mark_at`), and it stands until
+  the merger's session is ready or takes a turn, or a later start row runs against the claim, so a
+  restart and the end of a pause keep the merger in the first queue. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate. The daemon's line

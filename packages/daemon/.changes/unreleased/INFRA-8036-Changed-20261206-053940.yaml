@@ -11,13 +11,13 @@ body: |-
 
     The daemon stores the mark on the merger's claim, so a restart or the end of a pause before
     the merger starts keeps it in the first queue; the mark ends when the merger's session is ready
-    or takes a turn. The line `supervise: wake ran` of a wake the first queue let out names why it
-    went ahead in `reason`: `sign-off`, `message` or `death`. A line of the second queue names no
-    reason.
+    or takes a turn, or when a later start row runs against the claim. The line
+    `supervise: wake ran` of a wake the first queue let out names why it went ahead in `reason`:
+    `sign-off`, `message` or `death`. A line of the second queue names no reason.
 
-    Store migration `20261206053940_sign_off_wake` adds `claims.sign_off_mark_at`. A rollback to a
-    release before it runs the way back in that migration's header first, with every daemon of the
-    database stopped.
+    Store migration `20261206053940_sign_off_wake` adds `claims.sign_off_mark_at` and
+    `claims.sign_off_mark_row`. A rollback to a release before it runs the way back in that
+    migration's header first, with every daemon of the database stopped.
 time: 2026-12-06T05:39:40Z
 custom:
     Issue: INFRA-8036
