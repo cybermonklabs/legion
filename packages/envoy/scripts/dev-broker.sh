@@ -520,30 +520,29 @@ DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 # with. Each entry is <binary>=<command directory under cmd/>. ---
 echo "dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay..." >&2
 mkdir -p "$BIN_DIR"
+built_count=0
+copied=()
 for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
   agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
   # DEV_BROKER_BROKER_BIN stands in for the broker's build.
   if [ "${entry%%=*}" = broker ] && [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
+    copied+=("broker from DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)")
     continue
   fi
   if [ "${entry%%=*}" = agent-secrets ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
     cp "$DEV_BROKER_AGENT_SECRETS_BIN" "$BIN_DIR/agent-secrets"
+    copied+=("agent-secrets from DEV_BROKER_AGENT_SECRETS_BIN ($DEV_BROKER_AGENT_SECRETS_BIN)")
     continue
   fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  built_count=$((built_count + 1))
 done
-# The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
-# cold build cache the six builds take far longer than the start of what they built.
-if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
-  echo "dev-broker: built four into $BIN_DIR; broker and agent-secrets are copies of DEV_BROKER_BROKER_BIN and DEV_BROKER_AGENT_SECRETS_BIN" >&2
-elif [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
-  echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
-elif [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
-  echo "dev-broker: built five into $BIN_DIR, and agent-secrets is a copy of DEV_BROKER_AGENT_SECRETS_BIN ($DEV_BROKER_AGENT_SECRETS_BIN)" >&2
-else
-  echo "dev-broker: built all six into $BIN_DIR" >&2
-fi
+# The completion marker github-profile-check.sh waits for also reports the loop's copies.
+echo "dev-broker: built $built_count, copied ${#copied[@]} into $BIN_DIR" >&2
+for copy in "${copied[@]}"; do
+  echo "dev-broker: copied $copy" >&2
+done
 
 # await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
 # Waits for a line one process logs, and fails the run the moment that process dies instead of
