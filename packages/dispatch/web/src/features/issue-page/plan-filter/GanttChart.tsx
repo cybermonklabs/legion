@@ -13,16 +13,16 @@ import {
 
 import {
   pageGanttActual,
-  pageGanttDue,
-  pageGanttGrid,
   pageGanttLink,
   pageGanttLinkFocused,
   pageGanttLinkWarning,
-  pageGanttNow,
-  pageGanttOverrun,
   pageGanttPlanned,
   pageGanttWait,
+  pageGuideLineBg,
+  pageInkBg,
+  pageInkBorder,
   pagePaperBg,
+  pageWaitingBg,
 } from "../../../theme/classes";
 import {
   pageInkText,
@@ -48,10 +48,12 @@ import type {
 /**
  * The Gantt chart (dispatch://INFRA-5519 R2 to R5, R7, R8): the one component that draws rows of
  * the chart's own type (`GanttRow`) on one time axis, as `planChart` (`plan-order.ts`) lays them
- * out. The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). It knows nothing of
- * tasks, issues or the issue page: its caller hands it the words of each row, the handlers of
- * focus, Enter and leave, the landing, and the hooks that place a row on screen and let go of
- * the focused row, so it imports no hook of the issue page.
+ * out. The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
+ * the words of each row (`renderLabel`, `renderFacts`, `renderCycle` and `third`), the handlers
+ * of a row's focus and Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address
+ * names (`land`, `onLand`), and two hooks: `placeRow`, which each row calls to place itself on
+ * screen, and `releaseFocus`, which the chart calls with its own leave to let go of the focused
+ * row as the focus leaves the chart.
  *
  * The chart draws its head row, then its rows in the layout's order, with the arrows over them.
  * The head row's groups are, in this order: the heading over the rows' labels; the axis, with
@@ -117,14 +119,13 @@ export function axisTicksFor(width: number): number {
   return Math.min(12, Math.floor(width / 48));
 }
 
-/** The caller's hook that places a focused row on screen, the Plan view's the outline's own
- *  (`NodeRow.tsx`'s `useRowOnScreen`): each row calls it once, with its element and whether it
- *  holds the focus, and hands what it answers to the row's `onPointerDown`. */
+/** The caller's hook that places a focused row on screen: each row calls it once, with its
+ *  element and whether it holds the focus, and hands what it answers to the row's
+ *  `onPointerDown`. */
 export type PlaceRow = (row: RefObject<HTMLElement | null>, focused: boolean) => () => void;
 
-/** The caller's hook that lets go of the chart's row as the focus leaves the chart, the Plan
- *  view's the outline's own rule (`IssueTree.tsx`'s `useReleaseFocus`): the chart calls it once
- *  with its own `onLeave`, and its answer is the tree's blur handler. */
+/** The caller's hook that lets go of the chart's row as the focus leaves the chart: the chart
+ *  calls it once with its own `onLeave`, and its answer is the tree's blur handler. */
 export type ReleaseFocus = (
   onLeave: () => void
 ) => (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => void;
@@ -677,7 +678,7 @@ const AxisGrid = memo(function AxisGrid({ axis }: { axis: GanttAxis }): ReactNod
     <span aria-hidden="true" className="absolute inset-0 block max-[761px]:hidden">
       {axis.ticks.map((tick) => (
         <i
-          className={`absolute inset-y-0 w-px ${pageGanttGrid}`}
+          className={`absolute inset-y-0 w-px ${pageGuideLineBg}`}
           key={tick.at}
           style={lineStyle(axis, tick.at)}
         />
@@ -740,7 +741,7 @@ const AxisHead = memo(function AxisHead({
         <>
           <i
             aria-hidden="true"
-            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageGanttDue}`}
+            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
             style={lineStyle(axis, due)}
           />
           <span
@@ -756,7 +757,7 @@ const AxisHead = memo(function AxisHead({
       )}
       <i
         aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
+        className={`absolute inset-y-0 w-px ${pageInkBg}`}
         style={lineStyle(axis, now)}
       />
       <span
@@ -835,7 +836,7 @@ function TimeMarks({
     <>
       <i
         aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
+        className={`absolute inset-y-0 w-px ${pageInkBg}`}
         data-at={iso(now)}
         data-plan-now=""
         style={lineStyle(axis, now)}
@@ -843,7 +844,7 @@ function TimeMarks({
       {due === undefined ? null : (
         <i
           aria-hidden="true"
-          className={`absolute inset-y-0 w-0 border-l border-dashed ${pageGanttDue}`}
+          className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
           data-at={iso(due)}
           data-plan-due=""
           style={lineStyle(axis, due)}
@@ -979,7 +980,7 @@ function BarRow({
         {overrun === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`absolute top-[18px] block h-1 ${pageGanttOverrun} max-[761px]:top-1.5`}
+            className={`absolute top-[18px] block h-1 ${pageWaitingBg} max-[761px]:top-1.5`}
             data-from={iso(overrun.from)}
             data-plan-overrun={row.key}
             data-to={iso(overrun.to)}

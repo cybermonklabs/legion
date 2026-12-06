@@ -283,9 +283,9 @@ interface RowTimes {
   readonly start?: number;
 }
 
-/** The latest end when all are known; the fallback when there are none. */
-function latest(ends: readonly (number | undefined)[], fallback: number): number | undefined {
-  let found = fallback;
+/** The latest end when all are known; minus infinity when there are none. */
+function latest(ends: readonly (number | undefined)[]): number | undefined {
+  let found = Number.NEGATIVE_INFINITY;
   for (const end of ends) {
     if (end === undefined) return undefined;
     found = Math.max(found, end);
@@ -330,10 +330,8 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
           : [timesOf(other).end];
       });
     const blockers = endsOf("blocked_by");
-    const merged = latest(endsOf("merge_after"), Number.NEGATIVE_INFINITY);
-    const start =
-      row.start ??
-      (blockers.length === 0 ? (row.plansFrom ?? now) : latest(blockers, Number.NEGATIVE_INFINITY));
+    const merged = latest(endsOf("merge_after"));
+    const start = row.start ?? (blockers.length === 0 ? (row.plansFrom ?? now) : latest(blockers));
     const open = row.end === undefined && row.ended !== true;
     const plannedEnd =
       start === undefined || row.estimate === undefined ? undefined : start + row.estimate * MINUTE;

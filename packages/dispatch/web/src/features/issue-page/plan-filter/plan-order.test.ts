@@ -22,7 +22,7 @@ const NOW = Date.parse("2026-11-24T19:00:00Z");
 const HOUR = 3_600_000;
 const OPTIONS = { now: NOW, ticks: 12, timeZone: "America/Los_Angeles" };
 
-/** Main's task nodes go through the same adapter as the view. Chart cases give each block 1h. */
+/** Task nodes go through the same adapter as the view. Chart cases give each block 1h. */
 function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly GanttEntry[] {
   const plan = artifact("artifact-plan", PLAN);
   const blocks: ArtifactBlock[] = estimated
@@ -256,7 +256,7 @@ test("a plan with no tasks draws nothing", () => {
   expect(planOrder([])).toEqual([]);
 });
 
-test("both dependency kinds take main's walk and cycle grouping, and duplicate keys keep their first row", () => {
+test("both dependency kinds place each row after what it needs and group a cycle, and duplicate keys keep their first row", () => {
   const rows = [
     { dependsOn: [{ key: "b", kind: "merge_after" as const }], key: "c", label: "C" },
     { dependsOn: [], key: "free", label: "Free" },
@@ -287,7 +287,7 @@ test("both dependency kinds take main's walk and cycle grouping, and duplicate k
   ]);
 });
 
-// The old one-unit bars now use wall-clock times and each task's 1h block estimate.
+// Each task holds its 1h block estimate on the wall clock, from now or from its needs' ends.
 test("a bar starts where every task it needs has ended", () => {
   const chart = planChart(
     taskOrder([task("t1"), task("t2", ["t1"]), task("t3", ["t1"]), task("t4", ["t2", "t3"])], true),

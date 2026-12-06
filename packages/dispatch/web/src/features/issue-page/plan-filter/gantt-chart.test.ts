@@ -76,7 +76,7 @@ function theIssue(closedAt: string | null = null): IssueDetails {
   };
 }
 
-/** One task as main's Plan view builds it: its block node id, words and needs chips. */
+/** One task as the Plan view builds it: its block node id, words and needs chips. */
 function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
   return node({
     id: blockNodeId(PLAN_SLUG, blockId),
@@ -643,7 +643,7 @@ test("X open past its planned end", () => {
   }
 });
 
-// R2 and Reading 9: Y has no estimate, so its end is not known; X waits on it and names it.
+// R2: Y has no estimate, so its end is not known; X waits on it and names it.
 test("Y with no estimate and X blocked by Y", () => {
   for (const layout of bothCharts([
     { label: "Y" },
@@ -751,9 +751,9 @@ test("X open past its planned end, merging after a Y that has an actual end", ()
   ]);
 });
 
-// R2 and Reading 8: X's start is known and it has an estimate, but the end of the row it merges
-// after is not, so its end is not known: it draws no planned bar, and with it no overrun and no
-// wait line, though now is past its start and its estimate.
+// R2: X's start is known and it has an estimate, but the end of the row it merges after is not,
+// so its end is not known: it draws no planned bar, and with it no overrun and no wait line,
+// though now is past its start and its estimate.
 test("X started, with an estimate, merging after an open issue row Y with no estimate", () => {
   const layout = chartOf(
     asIssues([{ label: "Y" }, { estimate: 30, label: "X", mergesAfter: ["Y"], start: "18:00" }])
@@ -782,7 +782,7 @@ test("a row that draws no planned bar draws no overrun and no wait line", () => 
   });
 });
 
-// R3 and Reading 6: an arrow is drawn where a shape of each of its rows meets it.
+// R3: an arrow is drawn where a shape of each of its rows meets it.
 test("an arrow is drawn only where both of its ends are drawn", () => {
   const layout = chartOf(
     asIssues([
@@ -803,8 +803,8 @@ test("an arrow is drawn only where both of its ends are drawn", () => {
   expect(links(layout).map((arrow) => arrow.link)).toEqual(["Y > W"]);
 });
 
-// Reading 6: an issue whose close is known and whose start is not draws no shape, so no arrow
-// leaves it, though X plans from its close.
+// An issue whose close is known and whose start is not draws no shape, so no arrow leaves it,
+// though X plans from its close.
 test("an issue row with a close and no start draws no shape and no arrow", () => {
   const layout = chartOf(
     issueRows(
@@ -1089,9 +1089,9 @@ test("a span shorter than one hour is drawn one hour long", () => {
   expect(ticksOf(layout)).toEqual([t("19:00"), t("20:00")]);
 });
 
-// R6 and Reading 3: a Legion task's actual start is the start of its earliest record. The first
-// test of INFRA-5519's captured read: `dispatch api --path /api/v1/issues/INFRA-5519/steps`, read
-// on 2026-11-30.
+// R6: a Legion task's actual start is the start of its earliest record. The first test of
+// INFRA-5519's captured read: `dispatch api --path /api/v1/issues/INFRA-5519/steps`, read on
+// 2026-11-30.
 test("one task with two records, the second still running", () => {
   const chart = capturedTask(capturedSteps("INFRA-5519"), "chart");
   expect(chart.steps?.map((one) => one.ended_at === null)).toEqual([false, true]);
@@ -1256,8 +1256,8 @@ test("a task id that names no plan task", () => {
   ]);
 });
 
-// R6 at version 22: its architect replaced `default` with an owner's plan, whose task started
-// after `default` stopped, so `default` ends where it stopped.
+// R6: in INFRA-5519's captured read, its architect replaced `default` with an owner's plan, whose
+// task started after `default` stopped, so `default` ends where it stopped.
 test("the task default whose newest record ended with the result stopped, and a task that started after that end", () => {
   const captured = capturedSteps("INFRA-5519");
   const rows = planTaskRows({
@@ -1309,9 +1309,9 @@ test("a stopped last record with no task started after it: the task is open", ()
   ]);
 });
 
-// Departure 8: a failed merge, or a record after a merge, means the work goes on. No failed merge
-// record was found among the issues read on 2026-11-30, so the case is built from INFRA-3863's
-// passed merge record with its result set to failed.
+// A failed merge, or a record after a merge, means the work goes on. No failed merge record was
+// found among the issues read on 2026-11-30, so the case is built from INFRA-3863's passed merge
+// record with its result set to failed.
 test("a failed merge record, then a step: the task is open (INFRA-3863's merge record with its result set to failed)", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const [step, retro, merge] = captured.steps ?? [];
@@ -1357,8 +1357,7 @@ test("a first record with no start: the actual start is the earliest start", () 
   expect(row?.start).toBe(Date.parse("2026-11-28T19:34:50.196923Z"));
 });
 
-// Reading 2: a Legion task gives its times to the task of its block id in the plan document
-// alone.
+// A Legion task gives its times to the task of its block id in the plan document alone.
 test("a block of the spec with a Legion task's id matches nothing", () => {
   const rows = planTaskRows({
     issue: theIssue(),
@@ -1380,8 +1379,8 @@ test("a block of the spec with a Legion task's id matches nothing", () => {
   ]);
 });
 
-// R6 and Reading 4: the plan's tasks that Legion does not run on their own plan from the actual
-// start of Legion's run.
+// R6: the plan's tasks that Legion does not run on their own plan from the actual start of
+// Legion's run.
 test("the plan's tasks with no Legion task of their own plan from Legion's run's start", () => {
   const layout = chartOf(
     planTaskRows({
@@ -1402,8 +1401,8 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
   });
 });
 
-// Reading 4: the tasks Legion's run carries end when it ends; an ended task is not open, so its
-// end is not held to now and it draws no overrun.
+// The tasks Legion's run carries end when it ends; an ended task is not open, so its end is not
+// held to now and it draws no overrun.
 test("the tasks Legion's run carries are ended when it ends by a passed merge record", () => {
   const rows = planTaskRows({
     issue: theIssue(),
@@ -1457,7 +1456,7 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
   });
 });
 
-// Reading 5: the issue's close ends every own task.
+// The issue's close ends every own task.
 test("an own task of a closed issue with no Legion task is ended at the close", () => {
   const rows = planTaskRows({
     issue: theIssue(clock("18:00")),

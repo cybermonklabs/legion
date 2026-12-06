@@ -23,8 +23,8 @@ import {
   pageFocusedRow,
   pageGanttLink,
   pageGanttLinkWarning,
-  pageGanttOverrun,
   pageGanttWait,
+  pageWaitingBg,
 } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
@@ -2052,8 +2052,8 @@ test("the written order reads the cached blocks and sends no blocks read of its 
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1"), D("t3")]);
     await act(async () => {
       client.setQueryData(
-        ["artifact", PLAN_ARTIFACT, "blocks"],
-        ["t3", "t1", "t2"].map((id) => ({ id }))
+        artifactBlocksQuery(PLAN_ARTIFACT).queryKey,
+        ["t3", "t1", "t2"].map((id) => taskBlock(id))
       );
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 0);
@@ -2264,7 +2264,7 @@ test("the overrun is drawn after the wait line, in the page's orange", () => {
       { from: NOW - 90 * MINUTE, to: NOW + 180 * MINUTE },
       { from: NOW - 90 * MINUTE, to: NOW },
     ]);
-    expect(overrun?.getAttribute("class")).toContain(pageGanttOverrun);
+    expect(overrun?.getAttribute("class")).toContain(pageWaitingBg);
     expect(
       wait !== null &&
         overrun !== null &&
@@ -2807,8 +2807,8 @@ test("an issue whose steps read holds only the task default draws the switch and
   }
 });
 
-// An issue with no plan task and a steps read with no task draws the empty line, as before, and no
-// switch, after the one steps read the view sends.
+// An issue with no plan task and a steps read with no task draws the empty line and no switch,
+// after the one steps read the view sends.
 test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);

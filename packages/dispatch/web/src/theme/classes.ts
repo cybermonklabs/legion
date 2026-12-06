@@ -1064,20 +1064,17 @@ export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`,
  *  dispatch://INFRA-5519 R2 to R4): a row's planned bar, the step's tint inside a solid rule of
  *  the step's colour; its actual bar, solid in the step's colour; the wait line from its planned
- *  end to the end of the row it merges after, in the neutral quiet grey; the overrun from its
- *  planned end to now, in the page's orange, drawn over the wait line it covers; the now line in
- *  the ink, and the due mark a dashed rule of the ink; the axis's faint lines. An arrow between
- *  two rows is a stroke: the quiet grey, the step's colour while one of its rows holds the focus,
- *  and the page's orange where the actual times break its order. Each shape stands beside words
- *  that say what it shows - the row's facts and reason, the head row's ticks, "Now" and "Due" -
- *  so none is the only thing that says it. */
+ *  end to the end of the row it merges after, in the neutral quiet grey. An arrow between two
+ *  rows is a stroke: the quiet grey, the step's colour while one of its rows holds the focus, and
+ *  the page's orange where the actual times break its order. The chart draws its other shapes
+ *  with the page's own tokens: the overrun from a row's planned end to now in the page's orange
+ *  (`pageWaitingBg`), drawn over the wait line it covers; the now line in the ink (`pageInkBg`),
+ *  and the due mark a dashed rule of the ink (`pageInkBorder`); the axis's faint lines
+ *  (`pageGuideLineBg`). Each shape stands beside words that say what it shows - the row's facts
+ *  and reason, the head row's ticks, "Now" and "Due" - so none is the only thing that says it. */
 export const pageGanttPlanned = "border-page-step bg-page-step-tint";
 export const pageGanttActual = "bg-page-step";
 export const pageGanttWait = "bg-page-quiet";
-export const pageGanttOverrun = "bg-page-waiting";
-export const pageGanttNow = "bg-page-ink";
-export const pageGanttDue = "border-page-ink";
-export const pageGanttGrid = "bg-page-line";
 export const pageGanttLink = "stroke-page-quiet";
 export const pageGanttLinkFocused = "stroke-page-step";
 export const pageGanttLinkWarning = "stroke-page-waiting";

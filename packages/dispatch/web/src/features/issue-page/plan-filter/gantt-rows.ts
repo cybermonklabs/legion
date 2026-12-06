@@ -93,6 +93,18 @@ export function neededIds(task: TreeNode): readonly string[] {
   ];
 }
 
+/** The earliest start of a task's records, where one has started. */
+function startOf(task: StepTask): string | undefined {
+  let earliest: string | undefined;
+  for (const record of task.steps ?? []) {
+    const started = record.started_at;
+    if (started !== null && (earliest === undefined || compareTimestamps(started, earliest) < 0)) {
+      earliest = started;
+    }
+  }
+  return earliest;
+}
+
 /**
  * The earliest record starts the task. Only a passed last merge, a stopped last record followed
  * by another task's start, or the issue's close ends it. A failed or running merge ends nothing,
@@ -103,19 +115,6 @@ function actualTimes(
   read: readonly StepTask[],
   closedAt: string | null
 ): Pick<GanttRow, "end" | "start"> {
-  const startOf = (one: StepTask): string | undefined => {
-    let earliest: string | undefined;
-    for (const record of one.steps ?? []) {
-      const started = record.started_at;
-      if (
-        started !== null &&
-        (earliest === undefined || compareTimestamps(started, earliest) < 0)
-      ) {
-        earliest = started;
-      }
-    }
-    return earliest;
-  };
   const start = startOf(task);
   const last = task.steps?.at(-1);
   const stopped = last?.result === "stopped" ? last.ended_at : null;
