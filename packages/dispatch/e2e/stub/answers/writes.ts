@@ -123,12 +123,6 @@ export const WRITES_TABLE: WritesTable = {
 
   "POST /api/v1/issues/{key}/comments": {
     changes: [
-      // Inserts the comment row on `{key}`:
-      // packages/envoy/internal/dispatch/api/comment_create.go:318-320,1375-1382
-      {
-        route: "/api/v1/issues/{key}/comments",
-        bind: { key: { kind: "writePath", param: "key" } },
-      },
       // Appends `comment.created` owned by the issue, advancing `issues.last_seq` and `updated_at`:
       // packages/envoy/internal/dispatch/api/comment_create.go:319,1423-1425
       // packages/envoy/internal/dispatch/events/broker.go:252-255
