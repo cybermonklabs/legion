@@ -89,10 +89,11 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("packages/contracts/fixtures/shown-values.json", f"`packages/dispatch/web/src/features/refs/Timestamp.test.tsx#shownValues` and `packages/dispatch/web/src/features/project/board-model.test.ts#shownValues` import it, so {DISPATCH_UI_TYPECHECK} compiles them and {at('dispatch-ui', 'Test dispatch dashboard')} runs those tests"),
     ("packages/contracts/fixtures/rendered-answers.json", f"`packages/dispatch/web/src/features/refs/MarkdownBody.rendered-answers.test.tsx#renderedAnswers` imports it, so {DISPATCH_UI_TYPECHECK} compiles it and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),
     # The census groups read files outside the two packages: the scripts group each workflow's
-    # steps, each shell script of .github/scripts that a step runs and docs/testing.md, and the
-    # guidance group each tracked file that names the package README's path. Each file below
-    # holds a place or a citation now; the daily run of every job finds a new one.
-    ("docs/testing.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE` reads it as a guide of both packages, and the commands it names are places that {CENSUS} prints"),
+    # steps, each shell script of .github/scripts that a step runs and each rule of the testing
+    # guide (docs/testing/*.md), and the guidance group each tracked file that names the package
+    # README's path. Each file below holds a place or a citation now; the daily run of every job
+    # finds a new one.
+    ("docs/testing/*.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE_RULES` reads each as a guide of both packages, and the commands each names are places that {CENSUS} prints"),
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
     (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
