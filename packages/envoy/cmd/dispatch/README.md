@@ -1080,9 +1080,10 @@ It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 fo
 Its `queue_stays_kept` and `queue_stays_withheld` count the heads a queue stay or the cap's keep kept as published, and those left with no run because none was published there.
 Every GitHub call of the window made with an installation token, of the reconcile and of the evaluator, the reads that confirm the conflict worker's token mints included, is counted in the GitHub rate reading under the caller `merge_window` (`mergewindow.GitHubCaller`, below); a mint itself runs under the App's JWT, which no count holds.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
-An App without Checks write is tried again at the pass backoff, or, where its token ran out before the repository's patches, in a minute, so these lines show what those tries cost.
+An App without Checks write is tried again at the pass backoff, so these lines show what those tries cost.
 The evaluator asks for a token restricted to the configured repository and Checks write, and reads it again before the repository's patches, which post after every later repository is judged; a token with a minute or less of its life left is minted anew.
 Without that grant it posts nothing and logs one error per repository until it can mint the token.
+The renewal before the patches is bounded by the same mint retry time as a mint at the start of a pass, without the give-way bound's one mint: while `merge_window_passes.mint_retry_at` or the replica's remembered failure is ahead it mints nothing and the repository's patches wait for that time, and a refused renewal stores its own retry time for every replica, as any refused mint does.
 The conflict worker receives a separate token restricted to the repository and Contents read.
 The ordinary Dispatch client continues to mint only read tokens.
 

@@ -276,7 +276,8 @@ type member struct {
 	repo, owner, name string
 	// order is the repository's place in Repos.
 	order int
-	// token is a cached or newly minted check token; mintErr is a due repository's mint failure.
+	// token is a cached or newly minted check token; mintErr is a due repository's mint failure,
+	// or the refusal of its renewal before its patches (renew).
 	token   string
 	mintErr error
 	log     *slog.Logger
@@ -429,14 +430,16 @@ func (e *Evaluator) installations(lease *pgxpool.Conn, members []*member) []inst
 	return groups
 }
 
-// mintCheckToken mints due repository m's check token and settles what the attempt learned: a
-// refusal stores its deadline here and, through recordMintRetry, for every replica; a success ends
-// that stored cooldown. At the give-way bound beginGiveWayMint first stamps the unread gap's one
-// attempt, so the mint is made even inside the cooldown.
+// mintCheckToken mints repository m's check token and settles what the attempt learned: a refusal
+// stores its deadline here and, through recordMintRetry, for every replica; a success ends that
+// stored cooldown. At the give-way bound beginGiveWayMint first stamps the unread gap's one
+// attempt, so the mint is made even inside the cooldown; that mint is then spent, so the renewal
+// before the repository's patches (renew) gets none.
 func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 	if m.mintErr = e.beginGiveWayMint(lease, m); m.mintErr != nil {
 		return
 	}
+	m.mintGiveWaySince = time.Time{}
 	m.token, m.mintErr = e.repoToken(m.ctx, m.owner, m.name, m.repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
 	if m.mintErr != nil {
 		until := e.boundMintFailure(m.repo, m.mintErr, e.clock().Now(), tries)
@@ -447,6 +450,7 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 	// Only a fresh mint's success ends another replica's cooldown.
 	if !m.state.mintRetryAt.IsZero() {
 		e.recordMintRetry(lease, m, nil)
+		m.state.mintRetryAt = time.Time{}
 	}
 	e.mu.Lock()
 	delete(e.mintFailures, m.repo)
@@ -578,11 +582,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures)
 	}
 	if m.mintErr != nil {
-		if errors.Is(m.mintErr, githubapp.ErrNoChecksWrite) {
-			e.noChecksWrite(log, m.repo)
-		} else {
-			log.Error("dispatch: merge window: mint the repository's check token", "error", m.mintErr)
-		}
+		e.logMintFailure(log, m.repo, m.mintErr)
 		return nil, settle(m.state.mintRetryAt)
 	}
 	workerCtx, cancel := e.clock().WithTimeout(ctx, askTimeout)
@@ -631,6 +631,16 @@ func (e *Evaluator) end(p *publication) time.Time {
 	}
 	p.logPass()
 	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures)
+}
+
+// logMintFailure logs on log why repo's check token could not be minted: a missing Checks write
+// once (noChecksWrite), anything else as an error.
+func (e *Evaluator) logMintFailure(log *slog.Logger, repo string, err error) {
+	if errors.Is(err, githubapp.ErrNoChecksWrite) {
+		e.noChecksWrite(log, repo)
+		return
+	}
+	log.Error("dispatch: merge window: mint the repository's check token", "error", err)
 }
 
 // noChecksWrite logs on log that the App cannot write repo's check runs, once until a pass of repo
@@ -1080,24 +1090,36 @@ func (e *Evaluator) patch(publications []*publication) {
 	}
 }
 
-// renew reads repository p's check token again: one with a minute or less of its life left is
-// minted anew (repoToken), as at the start of the repository's pass. A mint that fails ends p's
-// posting; an App without Checks write is tried again in a minute, as at the start.
+// renew reads repository p's check token again before its patches, which post after every later
+// repository is judged. A live cached token (cachedRepoToken) serves; one with a minute or less of
+// its life left is minted anew by the rule of a mint at the start of the repository's pass, but
+// with no give-way mint: nothing is minted while the stored mint retry time or this replica's
+// remembered failure (mintFailures) is ahead, and otherwise mintCheckToken mints, so a refusal
+// stores its retry time for every replica and a success clears it. A held mint ends p's posting
+// until that retry time with no line of its own, as a held repository's pass at the start does; a
+// refused one is logged as at the start (logMintFailure) and ends it until its new retry time.
 func (e *Evaluator) renew(p *publication) {
 	if p.stopped {
 		return
 	}
-	token, err := e.repoToken(p.ctx, p.owner, p.name, p.repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
-	switch {
-	case errors.Is(err, githubapp.ErrNoChecksWrite):
-		e.noChecksWrite(p.log, p.repo)
-		p.stop(e.clock().Now().Add(time.Minute))
-	case err != nil:
-		p.log.Error("dispatch: merge window: mint the repository's check token", "error", err)
-		p.stop(time.Time{})
-	default:
+	if token := e.cachedRepoToken(p.repo, &e.checkTokens); token != "" {
 		p.token = token
+		return
 	}
+	e.mu.Lock()
+	failed := e.mintFailures[p.repo]
+	e.mu.Unlock()
+	switch now := e.clock().Now(); {
+	case now.Before(p.state.mintRetryAt):
+	case now.Before(failed.until):
+		p.state.mintRetryAt = failed.until
+	default:
+		if e.mintCheckToken(p.lease, p.member, failed.tries); p.mintErr == nil {
+			return
+		}
+		e.logMintFailure(p.log, p.repo, p.mintErr)
+	}
+	p.stop(p.state.mintRetryAt)
 }
 
 // post makes one post of repository p within PostsPerMinute and PostsPerHour, or for the numbers
