@@ -200,6 +200,7 @@ var checkKinds = map[string]checkClass{
 	"issue_links.issue_links_check":                                                   rowInvariant,
 	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
 	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
+	"issue_resolved_fill.issue_resolved_fill_singleton_check":                         singleton,
 	"issue_sessions_fill.issue_sessions_fill_singleton_check":                         singleton,
 	"issues.issues_claim_complete":                                                    rowInvariant,
 	"issues.issues_task_progress_complete":                                            rowInvariant,
