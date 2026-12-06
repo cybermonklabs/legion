@@ -8,7 +8,10 @@ package delivery
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -31,7 +34,8 @@ type windowQueue struct {
 // place is read again; a move recorded after that keeps the row's queue place unread until the
 // next read, which its notification wakes (WindowReconcile.Run). The reads are made one at a
 // time under the reconcile's lease, so a read writes over an older one only. A row the read
-// would leave as it is gets no write, so a read that changes nothing wakes no evaluator.
+// would leave as it is gets no write, so a read that changes nothing wakes no evaluator. It also
+// records the queue whole, its entries in order (recordWindowQueue), in a table that wakes nobody.
 //
 // Each entry's head is a merge group, recorded with the default branch's head as its base_sha:
 // the read does not ask for the entry's own base commit, and nothing reads the column. A group no
@@ -67,7 +71,8 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		err = errors.Join(err, writeErr)
 	}()
 	queued := map[int]string{}
-	groups := []string{} // never nil: a nil slice is SQL null, which would prune no group
+	groups := []string{}             // never nil: a nil slice is SQL null, which would prune no group
+	recorded := []windowQueueEntry{} // never nil: a nil slice is SQL null, which the column refuses
 	everyPull, everyHead := true, true
 	// The newest queue move recorded before the read: a sequence's value is no transaction's, so
 	// it counts a move whose transaction has not committed yet, and that move's event reached
@@ -94,7 +99,9 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 							Head *struct {
 								OID string `json:"oid"`
 							} `json:"headCommit"`
-							Pull *struct {
+							Position int    `json:"position"`
+							State    string `json:"state"`
+							Pull     *struct {
 								Number int    `json:"number"`
 								Head   string `json:"headRefOid"`
 							} `json:"pullRequest"`
@@ -103,7 +110,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 				} `json:"mergeQueue"`
 			} `json:"repository"`
 		}
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
+		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
 		if err != nil {
 			return read, err
@@ -125,17 +132,21 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 		entries := data.Repository.Queue.Entries
 		for _, entry := range entries.Nodes {
+			record := windowQueueEntry{Position: entry.Position, State: entry.State}
 			if entry.Pull != nil && entry.Pull.Head != "" {
 				queued[entry.Pull.Number] = entry.Pull.Head
+				record.Number, record.Head = entry.Pull.Number, entry.Pull.Head
 			} else {
 				everyPull = false
 				cost.queueEntriesUnread++
 			}
 			if entry.Head != nil {
 				groups = append(groups, entry.Head.OID)
+				record.Group = entry.Head.OID
 			} else {
 				everyHead = false
 			}
+			recorded = append(recorded, record)
 		}
 		if !entries.PageInfo.HasNextPage {
 			break
@@ -211,5 +222,68 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		repo.full, read.started, windowReplayHorizon); err != nil {
 		return read, err
 	}
+	if err := recordWindowQueue(ctx, tx, repo.full, read.started, recorded); err != nil {
+		return read, err
+	}
 	return read, tx.Commit(ctx)
+}
+
+// windowQueueEntry is one entry of a merge queue as merge_window_queues keeps it: the pull request
+// it names at its head (none where GitHub named none), its head commit, its place and its state as
+// GitHub answered them (mergewindow.QueueEntry), and whether a client put it in against a held
+// verdict.
+type windowQueueEntry struct {
+	Number      int    `json:"number,omitempty"`
+	Head        string `json:"head,omitempty"`
+	Group       string `json:"group,omitempty"`
+	Position    int    `json:"position,omitempty"`
+	State       string `json:"state,omitempty"`
+	AgainstHeld bool   `json:"against_held,omitempty"`
+}
+
+// recordWindowQueue records entries, repo's merge queue as a read that began at started found it,
+// in place of the queue the last read recorded. An entry that queue held, its pull request at the
+// same head, keeps whether it was put in against a held verdict; any other entry was so where the
+// check the window posted at its head is a failure, since a client put it in while the window
+// held it. The window posts its queued success there once it reads the entry, so only the first
+// read that finds the entry can tell.
+func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
+	var last []windowQueueEntry
+	if err := tx.QueryRow(ctx, `select entries from merge_window_queues where repo = $1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var found []int    // the entries the last record did not hold, by index
+	var heads []string // their heads
+	for k, entry := range entries {
+		if entry.Number == 0 {
+			continue
+		}
+		if at := slices.IndexFunc(last, func(e windowQueueEntry) bool { return e.Number == entry.Number && e.Head == entry.Head }); at >= 0 {
+			entries[k].AgainstHeld = last[at].AgainstHeld
+			continue
+		}
+		found = append(found, k)
+		heads = append(heads, entry.Head)
+	}
+	if len(found) > 0 {
+		rows, err := tx.Query(ctx, `
+			select head_sha from merge_window_verdicts
+			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
+		if err != nil {
+			return err
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, k := range found {
+			if slices.Contains(held, entries[k].Head) {
+				entries[k].AgainstHeld = true
+			}
+		}
+	}
+	_, err := tx.Exec(ctx, `
+		insert into merge_window_queues (repo, read_at, entries) values ($1, $2, $3)
+		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, repo, started, entries)
+	return err
 }
