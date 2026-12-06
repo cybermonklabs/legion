@@ -81,11 +81,14 @@ interface DocumentCreate {
  */
 function useDocumentCreate({
   documents,
+  fileHolds = "An artifact",
   owner,
   refusal,
   refusalShownBy,
 }: {
   readonly documents: readonly Artifact[];
+  /** The words that open the refusal of a title a file, not a document, holds. */
+  readonly fileHolds?: string;
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
@@ -134,7 +137,7 @@ function useDocumentCreate({
   // does not make, so it says what pressing Create again does instead.
   const problem =
     takenBy !== undefined
-      ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
+      ? `${takenBy.kind === "doc" ? "A document" : fileHolds} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
       : create.isError
         ? create.error instanceof SendStoppedError
           ? stoppedCreate(create.variables ?? "")
@@ -253,10 +256,9 @@ export interface DocumentCreation {
 }
 
 /**
- * `CreateDocument`'s making of a document, with no button of its own: the same write under an
- * idempotency key, the same refusal of a title the owner already holds, the same strip, for a
- * control that opens the form from elsewhere (part N's R2). `CreateDocument` keeps its own copy,
- * since R12 lets this file change by added lines only.
+ * `useDocumentCreate` for a control that opens the form from elsewhere (part N's R2), with the new
+ * page's words for a title a file holds. Its Cancel is `useDocumentCreate`'s, which waits while a
+ * create is out.
  */
 export function useCreateDocument({
   documents,
@@ -269,79 +271,12 @@ export function useCreateDocument({
   readonly refusal?: string | null;
   readonly refusalShownBy?: string;
 }): DocumentCreation {
-  const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
-  const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
-  const navigate = useNavigate();
-  const create = useKeyedWrite({
-    inline: true,
-    label: (name: string) => `New document ${name}`,
-    method: "POST",
-    write: (name: string, bounds) => api.uploadArtifact(owner, { name }, bounds),
-    onSettled: () => submitGuard.release(),
-    onSuccess: (made) => {
-      setCreating(false);
-      void refreshOwnerArtifacts(queryClient, owner);
-      if (made === null) return;
-      navigate(documentPath(owner, made.artifact.slug));
-    },
+  const create = useDocumentCreate({
+    documents,
+    fileHolds: "A file",
+    owner,
+    refusal,
+    refusalShownBy,
   });
-  // The form holds the title it is typed into and hands it over trimmed (`TitleForm`'s
-  // `onTitleSubmit`), as `CreateDocument`'s own form does.
-  const submit = (name: string) => {
-    if (name === "" || refusal !== null) {
-      return;
-    }
-    const held = documentHolding(documents, name);
-    if (held !== undefined) {
-      setTakenBy(held);
-      return;
-    }
-    setTakenBy(undefined);
-    submitGuard.guard(() => create.mutate(name));
-  };
-  // A create the reader stopped is said as `CreateDocument` says it, and for its reasons: no
-  // verdict of Dispatch's, and no Retry here, but what a press of Create again does.
-  const problem =
-    takenBy !== undefined
-      ? `${takenBy.kind === "doc" ? "A document" : "A file"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
-      : create.isError
-        ? create.error instanceof SendStoppedError
-          ? stoppedCreate(create.variables ?? "")
-          : apiErrorMessage(create.error, "Could not create the document.")
-        : undefined;
-  return {
-    open: creating,
-    start: () => {
-      setCreating(true);
-      setTakenBy(undefined);
-      create.forgetUnanswered();
-    },
-    strip: (idle) => (
-      <TitleForm
-        busyLabel="Creating…"
-        formLabel="New document"
-        idle={idle}
-        onCancel={() => {
-          setCreating(false);
-          setTakenBy(undefined);
-        }}
-        onTitleChange={() => setTakenBy(undefined)}
-        onTitleSubmit={submit}
-        open={creating}
-        pending={create.isPending}
-        problem={problem}
-        refusal={refusal}
-        refusalShownBy={refusalShownBy}
-        submitLabel="Create"
-      >
-        {create.unanswered === undefined ? null : (
-          <div className="w-full">
-            <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
-          </div>
-        )}
-      </TitleForm>
-    ),
-  };
+  return { open: create.open, start: create.start, strip: (idle) => create.form(idle) };
 }

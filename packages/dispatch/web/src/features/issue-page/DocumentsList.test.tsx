@@ -190,6 +190,27 @@ test("New document in Documents' list refuses a title the issue already holds", 
   }
 });
 
+// A title a file of the issue holds is refused too, in the page's word for a file, where today's
+// Artifacts tab writes "An artifact" (`useDocumentCreate`'s `fileHolds`).
+test("New document in Documents' list refuses a title a file of the issue holds, naming it a file", async () => {
+  const user = userEvent.setup();
+  const uploadArtifact = spyOn(api, "uploadArtifact");
+  const view = renderList(false, [background, picture]);
+  try {
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.new_document }));
+    await user.type(screen.getByRole("textbox", { name: "Title" }), picture.name);
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A file on this issue already holds that title: shot.png."
+    );
+    expect(uploadArtifact).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 // A closed issue takes no new document. The control stays in the list, refused, and says why in
 // the sentence every way of adding to a closed issue says, as the Artifacts list's own control
 // did; a press opens no form.
