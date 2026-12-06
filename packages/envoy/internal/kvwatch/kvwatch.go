@@ -114,7 +114,8 @@ type Watcher struct {
 	// keys is the pattern of the keys the watcher watches (WithKeys): jetstream.AllKeys unless
 	// WithKeys replaced it.
 	keys string
-	// requestWait is the JetStream MaxWait of Rewatch's bucket open (WithRequestWait).
+	// requestWait is the JetStream MaxWait of Rewatch's legacy lookup and of the legacy handle it
+	// installs (WithRequestWait).
 	requestWait time.Duration
 	// now is the clock the stale episode, the age of a stream confirmation and the time since a
 	// scan's last entry (idleExpired) are measured on, time.Now unless WithNow replaced it.
@@ -395,9 +396,9 @@ func (w *Watcher) Start() {
 // which a reconnect hook passes as the run's context: the bucket's open, the stream read and the
 // watcher's create are made under it, and the legacy lookup and the previous watcher's consumer
 // delete, which nats.go gives no context, are waited for only until it ends (bus.OpenKeyValue,
-// watch). The bucket's open and the legacy handle it installs use a JetStream MaxWait of 10 s
-// unless WithRequestWait sets it. So a move on a connection that drops ends at the drop; the
-// watcher a move installs does not end with ctx (watch).
+// watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
+// not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
+// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
 	if err != nil {

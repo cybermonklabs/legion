@@ -8,6 +8,7 @@ import (
 // Option configures a Watcher.
 type Option func(*Watcher)
 
+// defaultRequestWait is the request wait of a watcher that WithRequestWait does not set.
 const defaultRequestWait = 10 * time.Second
 
 // WithLogger sets the logger the watcher writes its lines through: each read's warm-up, a first
@@ -19,11 +20,12 @@ func WithLogger(log *slog.Logger) Option {
 	return func(w *Watcher) { w.log = log }
 }
 
-// WithRequestWait sets the JetStream MaxWait of the legacy bucket handle Rewatch opens on a new
-// connection, defaultRequestWait (10 s) unless a test sets it. The handle keeps that wait for its
-// later requests unless a caller's context replaces it. A d of zero or less keeps the default.
-// No deployment sets it. A test whose row needs the move answered sets the time left to its
-// give-up, so a call the server answers late is not ended at 10 s.
+// WithRequestWait sets the JetStream MaxWait of the legacy lookup and of the legacy bucket handle
+// that Rewatch opens on the connection it moves to (bus.OpenKeyValue). The handle keeps that wait
+// for its later requests unless a caller's context replaces it. The registries pass their own
+// request wait: store.Open to its interest and role claim watchers, and session.OpenSessionRegistry
+// to the session registry's. Every other watcher keeps defaultRequestWait. A d of zero or less
+// keeps the default.
 func WithRequestWait(d time.Duration) Option {
 	return func(w *Watcher) {
 		if d > 0 {

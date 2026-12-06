@@ -472,18 +472,20 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // heartbeats are the test's own timers, so a stall of the test past a whole check can still let
 // nats.go replace it; ConsumerHold.Replaced says whether it did, and the row requires an ask
 // during the read only where it did not. Where it did, the old watcher may read the new bucket
-// too, outside any scan of its own, so the stand-in neither holds nor counts that read. The row
-// does not judge how many holds landed during the read. The watcher arms no
-// stream probe (kvwatch.WithStreamProbeInterval), which would find the recreated bucket within 2 s
-// and read it, and its scheduled read, due a minute after each read that completed
-// (kvwatch.WithScheduledRead), is kept on kvwatchtest.Waits and never fired
-// (kvwatch.WithAfterFunc). Waits hands the watcher's shorter waits to time.AfterFunc, and with the
-// stream probe off a re-read's is the one left, which the old watcher does not arm once its read
-// has completed and nothing more is delivered to it. A scan's idle wait never reaches Waits: the
-// role watch arms it through the row's watcherWaits (above). setupSessionsTest's own registry is
-// ended first (store.Registry.EndWatch), which unsubscribes its watchers and deletes their
-// consumers, so nats.go makes no consumer again for its role claim watcher once the bucket is
-// deleted, and the role stream carries no consumer but the old watcher's for the hold to take.
+// too, and the stand-in counts the entries of that read with the Rewatch's. The synchronous Rewatch
+// cannot hang on that read: the watcher calls the stand-in outside its applyMu, and the Rewatch's
+// stop of the previous watcher unsubscribes it without reading its updates (kvwatch's consume,
+// watch and subscription.stop). The watcher arms no stream probe (kvwatch.WithStreamProbeInterval),
+// which would find the recreated bucket within 2 s and read it, and its scheduled read, due a
+// minute after each read that completed (kvwatch.WithScheduledRead), is kept on kvwatchtest.Waits
+// and never fired (kvwatch.WithAfterFunc). Waits hands the watcher's shorter waits to
+// time.AfterFunc, and with the stream probe off a re-read's is the one left, which the old watcher
+// does not arm once its read has completed and nothing more is delivered to it. A scan's idle wait
+// never reaches Waits: the role watch arms it through the row's watcherWaits (above).
+// setupSessionsTest's own registry is ended first (store.Registry.EndWatch), which unsubscribes its
+// watchers and deletes their consumers, so nats.go makes no consumer again for its role claim
+// watcher once the bucket is deleted, and the role stream carries no consumer but the old watcher's
+// for the hold to take.
 //
 // A stall of the machine past a whole heartbeat check can still let nats.go reset the read's own
 // consumer, as it can any ordered consumer's. So the row follows the role stream's consumer
