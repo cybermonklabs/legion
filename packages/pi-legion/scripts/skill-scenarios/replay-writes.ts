@@ -87,24 +87,26 @@
  * as far as the run's memory, the capture and the case's schema tell (`#brokenPointers`,
  * block-pointers.ts brokenPointers); the answer is the same whatever it names.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
+import { blocksOf, capturedAnchoredComments, capturedListed } from "./captured-reads";
 import {
   type AnchorPosition,
   type DispatchBlocks,
   type DispatchParser,
   isRefusal,
-  type ListedBlock,
   type ParsedText,
   type ParserRefusal,
   type RoundTripAnswer,
 } from "./dispatch-blocks";
+import { chosenComponents, filedIssue } from "./filed-issue";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
+import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 /** What a case gives its answered writes beside its capture. */
@@ -145,8 +147,6 @@ export type ServedRead = {
   readonly contentType: string;
   readonly body: string | Uint8Array;
 };
-
-type Json = Record<string, unknown>;
 
 /** A write the stand-in does not answer as Dispatch would: 403 REBUILD_WRITE_RECORDED, kept with
  *  `answered: false` and this reason. */
@@ -215,20 +215,12 @@ function changedCheckBlocks(before: ParsedText | undefined, after: ParsedText): 
     .map((block) => block.id);
 }
 
-function isJson(value: unknown): value is Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** The actor a write names in its body (every write of the CLI names one), else the one the CLI's
  *  `toolActor` (dispatch-commands/command-context.ts) names for a host that names no session. */
 const UNKNOWN_ACTOR: Json = { kind: "session", id: "unknown" };
 
 function actorOf(body: Json): Json {
   return isJson(body.actor) ? body.actor : UNKNOWN_ACTOR;
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
 }
 
 /** The answer of a replay stand-in of `service` to a write it keeps and does not answer as its
@@ -242,15 +234,6 @@ export function recordedWriteRefusal(
     { error: `${service} write recorded locally; not sent`, code: "REBUILD_WRITE_RECORDED" },
     { status: 403, headers }
   );
-}
-
-function hex(bytes: string | Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
-/** A document or block token, made up from the text it names as Dispatch's is from its tree. */
-function tokenOf(content: string | Uint8Array): string {
-  return `sha256:${hex(content)}`;
 }
 
 /** model.ArtifactSlug (packages/envoy/internal/dispatch/model/model.go): ASCII letters and digits,
@@ -578,11 +561,11 @@ export class ReplayWrites {
   /** What the capture holds of document `id`'s live text (CapturedParse): its plain read of the
    *  text, else its `?blocks=true` read; and that read's markdown, read by the case's parser with
    *  each block named by the id the `?blocks=true` read gives the block that stands where it
-   *  stands (capturedListed), or its refusal. A captured read is the same all run, so each is read
-   *  once, and every reader of it meets the same block ids, the ids a block the capture does not
-   *  list is given being new each time the parser reads the text: a read of its blocks before any
-   *  write over it (`capturedBlocks`), its adoption at that write (`#adopt`) and the pointer check
-   *  (`#pointedDocument`). */
+   *  stands (captured-reads.ts capturedListed), or its refusal. A captured read is the same all
+   *  run, so each is read once, and every reader of it meets the same block ids, the ids a block
+   *  the capture does not list is given being new each time the parser reads the text: a read of
+   *  its blocks before any write over it (`capturedBlocks`), its adoption at that write (`#adopt`)
+   *  and the pointer check (`#pointedDocument`). */
   #capturedParsed(id: string): CapturedParse {
     let captured = this.#capturedParses.get(id);
     if (captured === undefined) {
@@ -972,79 +955,8 @@ export class ReplayWrites {
       );
     }
     const actor = actorOf(input);
-    const priority = typeof input.priority === "number" ? input.priority : null;
-    const repo = text(input.repo) ?? null;
-    const given = isJson(input.components) ? input.components : undefined;
-    // componentsScan.resolve (issue_components.go): the nearest issue up the chain that chose a
-    // mode, else inherit with none.
-    const aboveComponents = isJson(above?.components) ? above.components : undefined;
-    const chosenAbove =
-      aboveComponents !== undefined && aboveComponents.mode !== "inherit"
-        ? aboveComponents
-        : undefined;
     const created = this.#now();
-    const filed: Json = {
-      advances: (Array.isArray(input.advances) ? input.advances : []).map((advance) => ({
-        id: advance,
-        inherited: false,
-      })),
-      advances_revision: 0,
-      artifacts: [],
-      assignee:
-        text(input.assignee) ??
-        (above?.project === project ? (text(above?.assignee) ?? null) : null),
-      blocked_by: Array.isArray(input.blocked_by) ? input.blocked_by : [],
-      children: [],
-      claim: null,
-      closed_at: null,
-      comment_count: 0,
-      components:
-        given !== undefined
-          ? chosenComponents(given)
-          : chosenAbove === undefined
-            ? { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] }
-            : { ...chosenAbove, inherited_from: chosenAbove.inherited_from ?? parent },
-      created_at: created,
-      created_by: actor,
-      decisions_artifact_id: "",
-      design_gates: [],
-      due_date: text(input.due_date) ?? null,
-      external_links: [],
-      holder_state: null,
-      key,
-      labels: Array.isArray(input.labels) ? input.labels : [],
-      last_seen: null,
-      last_seq: 1,
-      number: Number(key.split("-").at(-1)),
-      open_asks: [],
-      parent,
-      plan_artifact_id: "",
-      primary_artifact_id: "",
-      priority,
-      priority_from:
-        priority === null && above !== undefined
-          ? typeof above.priority === "number"
-            ? parent
-            : (above.priority_from ?? null)
-          : null,
-      progress: { children: null, tasks: null },
-      project,
-      rank: `0|${key}`,
-      referenced_by_count: 0,
-      repo,
-      resolved_priority:
-        priority ?? (typeof above?.resolved_priority === "number" ? above.resolved_priority : null),
-      resolved_repo: repo ?? text(above?.resolved_repo) ?? null,
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-      status: "triage",
-      takeable_at: null,
-      title,
-      updated_at: created,
-      verification_artifact_id: "",
-    };
+    const filed = filedIssue(input, { key, project, title, parent, above, actor, created });
     const doc = this.#newDocument(key, project, "spec.md", "spec", "doc", actor, true);
     filed.primary_artifact_id = doc.artifact.id;
     const broken = this.#brokenPointers(doc, seeded, undefined, filed);
@@ -1745,8 +1657,9 @@ export class ReplayWrites {
 
   /** The blocks of document `id`, whose live text the case's parser reads as `text`, as Dispatch's
    *  blocks reads list them (api/artifacts.go getArtifactBlocks, describeBlocks): each block of
-   *  `text` (blocksOf), with captured and run-written anchored comments (`#anchoredComments`);
-   *  undefined where the stand-in holds no text of it, or the parser refused the captured one. */
+   *  `text` (captured-reads.ts blocksOf), with captured and run-written anchored comments
+   *  (`#anchoredComments`); undefined where the stand-in holds no text of it, or the parser
+   *  refused the captured one. */
   #blocksOf(id: string, text: ParsedText | ParserRefusal | undefined): Json[] | undefined {
     return text === undefined || isRefusal(text)
       ? undefined
@@ -1756,37 +1669,13 @@ export class ReplayWrites {
   /** How many captured and run-written comments anchor to each block of document `id`, as
    *  Dispatch's blocks read counts them (api/artifacts.go blockReferences): each comment, of any
    *  issue, thread or state, whose anchor names the document and a block, counted once however
-   *  many captured reads hold it. The capture is counted once; the run's comments are added on
-   *  each read, so a blocks read before a comment cannot leave its count stale. */
+   *  many captured reads hold it. The capture is counted once (captured-reads.ts
+   *  capturedAnchoredComments); the run's comments are added on each read, so a blocks read before
+   *  a comment cannot leave its count stale. */
   #anchoredComments(id: string): ReadonlyMap<string, number> {
-    if (this.#anchored === undefined) {
-      const blockOf = new Map<string, { document: unknown; block: string }>();
-      for (const path of this.#byPath.keys()) {
-        const list = /^\/api\/v1\/issues\/[^/?]+\/comments$/.test(path);
-        if (!list && !/^\/api\/v1\/comments\/[^/?]+$/.test(path)) continue;
-        const body = this.#captured(path);
-        const comments = list
-          ? Array.isArray(body)
-            ? body
-            : []
-          : isJson(body)
-            ? [body.comment, ...(Array.isArray(body.replies) ? body.replies : [])]
-            : [];
-        for (const comment of comments) {
-          const anchor = isJson(comment) && isJson(comment.anchor) ? comment.anchor : undefined;
-          const block = text(anchor?.block_id);
-          if (anchor !== undefined && block !== undefined && block !== "")
-            blockOf.set(String(comment.id), { document: anchor.artifact_id, block });
-        }
-      }
-      this.#anchored = new Map();
-      for (const { document, block } of blockOf.values()) {
-        const key = String(document);
-        const counts = this.#anchored.get(key) ?? new Map<string, number>();
-        counts.set(block, (counts.get(block) ?? 0) + 1);
-        this.#anchored.set(key, counts);
-      }
-    }
+    this.#anchored ??= capturedAnchoredComments(this.#byPath.keys(), (path) =>
+      this.#captured(path)
+    );
     const counts = new Map(this.#anchored.get(id));
     for (const state of this.#issues.values()) {
       for (const comment of state.comments) {
@@ -1831,70 +1720,8 @@ function apiSegments(pathname: string): string[] {
     .map((segment) => decodeURIComponent(segment));
 }
 
-/** The blocks of `text` as Dispatch's block reads list them (ArtifactBlock): each block at any
- *  depth, with its id, its type, its UTF-8 range in the text, a typed block's attributes and a
- *  table's rows, as the case's parser gives them (dispatch-blocks.go heldText, Dispatch's own
- *  docs.documentBlocks); the comments of `comments`, the count by block id of those anchored to
- *  each block, anchored to it or, for a table, to a block it holds (api/artifacts.go
- *  describeBlocks); and a token the stand-in makes up from its markdown. Dispatch also counts the
- *  asks anchored to each block, of any state, which the capture does not hold (the issue's read
- *  holds its open asks alone), and names where meaning search stands on it (`embedding`), which
- *  it reads from its index: the stand-in answers no ask and no embedding. */
-function blocksOf(text: ParsedText, comments: ReadonlyMap<string, number>): Json[] {
-  const anchored = (id: string) => comments.get(id) ?? 0;
-  return text.blocks.map((block) => ({
-    from: block.from,
-    id: block.id,
-    references: {
-      asks: 0,
-      comments: (block.descendants ?? []).reduce(
-        (sum, descendant) => sum + anchored(descendant),
-        anchored(block.id)
-      ),
-    },
-    to: block.to,
-    token: tokenOf(block.markdown),
-    type: block.type,
-    ...(block.attributes === undefined ? {} : { attributes: block.attributes }),
-    ...(block.table === undefined ? {} : { table: block.table }),
-  }));
-}
-
 /** A held document's live text as the case's parser reads it; undefined where the stand-in holds
  *  no text of it, or the parser refused the captured one. */
 function parsedText(doc: HeldDocument): ParsedText | undefined {
   return doc.text !== undefined && !isRefusal(doc.text) ? doc.text : undefined;
-}
-
-/** The blocks the capture's `?blocks=true` read of a document lists (`withBlocks`), each by its id,
- *  its type and its range, where that read is of `markdown`, the live text the stand-in holds; none
- *  where it is of another text. */
-function capturedListed(markdown: string, withBlocks: unknown): ListedBlock[] {
-  if (
-    !isJson(withBlocks) ||
-    text(withBlocks.markdown) !== markdown ||
-    !Array.isArray(withBlocks.blocks)
-  )
-    return [];
-  return withBlocks.blocks
-    .filter(isJson)
-    .flatMap(({ id, type, from, to }) =>
-      typeof id === "string" &&
-      typeof type === "string" &&
-      typeof from === "number" &&
-      typeof to === "number"
-        ? [{ id, type, from, to }]
-        : []
-    );
-}
-
-/** The components an issue's own write chose (IssueComponentsInput), as an issue read gives them. */
-function chosenComponents(input: Json): Json {
-  return {
-    ids: Array.isArray(input.ids) ? input.ids : [],
-    inherited_from: null,
-    mode: String(input.mode),
-    reason: text(input.reason) ?? null,
-    unknown: [],
-  };
 }

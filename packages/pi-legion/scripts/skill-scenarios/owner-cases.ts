@@ -99,7 +99,7 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
  * child's architect, packages/daemon/internal/prompts) and the architect's skill. The arms differ in
  * these texts alone, so the owner's working directory, a checkout of the case's commit, holds the
  * arm's own copy of each, its label's (owner-cases.sh owner_cases_texts): a text the arm leaves out is not
- * there either. A read of one of them is recorded on the run's row (owner-cases-score.ts). */
+ * there either. A read of one of them is recorded on the run's row (owner-text-reads.ts). */
 export const OWNER_TEXTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",

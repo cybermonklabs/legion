@@ -1,0 +1,98 @@
+/**
+ * What the Dispatch replay stand-in (replay-writes.ts) reads of a document's blocks from the
+ * capture, and how it lists them: the blocks the capture's `?blocks=true` read of a document lists
+ * (`capturedListed`), the comments the capture holds anchored to each block
+ * (`capturedAnchoredComments`), and the blocks of a text as Dispatch's blocks reads list them
+ * (`blocksOf`). Each reads only what it is given.
+ */
+import type { ListedBlock, ParsedText } from "./dispatch-blocks";
+import { isJson, type Json, text, tokenOf } from "./replay-values";
+
+/** The blocks the capture's `?blocks=true` read of a document lists (`withBlocks`), each by its id,
+ *  its type and its range, where that read is of `markdown`, the live text the stand-in holds; none
+ *  where it is of another text. */
+export function capturedListed(markdown: string, withBlocks: unknown): ListedBlock[] {
+  if (
+    !isJson(withBlocks) ||
+    text(withBlocks.markdown) !== markdown ||
+    !Array.isArray(withBlocks.blocks)
+  )
+    return [];
+  return withBlocks.blocks
+    .filter(isJson)
+    .flatMap(({ id, type, from, to }) =>
+      typeof id === "string" &&
+      typeof type === "string" &&
+      typeof from === "number" &&
+      typeof to === "number"
+        ? [{ id, type, from, to }]
+        : []
+    );
+}
+
+/** How many of the comments the capture holds anchor to each block, by artifact id and then block
+ *  id, as Dispatch's blocks read counts them (api/artifacts.go blockReferences): each comment of a
+ *  captured read at one of `paths` of an issue's comments or of a comment's thread, its body as
+ *  `captured` reads it, of any issue, thread or state, whose anchor names a document and a block,
+ *  counted once however many captured reads hold it. */
+export function capturedAnchoredComments(
+  paths: Iterable<string>,
+  captured: (path: string) => unknown
+): Map<string, Map<string, number>> {
+  const blockOf = new Map<string, { document: unknown; block: string }>();
+  for (const path of paths) {
+    const list = /^\/api\/v1\/issues\/[^/?]+\/comments$/.test(path);
+    if (!list && !/^\/api\/v1\/comments\/[^/?]+$/.test(path)) continue;
+    const body = captured(path);
+    const comments = list
+      ? Array.isArray(body)
+        ? body
+        : []
+      : isJson(body)
+        ? [body.comment, ...(Array.isArray(body.replies) ? body.replies : [])]
+        : [];
+    for (const comment of comments) {
+      const anchor = isJson(comment) && isJson(comment.anchor) ? comment.anchor : undefined;
+      const block = text(anchor?.block_id);
+      if (anchor !== undefined && block !== undefined && block !== "")
+        blockOf.set(String(comment.id), { document: anchor.artifact_id, block });
+    }
+  }
+  const anchored = new Map<string, Map<string, number>>();
+  for (const { document, block } of blockOf.values()) {
+    const key = String(document);
+    const counts = anchored.get(key) ?? new Map<string, number>();
+    counts.set(block, (counts.get(block) ?? 0) + 1);
+    anchored.set(key, counts);
+  }
+  return anchored;
+}
+
+/** The blocks of `text` as Dispatch's block reads list them (ArtifactBlock): each block at any
+ *  depth, with its id, its type, its UTF-8 range in the text, a typed block's attributes and a
+ *  table's rows, as the case's parser gives them (dispatch-blocks.go heldText, Dispatch's own
+ *  docs.documentBlocks); the comments of `comments`, the count by block id of those anchored to
+ *  each block, anchored to it or, for a table, to a block it holds (api/artifacts.go
+ *  describeBlocks); and a token the stand-in makes up from its markdown. Dispatch also counts the
+ *  asks anchored to each block, of any state, which the capture does not hold (the issue's read
+ *  holds its open asks alone), and names where meaning search stands on it (`embedding`), which
+ *  it reads from its index: the stand-in answers no ask and no embedding. */
+export function blocksOf(text: ParsedText, comments: ReadonlyMap<string, number>): Json[] {
+  const anchored = (id: string) => comments.get(id) ?? 0;
+  return text.blocks.map((block) => ({
+    from: block.from,
+    id: block.id,
+    references: {
+      asks: 0,
+      comments: (block.descendants ?? []).reduce(
+        (sum, descendant) => sum + anchored(descendant),
+        anchored(block.id)
+      ),
+    },
+    to: block.to,
+    token: tokenOf(block.markdown),
+    type: block.type,
+    ...(block.attributes === undefined ? {} : { attributes: block.attributes }),
+    ...(block.table === undefined ? {} : { table: block.table }),
+  }));
+}

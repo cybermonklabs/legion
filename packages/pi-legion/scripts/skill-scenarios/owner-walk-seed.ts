@@ -6,7 +6,7 @@
 //     worlds/owner-walk/ (owner-walk.ts names each file). <answer> is the run's plans-answer.json,
 //     the recorded plans answer the proxy serves, and plans-answer.source beside it is its source
 //     ({commit, sha256, keyMap}); the answer is held to its source as readRecordedPlans
-//     (scored-runs-contracts.ts) holds it, so an answer whose sha256 is not the source's is refused,
+//     (recorded-plans.ts) holds it, so an answer whose sha256 is not the source's is refused,
 //     as is a key map that does not map the answer's project to LWEVAL and each of its issues to a
 //     key of LWEVAL, and nothing else. It files, in this order: each recorded issue, closed, with
 //     its title from the answer, as the key map names it (the map's LWEVAL keys must be the first
@@ -37,13 +37,13 @@ import {
   withOpenedAsk,
 } from "../../../dispatch/e2e/api";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
+import { readRecordedPlans } from "./recorded-plans";
 import {
   Captured,
   OWNER_WALK_KINDS,
   OWNER_WALK_PROJECT,
   OwnerWalkFixture,
   type RecordedPlan,
-  readRecordedPlans,
 } from "./scored-runs-contracts";
 import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
 

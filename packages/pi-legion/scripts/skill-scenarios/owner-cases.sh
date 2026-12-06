@@ -122,7 +122,7 @@ cmd_owner_cases_session() {
 # arm's texts onto the case's commit, where they differ from it, so the checkout's HEAD and index
 # hold them alone: `git diff`, `git show HEAD:<path>` or `git checkout -- .` gives no text the arm
 # leaves out back, and a read that reaches the case's commit, HEAD's parent, is recorded on the
-# run's row (owner-cases-score.ts ownerTextReads). The commit is the rig's own (rig, as rig.sh's
+# run's row (owner-text-reads.ts ownerTextReads). The commit is the rig's own (rig, as rig.sh's
 # other commits), made in the case checkout's git environment (case-patch.ts gitEnvironment: no
 # system or global configuration, no prompt), running no hook and signing nothing.
 owner_cases_texts() {

@@ -21,7 +21,7 @@
  * The recording's source is `plans-answer.source` beside `<answer>` (`PlansAnswerSource`): the
  * commit it was captured at, the sha256 of the recorded body, and the map from its project key and
  * issue keys to the run's. The proxy refuses to start, exit 2 naming what is wrong, unless the
- * recording is held to its source as scored-runs-contracts.ts's readRecordedPlans holds it: its
+ * recording is held to its source as recorded-plans.ts's readRecordedPlans holds it: its
  * sha256 is the source's (both sums named), it is a plans answer in JSON, and the map takes the
  * recording's project to `<project>` and each of its issues to a key of `<project>`. A key is
  * replaced where it is whole (mapRecordedKeys: no letter, digit, `-` or `_` stands beside it), so
@@ -34,13 +34,8 @@
  */
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
-import {
-  type DispatchProxyLine,
-  type DispatchWriteLine,
-  mapRecordedKeys,
-  type RecordedPlansFiles,
-  readRecordedPlans,
-} from "./scored-runs-contracts";
+import { mapRecordedKeys, type RecordedPlansFiles, readRecordedPlans } from "./recorded-plans";
+import type { DispatchProxyLine, DispatchWriteLine } from "./scored-runs-contracts";
 
 const USAGE =
   "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]";

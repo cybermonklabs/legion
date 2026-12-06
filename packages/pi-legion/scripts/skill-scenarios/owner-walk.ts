@@ -38,7 +38,7 @@
  *     Writes the run's world.json (OwnerWalkWorld): the case, the stage, its form's guidance and
  *     questions, and the plans read's project and keys as the run's Dispatch holds them: the run
  *     keys of the recorded answer's issues, read with plans-answer.source beside the answer
- *     (scored-runs-contracts.ts readRecordedPlans). Forms A, C and D take the two model ids, which
+ *     (recorded-plans.ts readRecordedPlans). Forms A, C and D take the two model ids, which
  *     the guidance names; forms B and E take none and ignore them.
  *   owner-walk.ts guidance <world.json> <out>
  *     Writes the world's guidance file to <out>, its two model placeholders filled with the world's
@@ -50,6 +50,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { closesFence, fenceOpener } from "./markdown-blocks";
+import { readRecordedPlans } from "./recorded-plans";
 import { runFields } from "./run-names";
 import {
   type DispatchProxyLine,
@@ -61,7 +62,6 @@ import {
   type OwnerWalkKind,
   OwnerWalkWorld,
   type RecordedPlan,
-  readRecordedPlans,
 } from "./scored-runs-contracts";
 
 /** The world's files. */

@@ -23,8 +23,10 @@ import {
 import type { Server } from "bun";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
+import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
+import { captureDispatch, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
   capturedAnswer,
   dispatchIssue,
@@ -37,19 +39,13 @@ import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases
 import {
   type CaseParser,
   type Checkout,
-  captureDispatch,
   checkoutFrom,
   type Environment,
   keptParsers,
-  RebuildCase,
   rebuild,
   runStagedCase,
-  SEARCH_TIMEOUT,
-  StagedCase,
-  scanForCredentials,
-  scanWithLeakGuard,
-  servedCommit,
 } from "./rebuild";
+import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { artifactSlug, ReplayWrites } from "./replay-writes";
 import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
 
@@ -69,7 +65,7 @@ function listen(fetch: (request: Request) => Response | Promise<Response>): stri
 }
 
 /** `input` with its world narrowed to a moment that takes `world.pull`, for the type checker: a
- * planning world holds none (rebuild.ts CaseWorld). */
+ * planning world holds none (rebuild-case.ts CaseWorld). */
 function withPull(input: RebuildCase) {
   const { world } = input;
   if (world.moment === "planning") throw new Error("the fixture case's moment takes no world.pull");

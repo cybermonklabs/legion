@@ -227,8 +227,9 @@ export const ReadPath = z
   });
 const capturedAnswer = {
   path: ReadPath,
-  // The status Dispatch answered, of those the stage's capture keeps (rebuild.ts captureDispatch):
-  // a 2xx, a 304 or a 404, so within 200 to 499. The capture refuses the case on any other.
+  // The status Dispatch answered, of those the stage's capture keeps (dispatch-capture.ts
+  // captureDispatch): a 2xx, a 304 or a 404, so within 200 to 499. The capture refuses the case on
+  // any other.
   status: z.number().int().min(200).max(499),
   contentType: z.string(),
 };

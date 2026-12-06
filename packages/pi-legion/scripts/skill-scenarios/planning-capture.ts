@@ -15,7 +15,7 @@ import { DOCUMENT_READ } from "./bet-992";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import type { CaseWorld, RebuildCase, StagedCase } from "./rebuild";
+import type { CaseWorld, RebuildCase, StagedCase } from "./rebuild-case";
 
 /** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
  * capture leaves Dispatch unavailable. */
@@ -139,10 +139,10 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
 }
 
 /**
- * The fixed reads of a planning case (rebuild.ts `FollowReads`): what every owner may read before
- * its first plan, at the case's cut, for each planned issue, for each issue its turn wrote to and
- * for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends it, from
- * the answers captured so far.
+ * The fixed reads of a planning case (dispatch-capture.ts `FollowReads`): what every owner may read
+ * before its first plan, at the case's cut, for each planned issue, for each issue its turn wrote
+ * to and for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends
+ * it, from the answers captured so far.
  *
  * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
@@ -290,8 +290,8 @@ const RUN_MEMBERS = [
  * answered it at the case's time `at`, and each member it left out whose time the answer does not
  * give: `<issue key>.<member>`, or a member of the whole answer. The route serves no `as_of`, so
  * the capture reads the present, with `until=<at>`, which keeps the issues closed before the
- * case's time (rebuild.ts `captureDispatch`); the answer of the cut is built from it by the times
- * it holds, and each member recorded after the cut is left out:
+ * case's time (dispatch-capture.ts `captureDispatch`); the answer of the cut is built from it by
+ * the times it holds, and each member recorded after the cut is left out:
  * - each rating whose retro's run ended after the cut; and each rating whose end the answer does
  *   not give, which is named (`ratings`);
  * - `started_at` and `ended_at` where they are after the cut, and `duration_seconds` with either;

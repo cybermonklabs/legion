@@ -164,8 +164,8 @@ const CAPTURED = [
 /** What captured-reads.json holds of CAPTURED, in its order. */
 const QUOTED = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10].map((index) => CAPTURED[index]);
 
-/** infra6680's staged bundle (rebuild.ts StagedCase) at COMMIT, its world's fields WORLD over a
- * planning case's whose owner gets the stored task, whose writes are answered, and whose served
+/** infra6680's staged bundle (rebuild-case.ts StagedCase) at COMMIT, its world's fields WORLD over
+ * a planning case's whose owner gets the stored task, whose writes are answered, and whose served
  * commit is its entry's. */
 function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   return JSON.stringify({

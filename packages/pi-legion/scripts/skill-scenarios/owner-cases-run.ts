@@ -36,12 +36,13 @@
 // A refusal of its own prints `skill-scenarios: owner-cases-run.ts: …`, the line rig.sh's
 // scored_attempt names a rig error by. A session that fails prints its own reason, and this tool
 // then prints `owner-cases-run.ts: the owner's session exited <n>`, which leaves that reason the
-// last line of the kind. `run` alone loads the replay (rebuild.ts, planning-capture.ts):
-// `gateway-429` reads a transcript, once for each run of a cell.
+// last line of the kind. `run` alone loads the replay (rebuild.ts, rebuild-case.ts,
+// planning-capture.ts): `gateway-429` reads a transcript, once for each run of a cell.
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
-import type { Environment, StagedCase } from "./rebuild";
+import type { Environment } from "./rebuild";
+import type { StagedCase } from "./rebuild-case";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
 
@@ -122,7 +123,7 @@ function entryDifferences(
   filed: ReadonlySet<string>,
   instant: (text: string) => bigint | undefined
 ): string[] {
-  // Only a planning world names the commit Dispatch served (rebuild.ts CaseWorld).
+  // Only a planning world names the commit Dispatch served (rebuild-case.ts CaseWorld).
   const served = bundle.world.moment === "planning" ? bundle.world.served : undefined;
   const unserved = kase.plans.filter(
     (key) =>
@@ -193,13 +194,15 @@ async function runCase(
   await unlink(bundleFile);
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
-    { checkoutFrom, keptParsers, runStagedCase, StagedCase },
+    { checkoutFrom, keptParsers, runStagedCase },
+    { StagedCase },
     { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
   ] = await Promise.all([
     import("./rebuild"),
+    import("./rebuild-case"),
     import("./planning-capture"),
     import("./case-patch"),
     import("./dispatch-blocks"),

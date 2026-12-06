@@ -150,7 +150,7 @@ export const CREATED = /\bCreated ([A-Z][A-Z0-9]*-\d+):/;
 /** Where a command starts in shell text: at a line's start, or after `;`, `&`, `|`, `(`, `$(` or a
  * backquote, past any variable assignments, the words that open a command inside a compound one
  * (`then`, `do`, `else`, `elif`, `!`, `{`), and `command`, `exec` or `env`. score.ts and
- * owner-cases-score.ts read the commands of a `bash` call or an eval cell with it. */
+ * owner-text-reads.ts read the commands of a `bash` call or an eval cell with it. */
 export const AT_COMMAND = String.raw`(?:^|[;&|(\x60]|\$\()[ \t]*(?:[A-Za-z_]\w*=\S*[ \t]+)*(?:(?:then|do|else|elif|!|\{)[ \t]+)*(?:(?:command|exec|env)[ \t]+)?`;
 /** A command's text after its first word, up to the next command's place. */
 export const COMMAND_REST = String.raw`[^\n;&|\x60)]*`;
@@ -189,7 +189,7 @@ export function stringsOf(value: unknown): string[] {
   return [];
 }
 
-/** The shell text a call ran, as score.ts and owner-cases-score.ts read the commands of a `bash`
+/** The shell text a call ran, as score.ts and owner-text-reads.ts read the commands of a `bash`
  * call or an eval cell: a `bash` call's command, an eval cell's every string, one per line. */
 export function shellSource(call: { readonly tool: string; readonly args: unknown }): string {
   if (call.tool !== "bash") return stringsOf(call.args).join("\n");

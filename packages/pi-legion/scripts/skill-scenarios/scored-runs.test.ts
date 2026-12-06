@@ -4,15 +4,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
+import { readPlansAnswer } from "./recorded-plans";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
 import { ownerWalk, ownerWalkCells } from "./scored-runs";
-import {
-  type OwnerWalkWorld,
-  RunRow,
-  readPlansAnswer,
-  runPass,
-  type ScoreClause,
-} from "./scored-runs-contracts";
+import { type OwnerWalkWorld, RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 
 // Each row plants a run directory as rig.sh, seed.ts, dispatch-proxy.ts and Oh My Pi leave one,
 // and scores it. No row reads a world text's words: a row plants a marker and finds it.
