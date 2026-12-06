@@ -1,0 +1,133 @@
+-- 20261201090000_run_retro_beside_merge.up.sql — the line each run walks, kept on the run's record.
+--
+-- run_retros.retro_beside_merge is record.RunRetro.RetroBesideMerge: true where the run walks the
+-- retro beside the merge, on which the pass of its task's last step moves the issue into merging
+-- and gives the implementer the retro as a task of no phase beside the merger, and false where the
+-- run walks the line of the release before, on which that pass moves the issue into retro and the
+-- retro's completion moves it into merging. The steps a run stores (plan_steps) do not say which of
+-- the two it walks, so the walk reads this column with the run's plan (record.Postgres.Plan).
+--
+-- The column is added with the default false, which writes false on every row the table holds:
+-- each is a run that started before this release, and it walks the line it started on to its end.
+-- The default then becomes true, so each row written after this migration by a run's start
+-- (record.Postgres.MarkRunStarted, at an issue's first phase and for each issue above it) walks
+-- the retro beside the merge. The release's other insert of a row, the start of a retro step of a
+-- run that has none (record.Postgres.MarkRetroStarted), writes false itself: such a run stands in
+-- the retro of the release before. A run with no row has not started, and walks the line of the
+-- release before until its start writes its row.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It runs in a
+-- rollback to a release that does not hold this migration, and a version number does not say
+-- which release added a migration: this one ships with 20261204085751_cap_prompt, and migrations
+-- above it ship before it, such as 20261201223437_done_by_checks, 20261204000400_tree_run and
+-- 20261204000500_stacked_merge_snapshots, so a release that holds those need not hold this one.
+-- Which ways back run depends on the release the rollback goes to: git ls-tree --name-only <tag>
+-- packages/daemon/internal/store/migrations, with <tag> that release's tag, lists the migrations
+-- it holds, to compare with the versions the store recorded (select version from schema_version
+-- order by version desc). A rollback runs this one after the way back of each migration above it
+-- that the store recorded and that release does not hold, newest first, and after the blocks of
+-- 20261201223437_done_by_checks where that migration's header runs them, and before the way back
+-- of each migration below it that the rollback runs. The release before names each column of
+-- run_retros it reads and writes (record's runRetroColumns and its inserts), so it fails on no
+-- row, but each row it inserted under the default true would read, after the roll-forward, as a
+-- run of the retro beside the merge that walked the other line. The drop takes the column, and the
+-- delete of this migration's row makes store.Migrate read it as missing at the roll-forward, which
+-- applies each migration the store does not record, so this file runs again and adds the column
+-- false on every row.
+--
+-- The release before walks one line, its steps then the retro and the merge, and holds a parent
+-- for its children (record.HoldForChildren) before its retro alone: held from retro, its task at
+-- its retro's place, as this release holds it on a run whose row holds false (workflow's
+-- holdBeforeRetro). On the line of the retro beside the merge this release holds such a parent
+-- from merging, its task at its merge's place, which the release before cannot release: it reads
+-- the parent as standing at its merge, and its start of the held retro refuses a task that does not
+-- stand at its retro, which fails the settle of each fact that would release the parent and each
+-- admission pass of its project. So the way back first writes each parent held from merging for
+-- its children as the release before holds it: the task of the issue's run, the one task of the
+-- plan of the issue's generation, moves to its retro's place and keeps its state, held for its
+-- children (plan_tasks.hold_reason, 20261204000100_task_held), as this release and the release
+-- before hold a parent's task while the parent is held for its children (record.Postgres.HoldTask),
+-- and then the issue is held from retro. The move writes neither the state nor the hold's reason,
+-- so it meets plan_tasks_hold_reason_held_check, which holds a task's hold reason to the state held,
+-- as the task stood. A rollback past 20261204000100_task_held runs that migration's way back
+-- first, which writes each held task running with no hold reason, and this move then keeps that
+-- too. A hold from merging for another reason, escalated, task-stopped or a failed worker's, which
+-- names no reason, is one the release before writes itself, and keeps its place. The roll-forward
+-- adds the column false on the parent's run too, so the parent walks the line it is then held on.
+--
+-- This release opens a run's retro of no phase while its issue is still in the workflow too: the
+-- retro beside the merge (workflow's giveRetroBesideMerge), on the run's row of run_retros, with a
+-- retro_bound row due at its bound and a supervise start of its agent that names the run
+-- (retroRun), whose delivery sets the agent's claims.serving_retro_run and which a released claim
+-- holds as a pending delivery that names the run (pending_task_deliveries.retro_run). The release
+-- before opens that retro only at the done that closes the issue (its retroAtClose, then
+-- openRetroAfterClose), and its open refuses a run whose retro of no phase was opened already, so
+-- it would fail the close of such an issue that stands in its retro; and it finishes a queued start
+-- of such a retro without acting, since the issue is in the workflow (its outbox's retroHolds), so
+-- that retro would never run and its close would owe none. So the way back takes each such retro
+-- off its run: a row of run_retros whose retro was opened (opened_at) and whose issue stands at
+-- the row's generation in any phase but done, which the release before never writes. A row whose
+-- retro ended loses its opening, its bound, its agent, its entry and its end, and keeps
+-- retro_started_at: the release before reads a run that had its retro, which its close owes none.
+-- A row whose retro is still open loses retro_started_at too: the release before reads a run whose
+-- retro never started, and gives it its retro at its retro, where its issue walks into that phase
+-- again, or after its close. So does a row whose issue is a parent held for its children, ended or
+-- not: the release before holds such a parent before its retro starts, and gives it its retro when
+-- the hold ends. What this release queued for those runs goes with them: each retro_bound row and
+-- each supervise start of the issue that names the run, each pending delivery of a claim of the
+-- issue that names it, and each claim's serving_retro_run that names it, which
+-- becomes 0. A retro running at the rollback loses its report. The retro's step row stays open:
+-- the release before holds several runs of an issue open at once too, and its next settle of the
+-- issue ends it. A row of an older generation, and a row whose issue is done, is one the release
+-- before writes itself, and keeps its retro and what it queued. These statements key on where the
+-- issue stands and on its generation, never on a field another statement writes: the update of
+-- run_retros reads a hold for children whatever it is held from, and the deletes and the update of
+-- claims read a run whatever its opening, so they take the same rows in any order among themselves
+-- and with the two writes of a held parent.
+--
+-- This migration also widens run_retros_ended_by_check (from 20261126164240_run_retros) to admit
+-- 'return' (record.RetroEndReturn), a retro beside the merge stopped when the merger sent the work
+-- back, and 'next_change' (record.RetroEndNextChange), a run's retro beside the merge stopped when
+-- a next change of the issue started (workflow's StartNextChange). An in-workflow row ended by
+-- 'return' at its issue's current generation is cleared by the update of run_retros above as any
+-- other ended retro beside the merge is (keeping retro_started_at, unless held for its children).
+-- A row ended by 'next_change' is always an earlier run's, since the next change raised its issue's
+-- generation, so that update passes over it. A done issue's row or an earlier run's row ended by
+-- 'return' or 'next_change' stays as it is, preserving the true cause for the roll-forward, and the
+-- way back leaves run_retros_ended_by_check admitting 'return' and 'next_change' beside '',
+-- 'report', 'bound' and 'todo': narrowing the check would fail on those kept rows (SQLSTATE 23514)
+-- or force rewriting them to another cause, whereas the release before writes only the four values
+-- it knows and scans ended_by as text without rejecting either value (record's scanRunRetro), and a
+-- refusal of a late report of such a retro names its end by the words of no cause it knows, "by
+-- its report" (RunRetro.EndedHow's default), which changes nothing it decides. At roll-forward this
+-- file drops the check if it exists and adds it again.
+--
+-- begin;
+-- update plan_tasks set running_kind = 'retro', position = 0
+--   where exists (select 1 from issues where issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
+--     and issues.phase = 'held' and issues.held_from = 'merging' and issues.hold_reason = 'children');
+-- update issues set held_from = 'retro' where phase = 'held' and held_from = 'merging' and hold_reason = 'children';
+-- update run_retros set opened_at = null, bound_at = null, agent = '', entry = 0, ended_at = null, outcome = '', ended_by = '',
+--     retro_started_at = case when ended_at is null or exists (select 1 from issues where issues.key = run_retros.issue
+--       and issues.phase = 'held' and issues.hold_reason = 'children') then null else retro_started_at end
+--   where opened_at is not null and exists (select 1 from issues where issues.key = run_retros.issue
+--     and issues.generation = run_retros.generation and issues.phase <> 'done');
+-- delete from outbox where kind = 'retro_bound' and exists (select 1 from issues where issues.key = outbox.issue
+--   and issues.phase <> 'done' and outbox.payload->>'generation' = issues.generation::text);
+-- delete from outbox where kind = 'supervise' and payload->>'op' = 'start' and exists (select 1 from issues
+--   where issues.key = outbox.issue and issues.phase <> 'done' and outbox.payload->>'retroRun' = issues.generation::text);
+-- delete from pending_task_deliveries where retro_run > 0 and exists (select 1 from claims join issues on issues.key = claims.issue
+--   where claims.token = pending_task_deliveries.claim_token and issues.phase <> 'done' and issues.generation = pending_task_deliveries.retro_run);
+-- update claims set serving_retro_run = 0 where serving_retro_run > 0 and exists (select 1 from issues
+--   where issues.key = claims.issue and issues.phase <> 'done' and issues.generation = claims.serving_retro_run);
+-- alter table run_retros drop column if exists retro_beside_merge;
+-- delete from schema_version where version = 20261201090000;
+-- commit;
+alter table run_retros add column retro_beside_merge boolean not null default false;
+alter table run_retros alter column retro_beside_merge set default true;
+alter table run_retros drop constraint if exists run_retros_ended_by_check;
+alter table run_retros add constraint run_retros_ended_by_check
+  check (ended_by in ('', 'report', 'bound', 'todo', 'return', 'next_change'));
