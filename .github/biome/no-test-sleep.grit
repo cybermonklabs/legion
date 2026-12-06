@@ -208,8 +208,9 @@ pattern scope() {
   }
 }
 
-// A callback whose only job is to call `$r`: `() => $r(...)`, `() => { $r(...); }`, the function forms, or `$r` itself.
-// The callback forms come first: a bare `$r` would match any argument, a callback included.
+// A callback whose only job is to call `$r`: `() => $r(...)`, `() => { $r(...); }`, the function forms, or `$r` itself,
+// bare or under a type assertion (`$r as () => void`, `$r!`). The callback forms come first: a bare `$r` would match
+// any argument, a callback included.
 pattern gives_resolver($r) {
   or {
     JsArrowFunctionExpression(body=JsCallExpression(callee=$r)),
@@ -219,6 +220,8 @@ pattern gives_resolver($r) {
     JsFunctionExpression(body=JsFunctionBody(statements=[
       JsExpressionStatement(expression=JsCallExpression(callee=$r))
     ])),
+    TsAsExpression(expression=$r),
+    TsNonNullAssertionExpression(expression=$r),
     $r
   }
 }
@@ -251,6 +254,9 @@ pattern sleep_promise_body($r) {
     sleep_timeout_call($r),
     `void $inner` where { $inner <: sleep_timeout_call($r) },
     JsFunctionBody(statements=[JsExpressionStatement(expression=sleep_timeout_call($r))]),
+    JsFunctionBody(statements=[
+      JsExpressionStatement(expression= `void $inner` where { $inner <: sleep_timeout_call($r) })
+    ]),
     JsFunctionBody(statements=[JsReturnStatement(argument=sleep_timeout_call($r))])
   }
 }
@@ -259,8 +265,8 @@ pattern sleep_promise_executor() {
   or {
     JsArrowFunctionExpression(parameters=JsParameters(items=[
       JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
-    ]), body=sleep_promise_body($r)),
-    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=sleep_promise_body($r)),
+    ]), body=bare(sleep_promise_body($r))),
+    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=bare(sleep_promise_body($r))),
     JsFunctionExpression(parameters=JsParameters(items=[
       JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
     ]), body=sleep_promise_body($r))

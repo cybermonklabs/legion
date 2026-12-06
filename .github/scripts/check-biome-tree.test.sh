@@ -13,21 +13,21 @@
 # file. A tree with no Biome under node_modules exits 2 too.
 #
 # The sleep policy, which the script runs after Biome (check-biome-tree-sleeps.ts):
-#   * the matcher, .github/biome/no-test-sleep.grit, reports each of its 45 reporting shapes on its
+#   * the matcher, .github/biome/no-test-sleep.grit, reports each of its 49 reporting shapes on its
 #     own line and none of its 18 silent ones, among them a call of Bun.sleep, Bun.sleepSync or the
 #     setTimeout of node:timers/promises through each name a file binds to it (an import, a
 #     destructuring of Bun or globalThis.Bun, a const, let or var alias, an alias of the Bun
 #     object, and a require or an `await import` of timers/promises, with node: or without), and
-#     no call through a same name bound to anything else;
+#     no call through a name the file never binds to one of those functions or objects;
 #   * the matcher reports a call of Bun.sleep or Bun.sleepSync, or of the setTimeout of
 #     node:timers/promises, that a test reaches through a binding: a name destructured from Bun or
 #     given Bun.sleep, a require of node:timers/promises and a destructured dynamic import of it;
 #   * the matcher reports a call of the setTimeout of node:timers/promises made as a member of a
 #     require or an `await import` of it, Bun.sleepSync called as `Bun?.sleepSync` and
 #     `Bun["sleepSync"]`, as Bun.sleep is, and Bun.sleep given to a let after its declaration;
-#   * the matcher reports each form inside R1's boundary on its own line, and none past it: a call
-#     of Bun.sleep, Bun.sleepSync or the setTimeout of node:timers/promises named directly (an
-#     optional call, a key or a module in single quotes, `globalThis?.Bun`, `globalThis["Bun"]`
+#   * the matcher reports each direct or one-binding form on its own line, and none through
+#     unfollowed values: a call of Bun.sleep, Bun.sleepSync or the setTimeout of node:timers/promises
+#     (an optional call, a key or a module in single quotes, `globalThis?.Bun`, `globalThis["Bun"]`
 #     and the promises of a require of node:timers), and reached through one binding of the
 #     function, of Bun or of its module (a destructuring by an identifier, a string or a computed
 #     string key, of Bun, of globalThis and of a require or an `await import` of bun, node:timers
@@ -44,18 +44,18 @@
 #   * a tracked test file fails, named, when Biome's file discovery leaves it out (a files.includes
 #     force-ignore of the root or of a nested configuration, or a .gitignore), when its configuration
 #     has no plugin override, when no plugin override includes it (a new top-level
-#     directory), and when the linter is off for it; under the root shape biome.json had before
-#     #7053, the eight packages/proof-editor/src/tests copies the linter is turned back on for
-#     report a sleep and no other rule;
+#     directory), and when the linter is off for it; under a root configuration whose overrides
+#     turn the linter off for packages/proof-editor/src and back on for eight test copies, those
+#     copies report a sleep and no other rule;
 #   * a listed file still fails Biome's other checks;
 #   * the matcher, the list and every configuration reference all gone exits 2;
 #   * a list entry with no reason, a reason under eight words, a category of neither kind, a path
 #     of no tracked test file, unsorted keys, a "!" entry the list lacks and a list entry with no
 #     "!" entry, an unexpected directory or glob exclusion, a root override without one of its four
 #     scope exclusions, and a listed file the rule reports nothing in each fail;
-#   * each of the nine comments that suppress the rule fails, naming its line, and so do Verification
-#     v6's plants (9), a sleep in a biome-ignore-start range, and (10), a sleep under a
-#     biome-ignore-all, while a string that holds one and a suppression of another rule pass;
+#   * each of the nine comments that suppress the rule fails, naming its line, as does a sleep in
+#     a biome-ignore-start range or under a biome-ignore-all, while a string that holds one and a
+#     suppression of another rule pass;
 #   * a comment that names another rule first and the rule's lint, lint/plugin or
 #     lint/plugin/no-test-sleep after it, in each of the three forms, fails naming its line;
 #   * a comment that names the rule's category after two other rules', or after one with a value in
@@ -63,9 +63,8 @@
 #     rules, lint/plugin/other and lint/pluginX among them, names none;
 #   * the plugin reports a canary under each of the three configuration shapes, and no canary stays
 #     in the tree; a configuration with no path a canary can go to fails, named; and with every
-#     configuration unchanged, a matcher Biome cannot compile (Verification v6's plant (11)) and a
-#     matcher that matches nothing (plant (12)) each name every configuration's canary as one the
-#     plugin did not report;
+#     configuration unchanged, a matcher Biome cannot compile and a matcher that matches nothing
+#     each name every configuration's canary as one the plugin did not report;
 #   * every run holds the list to the initial seed, the 24 paths of the harness's own SEED: as a
 #     first list, against a base that holds no list, the whole seed, the seed less one converted
 #     file, one seed path and no path pass, and the summary claims no shrink-only result; a path
@@ -86,9 +85,9 @@
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the copy puts at the fixture root. It is a copy, not a symbolic link: Biome 2.5.15
-# panics on a file symlink that points outside the project (biomejs/biome#12984,
-# .github/ci-notes/ci.md#why-biome-is-pinned). The policy script and the matcher are copied the
-# same way. Every case but the stand-in ones also links in
+# panics on a file symlink that points outside the project
+# (.github/ci-notes/ci.md#why-biome-is-pinned). The policy script, its comment walker and the matcher
+# are copied the same way. Every case but the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
 # over this repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml,
 # "Check the whole tree with Biome"), on every change.
@@ -101,6 +100,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-biome-tree.sh"
 sleeps_script="$script_dir/check-biome-tree-sleeps.ts"
+comments_script="$script_dir/ts_comments.ts"
 matcher=$(cd "$script_dir/../biome" && pwd)/no-test-sleep.grit
 node_modules=$(cd "$script_dir/../.." && pwd)/node_modules
 work=$(mktemp -d)
@@ -186,10 +186,10 @@ fixtures_config() {
 JSON
 }
 
-# fixture <name> [max size]: a git repository shaped as this one for Biome and its sleep rule: the
-# scripts, the matcher, an empty Bun list, the root configuration of root_config, one small
-# TypeScript file and this repository's node_modules, all staged and none committed. Echoes its
-# root.
+# fixture <name> [max size] [overrides]: a git repository shaped as this one for Biome and its sleep
+# rule: the scripts, their comment walker, the matcher, an empty Bun list, the root configuration
+# of root_config (with the overrides given), one small TypeScript file and this repository's
+# node_modules, all staged and none committed. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -197,15 +197,25 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/biome" "$root/src"
-  cp "$check_script" "$sleeps_script" "$root/.github/scripts/"
+  cp "$check_script" "$sleeps_script" "$comments_script" "$root/.github/scripts/"
   cp "$matcher" "$root/.github/biome/no-test-sleep.grit"
   list "$root"
   ln -s "$node_modules" "$root/node_modules"
   printf 'node_modules\n' > "$root/.gitignore"
-  root_config "$root" "${2:-2000}"
+  root_config "$root" "${2:-2000}" '' "${3:-}"
   ts "$root/src/small.ts" 100
   git -C "$root" init -q
   git -C "$root" add .
+  echo "$root"
+}
+
+# marker_fixture <name>: a fixture with a 2 MiB limit, and the formatter and the assist off for
+# packages/<name>, so each marked shape keeps its own line. Echoes its root.
+marker_fixture() {
+  local root
+  root=$(fixture "$1" 2097152 "
+    { \"includes\": [\"packages/$1/**\"], \"formatter\": { \"enabled\": false }, \"assist\": { \"enabled\": false } },")
+  mkdir -p "$root/packages/$1"
   echo "$root"
 }
 
@@ -295,6 +305,27 @@ run_check() {
 # reported <path>: the line numbers of each diagnostic the rule printed for that file, one a line.
 reported() {
   grep -oE "^$1:[0-9]+:[0-9]+ plugin" <<< "$out" | cut -d: -f2 | sort -un || true
+}
+
+# check_marked <path>...: checks each // reports and // silent mark against the run's diagnostics.
+# Sets forms, silent and lines_reported to the counts over all paths given.
+check_marked() {
+  local path lines number text
+  forms=0
+  silent=0
+  lines_reported=0
+  for path in "$@"; do
+    lines=$(reported "$path")
+    lines_reported=$((lines_reported + $(grep -c . <<< "$lines" || true)))
+    while IFS=: read -r number text; do
+      forms=$((forms + 1))
+      check "reports $path:$number, ${text% // reports}" "$(contains "$lines" "^$number\$")"
+    done < <(grep -n ' // reports$' "$root/$path")
+    while IFS=: read -r number text; do
+      silent=$((silent + 1))
+      check "reports nothing at $path:$number, ${text% // silent}" "$(is "$(contains "$lines" "^$number\$")" false)"
+    done < <(grep -n ' // silent$' "$root/$path")
+  done
 }
 
 echo "case: a clean tree passes, with Biome's own output"
@@ -427,6 +458,16 @@ run_check "$root"
 check "exits 2" "$(is "$status" 2)"
 check "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*run bun install first')"
 
+echo "case: a policy whose typescript package cannot load exits 2"
+root=$(fixture no-typescript)
+stand_in "$root" 'echo "Checked 1 file in 1ms. No fixes applied."'
+rm "$root/node_modules/typescript"
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "names the failed typescript load" \
+  "$(contains "$out" '^check-biome-tree: the sleep policy cannot be read: could not load typescript, which this check parses configurations and comments with (Cannot find package .typescript.')"
+check "does not call the policy clean" "$(is "$(contains "$out" 'sleep policy clean')" false)"
+
 # ---- The sleep rule. Each case below runs the real matcher through the real script.
 
 # The matcher's boundary: one shape a line, each line marked with what the rule must do there. The
@@ -436,11 +477,8 @@ check "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*
 # The matcher follows a name that a file binds to a sleep of Bun's or to the setTimeout of
 # node:timers/promises through the whole file, as it follows an import, so each file of bindings
 # binds each name once, and the names that no such binding holds have a file of their own.
-echo "case: the matcher reports each of its 45 reporting shapes and none of its 18 silent ones"
-root=$(fixture shapes 2097152)
-root_config "$root" 2097152 '' '
-    { "includes": ["packages/shapes/**"], "formatter": { "enabled": false }, "assist": { "enabled": false } },'
-mkdir -p "$root/packages/shapes"
+echo "case: the matcher reports each of its 49 reporting shapes and none of its 18 silent ones"
+root=$(marker_fixture shapes)
 cat > "$root/packages/shapes/sleeps.test.ts" <<'TS'
 const page = { waitForTimeout: (ms: number) => Promise.resolve(ms) };
 const other = () => {};
@@ -460,6 +498,10 @@ await new Promise(function (resolve) { return globalThis.setTimeout(resolve, 10)
 await new Promise((r) => void setTimeout(r)); // reports
 await new Promise(r => setTimeout(r, 10)); // reports
 { const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve, 0); await promise; } // reports
+await new Promise((r) => (setTimeout(r, 10))); // reports
+await new Promise((r) => { void setTimeout(r, 10); }); // reports
+await new Promise((resolve) => setTimeout(resolve as () => void, 10)); // reports
+await new Promise((r) => setTimeout(r!, 10)); // reports
 { const { promise, resolve: wake } = Promise.withResolvers<void>(); setTimeout(wake, 10); await promise; } // reports
 { const x = Promise.withResolvers<void>(); setTimeout(x.resolve, 10); await x.promise; } // reports
 { const y = Promise.withResolvers<void>(); setTimeout(() => y.resolve(), 10); await y.promise; } // reports
@@ -534,38 +576,21 @@ TS
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-shapes=0
-lines_reported=0
-for path in packages/shapes/sleeps.test.ts packages/shapes/timers-named.test.ts packages/shapes/timers-namespace.test.ts \
+check_marked packages/shapes/sleeps.test.ts packages/shapes/timers-named.test.ts packages/shapes/timers-namespace.test.ts \
   packages/shapes/bun-named.test.ts packages/shapes/bun-bound.test.ts packages/shapes/bun-global.test.ts \
-  packages/shapes/timers-loaded.test.ts packages/shapes/unbound.test.ts; do
-  lines=$(reported "$path")
-  lines_reported=$((lines_reported + $(grep -c . <<< "$lines" || true)))
-  while IFS=: read -r number text; do
-    shapes=$((shapes + 1))
-    check "reports $path:$number, ${text% // reports}" "$(contains "$lines" "^$number\$")"
-  done < <(grep -n ' // reports$' "$root/$path")
-  while IFS=: read -r number text; do
-    check "reports nothing at $path:$number, ${text% // silent}" "$(is "$(contains "$lines" "^$number\$")" false)"
-  done < <(grep -n ' // silent$' "$root/$path")
-done
-check "the controls hold 45 reporting shapes" "$(is "$shapes" 45)"
-check "reports 45 lines, no more" "$(is "$lines_reported" 45)"
+  packages/shapes/timers-loaded.test.ts packages/shapes/unbound.test.ts
+check "the controls hold 49 reporting shapes and 18 silent ones" "$(is "$forms $silent" "49 18")"
+check "reports 49 lines, no more" "$(is "$lines_reported" 49)"
 check "says what each reported call is" "$(contains "$out" 'no-test-sleep: a resolver of Promise.withResolvers given to setTimeout in a test file')"
 check "says each of the 9 calls of node:timers/promises' setTimeout is one" \
   "$(is "$(grep -c 'no-test-sleep: a call of the setTimeout of node:timers/promises in a test file' <<< "$out" || true)" 9)"
 check "says each of the 22 calls of Bun's sleep or of waitForTimeout sleeps on the real clock" \
   "$(is "$(grep -c 'no-test-sleep: a call that sleeps on the real clock in a test file' <<< "$out" || true)" 22)"
 
-# R1 of INFRA-7832 names "a call of Bun.sleep or Bun.sleepSync" and "a call of the setTimeout of
-# node:timers/promises". The matcher reports `import { sleep } from "bun"` and
-# `import * as timers from "node:timers/promises"`; each line here is the same call reached
-# through a binding the matcher must report.
+# The matcher reports calls reached through a binding of Bun.sleep, Bun.sleepSync or the
+# setTimeout of node:timers/promises, as it reports calls reached through their named imports.
 echo "case: the matcher reports a call of Bun.sleep or of node:timers/promises' setTimeout reached through a binding"
-root=$(fixture bindings 2097152)
-root_config "$root" 2097152 '' '
-    { "includes": ["packages/bindings/**"], "formatter": { "enabled": false }, "assist": { "enabled": false } },'
-mkdir -p "$root/packages/bindings"
+root=$(marker_fixture bindings)
 cat > "$root/packages/bindings/bindings.test.ts" <<'TS'
 { const { sleep: nap } = Bun; await nap(1); } // reports
 { const { sleepSync } = Bun; sleepSync(1); } // reports
@@ -576,20 +601,12 @@ TS
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-lines=$(reported packages/bindings/bindings.test.ts)
-while IFS=: read -r number text; do
-  check "reports packages/bindings/bindings.test.ts:$number, ${text% // reports}" "$(contains "$lines" "^$number\$")"
-done < <(grep -n ' // reports$' "$root/packages/bindings/bindings.test.ts")
+check_marked packages/bindings/bindings.test.ts
 
-# Verification v7's c-ts-sleep-plugin, and dispatch://INFRA-7832/comment/c0e41a0e-a708-480b-99ad-58b0e3b6f553:
-# node:timers/promises' setTimeout reached through a require or an `await import`, "destructured or
-# as a member", and a let alias of Bun.sleep. The matcher reports `Bun?.sleep` and `Bun["sleep"]`;
-# Bun.sleepSync is the other call R1 names.
+# Calls through a require or an `await import` of node:timers/promises as a member, optional and
+# bracket members of Bun.sleepSync, and a let given Bun.sleep after its declaration.
 echo "case: the matcher reports node:timers/promises' setTimeout as a member of its load, Bun.sleepSync in each member form, and a let given Bun.sleep"
-root=$(fixture members 2097152)
-root_config "$root" 2097152 '' '
-    { "includes": ["packages/members/**"], "formatter": { "enabled": false }, "assist": { "enabled": false } },'
-mkdir -p "$root/packages/members"
+root=$(marker_fixture members)
 cat > "$root/packages/members/members.test.ts" <<'TS'
 await require("node:timers/promises").setTimeout(10); // reports
 await (await import("timers/promises")).setTimeout(10); // reports
@@ -600,13 +617,10 @@ TS
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-lines=$(reported packages/members/members.test.ts)
-while IFS=: read -r number text; do
-  check "reports packages/members/members.test.ts:$number, ${text% // reports}" "$(contains "$lines" "^$number\$")"
-done < <(grep -n ' // reports$' "$root/packages/members/members.test.ts")
+check_marked packages/members/members.test.ts
 
-# R1 of INFRA-7832 (spec v15) bounds the matcher: it reports a call of Bun.sleep, Bun.sleepSync or
-# node:timers/promises' setTimeout that the file names directly, with or without optional chaining,
+# The matcher reports a call of Bun.sleep, Bun.sleepSync or node:timers/promises' setTimeout that
+# the file names directly, with or without optional chaining,
 # a literal bracket key or globalThis, or reaches through one binding the file makes of the
 # function, of Bun or of its module (bun, node:timers/promises, timers/promises, or the promises of
 # node:timers): a destructuring by an identifier, a string or a computed string key, in a const, let
@@ -617,11 +631,8 @@ done < <(grep -n ' // reports$' "$root/packages/members/members.test.ts")
 # a module named in single quotes on some; each file binds each name once, as the shapes' files do.
 # repeated.test.ts calls names from single- and multi-name destructurings, an alias of Bun and
 # imports twice: each call is reported, and once.
-echo "case: the matcher reports a call of Bun.sleep, Bun.sleepSync or node:timers/promises' setTimeout in each form inside R1's boundary, and none past it"
-root=$(fixture boundary 2097152)
-root_config "$root" 2097152 '' '
-    { "includes": ["packages/boundary/**"], "formatter": { "enabled": false }, "assist": { "enabled": false } },'
-mkdir -p "$root/packages/boundary"
+echo "case: the matcher reports each direct or one-binding sleep form, and none through unfollowed values"
+root=$(marker_fixture boundary)
 cat > "$root/packages/boundary/named.test.ts" <<'TS'
 await require('node:timers/promises').setTimeout(10); // reports
 Bun['sleepSync'](1); // reports
@@ -706,24 +717,10 @@ TS
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-forms=0
-silent=0
-lines_reported=0
-for path in packages/boundary/named.test.ts packages/boundary/destructured.test.ts packages/boundary/assigned.test.ts \
+check_marked packages/boundary/named.test.ts packages/boundary/destructured.test.ts packages/boundary/assigned.test.ts \
   packages/boundary/loaded.test.ts packages/boundary/imported.test.ts packages/boundary/imported-default.test.ts \
   packages/boundary/imported-combined.test.ts packages/boundary/imported-combined-namespace.test.ts \
-  packages/boundary/repeated.test.ts packages/boundary/unfollowed.test.ts; do
-  lines=$(reported "$path")
-  lines_reported=$((lines_reported + $(grep -c . <<< "$lines" || true)))
-  while IFS=: read -r number text; do
-    forms=$((forms + 1))
-    check "reports $path:$number, ${text% // reports}" "$(contains "$lines" "^$number\$")"
-  done < <(grep -n ' // reports$' "$root/$path")
-  while IFS=: read -r number text; do
-    silent=$((silent + 1))
-    check "reports nothing at $path:$number, ${text% // silent}" "$(is "$(contains "$lines" "^$number\$")" false)"
-  done < <(grep -n ' // silent$' "$root/$path")
-done
+  packages/boundary/repeated.test.ts packages/boundary/unfollowed.test.ts
 check "the controls hold 42 reporting forms and 7 silent ones" "$(is "$forms $silent" "42 7")"
 check "reports 42 lines, no more" "$(is "$lines_reported" 42)"
 check "says each of the 12 calls of node:timers/promises' setTimeout is one, once" \
@@ -797,9 +794,8 @@ check "Biome alone reports no sleep there" "$(is "$(contains "$out" '^newtop/scr
 check "names the file and the configuration" \
   "$(contains "$out" '^check-biome-tree: newtop/scratch.test.ts: no plugin override of biome.json includes this file')"
 
-# The root shape biome.json had before #7053: its first override turned the linter off for
-# packages/proof-editor/src, and a later one turned it back on, with no rule of its own, for eight
-# of the test files there.
+# A root configuration whose first override turns the linter off for packages/proof-editor/src,
+# and a later one turns it back on, with no rule of its own, for eight of the test files there.
 PROOF_OFF='
     {
       "includes": ["packages/proof-editor/src/**"],
@@ -877,9 +873,8 @@ listing() {
   git -C "$root" add -A
 }
 
-# The initial seed: the 24 paths of the table "Initial Bun seed" in the spec of
-# dispatch://INFRA-7832, in the list's order. It is copied here, not read from the script, so a
-# seed the script holds wrongly fails a case. Every run refuses a list key outside it.
+# The initial seed: the 24 paths in the list's order. It is copied here, not read from the script,
+# so a seed the script holds wrongly fails a case. Every run refuses a list key outside it.
 SEED=(
   packages/claude-envoy/tests/answers-hook.test.ts
   packages/claude-envoy/tests/channel-fatal-exit.test.ts
@@ -1043,7 +1038,17 @@ list "$root" "$(entry "$A")"
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the entry" "$(contains "$out" "^check-biome-tree: $LIST: $A: listed, but no plugin override leaves it out")"
+check "names the entry's missing exclusion once" \
+  "$(only_problems "check-biome-tree: $A: listed, so the plugin override of biome.json must leave it out with exactly one \"!$A\" entry, and it has 0")"
+
+echo "case: a listed file left out twice reports its duplicate exclusion once"
+root=$(fixture duplicate-exclusion)
+listing "$root" "$A"
+root_config "$root" 2000 '' '' "$(leaving_out "$A" "$A")"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry's duplicate exclusion once" \
+  "$(only_problems "check-biome-tree: $A: listed, so the plugin override of biome.json must leave it out with exactly one \"!$A\" entry, and it has 2")"
 
 echo "case: a listed file that another configuration's override leaves out fails, naming its own configuration"
 root=$(fixture other-config)
@@ -1057,6 +1062,10 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names its configuration and the entry it lacks" \
   "$(contains "$out" "^check-biome-tree: $envoy_path: listed, so the plugin override of packages/claude-envoy/biome.json must leave it out with exactly one \"!tests/process-exit.test.ts\" entry, and it has 0")"
+check "names the misplaced exclusion and the missing own exclusion, each once" \
+  "$(only_problems \
+    "check-biome-tree: biome.json: the plugin override leaves out $envoy_path, which packages/claude-envoy/biome.json holds; a listed file's \"!\" entry goes in the plugin override of the configuration that holds it" \
+    "check-biome-tree: $envoy_path: listed, so the plugin override of packages/claude-envoy/biome.json must leave it out with exactly one \"!tests/process-exit.test.ts\" entry, and it has 0")"
 
 echo "case: a plugin override that leaves out a directory or a glob fails, at the root and in a nested configuration"
 root=$(fixture unexpected-exclusions)
@@ -1096,7 +1105,7 @@ git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the scope exclusion it lacks" \
-  "$(contains "$out" '^check-biome-tree: biome.json: the plugin override does not leave out "!packages/test-fixtures/[*][*]", one of the four paths the root override leaves out')"
+  "$(contains "$out" '^check-biome-tree: biome.json: the plugin override does not leave out "!packages/test-fixtures/[*][*]", one of the root.s scope paths (packages/dispatch/e2e/[*][*], packages/dispatch/web/src/[*][*], packages/claude-envoy/[*][*], packages/test-fixtures/[*][*])$')"
 
 echo "case: a listed file the rule reports no sleep in any more fails (a stale entry)"
 root=$(fixture stale)
@@ -1161,36 +1170,35 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "finds the policy clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 1 test file(s) in scope, 0 listed; ')"
 
-# Verification v6's plants (9) and (10): the sleep of its plant (1), a test of
-# packages/contracts/src/actor-label.test.ts, under a range and a file suppression of the rule.
-PLANTED=packages/contracts/src/actor-label.test.ts
+# A sleep in a test file under a range and a file suppression of the rule.
+SUPPRESSED=packages/contracts/src/actor-label.test.ts
 
-echo "case: plant (9): a sleep in a biome-ignore-start lint/plugin/no-test-sleep range fails, naming its file and line"
-root=$(fixture plant-range)
-mkdir -p "$root/$(dirname "$PLANTED")"
-printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  // biome-ignore-start lint/plugin/no-test-sleep: scratch\n  await Bun.sleep(1);\n  // biome-ignore-end lint/plugin/no-test-sleep: scratch\n});\n' > "$root/$PLANTED"
+echo "case: a sleep in a biome-ignore-start lint/plugin/no-test-sleep range fails, naming its file and line"
+root=$(fixture suppressed-range)
+mkdir -p "$root/$(dirname "$SUPPRESSED")"
+printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  // biome-ignore-start lint/plugin/no-test-sleep: scratch\n  await Bun.sleep(1);\n  // biome-ignore-end lint/plugin/no-test-sleep: scratch\n});\n' > "$root/$SUPPRESSED"
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$PLANTED:5:9 plugin")" false)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$SUPPRESSED:5:9 plugin")" false)"
 check "names the file, the line and the rule" \
-  "$(contains "$out" "^check-biome-tree: $PLANTED:4: a comment that suppresses the rule no-test-sleep (\"biome-ignore-start lint/plugin/no-test-sleep\")")"
+  "$(contains "$out" "^check-biome-tree: $SUPPRESSED:4: a comment that suppresses the rule no-test-sleep (\"biome-ignore-start lint/plugin/no-test-sleep\")")"
 
-echo "case: plant (10): a sleep under biome-ignore-all lint/plugin at the top of its file fails, naming the file"
-root=$(fixture plant-file)
-mkdir -p "$root/$(dirname "$PLANTED")"
-printf '// biome-ignore-all lint/plugin: scratch\nimport { test } from "bun:test";\n\ntest("waits", async () => {\n  await Bun.sleep(1);\n});\n' > "$root/$PLANTED"
+echo "case: a sleep under biome-ignore-all lint/plugin at the top of its file fails, naming the file"
+root=$(fixture suppressed-file)
+mkdir -p "$root/$(dirname "$SUPPRESSED")"
+printf '// biome-ignore-all lint/plugin: scratch\nimport { test } from "bun:test";\n\ntest("waits", async () => {\n  await Bun.sleep(1);\n});\n' > "$root/$SUPPRESSED"
 git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$PLANTED:5:9 plugin")" false)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$SUPPRESSED:5:9 plugin")" false)"
 check "names the file, its first line and the rule" \
-  "$(contains "$out" "^check-biome-tree: $PLANTED:1: a comment that suppresses the rule no-test-sleep (\"biome-ignore-all lint/plugin\")")"
+  "$(contains "$out" "^check-biome-tree: $SUPPRESSED:1: a comment that suppresses the rule no-test-sleep (\"biome-ignore-all lint/plugin\")")"
 
 # Biome 2.5.15 takes more than one category in a suppression comment, and honours each: a comment
 # that names another rule first and lint, lint/plugin or lint/plugin/no-test-sleep second silences
-# the sleep rule as the one-category comment does. R1 of INFRA-7832 fails a run on each comment
-# with one of those three categories that suppresses the rule.
+# the sleep rule as the one-category comment does. The policy fails a run on each comment with
+# one of those three categories that suppresses the rule.
 echo "case: a comment that suppresses the rule with it as a later category fails, naming its file and line"
 root=$(fixture suppressions-later-category)
 mkdir -p "$root/packages/contracts/src"
@@ -1298,11 +1306,11 @@ check "names the configuration, and finds nothing else" \
 check "still says the plugin reported the root configuration's canary" \
   "$(contains "$out" '^check-biome-tree: the plugin reported the canary of biome.json$')"
 
-# Verification v6's plants (11) and (12) change the matcher alone, never a configuration, so Biome
-# loads the plugin as before. Plant (11) has a listed file, as the tree has, so the policy's verbose
-# run over the test files in scope meets the same matcher, and stops the policy after the canaries.
-echo "case: plant (11): a matcher Biome cannot compile names the canary of each configuration as not reported"
-root=$(fixture plant-uncompilable)
+# These cases change the matcher alone, never a configuration, so Biome loads the plugin as
+# before. The uncompilable matcher has a listed file, so the policy's verbose run over the test
+# files in scope meets the same matcher, and stops the policy after the canaries.
+echo "case: a matcher Biome cannot compile names the canary of each configuration as not reported"
+root=$(fixture uncompilable-matcher)
 envoy_config "$root"
 fixtures_config "$root"
 listing "$root" "$A"
@@ -1319,17 +1327,17 @@ check "says Biome printed no report of the canaries" \
 check "then says the verbose run cannot be read" \
   "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's verbose run printed no \"Files processed:\" list (it exited 1)")"
 
-echo "case: plant (12): a matcher that matches nothing names the canary of each configuration as not reported, and nothing else fails"
-root=$(fixture plant-matches-nothing)
+echo "case: a matcher that matches nothing names the canary of each configuration as not reported, and nothing else fails"
+root=$(fixture nonmatching-matcher)
 envoy_config "$root"
 fixtures_config "$root"
-sleepy "$root/$PLANTED"
+sleepy "$root/$SUPPRESSED"
 printf 'engine biome(1.0)\nlanguage js(typescript, jsx)\n\n`never_called_anywhere($wait)` where {\n  register_diagnostic(span=$wait, message="no-test-sleep: never")\n}\n' > "$root/.github/biome/no-test-sleep.grit"
 git -C "$root" add -A
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "Biome alone finds the tree clean" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
-check "Biome reports no sleep in $PLANTED" "$(is "$(contains "$out" "^$PLANTED:4:9 plugin")" false)"
+check "Biome reports no sleep in $SUPPRESSED" "$(is "$(contains "$out" "^$SUPPRESSED:4:9 plugin")" false)"
 for canary in "${CANARIES[@]}"; do
   check "names the canary of ${canary%%:*} as not reported" "$(contains "$out" "$(canary_missing "${canary%%:*}" "${canary#*:}")")"
 done

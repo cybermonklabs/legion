@@ -15,25 +15,14 @@
 # (--max-diagnostics=none), since by default Biome prints only the first 20, and turns colours off
 # so that the lines it reads are plain text.
 #
-# The run's diagnostics include those of the sleep rule, .github/biome/no-test-sleep.grit, a Biome
-# plugin the configurations run on each test file outside packages/dispatch/e2e and
-# packages/dispatch/web/src that is not on the Bun list, .github/biome/bun-sleep-allowlist.json:
-# each real-clock sleep there is an error with its file and line. After the run, whatever its
-# status, check-biome-tree-sleeps.ts checks what would keep the rule from a test file, or the list
-# from only getting shorter, and says which it found: a missing matcher or list, a list entry that
-# is not valid or names a path outside the list's initial seed, a configuration whose canary, a
-# test file of the run's own that holds one sleep, the plugin does not report (Biome 2.5.15 can
-# skip a plugin, or fail to run it, and still exit 0), a test file Biome does not read or no plugin
-# override runs on, a "!" entry the list does not hold, a comment that suppresses the rule, a
-# listed file with no sleep left, and a key the list at the base lacks.
+# The run reports sleeps the rule .github/biome/no-test-sleep.grit finds. After it, whatever its
+# status, check-biome-tree-sleeps.ts checks the sleep policy.
+# .github/ci-notes/ci.md#the-sleep-rule-of-the-whole-tree-check lists each check.
 #
 # Exits with Biome's status when Biome fails, after naming any file it skipped. Otherwise exits 1
 # when Biome skipped one or more files for their size, each named in a GitHub annotation, or when
-# the sleep policy is broken. Exits 2 when the run cannot show what Biome read: node_modules holds
-# no Biome, Biome printed no summary or a summary of no file checked, or it printed a size
-# diagnostic that this script cannot match to a file; and when the sleep policy cannot be read,
-# which a tree whose matcher, list and configuration references are all gone is. A run that read
-# nothing is never reported clean.
+# the sleep policy is broken. Exits 2 when this check cannot tell what Biome read, or cannot read
+# the sleep policy. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
 # CI runs it in ci.yaml's lint job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
@@ -140,8 +129,8 @@ else
 fi
 
 # A size diagnostic this check cannot match to a file exits 2; otherwise Biome's own status wins
-# when Biome failed, and else the worse of the tree's and the policy's, 2 before 1. A status of the
-# policy's other than 0 and 1, which only a crash of bun prints, reads as 2.
+# when Biome failed, and else the worse of the tree's and the policy's, 2 before 1. Any policy
+# status other than 0 and 1 reads as 2, whether the policy set it or Bun failed to run the script.
 if [ "$biome_status" -ne 0 ] && [ "$tree_status" -ne 2 ]; then
   exit "$biome_status"
 fi
