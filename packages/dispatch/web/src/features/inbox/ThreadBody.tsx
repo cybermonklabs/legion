@@ -637,7 +637,7 @@ function AgentThreadBody({
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
-    const withdrawn = withdrawnFromSession(message.deliveries, sessionId, message.target);
+    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
     const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
     return messageTurn(
       message,

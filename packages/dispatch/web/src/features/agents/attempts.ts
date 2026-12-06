@@ -9,25 +9,19 @@ import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-/** Whether a stop withdrew the message from the session `sessionId`. Dispatch lists attempts in
- *  ascending order and marks the message's newest attempt that names the session or, when the
- *  message's target is a role the session holds, that is queued and names no session
- *  (`recordWithdrawals` in the Go API); a marked attempt keeps its mark if it fails afterwards
- *  (`settleKeptDelivery` in the Go outbox). The browser does not know which roles the session
- *  holds, so an attempt that names no session while `target`, the message's address, is a role
- *  (`deferredForRole`) decides only where it carries `withdrawn_at`, and otherwise the newest
- *  attempt that names the session decides. An attempt that names another session never decides. */
+/** Whether a stop withdrew the message from the session `sessionId`: the newest attempt that names
+ *  it decides, by whether it carries `withdrawn_at` (Dispatch lists attempts in ascending order).
+ *  A mark does not say whose stop set it: `recordWithdrawals` (Go API) marks a queued attempt that
+ *  names no session for whichever stopping session holds the role, so reading it could offer Send
+ *  again on another's withdrawal; a holder's own shows only once the forward's settle names it. */
 export function withdrawnFromSession(
   deliveries: readonly MessageDelivery[] | null | undefined,
-  sessionId: string,
-  target: string | null | undefined
+  sessionId: string
 ): boolean {
   if (deliveries == null) return false;
   for (let index = deliveries.length - 1; index >= 0; index -= 1) {
     const attempt = deliveries[index];
-    if (attempt === undefined) continue;
-    if (attempt.session_id === sessionId) return attempt.withdrawn_at != null;
-    if (attempt.withdrawn_at != null && deferredForRole(target, attempt.session_id)) return true;
+    if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
   }
   return false;
 }
