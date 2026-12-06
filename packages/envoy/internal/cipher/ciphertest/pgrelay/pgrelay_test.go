@@ -247,3 +247,33 @@ func TestTheRelayLosesTheAnswerItIsArmedFor(t *testing.T) {
 		t.Fatalf("the relay reported the cut %+v, want backend %d's next answer", got, reader.pid)
 	}
 }
+
+func TestTheRelaySuppressesOnlyOneResponsesDataRowsAfterTheNamedCommits(t *testing.T) {
+	t.Parallel()
+	server := startFakeServer(t)
+	relay := Start(t, server.listener.Addr().String())
+	client := dialRelay(t, relay)
+	cut, err := relay.ArmAfterCommits(client.pid, NextDataRows, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.query(t, "select before commit")
+	if got := client.answer(t); len(got) != 3 || got[0].kind != 'D' {
+		t.Fatalf("pre-commit response changed: %v", got)
+	}
+	client.query(t, "commit")
+	if got := client.answer(t); len(got) != 2 || got[0].kind != 'C' || got[1].kind != 'Z' {
+		t.Fatalf("commit response changed: %v", got)
+	}
+	client.query(t, "select suppressed")
+	if got := client.answer(t); len(got) != 2 || got[0].kind != 'C' || got[1].kind != 'Z' {
+		t.Fatalf("suppressed response=%v; want CommandComplete and ReadyForQuery without a DataRow", got)
+	}
+	if got := awaitCut(t, cut); got.PID != client.pid || got.Kind != NextDataRows || got.Dropped != 12 {
+		t.Fatalf("suppressed cut=%+v", got)
+	}
+	client.query(t, "select after suppression")
+	if got := client.answer(t); len(got) != 3 || got[0].kind != 'D' {
+		t.Fatalf("same-backend response after one-shot fault changed: %v", got)
+	}
+}

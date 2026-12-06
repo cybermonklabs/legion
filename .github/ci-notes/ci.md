@@ -4368,6 +4368,35 @@ envoy-go's unit step having run them already, so the -run comes from
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
+The lock/schema compatibility rows use one `BASELINE_SHA`, selected from the merge group's
+base or `git merge-base origin/main HEAD` after a filtered fetch of main.
+`releases_multiprocess_test.go` reads it through `internal/testbaseline.Commit`, exports that
+commit with `git archive`, and builds head/base once per test process with `GOWORK=off`.
+Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
+The eight-class table drives real HTTP/boot flows in both releases; storetest-template runs
+each release's actual bootstrap in a test executable on `postgres` under a fresh login.
+The maintenance rows run two actual `migrate` commands and keep a real concurrent build
+active for more than 300 seconds while the merge-base broker boots and serves authenticated
+requests within its unchanged startup bound.
+These are CI-only runtime proofs, not results of the short local database tests.
+The merge-base identity proves lock/schema compatibility; it does not replace the audit
+harness's separately pinned previous-serving image.
+
+Before the tagged run, this job checks the shared parser and calls `audit-check.sh build`
+once for the head broker, client, driver and each literal maintenance/R8 control.
+The normal tagged discovery still chooses the tests.
+`maintenance`, `locks` and `schema` use the same event/property/control runner and retain
+each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
+The result-writer target observes uncertain-unlock backend disposal before the command's
+deferred `Store.Close`; the relay suppresses rows without closing its transport.
+An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
+a missing or skipped runtime entry point.
+The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
+the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
+once for the old-boot control, and runs the scenario again for each of its controls.
+Every build of the audit harness, and each test target it compiles from a copied source tree, uses
+`-trimpath`, so a copy with the head's sources reuses the head's build cache instead of compiling again.
+
 ## The Lean model of the airlock, and why its fuzz run is two minutes
 
 The Lean model of the airlock and the Go code it covers: the model is built, the axioms the

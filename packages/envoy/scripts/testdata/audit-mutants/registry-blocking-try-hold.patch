@@ -1,0 +1,13 @@
+# check: c-ci-multiprocess
+# must fail: advisory-try-hold-bounded
+--- a/packages/envoy/internal/cipher/store/advisory/advisory.go
++++ b/packages/envoy/internal/cipher/store/advisory/advisory.go
+@@ -167,7 +167,7 @@
+ 	if conn.PgConn().TxStatus() != 'I' {
+ 		return nil, false, fmt.Errorf("advisory: TryHold requires a connection outside a transaction")
+ 	}
+-	if err := conn.QueryRow(ctx, k.class.tryHold, k.args...).Scan(&acquired); err != nil {
++	if err := conn.QueryRow(ctx, k.class.hold, k.args...).Scan(&acquired); err != nil {
+ 		return nil, false, err
+ 	}
+ 	if !acquired {

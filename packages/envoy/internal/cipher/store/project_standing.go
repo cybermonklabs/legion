@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 )
 
 // The broker keeps the last answer Dispatch's project route gave it for each person and project in
@@ -52,14 +53,14 @@ const keepProjectStandingSQL = `insert into project_standing (person, project, v
 // the same key is private. A no-project answer is not ended past the cap while a person's answer
 // of its project asked before it is kept, which only a slower process's write after it leaves:
 // it is what hides that answer. Every no-project write takes one transaction lock
-// (keepMissingProjectLock) before it locks a row, so no two wait on each other's rows.
+// (advisory.ProjectStandingMissing) before it locks a row, so no two wait on each other's rows.
 func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding) error {
 	if standing.Visibility != "" {
 		_, err := s.Pool.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, keepMissingProjectLock); err != nil {
+		if err := advisory.Xact(ctx, tx, advisory.ProjectStandingMissing()); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, keepProjectStandingSQL, "", project, "", false, standing.AskedAt); err != nil {
@@ -81,10 +82,6 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 		return err
 	})
 }
-
-// keepMissingProjectLock names the transaction lock every write of an answer that Dispatch holds no
-// such project takes first (KeepProjectStanding).
-const keepMissingProjectLock = "project-standing:missing"
 
 // ProjectStanding is one answer of Dispatch's project route as the broker keeps it.
 type ProjectStanding struct {

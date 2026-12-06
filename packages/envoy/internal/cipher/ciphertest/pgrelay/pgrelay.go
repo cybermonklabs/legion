@@ -50,6 +50,11 @@ const (
 	// armed to the end of that answer (its ReadyForQuery), and then closes the connection both
 	// ways: the statement in flight when it was armed ends in a lost connection.
 	NextAnswer CutKind = "next-answer"
+	// NextDataRows suppresses DataRows of one row-bearing response. Preparations
+	// and other responses without rows pass unchanged. CommandComplete and
+	// ReadyForQuery still arrive and both sockets remain usable, so QueryRow.Scan
+	// reports no rows without pgx or the relay disposing the backend itself.
+	NextDataRows CutKind = "next-data-rows"
 )
 
 // Cut is one armed cut that happened: the backend whose answer was lost, what was lost, and how
@@ -86,8 +91,10 @@ type relayConn struct {
 	// pid is the backend the server named in BackendKeyData, 0 until it has.
 	pid uint32
 	// armed is the cut waiting on this connection, "" for none, and cut where to report it.
-	armed CutKind
-	cut   chan Cut
+	armed            CutKind
+	cut              chan Cut
+	commits          int
+	afterCommitReady bool
 }
 
 // Start listens on 127.0.0.1 at a port the kernel picks and forwards every connection to server,
@@ -128,8 +135,19 @@ func (r *Relay) URL(databaseURL string) (string, error) {
 // is reported on once it happens. It fails when no open connection of the relay has that backend,
 // or when one cut is already armed on it.
 func (r *Relay) Arm(pid uint32, kind CutKind) (<-chan Cut, error) {
-	if kind != CommitAnswer && kind != NextAnswer {
+	return r.ArmAfterCommits(pid, kind, 0)
+}
+
+// ArmAfterCommits forwards commits whole before activating the one-response
+// fault, counting CommandComplete COMMIT and its ReadyForQuery, not parsing SQL.
+// A test can arm during a held transaction and target its owner's later unlock
+// without racing that unlock or dropping the COMMIT answer instead.
+func (r *Relay) ArmAfterCommits(pid uint32, kind CutKind, commits int) (<-chan Cut, error) {
+	if kind != CommitAnswer && kind != NextAnswer && kind != NextDataRows {
 		return nil, fmt.Errorf("pgrelay: no cut %q", kind)
+	}
+	if commits < 0 {
+		return nil, fmt.Errorf("pgrelay: negative commit count")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -140,7 +158,7 @@ func (r *Relay) Arm(pid uint32, kind CutKind) (<-chan Cut, error) {
 		if c.armed != "" {
 			return nil, fmt.Errorf("pgrelay: backend %d already has a %s cut armed", pid, c.armed)
 		}
-		c.armed, c.cut = kind, make(chan Cut, 1)
+		c.armed, c.cut, c.commits = kind, make(chan Cut, 1), commits
 		return c.cut, nil
 	}
 	return nil, fmt.Errorf("pgrelay: no open connection of the relay has backend %d", pid)
@@ -274,6 +292,7 @@ func (r *Relay) forwardServer(c *relayConn) {
 	var header [5]byte
 	var dropped int64
 	dropping := false
+	suppressingRows := false
 	for {
 		if _, err := io.ReadFull(in, header[:]); err != nil {
 			_ = out.Flush()
@@ -299,7 +318,22 @@ func (r *Relay) forwardServer(c *relayConn) {
 		if kind == 'D' {
 			r.rows = append(r.rows, DataRow{PID: c.pid, Bytes: 1 + length})
 		}
-		armed := c.armed
+		armed, report := c.armed, c.cut
+		if c.commits > 0 {
+			armed = ""
+			if kind == 'C' && string(payload) == "COMMIT\x00" {
+				c.commits--
+				if c.commits == 0 {
+					c.afterCommitReady = true
+				}
+			}
+		}
+		if c.afterCommitReady {
+			armed = ""
+			if kind == 'Z' {
+				c.afterCommitReady = false
+			}
+		}
 		r.mu.Unlock()
 		switch armed {
 		case CommitAnswer:
@@ -309,19 +343,21 @@ func (r *Relay) forwardServer(c *relayConn) {
 		case NextAnswer:
 			dropping = true
 		}
-		if dropping {
+		if armed == NextDataRows && kind == 'D' {
+			suppressingRows = true
+		}
+		if dropping || armed == NextDataRows && kind == 'D' {
 			dropped += 1 + length
 			if payload == nil {
 				if _, err := io.CopyN(io.Discard, in, body); err != nil {
 					return
 				}
 			}
-			// The answer ends at its ReadyForQuery; a COMMIT's is the CommandComplete and that
-			// ReadyForQuery, so both cuts end there.
+			// The answer ends at its ReadyForQuery; both closing cuts end there.
 			if kind == 'Z' {
 				c.closeBoth()
-				c.cut <- Cut{PID: c.pid, Kind: armed, Dropped: dropped}
-				close(c.cut)
+				report <- Cut{PID: c.pid, Kind: armed, Dropped: dropped}
+				close(report)
 				return
 			}
 			continue
@@ -338,10 +374,19 @@ func (r *Relay) forwardServer(c *relayConn) {
 		}
 		// Flush whenever the server has sent nothing more yet, so the client reads each answer
 		// when the server finished it and not when a buffer fills.
-		if in.Buffered() == 0 {
+		if in.Buffered() == 0 || kind == 'Z' && armed == NextDataRows && suppressingRows {
 			if err := out.Flush(); err != nil {
 				return
 			}
+		}
+		if kind == 'Z' && armed == NextDataRows && suppressingRows {
+			r.mu.Lock()
+			c.armed, c.cut = "", nil
+			r.mu.Unlock()
+			report <- Cut{PID: c.pid, Kind: armed, Dropped: dropped}
+			close(report)
+			dropped = 0
+			suppressingRows = false
 		}
 	}
 }
