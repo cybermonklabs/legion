@@ -15,7 +15,7 @@ import (
 // landing_services.go holds the landing's parts that a service outside the database answers (the
 // Envoy listener, the secrets broker and GitHub), each read beside the database parts under
 // landingServiceBound, and the landing's one read of the route roster, which the listener
-// answers too. landing.go reads the database parts and composes the answer.
+// answers too. landing_parts.go reads the database parts, and landing.go composes the answer.
 
 // landingServicePart is one part a service outside the database answers, read on a goroutine of
 // its own while the landing reads its database parts, and ended at landingServiceBound.

@@ -498,7 +498,7 @@ type landingThreadReadsBody struct {
 }
 
 // assertNamesAnswerTheirRoutes fails for each entry of the names parts of the landing's page
-// (members, the page's members) that is not what its own route answers (R3), and answers the parts
+// (members, the page's members) that is not what its own route answers, and answers the parts
 // as read: each summary of cited is GET /api/v1/issues/{key}/summary or GET
 // /api/v1/projects/{project}/artifacts/{slug}/summary at the key or the project and slug the entry
 // names; on the issue page, each entry of reference_targets is GET
@@ -586,15 +586,13 @@ func assertNamesAnswerTheirRoutes(t *testing.T, handler http.Handler, page strin
 }
 
 // What a page names by reference rides in its landing (landing_names.go), each entry what its own
-// route answers (R3, dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96 condition
-// 1 and dispatch://INFRA-6276/comment/8e4c0e7b-0df8-46f2-b1b1-76bb80c80cd2 condition 1). The issue
-// page's spec cites a project document, a comment's reply and a message cite an issue by its key, a
-// plan task's words cite that issue's spec, and an ask thread and a comment thread wait unread on
-// alice; the document's own text cites the issue, and the issue's spec cites the document, so its
-// page's Referenced by row does too; and alice's Inbox lists the comment thread whose reply cites
-// the issue. So each page's cited part carries an issue and, where its texts cite one, a document;
-// the issue page's reference_targets carries the plan task with the spec its words cite; and its
-// thread_reads carries both threads.
+// route answers. The issue page's spec cites a project document, a comment's reply and a message
+// cite an issue by its key, a plan task's words cite that issue's spec, and an ask thread and a
+// comment thread wait unread on alice; the document's own text cites the issue, and the issue's
+// spec cites the document, so its page's Referenced by row does too; and alice's Inbox lists the
+// comment thread whose reply cites the issue. So each page's cited part carries an issue and,
+// where its texts cite one, a document; the issue page's reference_targets carries the plan task
+// with the spec its words cite; and its thread_reads carries both threads.
 func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -708,10 +706,8 @@ func TestLandingOfAnIssueThatNamesNoBlockCarriesItsTargetsAsTheirRouteAnswers(t 
 // outline names under the address its blockFragment writes, `#b-ship%5Fit` (addDocumentBlocks in
 // web/src/features/issue-page/tree-drafts.ts), so the issue page's reference_targets part carries
 // its entry under that address, and the entry is what GET
-// /api/v1/reference-targets?ref=<address>&cites=1 answers. The part once wrote the id as it is,
-// `#b-ship_it`: an address the page never asks for, so the page sent the names read for the block
-// all the same. The spec's callout and the plan's task are both such blocks, one of the page's own
-// document and one of a document of document_blocks.
+// /api/v1/reference-targets?ref=<address>&cites=1 answers. The spec's callout and the plan's task
+// are both such blocks, one of the page's own document and one of a document of document_blocks.
 func TestLandingNamesABlockWhoseIDItEncodesByTheAddressThePageAsksFor(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})

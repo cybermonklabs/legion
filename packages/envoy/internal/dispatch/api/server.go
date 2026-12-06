@@ -785,7 +785,7 @@ type server struct {
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
 	// landingPartWatch sees each database part of every landing this server answers as it reads
-	// (landing.go): nil outside tests, and set by a test before the landing it watches.
+	// (landing_parts.go): nil outside tests, and set by a test before the landing it watches.
 	landingPartWatch landingPartWatch
 	// eventRelay is the live feed every events subscription and the delivery hub read (INFRA-66),
 	// on every server register mounts: it starts its listening connection on the first of them to

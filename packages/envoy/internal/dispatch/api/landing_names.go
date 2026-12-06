@@ -4,8 +4,7 @@
 // would read of what its outline and its Dashboard name (landingReferenceTargets), which the issue
 // page carries. Both are read once the parts whose texts and addresses they read have answered,
 // each through the loader of the route it stands in for, so a page drawn from the landing sends no
-// names read for what it carries, in either load (dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96
-// and dispatch://INFRA-6276/comment/8e4c0e7b-0df8-46f2-b1b1-76bb80c80cd2).
+// names read for what it carries, in either load.
 package api
 
 import (
