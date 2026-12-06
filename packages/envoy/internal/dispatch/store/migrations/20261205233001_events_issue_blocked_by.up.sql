@@ -23,7 +23,7 @@
 -- with them and 94 with this predicate. The predicate keeps no event out for its payload, so each
 -- whole-issue event whose blocked_by is JSON null or [] adds one entry, under a key no read of a
 -- target uses: about 2,100 entries an hour at the last measured rate, against about 450 when the
--- predicate kept those events out (the issue's spec, v5).
+-- predicate kept those events out (dispatch://INFRA-8085/spec, v5).
 --
 -- A GIN index has no order by time. So the read takes from it every whole-issue event whose
 -- blocked_by names the target, at any time, and drops those after the cut by their created_at,

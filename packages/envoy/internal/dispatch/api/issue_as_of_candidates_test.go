@@ -36,9 +36,9 @@ func issueRowAtCutSelect(progress string) string {
 // mainIssueRowStatementAtCut is main's issue row statement for a read at a cut, before Bind: the
 // row at a cut built with main's children count, which builds the state of every issue at the cut
 // to count the few whose parent is the issue. That count is mainIssueProgressLateral
-// (issue_list_equality_test.go), main's issueProgressLateral held letter for letter as an oracle,
-// as mainIssueChildrenQuery holds main's children statement: a copy, not the package's own
-// issueProgressLateral, so main's side does not move with the package's text.
+// (issue_list_equality_test.go), main's issueProgressLateral held letter for letter as an oracle:
+// a copy, not the package's own issueProgressLateral, so main's side does not move with the
+// package's text.
 var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
 // requireTheRowAtCutArguments fails t unless issueRowAtCutSelect, given this change's children
@@ -52,35 +52,47 @@ func requireTheRowAtCutArguments(t *testing.T) {
 	}
 }
 
-// cutReadForm is the statements of an issue's read at a cut, each before Bind: the children with
-// their rollup, the issue's own row with its ancestors and its count of children, the keys of the
-// issues whose links name it as blocked by, and its external links.
+// The three reads of an issue at a cut that both tests compare and measure, by name.
+const (
+	cutChildrenRead = "children"
+	cutRowRead      = "row"
+	cutBlockedRead  = "blocked-by"
+)
+
+// cutReadForm is the three statements of an issue's read at a cut that build the state of
+// candidate issues, before Bind or bound to a cut: the children with their rollup, the issue's own
+// row with its ancestors and its count of children, and the keys of the issues whose links name it
+// as blocked by.
 type cutReadForm struct {
-	children, row, blocks, links string
+	children, row, blocks string
+}
+
+// at is each of the form's statements bound to cut.
+func (f cutReadForm) at(t testing.TB, cut asof.Cut) cutReadForm {
+	t.Helper()
+	return cutReadForm{children: boundAtCut(t, f.children, cut), row: boundAtCut(t, f.row, cut), blocks: boundAtCut(t, f.blocks, cut)}
 }
 
 // mainCutReads are main's statements: the present texts issueChildrenStatement and
 // issueBlocksStatement are main's, unchanged, and main's row at a cut is
-// mainIssueRowStatementAtCut. candidateCutReads are this change's. The external links' statement is
-// the same text in both.
+// mainIssueRowStatementAtCut. candidateCutReads are this change's.
 var (
-	mainCutReads      = cutReadForm{children: issueChildrenStatement, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement, links: issueExternalLinksStatement}
-	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowStatementAtCut, blocks: issueBlocksStatementAtCut, links: issueExternalLinksStatement}
+	mainCutReads      = cutReadForm{children: issueChildrenStatement, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}
+	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowStatementAtCut, blocks: issueBlocksStatementAtCut}
 )
 
 // issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:
 // issueBlocksStatementAtCut with its candidate read on public.events, the table, in place of the
 // events that Bind shadows, so its candidates also keep each whole-issue event after the cut that
 // names the issue. It builds the state at the cut of every such issue, and the issue_links shadow's
-// own target_key still decides the answer, so it answers what main's statement answers.
+// own target_key still decides the answer, so it answers what main's statement answers. Spliced
+// fails the test where issueBlocksStatementAtCut does not read events once, or where the splice
+// changes nothing.
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
-	candidates := asof.IssuesNamingBlocker(`$1`)
-	kept := strings.Replace(candidates, ` from events e `, ` from public.events e `, 1)
-	if kept == candidates || strings.Count(issueBlocksStatementAtCut, candidates) != 1 {
-		t.Fatalf("issueBlocksStatementAtCut does not hold asof.IssuesNamingBlocker's read of events once, so the wrong variant cannot be built from it:\n%s", issueBlocksStatementAtCut)
-	}
-	return strings.Replace(issueBlocksStatementAtCut, candidates, kept, 1)
+	return explaintest.Spliced(t, issueBlocksStatementAtCut, explaintest.Part{
+		Name: "the candidate read of the table events", Opens: "from events e ", Closes: "where ", Text: "from public.events e ",
+	})
 }
 
 // boundAtCut is statement with the shadows at cut in front of it (asof.Bind).
@@ -187,6 +199,26 @@ func requireSameAnswers(tb testing.TB, read string, got, want []string) {
 	}
 }
 
+// createAtCutIssue creates an issue of project titled title, with fields besides, through the
+// handler, and answers its key.
+func createAtCutIssue(t *testing.T, handler http.Handler, project, title string, fields map[string]any) string {
+	t.Helper()
+	body := map[string]any{"project": project, "title": title}
+	maps.Copy(body, fields)
+	return asOfIssue(t, handler, body).Key
+}
+
+// cutAfterSettling finishes what the writes so far left running (settle) and answers a cut at the
+// database's clock, waiting until the clock is past it, so every write the test sends afterwards
+// is stamped after the cut.
+func cutAfterSettling(t *testing.T, database *store.Store, settle func()) asof.Cut {
+	t.Helper()
+	settle()
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	return cut
+}
+
 // cutWorld is ao-same's issues, written through the handler, and its three cuts, each taken with
 // writes before and after it, so each case below happens before one cut and after another:
 //   - the subject, with a child whose subtree is three levels deep (child, grandchild,
@@ -235,14 +267,6 @@ func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, se
 	const project, otherProject = "AOSM", "AOSX"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "An issue read at three cuts"}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": otherProject, "name": "Another project's tree"}, "alice")
-	create := func(project, title string, fields map[string]any) string {
-		t.Helper()
-		body := map[string]any{"project": project, "title": title}
-		for name, value := range fields {
-			body[name] = value
-		}
-		return asOfIssue(t, handler, body).Key
-	}
 	patch := func(key string, body map[string]any) {
 		t.Helper()
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
@@ -254,40 +278,33 @@ func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, se
 		}
 		return map[string]any{"external_links": list}
 	}
-	takeCut := func() asof.Cut {
-		t.Helper()
-		settle()
-		cut := databaseCut(t, database)
-		awaitDatabasePast(t, database, cut.Time())
-		return cut
-	}
 
 	var w cutWorld
-	w.subject = create(project, "The subject", nil)
-	w.newParent = create(project, "The parent the moved children move to", nil)
-	w.child = create(project, "A child with a subtree three levels deep", map[string]any{"parent": w.subject})
-	w.grandchild = create(project, "A grandchild", map[string]any{"parent": w.child})
-	w.greatGrandchild = create(project, "A great-grandchild", map[string]any{"parent": w.grandchild})
-	w.closedGrandchild = create(project, "A great-grandchild closed after the first cut", map[string]any{"parent": w.grandchild})
-	w.movedFirst = create(project, "A child moved away after the first cut", map[string]any{"parent": w.subject})
-	w.movedSecond = create(project, "A child moved away after the second cut", map[string]any{"parent": w.subject})
-	w.closed = create(project, "A child closed after the first cut", map[string]any{"parent": w.subject})
-	w.firstBlocker = create(project, "The subject's first blocker", nil)
-	w.secondBlocker = create(project, "The subject's second blocker", nil)
-	w.otherRoot = create(otherProject, "Another tree's root", nil)
-	w.otherTree = create(otherProject, "Blocked by the subject from another tree", map[string]any{"parent": w.otherRoot})
-	w.unlinkedAfter = create(project, "Blocked by the subject until after the first cut", nil)
-	w.unlinkedBefore = create(project, "Blocked by the subject and unlinked before the first cut", nil)
-	w.linkedAfter = create(project, "Blocked by the subject from after the first cut", nil)
+	w.subject = createAtCutIssue(t, handler, project, "The subject", nil)
+	w.newParent = createAtCutIssue(t, handler, project, "The parent the moved children move to", nil)
+	w.child = createAtCutIssue(t, handler, project, "A child with a subtree three levels deep", map[string]any{"parent": w.subject})
+	w.grandchild = createAtCutIssue(t, handler, project, "A grandchild", map[string]any{"parent": w.child})
+	w.greatGrandchild = createAtCutIssue(t, handler, project, "A great-grandchild", map[string]any{"parent": w.grandchild})
+	w.closedGrandchild = createAtCutIssue(t, handler, project, "A great-grandchild closed after the first cut", map[string]any{"parent": w.grandchild})
+	w.movedFirst = createAtCutIssue(t, handler, project, "A child moved away after the first cut", map[string]any{"parent": w.subject})
+	w.movedSecond = createAtCutIssue(t, handler, project, "A child moved away after the second cut", map[string]any{"parent": w.subject})
+	w.closed = createAtCutIssue(t, handler, project, "A child closed after the first cut", map[string]any{"parent": w.subject})
+	w.firstBlocker = createAtCutIssue(t, handler, project, "The subject's first blocker", nil)
+	w.secondBlocker = createAtCutIssue(t, handler, project, "The subject's second blocker", nil)
+	w.otherRoot = createAtCutIssue(t, handler, otherProject, "Another tree's root", nil)
+	w.otherTree = createAtCutIssue(t, handler, otherProject, "Blocked by the subject from another tree", map[string]any{"parent": w.otherRoot})
+	w.unlinkedAfter = createAtCutIssue(t, handler, project, "Blocked by the subject until after the first cut", nil)
+	w.unlinkedBefore = createAtCutIssue(t, handler, project, "Blocked by the subject and unlinked before the first cut", nil)
+	w.linkedAfter = createAtCutIssue(t, handler, project, "Blocked by the subject from after the first cut", nil)
 	patch(w.subject, map[string]any{"blocked_by": []string{w.firstBlocker}})
 	patch(w.subject, links(cutWorldLinks[0]))
 	for _, blocked := range []string{w.otherTree, w.unlinkedAfter, w.unlinkedBefore} {
 		patch(blocked, map[string]any{"blocked_by": []string{w.subject}})
 	}
 	patch(w.unlinkedBefore, map[string]any{"blocked_by": []string{}})
-	w.cuts[0] = takeCut()
+	w.cuts[0] = cutAfterSettling(t, database, settle)
 
-	w.added = create(project, "A child added after the first cut", map[string]any{"parent": w.subject})
+	w.added = createAtCutIssue(t, handler, project, "A child added after the first cut", map[string]any{"parent": w.subject})
 	patch(w.movedFirst, map[string]any{"parent": w.newParent})
 	patch(w.closed, map[string]any{"status": "done"})
 	patch(w.closedGrandchild, map[string]any{"status": "done"})
@@ -295,14 +312,14 @@ func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, se
 	patch(w.subject, links(cutWorldLinks[0], cutWorldLinks[1]))
 	patch(w.unlinkedAfter, map[string]any{"blocked_by": []string{}})
 	patch(w.linkedAfter, map[string]any{"blocked_by": []string{w.subject}})
-	w.cuts[1] = takeCut()
+	w.cuts[1] = cutAfterSettling(t, database, settle)
 
 	patch(w.movedSecond, map[string]any{"parent": w.newParent})
 	patch(w.subject, map[string]any{"blocked_by": []string{w.secondBlocker}})
-	w.createdAfter = create(project, "Created after the second cut, blocked by the subject", map[string]any{"blocked_by": []string{w.subject}})
-	w.cuts[2] = takeCut()
+	w.createdAfter = createAtCutIssue(t, handler, project, "Created after the second cut, blocked by the subject", map[string]any{"blocked_by": []string{w.subject}})
+	w.cuts[2] = cutAfterSettling(t, database, settle)
 
-	w.late = create(project, "A child added after the last cut", map[string]any{"parent": w.subject})
+	w.late = createAtCutIssue(t, handler, project, "A child added after the last cut", map[string]any{"parent": w.subject})
 	patch(w.otherTree, map[string]any{"blocked_by": []string{}})
 	patch(w.subject, links(cutWorldLinks[1]))
 	settle()
@@ -325,11 +342,7 @@ type cutWorldExpected struct {
 
 // expected is what the world's reads answer at each of its cuts.
 func (w cutWorld) expected() [3]cutWorldExpected {
-	sorted := func(keys ...string) []string {
-		keys = append([]string{}, keys...)
-		slices.Sort(keys)
-		return keys
-	}
+	sorted := func(keys ...string) []string { return slices.Sorted(slices.Values(keys)) }
 	return [3]cutWorldExpected{{
 		children: map[string][]string{
 			w.subject:    sorted(w.child, w.movedFirst, w.movedSecond, w.closed),
@@ -382,20 +395,22 @@ func (w cutWorld) expected() [3]cutWorldExpected {
 // issue of a world written through the handler (cutWorld) at three cuts with main's statements and
 // with this change's, each bound to the cut and run with no cut on the context: the issue's own row
 // with its ancestors and its count of children, its children with their rollup, its own links (the
-// row's blocked_by), its external links, and the issues whose links name it as blocked by. Every
-// column of every row of each pair is equal. This change reads its candidates from the events at
-// the cut, an index's superset of the answer, and keeps the shadows' own filters to decide it; a
-// wrong candidate set would drop a child, a count or a link that main's statements answer, and the
-// cases of the world each move an issue across the boundary such a set has to keep: a child added,
-// moved, closed or three levels down, a link added or removed before or after the cut, from
-// another tree, and an issue created after the cut.
+// row's blocked_by), and the issues whose links name it as blocked by. Every column of every row
+// of each pair is equal. This change reads its candidates from the events at the cut, an index's
+// superset of the answer, and keeps the shadows' own filters to decide it; a wrong candidate set
+// would drop a child, a count or a link that main's statements answer, and the cases of the world
+// each move an issue across the boundary such a set has to keep: a child added, moved, closed or
+// three levels down, a link added or removed before or after the cut, from another tree, and an
+// issue created after the cut.
 //
 // It also holds this change's answers to the world's concrete keys at each cut, so the comparison
-// is never of two empty answers, and runs two wrong variants through the same comparison, which
-// must fail it: the children read with the cut taken off answers the child added after the first
-// cut, and the blocked-by read from today's issue_links answers the link added after it. The
-// wrong variant of ao-bounded, whose candidates keep the matches after the cut, answers what
-// main's statement answers at every read here.
+// is never of two empty answers, and the subject's external links, whose statement
+// (issueExternalLinksStatement) is the same text in main's form and this change's, so the test
+// holds its answer rather than compares it. It runs two wrong variants through the same
+// comparison, which must fail it: the children read with the cut taken off answers the child added
+// after the first cut, and the blocked-by read from today's issue_links answers the link added
+// after it. The wrong variant of ao-bounded, whose candidates keep the matches after the cut,
+// answers what main's statement answers at every read here.
 func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	t.Parallel()
 	requireTheRowAtCutArguments(t)
@@ -404,47 +419,52 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	expected := w.expected()
 	keepingLaterMatches := issueBlocksStatementAtCutKeepingLaterMatches(t)
 
-	var mainAtFirstCut struct{ children, blocks []string }
+	// mainAtFirstCut is main's rows of the subject at the first cut, by read, which the wrong
+	// variants are compared with.
+	mainAtFirstCut := map[string][]string{}
 	for index, cut := range w.cuts {
 		name := fmt.Sprintf("cut %d (%s)", index+1, cut)
-		mains := cutReadForm{
-			children: boundAtCut(t, mainCutReads.children, cut), row: boundAtCut(t, mainCutReads.row, cut),
-			blocks: boundAtCut(t, mainCutReads.blocks, cut), links: boundAtCut(t, mainCutReads.links, cut),
-		}
-		candidates := cutReadForm{
-			children: boundAtCut(t, candidateCutReads.children, cut), row: boundAtCut(t, candidateCutReads.row, cut),
-			blocks: boundAtCut(t, candidateCutReads.blocks, cut), links: boundAtCut(t, candidateCutReads.links, cut),
-		}
+		mains, candidates := mainCutReads.at(t, cut), candidateCutReads.at(t, cut)
 		wrong := boundAtCut(t, keepingLaterMatches, cut)
-		for _, key := range w.keys() {
-			for _, read := range []struct{ name, main, candidate string }{
-				{"the row", mains.row, candidates.row},
-				{"the children", mains.children, candidates.children},
-				{"the blocked-by read", mains.blocks, candidates.blocks},
-				{"the external links", mains.links, candidates.links},
-			} {
-				requireSameAnswers(t, fmt.Sprintf("%s of %s at %s", read.name, key, name),
-					rowTexts(cutRows(t, database, read.candidate, key)), rowTexts(cutRows(t, database, read.main, key)))
+		// answered is this change's rows at the cut, by read and by issue, which the checks of the
+		// concrete answers below read.
+		answered := map[string]map[string][][]any{}
+		for _, read := range []struct{ name, main, candidate string }{
+			{cutRowRead, mains.row, candidates.row},
+			{cutChildrenRead, mains.children, candidates.children},
+			{cutBlockedRead, mains.blocks, candidates.blocks},
+		} {
+			answered[read.name] = map[string][][]any{}
+			for _, key := range w.keys() {
+				rows := cutRows(t, database, read.candidate, key)
+				answered[read.name][key] = rows
+				mainRows := rowTexts(cutRows(t, database, read.main, key))
+				requireSameAnswers(t, fmt.Sprintf("the %s read of %s at %s", read.name, key, name), rowTexts(rows), mainRows)
+				if read.name == cutBlockedRead {
+					requireSameAnswers(t, fmt.Sprintf("the blocked-by read whose candidates keep the matches after the cut, of %s at %s", key, name),
+						rowTexts(cutRows(t, database, wrong, key)), mainRows)
+				}
+				if index == 0 && key == w.subject {
+					mainAtFirstCut[read.name] = mainRows
+				}
 			}
-			requireSameAnswers(t, fmt.Sprintf("the blocked-by read whose candidates keep the matches after the cut, of %s at %s", key, name),
-				rowTexts(cutRows(t, database, wrong, key)), rowTexts(cutRows(t, database, mains.blocks, key)))
 		}
 
 		want := expected[index]
 		for parent, children := range want.children {
-			if got := firstColumn(cutRows(t, database, candidates.children, parent)); !slices.Equal(got, children) {
+			if got := firstColumn(answered[cutChildrenRead][parent]); !slices.Equal(got, children) {
 				t.Errorf("the children of %s at %s are %v, want %v", parent, name, got, children)
 			}
 		}
 		for target, blocked := range want.blocks {
-			if got := blockedKeys(t, cutRows(t, database, candidates.blocks, target)); !slices.Equal(got, blocked) {
+			if got := blockedKeys(t, answered[cutBlockedRead][target]); !slices.Equal(got, blocked) {
 				t.Errorf("the issues blocked by %s at %s are %v, want %v", target, name, got, blocked)
 			}
 		}
-		if got := firstColumn(cutRows(t, database, candidates.links, w.subject)); !slices.Equal(got, want.links) {
+		if got := firstColumn(cutRows(t, database, boundAtCut(t, issueExternalLinksStatement, cut), w.subject)); !slices.Equal(got, want.links) {
 			t.Errorf("the subject's external links at %s are %v, want %v", name, got, want.links)
 		}
-		rows := cutRows(t, database, candidates.children, w.subject)
+		rows := answered[cutChildrenRead][w.subject]
 		subtree := slices.IndexFunc(rows, func(row []any) bool { return row[0] == w.child })
 		if subtree < 0 || fmt.Sprint(rows[subtree][3]) != want.subtreeDone || fmt.Sprint(rows[subtree][4]) != want.subtreeTotal {
 			t.Errorf("the rollup of %s, whose subtree is three levels deep, at %s is %v, want %s of %s done",
@@ -461,16 +481,12 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 			t.Errorf("the subject's row at %s is blocked by %v, want %v", name, got, want.ownBlockers)
 		}
 		for _, key := range want.absent {
-			if _, _, found := cutIssueRow(t, database, candidates.row, key); found {
-				t.Errorf("%s has a row at %s, which it was created after", key, name)
+			if rows := answered[cutRowRead][key]; len(rows) != 0 {
+				t.Errorf("%s has a row at %s, which it was created after: %v", key, name, rowTexts(rows))
 			}
 		}
 		t.Logf("%s: the subject's children %v, the issues it blocks %v, its own blockers %v, its children %d of %d done",
 			name, want.children[w.subject], want.blocks[w.subject], want.ownBlockers, want.childrenDone, want.childrenTotal)
-		if index == 0 {
-			mainAtFirstCut.children = rowTexts(cutRows(t, database, mains.children, w.subject))
-			mainAtFirstCut.blocks = rowTexts(cutRows(t, database, mains.blocks, w.subject))
-		}
 	}
 
 	first := w.cuts[0]
@@ -482,7 +498,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 		"a children read at the cut from one that answers today's children", []byte(strings.Join(rowTexts(uncut), "\n")),
 		func(tb testing.TB) {
 			requireSameAnswers(tb, fmt.Sprintf("the children of %s, read with the cut taken off, against main's at %s", w.subject, first),
-				rowTexts(uncut), mainAtFirstCut.children)
+				rowTexts(uncut), mainAtFirstCut[cutChildrenRead])
 		})
 	today := cutRows(t, database, issueBlocksStatement, w.subject)
 	if keys := blockedKeys(t, today); !slices.Contains(keys, w.linkedAfter) || slices.Contains(expected[0].blocks[w.subject], w.linkedAfter) {
@@ -492,7 +508,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 		"a blocked-by read at the cut from one that answers today's links", []byte(strings.Join(rowTexts(today), "\n")),
 		func(tb testing.TB) {
 			requireSameAnswers(tb, fmt.Sprintf("the issues blocked by %s, read from today's issue_links, against main's at %s", w.subject, first),
-				rowTexts(today), mainAtFirstCut.blocks)
+				rowTexts(today), mainAtFirstCut[cutBlockedRead])
 		})
 }
 
@@ -554,13 +570,15 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		t.Fatalf("begin the bulk write of %s: %v", b.project, err)
 	}
 	defer tx.Rollback(ctx)
+	// bulkStatement is one statement of the write with its arguments.
+	type bulkStatement struct {
+		text      string
+		arguments []any
+	}
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
-	statements := []struct {
-		text      string
-		arguments []any
-	}{{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
+	statements := []bulkStatement{{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
 		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}}}
 	for index, state := range b.states {
@@ -568,18 +586,12 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		if index == 0 {
 			kind = "issue.created"
 		}
-		statements = append(statements, struct {
-			text      string
-			arguments []any
-		}{`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		statements = append(statements, bulkStatement{`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			select ` + key + `, ` + fmt.Sprint(index+1) + `, '` + kind + `', $1::jsonb,
 				$2::jsonb || jsonb_build_object('key', ` + key + `, 'parent', ` + state.parent + `, 'blocked_by', ` + state.blocked + `, 'title', ` + b.title + `),
 				$3::boolean, ` + state.at + series, []any{template.actor, template.payload, template.notify}})
 	}
-	statements = append(statements, struct {
-		text      string
-		arguments []any
-	}{`insert into issue_links (issue_key, kind, target_key, created_at)
+	statements = append(statements, bulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
 		cross join lateral unnest(` + newest.blocked + `) target`, nil})
 	for _, statement := range statements {
@@ -590,11 +602,6 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the bulk write of %s: %v", b.project, err)
 	}
-}
-
-// sqlText is value as a SQL string literal.
-func sqlText(value string) string {
-	return `'` + strings.ReplaceAll(value, `'`, `''`) + `'`
 }
 
 // groupParent is the parent of issue n of a bulk of project from first: each run of ten issues is
@@ -645,6 +652,15 @@ type boundedForm struct {
 	reads []*boundedRead
 }
 
+// newBoundedForm is the three statements of form, bound to the cut, measured under name.
+func newBoundedForm(name string, form cutReadForm) *boundedForm {
+	return &boundedForm{name: name, reads: []*boundedRead{
+		{name: cutChildrenRead, text: form.children},
+		{name: cutRowRead, text: form.row},
+		{name: cutBlockedRead, text: form.blocks},
+	}}
+}
+
 // read is the form's read of name, or nil where it has none.
 func (f *boundedForm) read(name string) *boundedRead {
 	for _, read := range f.reads {
@@ -654,13 +670,6 @@ func (f *boundedForm) read(name string) *boundedRead {
 	}
 	return nil
 }
-
-// The three reads ao-bounded measures, by name.
-const (
-	boundedChildren = "children"
-	boundedRow      = "row"
-	boundedBlocked  = "blocked-by"
-)
 
 // boundedLimits is what ao-bounded's bounds are computed from: N and M, the issues the inline and
 // the TOASTed steps add, T, the shared blocks of one read that detoasts each of the M payloads once,
@@ -713,18 +722,18 @@ func (l boundedLimits) hold(tb testing.TB, form string, read *boundedRead, bound
 		case noiseBound:
 			fifth(afterTheNoise)
 		case inlineBound:
-			if read.name == boundedBlocked {
+			if read.name == cutBlockedRead {
 				growth(afterTheInline, float64(2*l.n+10), fmt.Sprintf("2N + 10, N = %d", l.n))
 			} else {
 				fifth(afterTheInline)
 			}
 		case toastedBound:
-			if read.name == boundedBlocked {
+			if read.name == cutBlockedRead {
 				growth(afterTheToasted, l.toast+float64(2*l.m+10), fmt.Sprintf("T + 2M + 10, T = %.0f, M = %d", l.toast, l.m))
 			}
 		case proportionalBound:
 			candidates := l.childCandidates
-			if read.name == boundedBlocked {
+			if read.name == cutBlockedRead {
 				candidates = l.blockedCandidates
 			}
 			before, after := read.blocks[afterTheToasted], read.blocks[afterTheCandidates]
@@ -764,10 +773,18 @@ type boundedRig struct {
 	// children are the subject's children at the cut, and blockedBy the issues whose links name it
 	// as blocked by then, each sorted.
 	children, blockedBy []string
-	forms               []*boundedForm
+	// candidates is this change's three statements, main main's three, and wrong the wrong
+	// variant's blocked-by read.
+	candidates, main, wrong *boundedForm
 	// indexes are the pages of each index the reads use, on a table the bulk writes, at the first
 	// reading.
 	indexes map[string]boundedIndex
+}
+
+// forms is the forms the rig measures, this change's, main's and the wrong variant's, in that
+// order.
+func (r *boundedRig) forms() []*boundedForm {
+	return []*boundedForm{r.candidates, r.main, r.wrong}
 }
 
 // boundedIndex is an index's table and its size in pages.
@@ -786,48 +803,28 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 	for _, key := range []string{project, otherProject, "AOBU", "AOBN"} {
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Blocks at a cut " + key}, "alice")
 	}
-	create := func(project, title string, fields map[string]any) string {
-		t.Helper()
-		body := map[string]any{"project": project, "title": title}
-		for name, value := range fields {
-			body[name] = value
-		}
-		return asOfIssue(t, handler, body).Key
-	}
 	rig := &boundedRig{t: t, database: database}
-	rig.subject = create(project, "The subject", nil)
-	child := create(project, "A child with a subtree three levels deep", map[string]any{"parent": rig.subject})
-	grandchild := create(project, "A grandchild", map[string]any{"parent": child})
-	create(project, "A great-grandchild", map[string]any{"parent": grandchild})
-	second := create(project, "A second child", map[string]any{"parent": rig.subject})
-	closed := create(project, "A closed child", map[string]any{"parent": rig.subject})
+	rig.subject = createAtCutIssue(t, handler, project, "The subject", nil)
+	child := createAtCutIssue(t, handler, project, "A child with a subtree three levels deep", map[string]any{"parent": rig.subject})
+	grandchild := createAtCutIssue(t, handler, project, "A grandchild", map[string]any{"parent": child})
+	createAtCutIssue(t, handler, project, "A great-grandchild", map[string]any{"parent": grandchild})
+	second := createAtCutIssue(t, handler, project, "A second child", map[string]any{"parent": rig.subject})
+	closed := createAtCutIssue(t, handler, project, "A closed child", map[string]any{"parent": rig.subject})
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "done"}, "alice")
-	rig.otherRoot = create(project, "Another tree's root", nil)
+	rig.otherRoot = createAtCutIssue(t, handler, project, "Another tree's root", nil)
 	blocked := []string{
-		create(project, "Blocked by the subject in another tree", map[string]any{"parent": rig.otherRoot}),
-		create(otherProject, "Blocked by the subject in another project", nil),
-		create(project, "Blocked by the subject, a root of its own", nil),
+		createAtCutIssue(t, handler, project, "Blocked by the subject in another tree", map[string]any{"parent": rig.otherRoot}),
+		createAtCutIssue(t, handler, otherProject, "Blocked by the subject in another project", nil),
+		createAtCutIssue(t, handler, project, "Blocked by the subject, a root of its own", nil),
 	}
 	for _, key := range blocked {
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{rig.subject}}, "alice")
 	}
 	rig.children = slices.Sorted(slices.Values([]string{child, second, closed}))
 	rig.blockedBy = slices.Sorted(slices.Values(blocked))
-	settle()
-	rig.cut = databaseCut(t, database)
-	awaitDatabasePast(t, database, rig.cut.Time())
+	rig.cut = cutAfterSettling(t, database, settle)
 	rig.template = readCutBulkTemplate(t, database)
 	return rig
-}
-
-// count is the one bigint statement answers.
-func (r *boundedRig) count(statement string, arguments ...any) int64 {
-	r.t.Helper()
-	var count int64
-	if err := r.database.Pool.QueryRow(r.t.Context(), statement, arguments...).Scan(&count); err != nil {
-		r.t.Fatalf("count: %v\n%s", err, statement)
-	}
-	return count
 }
 
 // settleTables vacuums and analyzes the tables the bulk writes, as the step's "analyzes the
@@ -846,7 +843,7 @@ func (r *boundedRig) settleTables() {
 // role may not read the pg_toast schema.
 func (r *boundedRig) toastRows() int64 {
 	r.t.Helper()
-	return r.count(`select coalesce(t.reltuples, 0)::bigint from pg_class c left join pg_class t on t.oid = c.reltoastrelid where c.oid = 'events'::regclass`)
+	return countRows(r.t, r.database, `select coalesce(t.reltuples, 0)::bigint from pg_class c left join pg_class t on t.oid = c.reltoastrelid where c.oid = 'events'::regclass`)
 }
 
 // payloadSizes is the smallest and the largest pg_column_size of the payloads of the events of keys.
@@ -861,15 +858,15 @@ func (r *boundedRig) payloadSizes(keys []string) (int64, int64) {
 	return least, most
 }
 
-// candidates is how many issues have a whole-issue event at or before the cut that names the
+// candidateCount is how many issues have a whole-issue event at or before the cut that names the
 // subject as parent (parent) or as a blocked_by target.
-func (r *boundedRig) candidates(parent bool) int64 {
+func (r *boundedRig) candidateCount(parent bool) int64 {
 	r.t.Helper()
 	names := `payload->'blocked_by' @> jsonb_build_array($1::text)`
 	if parent {
 		names = `payload->>'parent' = $1`
 	}
-	return r.count(`select count(distinct issue_key) from events where type in `+asof.IssueStateList()+` and created_at <= $2 and `+names,
+	return countRows(r.t, r.database, `select count(distinct issue_key) from events where type in `+asof.IssueStateList()+` and created_at <= $2 and `+names,
 		r.subject, r.cut.Time())
 }
 
@@ -892,7 +889,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	t := r.t
 	t.Helper()
 	used := []string{}
-	for _, form := range r.forms {
+	for _, form := range r.forms() {
 		for _, read := range form.reads {
 			blocks, plan := sharedBlocks(t, r.database, read.text, r.subject)
 			read.blocks[step], read.plans[step] = blocks, plan
@@ -904,30 +901,28 @@ func (r *boundedRig) measure(step boundedStep) {
 			}
 		}
 	}
-	answers := map[string]map[string][]string{}
-	for _, form := range r.forms {
-		answers[form.name] = map[string][]string{}
+	answered := map[*boundedForm]map[string][][]any{}
+	for _, form := range r.forms() {
+		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
-			answers[form.name][read.name] = rowTexts(cutRows(t, r.database, read.text, r.subject))
+			answered[form][read.name] = cutRows(t, r.database, read.text, r.subject)
 		}
 	}
-	main := answers[r.forms[1].name]
-	for _, form := range []*boundedForm{r.forms[0], r.forms[2]} {
+	for _, form := range []*boundedForm{r.candidates, r.wrong} {
 		for _, read := range form.reads {
 			requireSameAnswers(t, fmt.Sprintf("%s %s read %s", form.name, read.name, boundedStepNames[step]),
-				answers[form.name][read.name], main[read.name])
+				rowTexts(answered[form][read.name]), rowTexts(answered[r.main][read.name]))
 		}
 	}
-	candidates := r.forms[0]
-	if got := firstColumn(cutRows(t, r.database, candidates.read(boundedChildren).text, r.subject)); !slices.Equal(got, r.children) {
+	if got := firstColumn(answered[r.candidates][cutChildrenRead]); !slices.Equal(got, r.children) {
 		t.Errorf("the subject's children at the cut %s are %v, want %v", boundedStepNames[step], got, r.children)
 	}
-	if got := blockedKeys(t, cutRows(t, r.database, candidates.read(boundedBlocked).text, r.subject)); !slices.Equal(got, r.blockedBy) {
+	if got := blockedKeys(t, answered[r.candidates][cutBlockedRead]); !slices.Equal(got, r.blockedBy) {
 		t.Errorf("the issues blocked by the subject at the cut %s are %v, want %v", boundedStepNames[step], got, r.blockedBy)
 	}
-	if _, progress, _ := cutIssueRow(t, r.database, candidates.read(boundedRow).text, r.subject); progress.Children == nil ||
-		progress.Children.Total != len(r.children) || progress.Children.Done != 1 {
-		t.Errorf("the subject's row at the cut %s counts children %+v, want 1 of %d done", boundedStepNames[step], progress.Children, len(r.children))
+	_, progress, _ := cutIssueRow(t, r.database, r.candidates.read(cutRowRead).text, r.subject)
+	if done, total := childrenCount(progress); done != 1 || total != len(r.children) {
+		t.Errorf("the subject's row at the cut %s counts %d of %d children done, want 1 of %d", boundedStepNames[step], done, total, len(r.children))
 	}
 	if step == beforeTheNoise {
 		r.indexes = r.indexSizes(append(used, boundedIndexes...))
@@ -1036,29 +1031,19 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	handler, database, settle := newIssueAtCutServer(t)
 	rig := writeBoundedWorld(t, handler, database, settle)
 	cut := rig.cut
-	subject := sqlText(rig.subject)
+	subject := store.QuoteLiteral(rig.subject)
 	before := func(hours int) string { return fmt.Sprintf(`%s - interval '%d hours'`, cut.Literal(), hours) }
-	rig.forms = []*boundedForm{
-		{name: "this change's", reads: []*boundedRead{
-			{name: boundedChildren, text: boundAtCut(t, candidateCutReads.children, cut)},
-			{name: boundedRow, text: boundAtCut(t, candidateCutReads.row, cut)},
-			{name: boundedBlocked, text: boundAtCut(t, candidateCutReads.blocks, cut)},
-		}},
-		{name: "main's", reads: []*boundedRead{
-			{name: boundedChildren, text: boundAtCut(t, mainCutReads.children, cut)},
-			{name: boundedRow, text: boundAtCut(t, mainCutReads.row, cut)},
-			{name: boundedBlocked, text: boundAtCut(t, mainCutReads.blocks, cut)},
-		}},
-		{name: "the wrong variant's", reads: []*boundedRead{
-			{name: boundedBlocked, text: boundAtCut(t, issueBlocksStatementAtCutKeepingLaterMatches(t), cut)},
-		}},
-	}
+	rig.candidates = newBoundedForm("this change's", candidateCutReads.at(t, cut))
+	rig.main = newBoundedForm("main's", mainCutReads.at(t, cut))
+	rig.wrong = &boundedForm{name: "the wrong variant's", reads: []*boundedRead{
+		{name: cutBlockedRead, text: boundAtCut(t, issueBlocksStatementAtCutKeepingLaterMatches(t), cut)},
+	}}
 
 	cutBulk{project: "AOBU", first: 1, count: boundedSeedIssues, title: `'An unrelated issue ' || n`, states: []cutBulkState{
 		{at: before(3), parent: groupParent("AOBU", 1), blocked: nextBlocker("AOBU", 1, boundedSeedIssues)},
 	}}.write(t, database, rig.template)
 	rig.settleTables()
-	issues, events := rig.count(`select count(*) from issues`), rig.count(`select count(*) from events`)
+	issues, events := countRows(t, database, `select count(*) from issues`), countRows(t, database, `select count(*) from events`)
 	t.Logf("before the noise the database holds %d issues and %d events", issues, events)
 	rig.measure(beforeTheNoise)
 
@@ -1094,7 +1079,7 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 		{at: `now()`, parent: subject, blocked: `null::text[]`},
 	}}.write(t, database, rig.template)
 	rig.settleTables()
-	issuesAfter, eventsAfter := rig.count(`select count(*) from issues`), rig.count(`select count(*) from events`)
+	issuesAfter, eventsAfter := countRows(t, database, `select count(*) from issues`), countRows(t, database, `select count(*) from events`)
 	t.Logf("the noise added %d issues and %d events, for ten times %d and %d", issuesAfter-issues, eventsAfter-events, issues, events)
 	if issuesAfter-issues < 10*issues || eventsAfter-events < 10*events {
 		t.Fatalf("the noise added %d issues and %d events, fewer than ten times the %d issues and %d events before it",
@@ -1140,17 +1125,17 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 		limits.m, least, most, toastAfter, inlineToast, limits.toast)
 	rig.measure(afterTheToasted)
 
-	limits.childCandidates[0], limits.blockedCandidates[0] = rig.candidates(true), rig.candidates(false)
+	limits.childCandidates[0], limits.blockedCandidates[0] = rig.candidateCount(true), rig.candidateCount(false)
 	cutBulk{project: "AOBD", first: 600001, count: len(rig.children), title: `'Moved away from the subject before the cut ' || n`, states: []cutBulkState{
 		{at: before(2), parent: subject, blocked: `null::text[]`},
-		{at: before(1), parent: sqlText(rig.otherRoot), blocked: `null::text[]`},
+		{at: before(1), parent: store.QuoteLiteral(rig.otherRoot), blocked: `null::text[]`},
 	}}.write(t, database, rig.template)
 	cutBulk{project: "AOBD", first: 700001, count: len(rig.blockedBy), title: `'Unlinked from the subject before the cut ' || n`, states: []cutBulkState{
 		{at: before(2), parent: `null::text`, blocked: `array[` + subject + `]`},
 		{at: before(1), parent: `null::text`, blocked: `null::text[]`},
 	}}.write(t, database, rig.template)
 	rig.settleTables()
-	limits.childCandidates[1], limits.blockedCandidates[1] = rig.candidates(true), rig.candidates(false)
+	limits.childCandidates[1], limits.blockedCandidates[1] = rig.candidateCount(true), rig.candidateCount(false)
 	if limits.childCandidates[1] != limits.childCandidates[0]+int64(len(rig.children)) ||
 		limits.blockedCandidates[1] != limits.blockedCandidates[0]+int64(len(rig.blockedBy)) {
 		t.Fatalf("the candidates went from %d to %d by parent and from %d to %d by blocked_by, want %d and %d more",
@@ -1161,23 +1146,21 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	rig.requireTwoLevels()
 
 	every := []boundedBound{noiseBound, inlineBound, toastedBound, proportionalBound}
-	for _, read := range rig.forms[0].reads {
-		limits.hold(t, rig.forms[0].name, read, every...)
+	for _, read := range rig.candidates.reads {
+		limits.hold(t, rig.candidates.name, read, every...)
 	}
-	mains := rig.forms[1]
-	for _, read := range mains.reads {
+	for _, read := range rig.main.reads {
 		explaintest.RequireControlFails(t, "main's "+read.name+" read at the cut", "a control",
 			"a read whose blocks grow with its candidates from one that builds the state of every issue",
-			fmt.Appendf(nil, "%s %s read: %v", mains.name, read.name, read.blocks),
-			func(tb testing.TB) { limits.hold(tb, mains.name, read, every...) })
+			fmt.Appendf(nil, "%s %s read: %v", rig.main.name, read.name, read.blocks),
+			func(tb testing.TB) { limits.hold(tb, rig.main.name, read, every...) })
 	}
-	wrong := rig.forms[2]
-	read := wrong.read(boundedBlocked)
+	wrong := rig.wrong.read(cutBlockedRead)
 	for _, bound := range []boundedBound{inlineBound, toastedBound} {
 		explaintest.RequireControlFails(t, "the blocked-by read whose candidates keep the matches after the cut", "the control",
 			"a candidate read held to the cut from one that builds the state of the issues named only after it",
-			fmt.Appendf(nil, "%s %s read: %v", wrong.name, read.name, read.blocks),
-			func(tb testing.TB) { limits.hold(tb, wrong.name, read, bound) })
+			fmt.Appendf(nil, "%s %s read: %v", rig.wrong.name, wrong.name, wrong.blocks),
+			func(tb testing.TB) { limits.hold(tb, rig.wrong.name, wrong, bound) })
 	}
-	limits.hold(t, wrong.name, read, noiseBound, proportionalBound)
+	limits.hold(t, rig.wrong.name, wrong, noiseBound, proportionalBound)
 }

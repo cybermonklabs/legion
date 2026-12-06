@@ -19,8 +19,7 @@
 -- payload->>'parent' is not null, which the read's strict = on the same expression proves, and
 -- which keeps the events of every root issue out of the index. The key (parent, created_at)
 -- bounds the read to the events at or before the cut exactly: the events shadow's created_at <=
--- cut is a range of the second key column under the first's equality. The index includes
--- issue_key, the one column the read answers.
+-- cut is a range of the second key column under the first's equality.
 --
 -- The size of the index was not measured on production. Each insert of an issue.created,
 -- issue.updated or issue.closed whose payload names a parent adds one index entry, and the
@@ -34,5 +33,5 @@
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt. Reads at a cut stay correct
 -- until then, and slower.
 create index concurrently if not exists events_issue_parent
-    on events ((payload->>'parent'), created_at) include (issue_key)
+    on events ((payload->>'parent'), created_at)
     where type in ('issue.created', 'issue.updated', 'issue.closed') and payload->>'parent' is not null;

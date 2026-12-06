@@ -457,16 +457,12 @@ const issueProgressLateral = `
 // (issueRowStatementAtCut). At a cut parent_key is a value the issues shadow takes from a
 // payload, and the shadow cannot take a filter on it to an index, so counted as
 // issueProgressLateral counts them the read builds the state of every issue in the database. So
-// it takes the candidate keys first, the issues whose whole-issue events at or before the cut name
-// this issue as their parent (asof.IssuesNamingParent, through events_issue_parent), each once
-// (issueCandidates), and then reads each candidate's state by its key in a lateral fenced by
-// offset 0; the shadow's own parent_key still decides which of them it counts.
-// issueChildrenStatementAtCut says why each read by a candidate is such a lateral.
+// it counts this issue's children from their candidates (issueCandidateChildren), and builds the
+// state of those issues alone.
 var issueProgressLateralAtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + issueCandidates(asof.IssuesNamingParent(`i.key`)) + `
-		cross join lateral (select c.status from issues c where c.key = candidate.candidate_key and c.parent_key = i.key offset 0) c
+		from ` + issueCandidateChildren(`i.key`, `c.status`, `c`) + `
 	) progress on true`
 
 // issueCandidates is the derived table candidate, whose one column candidate_key is each key
@@ -477,6 +473,23 @@ var issueProgressLateralAtCut = `
 // (issueChildrenStatementAtCut says why).
 func issueCandidates(candidates string) string {
 	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
+}
+
+// issueCandidateChildren is the from list of parent's children at a cut, for each form at a cut
+// that reads issues by parent_key (issueProgressLateralAtCut, and issueChildrenStatementAtCut's
+// first children and its walk): the issues whose whole-issue events at or before the cut name
+// parent (asof.IssuesNamingParent, through events_issue_parent), each once (issueCandidates), and
+// then the issues shadow read by each candidate's key in a lateral fenced by offset 0, aliased c
+// inside, which answers columns under alias. parent is a SQL expression, $1 or a column of the
+// statement around it (i.key, s.key).
+//
+// It is the one place the test on parent lives. The candidates are a superset of the children:
+// an issue moved away from parent before the cut is named by its earlier events. So the lateral
+// keeps the shadow's own parent_key = parent beside the key, and that test decides the answer.
+// issueChildrenStatementAtCut says why each read by a candidate is a fenced lateral.
+func issueCandidateChildren(parent, columns, alias string) string {
+	return issueCandidates(asof.IssuesNamingParent(parent)) + `
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
 }
 
 // issueAdvancesColumns are the three values every issue read answers for its `advances`
@@ -2099,12 +2112,10 @@ var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`,
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
 // filter on it to an index, so issueChildrenStatement's filters build the state of every issue in
 // the database, once for the children and once for each step of the walk. So each read by
-// parent_key takes the candidate keys first, the issues whose whole-issue events at or before the
-// cut name that parent (asof.IssuesNamingParent, through events_issue_parent), each once
-// (issueCandidates: the candidate read names an issue once for each of its events that name the
-// parent), and then reads each candidate's state by its key; the shadow's own parent_key still
-// decides the answer. The walk takes each walked issue's candidates in a lateral keyed by that
-// issue, and the statement reads each direct child it answers again by its rollup's key.
+// parent_key reads the parent's children from their candidates (issueCandidateChildren), and
+// builds the state of those issues alone; the shadow's own parent_key still decides the answer.
+// The walk takes each walked issue's candidates in a lateral keyed by that issue, and the
+// statement reads each direct child it answers again by its rollup's key.
 //
 // Each read of the issues shadow by a candidate is a lateral that reads that one key, fenced by
 // offset 0, which changes no row: so the plan is a nested loop over the candidates, which
@@ -2119,11 +2130,9 @@ var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`,
 // join's condition, correlated with both of its sides, fares no better: PostgreSQL cannot turn it
 // into a semi-join, so it builds every issue's state before it joins them.
 var issueChildrenStatementAtCut = issueChildrenSelect(
-	issueCandidates(asof.IssuesNamingParent(`$1`))+`
-			cross join lateral (select i.key, i.status, i.updated_at from issues i where i.key = candidate.candidate_key and i.parent_key = $1 offset 0) c`,
+	issueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`),
 	`subtree s
-			cross join lateral `+issueCandidates(asof.IssuesNamingParent(`s.key`))+`
-			cross join lateral (select c.key, c.status, c.updated_at from issues c where c.key = candidate.candidate_key and c.parent_key = s.key offset 0) i`,
+			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
 	`rollup r
 		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
 	``)
