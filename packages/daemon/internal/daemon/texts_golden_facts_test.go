@@ -260,9 +260,9 @@ var goldenMainFacts = []goldenFactsOf{
 	// The note an earlier release sent behind a death whose cause names the memory limit is its guidance alone
 	// (supervise/delivery.go:outOfMemoryNote, outOfMemoryGuidance), which R8 keeps (goldenKept).
 	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory-limit"}, from: "supervise/delivery.go:outOfMemoryNote (no fact of its own: the guidance alone)"},
-	{kind: texts.ProviderErrorNote, variants: []string{"status"}, from: "supervise/providererror.go:providerErrorCause (the HTTP status)",
+	{kind: texts.ProviderErrorNote, variants: []string{"status"}, from: "supervise/providererror.go:classifyProviderError, providerErrorTask (the HTTP status)",
 		keys: []string{"http_status"}},
-	{kind: texts.ProviderErrorNote, variants: []string{"code"}, from: "supervise/providererror.go:providerErrorCause (the class it named: cost_cap or cyber_policy)",
+	{kind: texts.ProviderErrorNote, variants: []string{"code"}, from: "supervise/providererror.go:classifyProviderError, providerErrorTask (the class it named: cost_cap or cyber_policy)",
 		keys: []string{"code"}},
 	// The sentence an earlier release sent of a task sent again names no value: it says the daemon read the process as
 	// ended, and that the process did not end.

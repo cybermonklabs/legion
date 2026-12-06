@@ -27,6 +27,7 @@ import {
   slackTopicChannel,
   zodSchemaApi,
 } from "@legion/contracts";
+import { shellCommandFrom } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   type AskgateOwner,
@@ -308,7 +309,6 @@ import {
   runShellCommand,
   SHELL_COMMAND_LATE_REPLY,
   shellCommandBusyReport,
-  shellCommandFrom,
   shellCommandMessage,
   shellCommandMovedReport,
   shellCommandReport,

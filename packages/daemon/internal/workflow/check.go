@@ -728,20 +728,13 @@ func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *recor
 // that retries the claim and when (RetryLook, RetryAt), or the check's bound where no wake stands
 // before it, which the last look retries the claim at (RetryAtBound, RetryAt), and whether that
 // retry has one attempt left of the budget the failure spent (OneAttemptLeft: the daemon's outbox,
-// supervise.RequestRetry.OneAttemptLeft) or starts a fresh run, the failure having spent none. A
-// claim that failed on OpenAI's cyber-policy refusal is retried by no look, since no start of the
-// daemon's own launches its agent again (supervise.ErrHeldForCyberPolicy), so its notice says only
-// that it does not start again by itself (NoStartOfItsOwn) where the look would be named.
+// supervise.RequestRetry.OneAttemptLeft) or starts a fresh run, the failure having spent none.
 func checkRoleFailed(died *texts.WorkerDiedRecord, fact intake.ClaimFailed, check record.ProductionCheck) {
 	if !check.Open() {
 		died.ClosedAs = string(check.Outcome)
 		return
 	}
 	died.FailedLooks = check.FailedLooks
-	if noStartOfItsOwn(fact) {
-		died.NoStartOfItsOwn = true
-		return
-	}
 	died.OneAttemptLeft = fact.Budgets.Spent(fact.Limits)
 	if check.WakeAt != nil {
 		died.RetryLook, died.RetryAt = check.Looks+1, check.WakeAt.UTC()

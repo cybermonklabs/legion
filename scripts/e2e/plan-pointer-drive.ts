@@ -66,7 +66,7 @@ import {
   createPlanReview,
   createProject,
   editArtifact,
-} from "../../packages/dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
 import { workerPane } from "../../packages/pi-legion/scripts/skill-scenarios/daemon-pane";
 
 /** The name of one of the four designs the staged plan carries. */

@@ -372,7 +372,6 @@ var goldenSteps = []goldenStep{
 	{texts.WorkerDied, " It is the owner of %s's acceptance, which only it is told, so the daemon starts it again now. To stop it, move %s to backlog.", "controller"},
 	{texts.WorkerDied, " It is the owner of %s's acceptance, which only it is told, and a start of it is queued already. To stop it, move %s to backlog.", "controller"},
 	{texts.WorkerDied, "the %s does not work %s's phase %s; nothing is held", "architect"},
-	{texts.WorkerDied, "it does not start again by itself", "architect"},
 	{texts.WorkerStalled, "The arguments of a call are never recorded, so they are in no part of this notice.", "architect"},
 	{texts.WorkerStalled, "The task it was serving is still owed to it", "architect"},
 	{texts.WorkerStalled, "nothing was charged to the claim.", "architect"},

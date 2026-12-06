@@ -82,29 +82,24 @@ type PhaseFinishedRecord struct {
 // claim failed because its process died, and no pod end was read: cut where it is longer than the
 // same bound, which DeathCut marks.
 //
-// Three notices say that the claim does not start again by itself (NoStartOfItsOwn: one that
-// failed on a refusal no start of the daemon's own gets past): a child's own architect's, a role's
-// outside its issue's phase and the checking role's of a production check. The held phase's notice
-// and the tree architect's carry no such field (workflow's noStartOfItsOwn). The look of a
-// production check that lost its checking role says whether that look ended (LookEnded), and the
-// checking role's notice says how the check closed (ClosedAs) or, while it is open, the looks that
-// failed (FailedLooks), whether the retry has one attempt left of the budget the failure spent
-// (OneAttemptLeft), and the look that retries (RetryLook) and when (RetryAt), or that the retry
-// comes at the check's bound (RetryAtBound, at RetryAt). A role whose claim failed outside its
-// issue's phase while a merge forward was owed of it names the merge forward's base and head
-// (OwedMergeBase, OwedMergeHead), and the worker that merge forward holds (MergeForwardHold), or,
-// where one agent works the steps of both that worker and the failed role, that worker
+// The look of a production check that lost its checking role says whether that look ended
+// (LookEnded), and the checking role's notice says how the check closed (ClosedAs) or, while it is
+// open, the looks that failed (FailedLooks), whether the retry has one attempt left of the budget
+// the failure spent (OneAttemptLeft), and the look that retries (RetryLook) and when (RetryAt), or
+// that the retry comes at the check's bound (RetryAtBound, at RetryAt). A role whose claim failed
+// outside its issue's phase while a merge forward was owed of it names the merge forward's base and
+// head (OwedMergeBase, OwedMergeHead), and the worker that merge forward holds (MergeForwardHold),
+// or, where one agent works the steps of both that worker and the failed role, that worker
 // (MergeForwardOwn): the merge is that agent's own to make, and no worker is held for it
 // (workflow's owedAskOf). The failure of the claim of an issue's own architect while the issue
 // stands at its acceptance, which is that architect's own step and which no phase start follows
 // while the issue waits, says what the daemon did about it (OwnerRestart, OwnerRestartNow or
 // OwnerRestartQueued): it starts the claim again at once, or a start of it was queued already. A
-// child's own architect's notice with no OwnerRestart is of a claim that no start of the daemon's
-// own brings back (NoStartOfItsOwn) or, away from its acceptance, one the daemon starts again at
-// the child's next phase start. The tree architect's notice goes to its own role with no failure
-// record and to the controller in a copy that carries the failure record (workflow's
-// claimFailed); both name OwnerRestart where the daemon starts the claim again at the root's
-// acceptance or a start of it was queued already, and neither carries NoStartOfItsOwn.
+// child's own architect's notice with no OwnerRestart is of a claim, away from its acceptance, that
+// the daemon starts again at the child's next phase start. The tree architect's notice goes to its
+// own role with no failure record and to the controller in a copy that carries the failure record
+// (workflow's claimFailed); both name OwnerRestart where the daemon starts the claim again at the
+// root's acceptance or a start of it was queued already.
 // Its builder is workflow's WorkerDied.
 type WorkerDiedRecord struct {
 	NoticeHead
@@ -120,7 +115,6 @@ type WorkerDiedRecord struct {
 	PodEnd           string         `json:"pod_end,omitempty"`
 	Death            string         `json:"death,omitempty"`
 	DeathCut         bool           `json:"death_cut,omitempty"`
-	NoStartOfItsOwn  bool           `json:"no_start_of_its_own,omitempty"`
 	ClosedAs         string         `json:"closed_as,omitempty"`
 	FailedLooks      int            `json:"failed_looks,omitempty"`
 	OneAttemptLeft   bool           `json:"one_attempt_left,omitempty"`

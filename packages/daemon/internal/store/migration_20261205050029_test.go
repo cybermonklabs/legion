@@ -15,11 +15,11 @@ const planDocumentVersion = 20261205050029
 // failure to read that block names it.
 const planDocumentRelease = "the release that keeps the reference of a plan version's document on the version's row"
 
-// runThePlanDocumentAndHeldWordsWaysBack runs, on conn, the ways back of the two migrations that
-// stand above every other, newest first, as a rollback past them runs them before every other way
-// back: the plan document's, which drops issue_plans.document, and the held start words', which
-// drops plan_tasks.children_wait_words. A way back below them that drops or recreates either table
-// then finds none of their columns.
+// runThePlanDocumentAndHeldWordsWaysBack runs, on conn, the ways back of two migrations, newest
+// first, as a rollback past them runs them after the way back of every migration above them
+// (runTheReleaseHoldsWayBack) and before every other: the plan document's, which drops
+// issue_plans.document, and the held start words', which drops plan_tasks.children_wait_words. A
+// way back below them that drops or recreates either table then finds none of their columns.
 func runThePlanDocumentAndHeldWordsWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	for _, wayBack := range []struct {
