@@ -1,14 +1,16 @@
-load("//bazel/go:defs.bzl", "go_test")
+# The target of server_test.go is //bazel/postgres:server_test, a go_test with services
+# (bazel/go/defs.bzl), whose part //bazel/postgres:part_test reads it from its own package
+# (go_test_part), so Gazelle writes no go_test of the file here.
+# gazelle:exclude server_test.go
 
-go_test(
-    name = "testservices_test",
-    srcs = ["server_test.go"],
-    # It runs under //bazel/postgres:server_test, which starts the servers it tests; alone it has
-    # none.
-    tags = ["manual"],  # keep
-    visibility = ["//bazel/postgres:__pkg__"],  # keep
-    deps = [
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-    ],
+exports_files(
+    ["server_test.go"],
+    visibility = ["//bazel/postgres:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
 )

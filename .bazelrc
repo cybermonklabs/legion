@@ -9,6 +9,12 @@
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
 
+# A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which
+# by default sets TMPDIR to TEST_TMPDIR for the test and its servers. With this flag it leaves the
+# TMPDIR the test was given, so a moved test sees the TMPDIR it saw before (the flag is
+# rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
+build --@rules_itest//:allow_configuring_tmpdir
+
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
 test --test_env=PATH
 # In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which

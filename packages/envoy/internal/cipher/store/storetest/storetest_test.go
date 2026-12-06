@@ -1,13 +1,60 @@
 package storetest
 
 import (
+	"encoding/json"
 	"errors"
+	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
+
+// template writes the pilot's timing line of the template (timing.go) once per server URL,
+// however many tests ask for it, with the seconds this process took to find or build it. The URL
+// names an application, so its key is the row's own and no earlier test of the binary has asked
+// for it.
+//
+// Not parallel: it calls t.Setenv, for the outputs directory Bazel gives a test.
+func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
+	server, err := url.Parse(serverURL(t))
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatalf("%s does not parse", DatabaseURLEnv)
+	}
+	query := server.Query()
+	query.Set("application_name", "storetest_timing_row")
+	server.RawQuery = query.Encode()
+	outputs := t.TempDir()
+	t.Setenv(outputsVariable, outputs)
+	first := template(t, server.String())
+	if again := template(t, server.String()); again != first {
+		t.Fatalf("the second ask for the template answered %s, and the first %s", again, first)
+	}
+	text, err := os.ReadFile(filepath.Join(outputs, timingFile))
+	if err != nil {
+		t.Fatalf("read the timing file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("the timing file holds %d lines, want the template's one: %q", len(lines), text)
+	}
+	var got struct {
+		Service string  `json:"service"`
+		Part    string  `json:"part"`
+		Seconds float64 `json:"seconds"`
+		PID     int     `json:"pid"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatalf("the timing line %q is no JSON object: %v", lines[0], err)
+	}
+	if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() || got.Seconds <= 0 {
+		t.Errorf("the timing line is %+v, want service postgres, part template, seconds above 0 and this process's pid %d", got, os.Getpid())
+	}
+}
 
 // containerModule is the import prefix every testcontainers package shares.
 const containerModule = "github.com/testcontainers/testcontainers-go"

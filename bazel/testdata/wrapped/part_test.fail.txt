@@ -1,0 +1,56 @@
+# The test.log of a target with services: //bazel/postgres:part_test, the go_test_part of the
+# go_test with services //bazel/postgres:server_test (bazel/go/defs.bzl), as Bazel 8.9.0 wrote it
+# in a Legion pod on 2026-12-06, at task pg-macro's tree (uncommitted, on 838af29b), with
+#   bazel test --config=ci --strategy=TestRunner=processwrapper-sandbox --test_env=LOCPATH=<dir> --test_env=GITHUB_ACTIONS=true \
+#     '--test_arg=-test.run=^(TestTheURLNamesTheAssignedPort|TestThePgStatServerPreloadsPgStatStatements)$' \
+#     //bazel/postgres:part_test
+# where <dir> holds an en_US.utf8 that localedef made (the pod has none) and the strategy is the
+# pod's (gVisor's linux-sandbox cannot bring loopback up). --test_env=GITHUB_ACTIONS=true makes the missing server fail TestThePgStatServerPreloadsPgStatStatements (tools/testservices' missing).
+# Every line after these comment lines is the test.log byte for byte: svcinit's lines, the
+# server's, and the test binary's -test.v=test2json output between them. A capture from CI's first
+# run of a moved target (gh run download <run> -R cybermonklabs/legion -n
+# bazel-bep-<job>-<unit>-<leg>) is to replace it.
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //bazel/postgres:part_test
+-----------------------------------------------------------------------------
+05:55:18.355339 Assigning port 61378 to @@//bazel/postgres:server
+05:55:18.355369 Assigning port 61378 to @@//bazel/postgres:server
+05:55:18.366272 Starting [38;5;99;1m@@//bazel/postgres:server[0m []
+05:55:18.373187 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:18.409163 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:18.628156 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:18.652110 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:18.854149 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:18.892034 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:19.126694 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:19.145554 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:19.347722 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:19.369805 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:19.571542 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:19.592534 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:19.794374 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:19.819323 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - no response
+05:55:20.021613 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 8272) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 61378 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:20.049398 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:61378 - accepting connections
+05:55:20.054052 [38;5;99;1m@@//bazel/postgres:server[0m healthy!
+
+Target                           Critical Path Contribution
+@@//bazel/postgres:server        1.687742312s
+
+05:55:20.054642 Executing test: /legion/scratch/tmp/bazel-pgbin/0888aaf489f28024d32d77f69084090c/sandbox/processwrapper-sandbox/19/execroot/_main/bazel-out/k8-fastbuild/bin/bazel/postgres/part_test.runfiles/_main/bazel/postgres/part_test_run, -test.run ^(TestTheURLNamesTheAssignedPort)$ -test.run=^(TestTheURLNamesTheAssignedPort|TestThePgStatServerPreloadsPgStatStatements)$
+
+=== RUN   TestTheURLNamesTheAssignedPort
+--- PASS: TestTheURLNamesTheAssignedPort (0.00s)
+=== NAME  
+=== RUN   TestThePgStatServerPreloadsPgStatStatements
+    server_test.go:210: DISPATCH_PG_STAT_DATABASE_URL is unset: //bazel/postgres:server_test sets it to the URL of a server it starts, so this test runs under that target
+--- FAIL: TestThePgStatServerPreloadsPgStatStatements (0.00s)
+=== NAME  
+FAIL
+05:55:20.076882 Test duration: 22.229398ms
+05:55:20.076938 Encountered error during test run: exit status 1
+05:55:20.076977 Stopping [38;5;99;1m@@//bazel/postgres:server[0m
+05:55:20.077012 Sent SIGTERM to [38;5;99;1m@@//bazel/postgres:server[0m
+05:55:20.077025 Sent SIGTERM to [38;5;99;1m@@//bazel/postgres:server[0m, waiting for 10s to stop gracefully
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found

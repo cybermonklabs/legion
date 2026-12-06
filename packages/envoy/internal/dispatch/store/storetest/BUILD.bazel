@@ -15,6 +15,7 @@ go_library(
         "second.go",
         "sent.go",
         "storetest.go",
+        "timing.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",

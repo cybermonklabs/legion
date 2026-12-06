@@ -2,8 +2,10 @@
 # The test targets a change reaches, from <base> to <head>, as Bazel's graph answers it:
 # bazel-diff v81.1.0 hashes every target of each commit, from its attributes, its source files and
 # its dependencies' hashes, and names each target whose hash differs; `bazel query` keeps the
-# tests among them
-# (`kind(".*_test", ...)`). It prints those tests, one label a line, sorted.
+# tests among them (`kind(".*_test", ...)`) that are not tagged manual. It prints those tests, one
+# label a line, sorted. A manual test runs only inside another target: the `<name>_inner` and
+# `<name>_run` of a go_test with services (bazel/go/defs.bzl) run in their service_test `<name>`,
+# which a change to either reaches too, so a job runs the service_test and never the two alone.
 #
 # It is the one command that asks the question: ci.yaml's first job runs it, and so can a
 # developer, from the root of their checkout with <head> checked out. No
@@ -192,10 +194,14 @@ awk 'NF { q = index($0, "\"") ? "\047" : "\""; print q $0 q }' "$raw" >"$labels"
 if [ ! -s "$labels" ]; then
   exit 0
 fi
+# `attr(tags, ...)` reads the list as Bazel prints it, `[a, b]`, so the pattern takes manual as a
+# whole tag (Bazel's query docs give this form). $reached is the query's own variable (let), not
+# the shell's.
 {
-  printf 'kind(".*_test", set(\n'
+  printf 'let reached = set(\n'
   cat "$labels"
-  printf '))\n'
+  # shellcheck disable=SC2016
+  printf '%s\n' ') in kind(".*_test", $reached) except attr(tags, "[\[ ]manual[,\]]", $reached)'
 } >"$work/query.txt"
 "$bazel" query --output=label --query_file="$work/query.txt" >"$work/tests.txt"
 LC_ALL=C sort -u "$work/tests.txt"

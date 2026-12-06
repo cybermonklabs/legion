@@ -151,7 +151,16 @@ const lockDatabase = "postgres"
 // whole one.
 func template(t testing.TB, raw string) string {
 	t.Helper()
-	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) { return makeTemplate(raw) }))
+	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) {
+		// The pilot's timing line of the template, once per server URL of the binary (timing.go):
+		// the seconds this process took to find or build it.
+		began := time.Now()
+		name, err := makeTemplate(raw)
+		if err != nil {
+			return "", err
+		}
+		return name, writeTemplateTiming(time.Since(began))
+	}))
 	name, err := entry.(func() (string, error))()
 	if err != nil {
 		t.Fatalf("broker test template database: %v", err)

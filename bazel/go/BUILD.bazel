@@ -12,3 +12,10 @@ exports_files(
     ["contract-order-status.sh"],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
+
+# The test each go_test with services runs inside its service_test (defs.bzl): a src of the
+# `<name>_run` target of every package that has one, and of go-cpu.test.sh, which runs it.
+exports_files(
+    ["service-test-run.sh"],
+    visibility = ["//visibility:public"],
+)

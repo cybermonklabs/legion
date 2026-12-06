@@ -83,13 +83,15 @@ jobs:
       # harnesses) but those another job runs: lint's citation check,
       # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check and
       # ci-filters' four checks. //bazel/postgres:server_test is the PostgreSQL services' own
-      # test, which starts its servers itself: here it proves the arm64 tree, and daemon-go's
-      # legs run it on x86-64.
+      # test, which starts its servers itself, and part_test its part on a server of its own (the
+      # go_test macro's services): here they prove the arm64 tree, and daemon-go's legs run them
+      # on x86-64.
       BAZEL_UNIT: test/test
       BAZEL_TARGETS: >-
         //.github/scripts:all
         //bazel:all
         //bazel/postgres:server_test
+        //bazel/postgres:part_test
         -//.github/scripts:ci_citations_test
         -//.github/scripts:check_private_names_port_test
         -//.github/scripts:release_push_fold_check

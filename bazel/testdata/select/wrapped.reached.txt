@@ -1,0 +1,14 @@
+# changed: tools/testservices/server_test.go
+# bazel/affected.sh's stdout for the same run: Bazel 8.9.0's answer to wrapped.query.txt (bazel query --output=label --query_file=wrapped.query.txt, with the probe in place), sorted
+//.github/scripts:check_go_work_sum
+//.github/scripts:ci_citations_test
+//bazel/postgres:part_test
+//bazel/postgres:server_test
+//packages/daemon/internal/api:api_census_test
+//packages/daemon/internal/textcheck:textcheck_repository_walk_test
+//packages/envoy/internal/dispatch/api:api_repository_walk_test
+//packages/envoy/internal/textcheck:textcheck_go_list_test
+//packages/envoy/internal/textcheck:textcheck_packages_walk_test
+//scripts/e2e/lib:bun_test_nats_image
+//scripts/e2e/lib:bun_test_worker_tar
+//tools/models/internal/runner:runner_nested_command_test

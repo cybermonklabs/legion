@@ -742,6 +742,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 		// Set first, and cleared only once fill returns, so a fill that ends its test
 		// (t.Fatal) leaves a template no later test clones.
 		entry.err = fmt.Errorf("the test that made it ended before its %s returned", step)
+		began := time.Now()
 		suffix, err := randomSuffix()
 		if err != nil {
 			entry.err = err
@@ -774,7 +775,9 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
-		entry.err = nil
+		// The pilot's timing line of the template, once per template of the binary (timing.go),
+		// under Main as under RunEager; one that cannot be written fails each test that asks.
+		entry.err = writeTemplateTiming(time.Since(began))
 	})
 	return entry.name, entry.err
 }

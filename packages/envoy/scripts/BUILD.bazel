@@ -231,7 +231,8 @@ harness_test(
 # against both databases of the job's Postgres service: it runs in the checkout, outside the
 # sandbox, and holds what those runs compile and read: the sources of each package's tests and of
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them.
+# package's own files, its testdata among them; and the captured test.log of a go_test with
+# services, which its report row converts.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -241,6 +242,7 @@ harness_test(
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
+        "//bazel:testdata/wrapped/part_test.skip.txt",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",

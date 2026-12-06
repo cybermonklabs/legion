@@ -16,7 +16,9 @@ exports_files(
 # Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
 # bazel-diff's answers (captured in the pod) and event payloads, with a stand-in Bazel that
 # answers bazel query over the test targets testdata/select/tests.txt
-# lists; and .github/actions/bazel-test's run step over that answer's files, and with none. The
+# lists; and .github/actions/bazel-test's run step over that answer's files, and with none, and its
+# conversion step over the captured test.log of a go_test with services (testdata/wrapped); and
+# affected.sh over a captured raw answer and the real query's answer to it. The
 # answer reads the job each output selects through ci_ok_classes.py, which runs ci-ok-classes.jq.
 # The merge-group rows of a group behind another take the plan's base from the base step's own
 # script, edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
@@ -24,6 +26,7 @@ harness_test(
     name = "bazel_select_test",
     src = "bazel-select.test.sh",
     data = [
+        "affected.sh",
         "bazel-select.sh",
         "bazel_patterns.py",
         "//.github/actions/bazel-test:all_files",
@@ -32,7 +35,18 @@ harness_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:test-lib.sh",
-    ] + glob(["testdata/select/**"]),
+    ] + glob([
+        "testdata/select/**",
+        "testdata/wrapped/**",
+    ]),
+)
+
+# The captured test.log of a go_test with services (its header says how it was made), which
+# database-skips.test.sh's report row converts and counts, as the envoy-go jobs' skip steps do.
+# The fixtures end in .txt, since the root .gitignore leaves out every *.log.
+exports_files(
+    ["testdata/wrapped/part_test.skip.txt"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
