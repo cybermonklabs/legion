@@ -15,6 +15,8 @@
  *  @stack real three of its scanned routes wait on the live document's connected status, which the
  *  Yjs socket alone gives, and its review states open live writes and server-computed state
  *  through `openRouteState` */
+import { gzipSync } from "node:zlib";
+
 import AxeBuilder from "@axe-core/playwright";
 
 import { accessibilityExclusions } from "./accessibility-exclusions";
@@ -242,9 +244,9 @@ for (const item of scannedRouteStates) {
         await page.emulateMedia({ colorScheme });
         await holdRouteState(page, item, seed, { reopen: colorScheme === "dark" });
         const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
-        await testInfo.attach(`axe ${key} ${colorScheme}.json`, {
-          body: JSON.stringify(results, null, 2),
-          contentType: "application/json",
+        await testInfo.attach(`axe ${key} ${colorScheme}.json.gz`, {
+          body: gzipSync(JSON.stringify(results, null, 2)),
+          contentType: "application/gzip",
         });
 
         const judged = judgeAxe(results, key, accessibilityExclusions);

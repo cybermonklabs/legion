@@ -1,0 +1,128 @@
+{
+  "config": {
+    "version": "1.64.1"
+  },
+  "stats": {
+    "startTime": "2026-12-06T14:02:37.527Z",
+    "duration": 115067.282,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 1
+  },
+  "suites": [
+    {
+      "title": "accessibility.e2e.ts",
+      "file": "accessibility.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "answers has no accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 240,
+                  "error": {
+                    "message": "Error: planted retry",
+                    "stack": "Error: planted retry\n    at /legion/scratch/tmp/infra7681-w8.knDziV/copy/packages/dispatch/e2e/accessibility.e2e.ts:239:13",
+                    "location": {
+                      "file": "/legion/scratch/tmp/infra7681-w8.knDziV/copy/packages/dispatch/e2e/accessibility.e2e.ts",
+                      "column": 13,
+                      "line": 239
+                    },
+                    "snippet": "  237 |   test(title, async ({ browser }, testInfo) => {\n  238 |     if (route.name === \"answers\" && state === undefined && test.info().retry === 0) {\n> 239 |       throw new Error(\"planted retry\");\n      |             ^\n  240 |     }\n  241 |     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.\n  242 |     const seed = await seedReviewRoutes({ boundMs: expectTimeout });"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "/legion/scratch/tmp/infra7681-w8.knDziV/copy/packages/dispatch/e2e/accessibility.e2e.ts",
+                        "column": 13,
+                        "line": 239
+                      },
+                      "message": "Error: planted retry\n\n  237 |   test(title, async ({ browser }, testInfo) => {\n  238 |     if (route.name === \"answers\" && state === undefined && test.info().retry === 0) {\n> 239 |       throw new Error(\"planted retry\");\n      |             ^\n  240 |     }\n  241 |     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.\n  242 |     const seed = await seedReviewRoutes({ boundMs: expectTimeout });\n    at /legion/scratch/tmp/infra7681-w8.knDziV/copy/packages/dispatch/e2e/accessibility.e2e.ts:239:13"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-06T14:04:20.104Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "/legion/scratch/tmp/infra7681-w8.knDziV/retry-output/accessibility.e2e.ts-answe-6fd62--violation-in-light-or-dark-chromium/error-context.md"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "/legion/scratch/tmp/infra7681-w8.knDziV/retry-output/accessibility.e2e.ts-answe-6fd62--violation-in-light-or-dark-chromium/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/legion/scratch/tmp/infra7681-w8.knDziV/retry-output/accessibility.e2e.ts-answe-6fd62--violation-in-light-or-dark-chromium/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "/legion/scratch/tmp/infra7681-w8.knDziV/copy/packages/dispatch/e2e/accessibility.e2e.ts",
+                    "column": 13,
+                    "line": 239
+                  }
+                },
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 9193,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=answers state=settled scheme=light critical=0 serious=0 moderate=0 minor=0 accepted=0\n"
+                    },
+                    {
+                      "text": "A11Y route=answers state=settled scheme=dark critical=0 serious=0 moderate=0 minor=0 accepted=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 1,
+                  "startTime": "2026-12-06T14:04:22.084Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe answers light.json.gz",
+                      "contentType": "application/gzip",
+                      "body": "H4sIAAAAAAAAA02NQQqDMBBF7/LXqdTiKvuuPYC4mMoggTgJyWgr4t1LrEh37/N5vA3KWZ8yOmHYDUITw4I+fBtCYhgsnLILAoumqpvqjt1AQ/BtVBckFynN0opfC+oai680FpX8zBm2w3ug8UEwJ1xU/9GF5e93g8QxJOUEi6Uu2cUFT2e16w2cDGGKnpV/O1LOR+/4KEbvBnr5492/Z2QeheoAAAA="
+                    },
+                    {
+                      "name": "axe answers dark.json.gz",
+                      "contentType": "application/gzip",
+                      "body": "H4sIAAAAAAAAA02NQQqDMBBF7/LXqdTiKvuuPYC4mMoggTgJyWgr4t1LrEh37/N5vA3KWZ8yOmHYDUITw4I+fBtCYhgsnLILAoumqpvqjt1AQ/BtVBckFynN0opfC+oai680FpX8zBm2w3ug8UEwJ1xU/9GF5e93g8QxJOUEi6Uu2cUFT2e16w2cDGGKnpV/O1LOR+/4KEbvBnr5492/Z2QeheoAAAA="
+                    }
+                  ]
+                }
+              ],
+              "status": "flaky"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-5d77e12b8b71e378348a",
+          "file": "accessibility.e2e.ts",
+          "line": 237,
+          "column": 3
+        }
+      ]
+    }
+  ]
+}
