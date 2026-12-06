@@ -4736,6 +4736,49 @@ function rowAtColumnTop(page: Page): Promise<string | null> {
   );
 }
 
+/** The reader's own act on a row: a press, by touch or with a mouse as `size` gives, on the
+ *  words of the first row that stands wholly on the screen 40 px or more below the view row,
+ *  among `ids` where they are given, at a point of its own text that no link or button holds,
+ *  so the press puts the focus on that row and opens nothing. Answers the row's node id, or null
+ *  where no such row stands. */
+async function pressRowWords(
+  page: Page,
+  size: ViewSize,
+  ids?: readonly string[]
+): Promise<string | null> {
+  const point = await page.evaluate((among) => {
+    const edge =
+      document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+        .bottom ?? 0;
+    for (const row of document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]")) {
+      const id = row.getAttribute("data-node-id") ?? "";
+      if (row.closest('[data-testid="issue-contents"], [data-heading-line]') !== null) continue;
+      if (among !== null && !among.includes(id)) continue;
+      const box = row.getBoundingClientRect();
+      if (box.top < edge + 40 || box.top > window.innerHeight - 80) continue;
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+        const owner = text.parentElement;
+        if ((text.textContent ?? "").trim().length < 3 || owner === null) continue;
+        if (owner.closest("a, button") !== null || owner.closest("[data-node-row]") !== row)
+          continue;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const line = range.getClientRects()[0];
+        if (line === undefined || line.width < 8 || line.bottom > window.innerHeight - 8) continue;
+        return { id, x: line.left + 4, y: line.top + line.height / 2 };
+      }
+    }
+    return null;
+  }, ids ?? null);
+  if (point === null) return null;
+  await settleAfter(page, async () => {
+    if (size.touch) await page.touchscreen.tap(point.x, point.y);
+    else await page.mouse.click(point.x, point.y);
+  });
+  return point.id;
+}
+
 /**
  * Check `c-contents-back` from where the reader had the page, at Conversation's own address,
  * which names no node, so the page opened with the focus on its first row: at the page's very
@@ -5149,6 +5192,114 @@ test("B6 an index line pressed in Spec's sheet by touch or its pane with a mouse
         had ?? "",
         `at ${sizeName(size)}, after Back from Spec's middle`
       );
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then Verification loaded at 390 px and at 1440 px, each scrolled to
+// the covered statement's 26th check, 200 px below the view row, a check's row pressed by the
+// reader, the index's last line pressed in the sheet or
+// the pane, and the browser's Back. B6 reads Spec, whose rows are statements. In Verification the
+// reader's rows are checks: the tester read, on the preview's copy of INFRA-1196 at a8fe45bb, that
+// Back from an index line put the focus on the statement at the column's top and not on the check
+// the reader had pressed, and moved the page 1,214 px at 390 px and 105 px at 1440 px, which left
+// that check's row off the screen, 1,883 px from the top at 390 px and 924 px at 1440 px.
+test("B7 an index line pressed in Verification's sheet by touch or its pane with a mouse, after the reader put the focus on a check's row: Back gives the focus back to that check's row, on the screen @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  const checks = seed.checks.map((one) => one.id);
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "verification");
+      await turnWheel(page);
+      // At the seed's middle no check's row stood on the screen (Job e2e-rows-2xlbc at a8fe45bb),
+      // so the reader stands among the covered statement's checks, its heading stuck under the
+      // view row as the reader scrolls its group.
+      await scrollRowToTop(page, seed.checks[25]?.id ?? "");
+      await page.evaluate(() => window.scrollBy(0, -200));
+      const had = await pressRowWords(page, size, checks);
+      expect(
+        had,
+        `at ${where}, no check's row stands on the screen among the covered statement's checks`
+      ).not.toBeNull();
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: `at ${where}, the reader's press on the check's row put no focus on it`,
+        })
+        .toBe(had);
+      const before = page.url();
+      if (size.touch) {
+        const sheet = await openSheet(page)();
+        await settleAfter(page, () => sheet.locator("[data-index-entry]").last().tap());
+      } else {
+        await settleAfter(page, () =>
+          contentsPane(page).locator("[data-index-entry]").last().click()
+        );
+      }
+      await expect(page, `at ${where}, the press of the index line wrote no address`).not.toHaveURL(
+        before
+      );
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      await expectRowHeld(
+        page,
+        size,
+        had ?? "",
+        `at ${where}, after Back from Verification's middle`
+      );
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 390 px and at 1440 px, each scrolled to its
+// middle, a row pressed by the reader, the "yours" index line pressed in the sheet or the pane,
+// and the browser's Back, Forward and Back again. B4 reads one Back and one Forward. The tester
+// read, on the preview's copy of INFRA-1196 at a8fe45bb, that the first Back gave the reader's row
+// its focus, but the second Back, to the same entry of the history, left the focus on the part's
+// first decision that Forward had focused, 21,279 px above the screen at 1440 px, so the reader's
+// next ArrowDown took the page about 20,000 px up.
+test('B8 the "yours" index line pressed in Decisions\' sheet by touch or its pane with a mouse: Back, Forward and Back again give the focus back to the row the reader had, on the screen @views', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "decisions");
+      await turnWheel(page);
+      await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+      const had = await pressRowWords(page, size);
+      expect(had, `at ${where}, no row stands on the screen at Decisions' middle`).not.toBeNull();
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: `at ${where}, the reader's press on the row put no focus on it`,
+        })
+        .toBe(had);
+      if (size.touch) {
+        const sheet = await openSheet(page)();
+        await settleAfter(page, () => indexEntry(sheet, "yours").tap());
+      } else {
+        await settleAfter(page, () => indexEntry(contentsPane(page), "yours").click());
+      }
+      await expect(page, `at ${where}, the press wrote no address of the "yours" part`).toHaveURL(
+        (url) => namesGroup(url, seed, "decisions", "yours", "#part-yours")
+      );
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      await expectRowHeld(page, size, had ?? "", `at ${where}, after Back`);
+      await settleAfter(page, async () => {
+        await page.goForward();
+      });
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      await expectRowHeld(page, size, had ?? "", `at ${where}, after Back, Forward and Back again`);
     });
   }
 });
