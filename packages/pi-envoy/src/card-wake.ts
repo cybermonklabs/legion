@@ -225,17 +225,19 @@ export const STARTUP_CARD_CAP_MS = 30_000;
  *  cards, its wakes, until some other run started. The mark does not say which path set it, so the
  *  operator's sent mark, whose failed send the Legion entry clears itself, is capped too. Piece C
  *  of INFRA-3149 removes this cap, in the same commit as the daemon's retry of a failed start
- *  delivery and its relaunch of the controller claim after those retries. */
+ *  delivery and its relaunch of the controller claim after those retries. Every deployment runs on
+ *  this cap; a test may set another (`STARTUP_TURN_CAP_VARIABLE`). */
 export const STARTUP_TURN_CAP_MS = 30_000;
 
 /** How long after an idle check the start-turn mark held the check reads the mark again, or
- *  sooner, at a sent mark's `STARTUP_TURN_CAP_MS`. This is a re-read, never a cap of its own: an
- *  unsent mark's hold ends only once the mark is gone, and a sent one's then or at its cap. It
- *  polls because no event tells this module that the Legion entry cleared the mark on a fact with
- *  no run of this session behind it (a start claim refused before the send, a failed send, a
- *  session change before the send). The facts that start a run need no poll, since that run's
- *  `agent_end` checks again. An event for the clearing would be a hook on the plugin interface,
- *  which every reader of it would have to take at a new interface version. */
+ *  sooner, at a sent mark's cap (`CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` by
+ *  default). This is a re-read, never a cap of its own: an unsent mark's hold ends only once the
+ *  mark is gone, and a sent one's then or at its cap. It polls because no event tells this module
+ *  that the Legion entry cleared the mark on a fact with no run of this session behind it (a start
+ *  claim refused before the send, a failed send, a session change before the send). The facts that
+ *  start a run need no poll, since that run's `agent_end` checks again. An event for the clearing
+ *  would be a hook on the plugin interface, which every reader of it would have to take at a new
+ *  interface version. */
 export const STARTUP_TURN_POLL_MS = 1_000;
 
 /** How often a check reads the task-turn mark again while it holds: no event tells this module
@@ -334,25 +336,34 @@ export interface CardWakeDeps {
   /** Whether `session` is the session the cards go into: this instance's own, and the host's
    *  live one. */
   readonly isOwnSession: (session: string) => boolean;
-  /** The tests' record of the startup phase's hold and wake (`cardWakeRecord`); unset in
+  /** How long a sent start-turn mark holds the startup wake back, from its start's send
+   *  (`startupTurnCap`); undefined, as every deployment runs, leaves `STARTUP_TURN_CAP_MS`. An
+   *  unsent mark has no cap and never reads it. */
+  readonly startupTurnCapMs?: number | undefined;
+  /** The tests' record of what each check decided (`CardWakeStep`, `cardWakeRecord`); unset in
    *  production. */
   readonly record?: ((step: CardWakeStep) => void) | undefined;
 }
 
-/** One step of the startup phase, for `CardWakeDeps.record`, in this process's own `Date.now()`: a
- *  check the start-turn or the task-turn mark held, with the delay it reads the marks again after
- *  (a poll, or a sent start-turn mark's time to its cap if that is sooner) and the moment the
- *  hold's decision read (`at`); a check an unseen startup card held back, with the delay to that
- *  card's cap, the moment the decision read and the card's send (`sentAt`); and the wake a check
- *  sent, with how many cards it named. Every number is the one the decision itself used. */
+/** What a check decided, for `CardWakeDeps.record`, in this process's `Date.now()`: a check the
+ *  start-turn or the task-turn mark held, with the delay it reads the marks again after (a poll,
+ *  or a sent start-turn mark's time to its cap if that is sooner) and the moment the hold's
+ *  decision read (`at`); a check an unseen startup card held back, with the delay to that card's
+ *  cap, the moment the decision read and the card's send (`sentAt`); the wake a check sent, with
+ *  how many cards it named; and a check that found no card unread, so sent no wake, with the
+ *  moment its decision read. A wake not sent leaves nothing else to read, so that last step is
+ *  what a test waits for where no wake is to come. A check that finds the host busy decides
+ *  nothing and records nothing. Every number is the one the decision itself used. */
 export type CardWakeStep =
   | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
-  | { readonly woke: number };
+  | { readonly woke: number }
+  | { readonly unread: 0; readonly at: number };
 
 /** Tests only: the file `cardWakeRecord` appends each `CardWakeStep` to, one JSON line each, so a
- *  test across the process boundary reads the hold the module chose and the wake it sent rather
- *  than timing the card's turn. Unset, as every deployment runs, nothing is written. */
+ *  test across the process boundary reads the hold the module chose, the wake it sent or that it
+ *  found no card to wake for, rather than timing the card's turn. Unset, as every deployment
+ *  runs, nothing is written. */
 export const CARD_WAKE_RECORD_FILE = "ENVOY_CARD_WAKE_RECORD_FILE";
 
 /** The `record` the file `env` names takes, or undefined where it names none. */
@@ -360,6 +371,22 @@ export function cardWakeRecord(
   env: Record<string, string | undefined>
 ): ((step: CardWakeStep) => void) | undefined {
   return jsonLineRecord<CardWakeStep>(env, CARD_WAKE_RECORD_FILE);
+}
+
+/** Tests only: the variable that sets a sent start-turn mark's cap in place of
+ *  `STARTUP_TURN_CAP_MS`, a whole number of milliseconds of 1 or more, so a test whose daemon
+ *  stand-in never delivers the controller's start waits out a cap shorter than 30 s. Unset, as
+ *  every deployment runs, the cap is `STARTUP_TURN_CAP_MS`. An unsent mark has no cap, so this
+ *  changes nothing for it. */
+const STARTUP_TURN_CAP_VARIABLE = "ENVOY_STARTUP_TURN_CAP_MS";
+
+/** The sent start-turn mark's cap `env` sets (`STARTUP_TURN_CAP_VARIABLE`): the value when it is a
+ *  whole number of 1 or more, else undefined, unset included, as this plugin's other millisecond
+ *  settings fall back to their defaults on any other value (`ENVOY_SELF_CHECK_TIMEOUT_MS`).
+ *  Undefined, as every deployment runs, leaves `STARTUP_TURN_CAP_MS`. */
+export function startupTurnCap(env: Record<string, string | undefined>): number | undefined {
+  const value = Number(env[STARTUP_TURN_CAP_VARIABLE]);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 /** A card whose `message_end` was seen and that waits for the check: the run it came in, and
@@ -585,15 +612,16 @@ export class CardWake {
   /**
    * How long from `now` the start-turn mark holds the startup wake back before the check reads it
    * again: undefined when it does not hold (no mark, a mark naming another session, or one whose
-   * start was sent `STARTUP_TURN_CAP_MS` ago or more), `STARTUP_TURN_POLL_MS` for a mark whose
-   * start is unsent however long ago, which only the mark going ends, and for a sent one the poll
-   * or its time to the cap, whichever is sooner.
+   * start was sent its cap ago or more: `CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` in
+   * every deployment), `STARTUP_TURN_POLL_MS` for a mark whose start is unsent however long ago,
+   * which only the mark going ends, and for a sent one the poll or its time to the cap, whichever
+   * is sooner.
    */
   #startTurnHold(now = this.#deps.now()): number | undefined {
     const mark = this.#deps.startupTurn();
     if (mark === undefined || !this.#deps.isOwnSession(mark.session)) return undefined;
     if (mark.sentAt === undefined) return STARTUP_TURN_POLL_MS;
-    const left = mark.sentAt + STARTUP_TURN_CAP_MS - now;
+    const left = mark.sentAt + (this.#deps.startupTurnCapMs ?? STARTUP_TURN_CAP_MS) - now;
     return left > 0 ? Math.min(left, STARTUP_TURN_POLL_MS) : undefined;
   }
 
@@ -685,7 +713,10 @@ export class CardWake {
     this.#seen = [];
     this.#owed.clear();
     this.#startupPhase = false;
-    if (unread === 0) return;
+    if (unread === 0) {
+      this.#deps.record?.({ unread: 0, at: now });
+      return;
+    }
     this.#deps.record?.({ woke: unread });
     // Worded for a session that has had no turn yet too: a startup card's wake may be its first.
     this.#deps.sendMessage(

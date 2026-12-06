@@ -13,11 +13,14 @@ import {
   cleanup,
   conversation,
   exitsFile,
+  GRACE_MS,
   gone,
   ISSUE,
   kernelOf,
+  NO_ABORT_STEP_MS,
   ofKind,
   QUIET_MS,
+  quietPast,
   ROLE,
   runs,
   SHELL_DEADLINE_MS,
@@ -124,6 +127,7 @@ test.skipIf(skip)(
     const pane = await startPane({
       name: "stall-child",
       stateDir: state,
+      gate: pidFile,
       reply: warmedWedge(pidFile, { goOn: false }, "The call came back."),
     });
     const child = await childOf(pane, pidFile);
@@ -211,6 +215,7 @@ test.skipIf(skip)(
     const pane = await startPane({
       name: "stall-abort",
       stateDir: state,
+      gate: pidFile,
       reply: warmedWedge(pidFile, { goOn: true }, "Noted; I will do something else."),
     });
     const child = await childOf(pane, pidFile);
@@ -278,13 +283,16 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const state = scratchDir("exit-state");
-    /** One launch of the same claim on that state directory, whose host has no `abort()`. */
+    /** One launch of the same claim on that state directory, whose host has no `abort()` and so
+     * takes that host's own step gap (`NO_ABORT_STEP_MS`). */
     const launch = async (name: string): Promise<StallPane> => {
       const pidFile = path.join(scratchDir(`${name}-pid`), "child.pid");
       const pane = await startPane({
         name,
         stateDir: state,
         denyAbort: true,
+        stepMs: NO_ABORT_STEP_MS,
+        gate: pidFile,
         // Warmed, as every case whose cell must outlive the first step is: a kernel this call
         // started itself would go with the child, and a call that ends takes the ladder's
         // remaining steps with it (measurement 2).
@@ -343,7 +351,7 @@ test.skipIf(skip)(
     // The process is what the cap protects, and an exit the ladder did not take emits no signal:
     // no record, no request, and the stopped ladder's later sweeps write nothing either.
     await span(
-      2 * STEP_MS,
+      2 * NO_ABORT_STEP_MS,
       "an exit the ladder did not take writes no record and makes no request, so neither a read of the pane's state nor a later action's effect shows it was spared: two step gaps pass the moment the next step would have run"
     );
     expect(third.running()).toBe(true);
@@ -372,6 +380,8 @@ test.skipIf(skip)(
       name: "stall-unreadable",
       stateDir: state,
       denyAbort: true,
+      stepMs: NO_ABORT_STEP_MS,
+      gate: pidFile,
       reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
     });
     await childOf(pane, pidFile);
@@ -386,9 +396,10 @@ test.skipIf(skip)(
       pane.publishes().find((publish) => String(publish.message).includes("cannot recover"))
     );
     expect(String(told.message)).toContain("could not be read");
-    // As above: the proposition is a process that is still there.
+    // As above: the proposition is a process that is still there, for two of this pane's step
+    // gaps.
     await span(
-      2 * STEP_MS,
+      2 * NO_ABORT_STEP_MS,
       "an exit the ladder did not take writes no record and makes no request, so neither a read of the pane's state nor a later action's effect shows it was spared: two step gaps pass the moment the next step would have run"
     );
     expect(pane.running()).toBe(true);
@@ -517,6 +528,7 @@ test.skipIf(skip)(
       // The delivery lands as the wedging cell begins, which is where a message from this
       // worker's architect lands while its turn is parked in a call (steerExtension).
       steer: { text: STEER_TEXT, when: "legion-watch-steer-pid" },
+      gate: pidFile,
       reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
     });
     const child = await childOf(pane, pidFile);
@@ -630,7 +642,7 @@ test.skipIf(skip)(
     //
     // The wait is what makes the emptiness mean something: the call declared its own deadline,
     // so a record still open would be overdue a grace later and written up by the next sweep
-    // (`SWEEP_MS`). This waits past that moment and several sweeps beyond it. Driven: with
+    // (`SWEEP_MS`). This waits past that moment by two sweeps and a margin. Driven: with
     // every close of the entry cut — `executionEnded`, `resultDelivered` and the `turnEnded`
     // of both `turn_end` and `agent_end` — this case is red, the sweep writing the evidence
     // and the ladder's steps for the backgrounded `bash` call. Cutting the two closing by id
@@ -638,7 +650,7 @@ test.skipIf(skip)(
     // turn immediately after it backgrounds the call, so the turn's own close takes the record
     // either way. No live case can hold one of these four alone.
     await span(
-      SHELL_DEADLINE_MS + QUIET_MS,
+      quietPast(SHELL_DEADLINE_MS + GRACE_MS),
       "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and two sweeps"
     );
     await pane.settled();

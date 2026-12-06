@@ -1310,9 +1310,9 @@ echo done
 });
 
 /**
- * The pulls of the judge's image rig.sh judge-omp asks for at most, a pause of 2 s between two
- * (rig.sh's `for attempt in 1 2 3`): a pull that fails within its bound is asked again, and a pull
- * its bound ends is not.
+ * The pulls of the judge's image rig.sh judge-omp asks for at most (rig.sh's
+ * `for attempt in 1 2 3`), SKILL_SCENARIOS_JUDGE_PULL_PAUSE seconds apart (2 by default): a pull
+ * that fails within its bound is asked again, and a pull its bound ends is not.
  */
 const JUDGE_PULLS = 3;
 
@@ -1668,10 +1668,15 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   });
 
   // Catches: a registry's one bad answer, which the next pull makes good, refusing the judge, and a
-  // refusal after the last attempt that drops that attempt's own words.
+  // refusal after the last attempt that drops that attempt's own words. The pulls are asked with no
+  // pause between them (SKILL_SCENARIOS_JUDGE_PULL_PAUSE=0): the row counts them, not their spacing.
   test("a pull that fails within its bound is asked again, and the judge is refused after the last", () => {
     const docker = stalledDocker("none", 1);
-    const result = judge("bare", judgeDir(), "answer.json", { ...SHORT, PATH: docker.PATH });
+    const result = judge("bare", judgeDir(), "answer.json", {
+      ...SHORT,
+      SKILL_SCENARIOS_JUDGE_PULL_PAUSE: "0",
+      PATH: docker.PATH,
+    });
     expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
       code: 1,
       refusals: [
@@ -1721,6 +1726,23 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
         code: 1,
         refusals: [
           `skill-scenarios: judge-omp: ${name} is '${value}', not a whole number of seconds`,
+        ],
+      });
+    }
+  });
+
+  // Catches: a pause between pulls that is no whole number of seconds handed to `sleep` as it
+  // stands, or read only once a pull has failed, after the judge's first Docker calls.
+  test("refuses a pause between pulls that is no whole number of seconds", () => {
+    for (const value of ["2s", "-1"]) {
+      const result = judge("bare", judgeDir(), "answer.json", {
+        SKILL_SCENARIOS_JUDGE_PULL_PAUSE: value,
+      });
+      expect({ value, code: result.exitCode, refusals: refusals(result) }).toEqual({
+        value,
+        code: 1,
+        refusals: [
+          `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '${value}', not a whole number of seconds`,
         ],
       });
     }
@@ -6562,7 +6584,11 @@ describe("the recorded plans answer", () => {
  * real one does, runs each turn as agent_start and agent_end, and writes to the daemon stand-in's
  * log (`$SKILL_SCENARIO_RUN/daemon.log`) the claim's claims/ready and the activity reports its plan
  * (FAKE_OMP_PLAN) gives, as the label's plugin does at the claim's boot and at session_stop. What it
- * saw and when goes to fake-omp.jsonl.
+ * saw and when goes to fake-omp.jsonl. A turn marks its end (fake-omp.ended) once its streaming
+ * file is gone and before it prints agent_end, so every get_state the rig sends once it saw that
+ * end finds the mark. A report with `afterStates: k` is written, its daemon.log line and then its
+ * note, as the stand-in answers the k-th get_state since the first turn ended, before that answer
+ * goes out; the count never resets.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
@@ -6584,15 +6610,12 @@ turn() {
   sleep "$(seconds "$(jq '.turnMs // 200' "$plan")")"
   [ "$(jq -r '.skipActivity // false' "$plan")" = true ] || report 0
   rm -f "$run/fake-omp.streaming"
+  : >"$run/fake-omp.ended"
   echo '{"type":"agent_end"}'
   note "{\"agentEnd\": \"$1\"}"
-  local i count
-  count=$(jq '.reports // [] | length' "$plan")
-  for ((i = 1; i < count; i++)); do
-    (sleep "$(seconds "$(jq ".reports[$i].afterMs" "$plan")")" && report "$i") &
-  done
 }
-(sleep "$(seconds "$(jq '.readyAfterMs // 500' "$plan")")" &&
+ready=$(jq '.readyAfterMs // 0' "$plan")
+({ [ "$ready" = 0 ] || sleep "$(seconds "$ready")"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log" &&
   note '{"ready": true}') &
 # Plant an ended turn before the launch clock, without sleeping or changing that clock.
@@ -6603,7 +6626,7 @@ if [ "$(jq -r '.staleTurn // false' "$plan")" = true ]; then
 fi
 self=$(jq '.selfStartAfterMs // -1' "$plan")
 if [ "$self" != -1 ]; then (sleep "$(seconds "$self")" && turn notice) & fi
-turns=0
+turns=0 states=0
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -6620,6 +6643,12 @@ while IFS= read -r line; do
   get_state)
     streaming=false
     [ ! -e "$run/fake-omp.streaming" ] || streaming=true
+    if [ -e "$run/fake-omp.ended" ]; then
+      states=$((states + 1))
+      for i in $(jq --argjson k "$states" '.reports // [] | to_entries[] | select(.value.afterStates == $k) | .key' "$plan"); do
+        report "$i"
+      done
+    fi
     jq -cn --arg id "$id" --argjson s "$streaming" '{type: "response", id: $id, command: "get_state", success: true, data: {isStreaming: $s}}'
     ;;
   esac
@@ -6628,20 +6657,33 @@ note '{"stdinClosed": true}'
 `;
 
 interface FakeOmpPlan {
+  /** When the claim's claims/ready is written, in ms after the start (default 0: at once). */
   readyAfterMs?: number;
+  /** How long each turn runs, in ms (default 200). A row that settles on report 0 needs that
+   * report's `at` at or after the moment the rig's frame loop stamps agent_start, since
+   * rpc_activity reads only reports at or after the turn's start; the turn's sleep is that margin,
+   * and at 50 ms a loaded runner's late read of agent_start would drop report 0 and hold the run
+   * to its bound. */
   turnMs?: number;
   hang?: boolean;
   selfStartAfterMs?: number;
   skipActivity?: boolean;
   staleTurn?: boolean;
-  reports?: { running: boolean; kinds?: string[]; next?: string | null; afterMs?: number }[];
+  /** Report 0 is written at each turn's end unless skipActivity, and each later one at its
+   * `afterStates`-th get_state since the first turn ended; the count never resets (FAKE_OMP). */
+  reports?: {
+    running: boolean;
+    kinds?: string[];
+    next?: string | null;
+    afterStates?: number;
+  }[];
 }
 
 /** FAKE_OMP's own release, made by the first rpcRun: rig_omp holds each run's copy of FAKE_OMP to
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
-/** launch_rpc BOUND START... -- THEN... on the fake Oh My Pi with PLAN, its rpc_poll 0.3 s, in a
+/** launch_rpc BOUND START... -- THEN... on the fake Oh My Pi with PLAN, its rpc_poll 0.05 s, in a
  * run directory of its own; TRANSCRIPT, when given, is the session's transcript beforehand. PANE's
  * lines, when given, go into the pane after the run's own, and its bin goes first on the pane's
  * PATH and on the rig's. The row sources rpc.sh itself, the RPC session rig.sh runs, inside its own
@@ -6693,7 +6735,7 @@ function rpcRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
-    `rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    `rpc_poll=0.05 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(pane.reportsActivity === false ? ["rpc_reports_activity=0"] : []),
     "bound=$3",
     "shift 3",
@@ -6729,7 +6771,9 @@ function rpcRun(
 
 describe("launch_rpc", () => {
   // Catches: a task sent before the claim is ready (the plugin would take it unclaimed), sent
-  // twice, or changed on the way (quoting, a trailing newline dropped).
+  // twice, or changed on the way (quoting, a trailing newline dropped). claims/ready comes 1.5 s
+  // after the start, past rpc_ready's first 500 ms sleep, so a rig that returns after that sleep
+  // without looking again sends the task before it.
   test("launch_rpc sends the start task unchanged as one RPC prompt, after claims/ready", () => {
     const task =
       'Task: rig-marker-7f3.\nIt holds "quotes", a $HOME, a back\\slash and a tab\there.\n';
@@ -6804,14 +6848,18 @@ describe("launch_rpc", () => {
   });
 
   // Catches: a run ended while the session's own job runs: in RPC mode that job's end starts a
-  // new turn, which the run would cut off.
+  // new turn, which the run would cut off. Report 1, no background work, is written as the
+  // stand-in answers the rig's second get_state after the turn's end (afterStates), so a rig that
+  // reads the report after each get_state settles at that look and sends exactly two; one that
+  // settles after a fixed count of looks fails this row or the reminder row's, whose report 1
+  // comes at the fourth.
   test("launch_rpc does not end a run whose activity report says background work runs, and ends it once the report says none", () => {
     const run = rpcRun(
       "rpc-background",
       {
         reports: [
           { running: true, kinds: ["bash"] },
-          { running: false, afterMs: 2500 },
+          { running: false, afterStates: 2 },
         ],
       },
       ["Do the work.\n"]
@@ -6826,17 +6874,20 @@ describe("launch_rpc", () => {
       true
     );
     expect(run.at("stdinClosed", true)).toBeGreaterThanOrEqual(none);
+    expect(run.sent.filter((command) => command.type === "get_state").length).toBe(2);
   });
 
   // Catches: a phase worker's run ended while Legion's reminder is armed, which would start one
-  // more turn the run never sees.
+  // more turn the run never sees. Report 1, its phase closed, is written as the stand-in answers
+  // the rig's fourth get_state after the turn's end, so the rig sends exactly four (the background
+  // row says why).
   test("launch_rpc does not end a phase worker's run while its activity report names a reminder armed, and ends it once its phase closed", () => {
     const run = rpcRun(
       "rpc-reminder",
       {
         reports: [
           { running: false, next: "2026-11-24T23:00:00.000Z" },
-          { running: false, next: null, afterMs: 2500 },
+          { running: false, next: null, afterStates: 4 },
         ],
       },
       ["Do the work.\n"]
@@ -6851,6 +6902,7 @@ describe("launch_rpc", () => {
       true
     );
     expect(run.at("stdinClosed", true)).toBeGreaterThanOrEqual(closed);
+    expect(run.sent.filter((command) => command.type === "get_state").length).toBe(4);
   });
 
   // Catches: an owner's run held past its settle, or its questions sent before its turn ended.
@@ -6877,7 +6929,10 @@ describe("launch_rpc", () => {
   });
 
   // Catches: a run with no start task (a child owner, whom the catch-up notice alone starts) that
-  // sends its questions before the notice's turn, or ends before it.
+  // sends its questions before the notice's turn, or ends before it. The notice comes 2 s after
+  // the start, while the pane has been ready and idle a while, so a rig that sends its question
+  // before the notice's turn has ended sends it before the notice; and a rig that skips the wait
+  // sends no get_state before its question.
   test("launch_rpc with no start task waits for the turn a notice starts, and sends its questions once that turn ends", () => {
     const run = rpcRun(
       "rpc-notice",
@@ -6892,6 +6947,10 @@ describe("launch_rpc", () => {
     expect(run.out).toBe("exit=0\n");
     expect(run.prompts.map((event) => event.prompt)).toEqual(["Which step do you add?\n"]);
     expect(run.prompts[0]?.at).toBeGreaterThan(run.at("agentEnd", "notice") as number);
+    const question = run.sent.find((command) => command.type === "prompt")?.ms as number;
+    expect(run.sent.some((command) => command.type === "get_state" && command.ms < question)).toBe(
+      true
+    );
   });
 
   const controllerSettles: [string, FakeOmpPlan, string | undefined][] = [

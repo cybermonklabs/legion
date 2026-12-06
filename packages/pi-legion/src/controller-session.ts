@@ -80,8 +80,40 @@ export interface ControllerSession {
 const CLAIM_WIDGET = "legion-controller-claim";
 
 /** How many tries a person's controller claim makes while the listener answers it 503: four
- * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. */
+ * waits of 1, 2, 4 and 8 seconds (`claimRoleAgainOnBusy`'s first wait, which a test may shorten:
+ * `roleClaimRetryFirstDelayMs`), then the command fails with the listener's answer. */
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
+
+/** Tests only: the variable that sets the first wait before the controller's role claim, or one
+ * of its watched subscriptions, is made again after the listener answered it 503
+ * (`claimRoleAgainOnBusy`'s `firstDelayMs`). Each wait after it doubles, to the same cap. No
+ * deployment sets it, and the daemon copies no such name to the controller it launches. The
+ * pane's claim boot (`claim-session.ts`) does not read it. */
+const ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE = "LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS";
+
+/**
+ * The first wait of the controller's claims after a 503, read from the session's own environment
+ * (`ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE`), or undefined, which leaves `claimRoleAgainOnBusy`
+ * its own first wait, the 1 s every deployment runs on. Unset, it is undefined. A value that is
+ * not an integer of 1 or more is undefined too, with one `warn` naming the variable and the
+ * value: a first wait of 0 doubles to 0, so a claim with no bound on its tries would ask again
+ * with no wait at all. The value is read and warned about as `integerSetting`
+ * (`@legion/pi-shared/stall-limits`) reads every `LEGION_*` number of a session; that reader
+ * cannot answer "no value", since it hands back and names a default of its own.
+ */
+function roleClaimRetryFirstDelayMs(env: Record<string, string | undefined>): number | undefined {
+  const raw = env[ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE];
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) {
+    logger.warn(
+      `legion: ${ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE} is not an integer of 1 or more; the claim keeps its default first wait`,
+      { value: raw }
+    );
+    return undefined;
+  }
+  return value;
+}
 
 /**
  * The controller `legion controller start` launched for the operator: the controller marker
@@ -172,13 +204,16 @@ export function createControllerSession(
    * the session the claim's context is on now: a claim that finds it moved off `sessionID` (a
    * `/new` or `/resume` while the claim ran, past its role claim) starts no task, since the
    * session change's re-claim found no task of this claim to end, and makes its own.
+   * `retryFirstDelayMs` is the claim's first wait after a 503 (`roleClaimRetryFirstDelayMs`),
+   * undefined for `claimRoleAgainOnBusy`'s own.
    */
   const subscribeWatchedWorkflows = (
     sessionID: string,
     liveSession: () => string,
     claimToken: string,
     envoyContext: SessionContext | undefined,
-    topics: readonly WatchedTopic[]
+    topics: readonly WatchedTopic[],
+    retryFirstDelayMs: number | undefined
   ): void => {
     if (liveSession() !== sessionID) return;
     const subscriptions = new AbortController();
@@ -192,6 +227,7 @@ export function createControllerSession(
         envoyContext,
         stopHeard: () => stopped.abort(),
         toldWaiting: watchedToldWaiting,
+        retryFirstDelayMs,
       },
       topics,
       AbortSignal.any([stopped.signal, subscriptions.signal])
@@ -412,6 +448,9 @@ export function createControllerSession(
     // The daemon names the project's channels to the controller it launched alone, so only it hears
     // them; any other ignores whatever LEGION_SLACK_CHANNELS it inherited.
     const slackChannels = supervised ? daemonControllerSlackChannels(process.env) : [];
+    // The first wait after a 503 to this claim's role claim and to each of its watched
+    // subscriptions: undefined, `claimRoleAgainOnBusy`'s own 1 s, unless a test sets a shorter one.
+    const retryFirstDelayMs = roleClaimRetryFirstDelayMs(process.env);
     const client = daemon();
     // The health route, which answers the project in one word: the boot check read the whole
     // project body for it before (dispatch://INFRA-2694).
@@ -572,6 +611,7 @@ export function createControllerSession(
                 logger.warn(`[legion] ${line}`);
                 showWaiting(line, error);
               },
+              firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
           : {
@@ -583,6 +623,7 @@ export function createControllerSession(
                 if (ui.setWidget !== undefined) showWaiting(line, error);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
+              firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
       );
@@ -657,7 +698,8 @@ export function createControllerSession(
       () => context.sessionManager.getSessionId(),
       registration.claimToken,
       envoyContext,
-      watched
+      watched,
+      retryFirstDelayMs
     );
   };
 

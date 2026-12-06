@@ -51,14 +51,17 @@ jobs:
   pi-legion:
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
-    # The budget, added up part by part from slow runs of this job rather than
-    # copied from another job, includes the typecheck and pack that pi-legion-build
-    # runs: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
-    # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
-    # workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
+    # The budget, added up part by part from slow runs of this job rather than copied from another
+    # job, but for the one part that says otherwise, includes the typecheck and pack that
+    # pi-legion-build runs: the job's set-up with the NATS service started and the checkout (15 s),
+    # setup-bun (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26),
+    # the module cache's chmod and the go-envoy-test cache restore (22, from that family's slowest
+    # restores on this runner in other jobs, until this job's runs time it:
+    # .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), the workspace
+    # install and contracts' build (14), the lint and the typecheck (16), an allowance
     # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
     # steps with the containers stopped (5), and the seconds the job's own clock holds over the
-    # sum of its steps (5). That is 616 s, 10 m 16 s, with the typecheck and the pack. It is no
+    # sum of its steps (5). That is 638 s, 10 m 38 s, with the typecheck and the pack. It is no
     # ceiling: the longest pi-legion job of the record that package.json's test:score note names
     # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
     # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
@@ -115,6 +118,9 @@ jobs:
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
       # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
+      # scripts/skill-scenarios/controller-p0-run.test.ts, and rig.test.ts's row "a kept notice" in
+      # each of its two batches, build the Envoy listener and the Dispatch server and run
+      # `go run ./internal/dispatch/store/cmd/connections`, all inside packages/envoy.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -131,6 +137,24 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # The go-daemon restore above extracts its modules read-only, as Go left them, and tar cannot
+      # replace a file in a read-only directory: without this step the go-envoy-test restore below
+      # would log "Cannot open: File exists" for each file of a module both entries hold, and read
+      # as a miss. It does nothing when the go-daemon restore missed and wrote no module cache.
+      # why: .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
+      - name: Make the module cache writable for the go-envoy-test restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      # go-envoy-test, for the builds of the envoy module in controller-p0-run.test.ts and in
+      # rig.test.ts's row "a kept notice", second, after go-daemon and the step above.
+      # why: .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - run: bun install --frozen-lockfile
       - name: Build contracts for pi-legion
         run: bun run build
