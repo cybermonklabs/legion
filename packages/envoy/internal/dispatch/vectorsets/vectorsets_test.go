@@ -802,7 +802,7 @@ func TestANextSetAtTextOneAndAnotherSizeIsWindowedForEveryOwnerAndLeavesEmbeddin
 			if err := tx.QueryRow(ctx, insert).Scan(&document.id); err != nil {
 				return err
 			}
-			if _, _, _, err := refs.IndexBlocks(ctx, tx, document.id, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}); err != nil {
+			if _, _, _, err := refs.IndexBlocks(ctx, tx, document.id, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{}); err != nil {
 				return err
 			}
 			documents = append(documents, document)
