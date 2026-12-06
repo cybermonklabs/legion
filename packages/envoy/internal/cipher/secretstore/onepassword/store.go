@@ -264,14 +264,8 @@ func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOpt
 // listing is the Listing of item, an active item, under title: its tags are its cipher fields but
 // the create token, its value its credential, and its Version 1Password's count of its changes.
 func (s *Store) listing(title string, item Item, opts secretstore.ReadOptions) secretstore.Listing {
-	tags := make(map[string]string, len(item.Cipher))
-	for label, value := range item.Cipher {
-		if label != CreateField {
-			tags[label] = value
-		}
-	}
 	ls := secretstore.Listing{
-		ID: title, Source: Source(s.vault, item.ID), Tags: tags, OnKey: onKey, HasCurrentValue: item.Credential != "",
+		ID: title, Source: Source(s.vault, item.ID), Tags: tagsOf(item), OnKey: onKey, HasCurrentValue: item.Credential != "",
 		Created: item.CreatedAt, LastChanged: item.UpdatedAt,
 	}
 	if ls.HasCurrentValue {
