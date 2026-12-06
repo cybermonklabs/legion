@@ -4746,6 +4746,7 @@ async function pressRowWords(
   size: ViewSize,
   ids?: readonly string[]
 ): Promise<string | null> {
+  // One read is the state: openView drew every row, no scroll is smooth, so each box stands still.
   const point = await page.evaluate((among) => {
     const edge =
       document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
