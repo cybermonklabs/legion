@@ -468,6 +468,7 @@ export const AskEditedEventPayloadSchema = AskEditEventPayloadSchema;
 // question map document (askScopeFields). The removed event also reaches the removed session's
 // own topic directly.
 export const askFollowerEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   ask_id: z.string(),
   session_id: z.string(),
   by: ActorSchema,

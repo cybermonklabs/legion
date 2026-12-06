@@ -10144,6 +10144,19 @@ Each item below names an answer a write or a read about a session can get, then 
   A stop of such a session's turn (`POST /api/v1/agents/{session_id}/interrupts`, `POST /api/v2/agents/{session_id}/interrupts`) answers `409 AGENT_NO_ANSWER`, as a stop of such an id does, and Dispatch sends the session no stop request.
   A mention of or a message to a role whose holder the reader does not see reads as one to a role nobody holds.
   A broadcast (`POST /api/v1/broadcasts`, `POST /api/v2/broadcasts`) lists a session its writer does not see under `excluded`, with the reason `no live session` and no title, as it lists an id no session store holds, and sends it nothing.
+  An actor of a session the reader does not see reads as one of a session id that does not exist (`internal/dispatch/api/session_actor_sight.go`), in every answer of both API versions, in every event feed and live-event frame, and in the frames Dispatch sends a session itself:
+  it is exactly `{"kind":"session","id":"<id>"}`, with no `origin` (`session_title`, `host`, `machine`, `cwd`, `tmux`, `pane`), `owner`, `service`, `project`, `act` or `proven`, and an `act` that names such a session is exactly `{"session":"<id>"}`.
+  The object, event or claim that carries it stays readable, and so does every field of an actor or act of a session the reader sees.
+  This covers an event's `actor` and each actor, act and role holder its payload holds where the event contracts place one (`packages/contracts/fixtures/dispatch-event-actors.json`), a reply's quote of a deleted post among them.
+  `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and each `issue.role_holders_changed` event leave such a session out of their holder lists, while the stored set and every role-holder write answer stay whole.
+  A `409 ISSUE_CLAIMED` or `409 CLAIM_CONTENDED` whose holder is such a session names it by its id alone, with no title.
+  A keyed write keeps the unreduced answer and sends a reduced copy only when the reader's sight changes it.
+  The 1 MiB keep limit applies to the unreduced answer; above it, the reduced bytes pass through and the key keeps only the status.
+  The unreduced encoding enters only a bounded retention writer, never the client.
+  The reduced encoding writes through once the limit is crossed, without another whole-response buffer.
+  A replay reduces the answer for its own reader without changing the key's row, including the stored advice kept beside a fresh resource.
+  A restricted reader's `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` go out under a tag of the reduced bytes, and an issue's references hash the reduced answer, so a held tag answers `304` only while the reader's answer is unchanged.
+  With no private project and no limited member every reader sees every session: every answer, tag and `304` is as before, and none of this reads a statement.
 
 ## Tests
 

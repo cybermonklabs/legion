@@ -158,7 +158,11 @@ export const ArtifactCreatedEventPayloadSchema = z.object({
  *  writes the name alone, so the slug and the reference key the document is cited by do not
  *  move. */
 export const ArtifactRenamedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema, previous_name: z.string() })
+  .strictObject({
+    artifact: ArtifactSchema,
+    previous_name: z.string(),
+    withheld: referenceChangesFields.withheld,
+  })
   .readonly();
 
 export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPayloadSchema>;
@@ -166,7 +170,7 @@ export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPa
 /** `artifact.removed`: a document of an issue that was still untouched is gone. `artifact` is the
  *  document as it stood when it was removed; nothing of it is left to read. */
 export const ArtifactRemovedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema })
+  .strictObject({ artifact: ArtifactSchema, withheld: referenceChangesFields.withheld })
   .readonly();
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
@@ -244,6 +248,7 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  `reason` names the carry and the version it follows, and its `ask_id` is null unless a request
  *  was open at the carry, which it answers (see `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   artifact_id: z.string(),
   name: z.string(),
   version: z.number().int(),
@@ -278,7 +283,12 @@ export const ArtifactReviewEventPayloadSchema = z.object({
 
 /** A server-owned typed-block attribute was restored from its indexed row. */
 export const BlockRepairedEventPayloadSchema = z
-  .strictObject({ block_id: z.string(), version: z.number().int(), disturbed_by: ActorSchema })
+  .strictObject({
+    withheld: referenceChangesFields.withheld,
+    block_id: z.string(),
+    version: z.number().int(),
+    disturbed_by: ActorSchema,
+  })
   .readonly();
 
 export type BlockRepairedEventPayload = z.output<typeof BlockRepairedEventPayloadSchema>;
@@ -289,6 +299,7 @@ export type BlockRepairedEventPayload = z.output<typeof BlockRepairedEventPayloa
  *  or the check's rule. An ask's event carries no `block_type`. */
 export const BlockInvalidEventPayloadSchema = z
   .strictObject({
+    withheld: referenceChangesFields.withheld,
     block_id: z.string(),
     version: z.number().int(),
     reason: z.string(),

@@ -283,6 +283,7 @@ export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPa
 // Each event also reaches the named session's own topic directly, unless that session is the
 // actor.
 export const threadFollowerEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   comment_id: z.string(),
   session_id: z.string(),
   by: ActorSchema,

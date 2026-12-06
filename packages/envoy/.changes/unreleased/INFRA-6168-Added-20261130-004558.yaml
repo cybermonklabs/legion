@@ -46,6 +46,26 @@ body: |-
   reader who is not open reads none, and an open reader keeps an inherited entry only where its
   visible chain reached a live priority at the event's own time, under its present sight. Shortened
   shared copies list `advances` in `withheld`.
+  A session the reader does not see reads as a session id that does not exist in every API
+  answer, event feed and live frame, and in the frames Dispatch sends a session itself: a stored
+  actor of such a session reads as its kind and id alone, with no origin (title, host, machine,
+  directory, tmux, pane), owner, service, project, act or proven mark, and an act that names one
+  names its session alone. The object, event or claim stays readable, and every other field
+  stays. An issue's role-holder reads and every `issue.role_holders_changed` event leave such a
+  session out of each holder list, while the stored set and the role-holder writes stay whole. A
+  claim refusal names such a holder by its id alone. A keyed write keeps the unreduced answer
+  within its 1 MiB limit and sends a reduced copy; above that limit it sends the reduced bytes
+  and keeps only the status. A replay reduces its answer for its own reader without changing
+  the key's row. A restricted reader's reference-target answers go out under a tag of their reduced
+  bytes, and an issue's references hash their reduced answer, so a held tag stops matching once
+  the reader's sight of a session the answer names changes. While no project is private and no
+  member is limited, every answer, tag and `304` is as before.
+  Every outbox copy applies the same session-actor, act and role-holder reductions through its
+  existing delivery reader, including role forwards, kept lanes, handover, held fallbacks and
+  expiry retries. Shared copies name reduced payload fields beside those fields in
+  `payload.withheld`; an event-level `withheld` names only `actor`. Actor reductions on new
+  known-session copies add neither list, and handover preserves earlier markers. The opaque actor
+  id in `SourceSession`, every other envelope member and every stored event remain unchanged.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

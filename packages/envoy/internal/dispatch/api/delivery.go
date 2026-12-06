@@ -440,6 +440,14 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if err := store.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
 	}
+	// A group's creator and editor, for a reader that does not see their session, read as a
+	// session id that does not exist (maskedRead): the timeline route's answer and the live
+	// timeline view's body alike, the view's under the viewer its key holds.
+	groups, groupsErr := maskedRead(ctx, maskStore{s.deps.Store}, pop.groups)
+	if groupsErr != nil {
+		return deliveryPopulation{}, groupsErr
+	}
+	pop.groups = groups
 	if withMeasures {
 		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
 		shipped := deploys.ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: pop.applyRuns, ApplyJobs: pop.jobsByRun}, settings)

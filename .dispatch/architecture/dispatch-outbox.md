@@ -154,6 +154,29 @@ With no project private and no limited member every copy is the stored one, and 
 The API masks what a request's viewer reads by the same rule (`api/delivery_sight.go`), and the stored rows, the events and the send keep the true state.
 A frame the API sends itself, a mention's or a message's through the listener and the copy of a message it queues for a session no store of the listener's holds, is masked by the rule of the outbox's copy to the same destination (`api/delivery_frames.go`, `deliverymask.Readers`): the session's own subject, or, for a role route, the role's kept lane.
 
+The same `copyMasks` pass reduces session actors, acts and role-holder lists through the API's pure reductions (`deliverymask.ReduceActor`, `MaskPayloadActors`).
+It adds the event actor's session and every nested payload actor's session to the existing batched `Readers.Hidden` read, alongside delivery and mention sessions.
+Each copy uses the same reader for all these reductions.
+A hidden session actor keeps exactly its kind and opaque id; an act of a hidden session keeps only `session`.
+Each holder list leaves out hidden sessions and keeps the surviving entries in their stored order.
+A header-only actor change rewrites the event even when its payload is unchanged.
+Replacements preserve the other event members, including `quiet`, `trees` and fields from a later writer, and the envelope's `SourceSession` keeps the opaque actor id.
+
+On a shared copy, `payload.withheld` lists the top-level payload fields reduced by these masks.
+It names `holders` and `previous_holders`, a direct actor field such as `author`, or the top-level container of a nested actor such as `reply_block`, `artifact`, `version`, `claim`, `answer`, `approval`, `resolution`, `source`, `mapping` or `deliveries`.
+Other direct actor fields are `deleted_by`, `resolved_by`, `edited_by`, `by`, `actor`, `created_by` and `disturbed_by`; `previous_claim`, `previous_answer` and `last_reply` name their nested actors or acts.
+The event's own optional `withheld` names only `actor`.
+Existing issue-reference markers remain in the payload's list.
+Actor reductions on new known-session copies add neither list, and a handover keeps earlier lists because it restores no data.
+With no private project and no limited member, each copy keeps its original bytes and gains no marker.
+Stored events never change.
+
+`rls_session_actor_copies_test.go` exercises real ask-follower copies of session-authored comments, topic holder lists, direct role forwards, kept copies, handover, expiry and retry.
+Role-holder publications are quiet and normally publish only a topic copy.
+The holder tests seed valid fallback queue state separately to exercise generic known-reader copies; they do not invent a notifying producer.
+The contract marker census in `dispatch-api-withheld.test.ts` checks every written payload schema reached by the actor-site fixture.
+Released-reader parity covers masked role-holder and comment payloads and the event framing; the actor schema is unchanged.
+
 ## Issue references
 
 Every copy uses the API's issue-payload mask (`eventmask.IssuePayload.Mask` in `internal/dispatch/eventmask`, called by `copyMasks.maskIssues`).

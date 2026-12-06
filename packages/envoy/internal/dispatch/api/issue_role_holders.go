@@ -535,7 +535,8 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 
 // getIssueRoleHolders answers the stored set of an issue: GET /api/v1/issues/{key}/role-holders,
 // and GET /api/v2/issues/{key}/role-holder-set, which answers it alike. A closed issue reads as an
-// open one does.
+// open one does. A pair whose session the reader does not see is left out (forgetHiddenHolders);
+// the stored set and the answer of every write stay whole.
 func (s *server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -550,5 +551,33 @@ func (s *server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
+	if read.Holders, err = forgetHiddenHolders(r.Context(), maskStore{s.deps.Store}, read.Holders); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// forgetHiddenHolders is holders, a stored set in workflow order, with each pair whose session the
+// request's viewer does not see left out (hiddenDeliverySessions: the session rule
+// access.SessionClause, read through q under that viewer), the rest in the order they stand, so the
+// answer reads as one where that session does not exist. Row security passes the stored set by its
+// issue alone, whatever session it names. The set readIssueRoleHolders read, which the
+// publications compare and a write answers, is never written: a pair left out leaves a new list. A
+// viewer that sees every project keeps the set whole, and nothing is read.
+func forgetHiddenHolders(ctx context.Context, q queryer, holders []issueRoleHolderRecord) ([]issueRoleHolderRecord, error) {
+	sessions := make([]string, 0, len(holders))
+	for _, holder := range holders {
+		sessions = append(sessions, holder.Session)
+	}
+	hidden, err := hiddenDeliverySessions(ctx, q, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the role holders the viewer sees: %w", err)
+	}
+	if len(hidden) == 0 {
+		return holders, nil
+	}
+	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool {
+		return hidden[holder.Session]
+	}), nil
 }

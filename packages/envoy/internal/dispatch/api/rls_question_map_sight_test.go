@@ -4,8 +4,8 @@ package api
 // reader that sees every project keeps the sealed tag of kept revisions and its 304
 // (question_map_etag.go). Any other reader's map turns on its sight too, and its sight moves with
 // no write the kept revisions count, so such a reader (sightBound) is sealed no tag and checks
-// none: its map is read fresh and goes out under a tag of its own bytes, on /api/v1, and under the
-// conditional-read layer's tag of its bytes on /api/v2 (GET /api/v2/asks?source=).
+// none: its map is read fresh and goes out under a tag of its own bytes on /api/v1.
+// GET /api/v2/asks?source= carries no ETag because its as_of changes on every read.
 
 import (
 	"context"
@@ -105,13 +105,14 @@ func TestARestrictedReadersQuestionMapTakesNoTagItsSightCanOutdate(t *testing.T)
 		qm3[source.kind] = tag
 		requireNotModified(t, read(t, v1(source.kind, source.id), tag), tag, what+", holding its tag")
 	}
-	v2Tags := map[string]string{}
 	for _, source := range sources {
-		response := read(t, v2(source.kind, source.id), "")
+		response := read(t, v2(source.kind, source.id), qm3[source.kind])
 		if response.Code != http.StatusOK || !slices.Equal(listedBlocks(t, response), []string{"q1"}) {
 			t.Fatalf("bob's /api/v2 asks of the %s while every project is public: status=%d body=%s, want q1's ask", source.kind, response.Code, response.Body.String())
 		}
-		v2Tags[source.kind] = listETagOf(t, response, "bob's /api/v2 asks of the "+source.kind+" while every project is public")
+		if tag := response.Header().Get("ETag"); tag != "" {
+			t.Errorf("bob's /api/v2 asks of the %s while every project is public carries ETag %q, want none", source.kind, tag)
+		}
 	}
 
 	// revisions is the sum of every kept question-map revision, which a write the revisions count
@@ -200,8 +201,8 @@ func TestARestrictedReadersQuestionMapTakesNoTagItsSightCanOutdate(t *testing.T)
 	}
 	for _, source := range sources {
 		target := v2(source.kind, source.id)
-		what := "bob's /api/v2 asks of the " + source.kind + " once he sees no project, holding the tag of his first read"
-		response := read(t, target, v2Tags[source.kind])
+		what := "bob's /api/v2 asks of the " + source.kind + " once he sees no project, holding his earlier /api/v1 tag"
+		response := read(t, target, qm3[source.kind])
 		switch {
 		case response.Code == http.StatusNotModified:
 			t.Errorf("%s: 304, want his asks read again", what)
@@ -209,6 +210,9 @@ func TestARestrictedReadersQuestionMapTakesNoTagItsSightCanOutdate(t *testing.T)
 			t.Errorf("%s: status=%d body=%s, want 200 with no ask, as the asks of a document no row holds", what, response.Code, response.Body.String())
 		case source.kind == "comment" && response.Code != http.StatusNotFound:
 			t.Errorf("%s: status=%d body=%s, want 404, as for a source whose text belongs to no document he may see", what, response.Code, response.Body.String())
+		}
+		if tag := response.Header().Get("ETag"); tag != "" {
+			t.Errorf("%s carries ETag %q, want none", what, tag)
 		}
 	}
 }

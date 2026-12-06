@@ -1560,8 +1560,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// just inside it (withViewer): outside every layer that reads the request store - the as_of
 	// gate's clock, the scope gate, an id prefix's lookup, the project and session checks, the
 	// keyed layer and the handler - so each of them reads under that viewer, and inside
-	// decideBrokerToken, whose decision of a broker token's caller it reads.
-	handler = s.decideBrokerToken(routeContext(s.withViewer(handler)))
+	// decideBrokerToken, whose decision of a broker token's caller it reads. Just inside it, every
+	// layer's writer carries that viewer's sight to WriteJSON (sightedAnswers), so each answer a
+	// layer, a keyed replay or the handler writes names no session the viewer does not see beyond
+	// its id (session_actor_sight.go).
+	handler = s.decideBrokerToken(routeContext(s.withViewer(s.sightedAnswers(handler))))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -2984,8 +2987,30 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	return read.Bytes(), nil
 }
 
-// WriteJSON writes body as the JSON response with the given status.
+// WriteJSON writes body as the JSON response with the given status. A route's answer reads as the
+// request's viewer reads it: each actor and act of a session the viewer does not see reduced to
+// what a session id that does not exist reads as (answerSight.mask), which costs a viewer that sees
+// every project nothing. A GET whose sight cannot be read is refused instead.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	if keyed := keyedAnswerOf(w); keyed != nil && keyed.keyedSight() != nil {
+		masked, changed, _ := keyed.keyedSight().mask(body)
+		if changed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			if err := keyed.writeReduced(body, masked); err != nil {
+				slog.Warn("dispatch: write reduced json failed", "error", err)
+			}
+			return
+		}
+	}
+	if sight := answerSightOf(w); sight != nil {
+		masked, _, err := sight.mask(body)
+		if err != nil {
+			sight.server.writeHandlerError(w, sight.request, fmt.Errorf("read which sessions the answer's reader sees: %w", err))
+			return
+		}
+		body = masked
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {

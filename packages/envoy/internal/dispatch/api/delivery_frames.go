@@ -50,12 +50,21 @@ func (s *server) encodeFrame(ctx context.Context, frame outboundFrame, role, ses
 }
 
 // frameEvent is event as the reader of its send to session, marked with role, may read it (the
-// file's comment). A masked payload is decoded into the Go type of the payload it masks, so the
-// frame lists its keys as the same frame about a session id that does not exist does.
+// file's comment): each delivery of a session the reader may not learn of in the form of a
+// session id that does not exist (deliverymask.MaskPayload), and so each actor and act of such a
+// session, the event's own and each its payload holds where the event contracts place one, a
+// reply's quote of a deleted post among them (deliverymask.ReduceActor,
+// deliverymask.MaskPayloadActors). A masked payload is decoded into the Go type of the payload it
+// masks, so the frame lists its keys as the same frame about a session id that does not exist does.
 func (s *server) frameEvent(ctx context.Context, event model.Event, role, session string) (model.Event, error) {
 	payload := eventPayloadJSON(event)
 	found := deliverymask.ReadPosted(event.Type, payload)
-	named := found.Sessions()
+	named := deliverymask.AppendActorSessions(found.Sessions(), event.Actor)
+	actors, err := deliverymask.PayloadActorSessions(event.Type, payload)
+	if err != nil {
+		return event, fmt.Errorf("read the sessions the frame of %s names: %w", event.Type, err)
+	}
+	named = append(named, actors...)
 	if role == "" {
 		// A session always sees itself, so a frame on its own subject that names no other session
 		// is judged by nothing.
@@ -85,8 +94,24 @@ func (s *server) frameEvent(ctx context.Context, event model.Event, role, sessio
 		return event, err
 	}
 	masked, rewritten, _, err := deliverymask.MaskPayload(event.Type, event.ID, payload, found, hidden, facts, s.queuesForUnknownSessions())
-	if err != nil || !rewritten {
+	if err != nil {
 		return event, err
+	}
+	if !rewritten {
+		masked = payload
+	}
+	reducedActors, actorsRewritten, err := deliverymask.MaskPayloadActors(event.Type, masked, hidden)
+	if err != nil {
+		return event, err
+	}
+	if actorsRewritten {
+		masked, rewritten = reducedActors, true
+	}
+	if actor, reduced := deliverymask.ReduceActor(hidden, event.Actor); reduced {
+		event.Actor = actor
+	}
+	if !rewritten {
+		return event, nil
 	}
 	value := reflect.New(reflect.TypeOf(event.Payload))
 	if err := json.Unmarshal(masked, value.Interface()); err != nil {

@@ -302,7 +302,11 @@ export const ArchitectureSourceSchema = z
  *  now. The events an earlier build stored stay as history, so the type stays for them.
  *  `deleted` is true for a write that removed the mapping, and false for one that set it. */
 export const RepoProjectUpdatedEventPayloadSchema = z
-  .strictObject({ mapping: RepoProjectSchema, deleted: z.boolean() })
+  .strictObject({
+    mapping: RepoProjectSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type RepoProjectUpdatedEventPayload = z.output<typeof RepoProjectUpdatedEventPayloadSchema>;
@@ -327,7 +331,11 @@ export type ProjectDefaultAssigneeUpdatedEventPayload = z.output<
 >;
 
 export const ArchitectureSourceUpdatedEventPayloadSchema = z
-  .strictObject({ source: ArchitectureSourceSchema, deleted: z.boolean() })
+  .strictObject({
+    source: ArchitectureSourceSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type ArchitectureSourceUpdatedEventPayload = z.output<
@@ -352,7 +360,11 @@ export const SpecSourceSchema = z
 /** `settings.spec_source.updated`: a write of one spec source of a project. `deleted` is true
  *  for the removal, whose `source` is the row as it stood, and false for a save. */
 export const SpecSourceUpdatedEventPayloadSchema = z
-  .strictObject({ source: SpecSourceSchema, deleted: z.boolean() })
+  .strictObject({
+    source: SpecSourceSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type SpecSourceUpdatedEventPayload = z.output<typeof SpecSourceUpdatedEventPayloadSchema>;
