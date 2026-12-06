@@ -3804,8 +3804,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 	send := func() (time.Time, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
 		// Each send gets a message of its own, as js.Publish makes one: nats.go writes the options'
-		// headers into the message it is given, and a send the bound gave up on, or one a refusal
-		// answered first, can still be running when the resend below starts.
+		// headers into the message it is given, msg.Header is the caller's, and a send that a refusal
+		// answered first, or that the bound gave up on, runs on after sendStored returns.
 		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
 		sentAt := time.Now()
 		answered := make(chan answer, 1)

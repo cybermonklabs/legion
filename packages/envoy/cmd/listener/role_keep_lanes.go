@@ -164,9 +164,9 @@ type keptRoleHandover struct {
 // be walked during its pause. Its caller holds the role's guard (drainKeptRole, sweepKeptRoleLanes).
 //
 // Each pass opens by reading the lane and its drain cursor (readKeptLaneHead) within
-// roleKeepDrainWindow, resolves the role's holder as every other read of this build does
+// keptLaneHeadReadBound, resolves the role's holder as every other read of this build does
 // (roles.ResolveHolder), with the claim and the holder's session record read from the buckets'
-// stream leaders (leaderRoleClaims, cachedThenLeaderHolderSessions), within roleKeepHolderWindow
+// stream leaders (leaderRoleClaims, cachedThenLeaderHolderSessions), within roleKeepHolderBound
 // only when that lane holds copies its cursor has not reached, and walks the lane for the holder
 // it found, handing that walk the head it read (walkKeptRole). The lane is read before the holder,
 // so a pass that finds the lane empty ends the handover with no resolution at all: every claim the
@@ -209,7 +209,7 @@ type keptRoleHandover struct {
 // refuses it again however often it is sent, so the handover ends with the walk or the read that
 // met the refusal, carrying it out, rather than holding the role's guard until its window ends,
 // and the lane is left to the role's next claim and to the sweep. A refused cursor write is named
-// only when its publish's own wait ends (sendStored), so that walk still costs that wait. A walk
+// as soon as the client records the refusal (sendStored), not when its publish's wait ends. A walk
 // whose read of the role's claim record did not answer is a walk that failed (roleKeepDrainHolds),
 // so the pass after its pause resolves the holder again rather than forwarding on a claim no read
 // answered. A read that did not answer - the lane head's, on whichever pass it was made, or the
