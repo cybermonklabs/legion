@@ -225,17 +225,18 @@
 #       Only for a --database cloudsql run. Brings a finished copy's Dispatch up again without
 #       copying: it guards the target (the copy's own guard, from up's Secret), checks that
 #       copy.json's copy-id is a complete copy in the clone's public.loadtest_copy_progress
-#       (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), and only
-#       then scales Dispatch up (one replica). A refused check scales nothing, so the replay-mix or
-#       tenfold that follows runs only on this run's own finished copy.
+#       (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), stages the
+#       validated record at /work/copy/copy.json for replay, and only then scales Dispatch up (one
+#       replica). A refused check or failed transfer scales nothing.
 #   cluster.sh tenfold --namespace NS <up's flags> (--multiple M --private-projects KEYS|none
 #                  --rank-dsn-secret NAME --recovery-point RFC3339 | --reuse-copy copy.json)
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--name tenfold]
 #       The ten-times run as one Job (dispatch://INFRA-7159): up (--database cloudsql), then copy
-#       (or start --reuse-copy), replay-mix and down, in one process. It leaves the judge's input
-#       and the final metrics lines in the Job's log and runs no judge: loadgen judge, in the issue
-#       pod, reads that log and gives the verdict. Any exit after up runs down.
+#       (or start --reuse-copy), replay-mix and down, in one process. The copy census uses the mix's
+#       source.from / source.to for write targets, independently of the clone's recovery point.
+#       It leaves the judge's input and the final metrics lines in the Job's log and runs no judge:
+#       loadgen judge, in the issue pod, reads that log and gives the verdict. Any exit after up runs down.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's one batch/v1 Job manifest for INFRA's controller to submit
@@ -2434,10 +2435,13 @@ delete_dispatch_rank() {
     die "copy: deleting dispatch-rank (its Deployment and Services) failed"
 }
 
-# copy_run: the five steps of cluster.sh copy. A refused guard (step 1) ends it before any Dispatch
-# is scaled above 0. The multiply copy runs one Dispatch, as the incluster path's start_copy raises.
+# copy_run MULTIPLE PRIVATE RESUME RECOVERY_POINT [WRITE_FROM WRITE_TO]: the five steps of
+# cluster.sh copy. A refused guard (step 1) ends it before any Dispatch is scaled above 0.
+# tenfold supplies the mix's write-target bounds; standalone copy keeps loadgen's default window.
+# The multiply copy runs one Dispatch, as the incluster path's start_copy raises.
 copy_run() {
-  local multiple=$1 private=$2 resume=$3 recovery_point=$4 rc=0 vals script
+  local multiple=$1 private=$2 resume=$3 recovery_point=$4 rc=0 vals script write_targets=""
+  [ -z "${5:-}" ] || write_targets=" -write-targets-from $5 -write-targets-to $6"
   COPY_RECOVERY_POINT=$recovery_point
   copy_load_state
   ensure_daemons
@@ -2474,7 +2478,7 @@ copy_run() {
   # (api's item_writer_census_test.go, copyScratchException).
   scale_to dispatch 0
   note "copy: multiplying the copy by $multiple (loadgen copy -multiple $multiple -private-projects $private)"
-  script=$(copy_script copy-multiply "$COPY_DSN_ENV_PREFIX" "" "-recovery-point $COPY_RECOVERY_POINT -multiple $multiple -private-projects $private -out $COPY_DIR -copy-id $RUN")
+  script=$(copy_script copy-multiply "$COPY_DSN_ENV_PREFIX" "" "-recovery-point $COPY_RECOVERY_POINT -multiple $multiple -private-projects $private -out $COPY_DIR -copy-id $RUN$write_targets")
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$script"
 
   # Step 4: scale the copy's Dispatch up (its replica count from up: one, as start_copy raises),
@@ -5902,16 +5906,17 @@ replay_collect() {
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
-# replay_judge NAME: loadgen judge-input assembles the step's files into judge-input.json in the
-# runner, then loadgen job-files writes judge-input.json, meta.json and summary.json (and copy.json,
-# the census and the rankings) to this exec's standard output, which is the run's Job log, so loadgen
+# replay_judge NAME MIX: loadgen judge-input reads the exact staged MIX the replay used and
+# assembles the step's files into judge-input.json in the runner, then loadgen job-files writes
+# judge-input.json, meta.json and summary.json (and copy.json, the census and the rankings) to this
+# exec's standard output, which is the run's Job log, so loadgen
 # judge in the issue pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) are not
 # shipped: judge-input already read their final metrics and request lines and wrote them into
 # judge-input.json, and the issue pod reads nothing else from them.
 replay_judge() {
-  local name=$1 step=/work/steps/$1
+  local name=$1 mix=$2 step=/work/steps/$1
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
-  runner_exec /work/loadgen judge-input -step "$step" ||
+  runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
@@ -6079,7 +6084,7 @@ replay_mix_run() {
 
   # The step's files collected, then judge-input and job-files run in the runner (the Job's log).
   replay_collect "$name" "$dir"
-  replay_judge "$name"
+  replay_judge "$name" "/work/steps/$name/$base"
 
   # --rollback-after-ddl: the older server of the named commit started on the head-migrated copy
   # (the head's Dispatch migrated it during the run), and whether it serves: its /healthz answer, or
@@ -6449,9 +6454,9 @@ cmd_run_job() {
 # start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. Only for
 # a --database cloudsql run. It guards the target (the copy's own guard, from up's Secret), checks
 # that the copy.json's copy-id is a complete copy in the clone's public.loadtest_copy_progress
-# (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), and only then scales
-# Dispatch up (one replica). A refused check scales nothing, so a replay-mix or tenfold that follows
-# runs only on this run's own finished copy.
+# (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), stages that record
+# at /work/copy/copy.json for replay, and only then scales Dispatch up (one replica).
+# A refused check or failed transfer scales nothing.
 cmd_start() {
   parse "namespace run reuse-copy" "" "$@"
   positional 0 "no positional arguments"
@@ -6465,7 +6470,7 @@ cmd_start() {
   reuse_copy_run "$file"
 }
 
-# reuse_copy_run FILE: start --reuse-copy's core. Guard, completeness check, then scale.
+# reuse_copy_run FILE: start --reuse-copy's core. Guard, completeness check, stage, then scale.
 reuse_copy_run() {
   local file=$1 file_copy_id
   file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
@@ -6477,6 +6482,8 @@ reuse_copy_run() {
   # up's Secret env in the runner); a refused guard scales nothing.
   cloudsql_guard
   reuse_check_complete "$file_copy_id"
+  runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
+  runner_put "$file" "$COPY_DIR/copy.json"
   note "start --reuse-copy: copy $file_copy_id is complete on the clone; scaling the copy's Dispatch up (one replica)"
   scale_to dispatch 1
   wait_dispatch_healthy
@@ -6507,6 +6514,7 @@ cmd_tenfold() {
   local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-}
   local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
+  local write_from="" write_to=""
   [ "${OPT[database]:-cloudsql}" = cloudsql ] ||
     die "tenfold: --database must be cloudsql (the ten-times run is against the Cloud SQL clone); omit it for the default"
   OPT[database]=cloudsql
@@ -6520,6 +6528,10 @@ cmd_tenfold() {
       die "tenfold: --reuse-copy takes the place of --multiple, --private-projects, --recovery-point and --rank-dsn-secret; give one or the other"
   else
     copy_check_opts tenfold
+    write_from=$(jq -er '.source.from' "$mix") || die "tenfold: --mix '$mix' holds no source.from"
+    write_to=$(jq -er '.source.to' "$mix") || die "tenfold: --mix '$mix' holds no source.to"
+    valid rfc3339 "$write_from" || die "tenfold: --mix '$mix' source.from is not an RFC3339 timestamp"
+    valid rfc3339 "$write_to" || die "tenfold: --mix '$mix' source.to is not an RFC3339 timestamp"
   fi
   # replay-mix's arms (the fleet/rollout/rollback images among them) pass through tenfold, validated
   # and recorded before anything is applied, as cmd_replay_mix validates them.
@@ -6530,7 +6542,7 @@ cmd_tenfold() {
   if [ -n "$reuse" ]; then
     reuse_copy_run "$reuse"
   else
-    copy_run "$multiple" "$private" false "$recovery"
+    copy_run "$multiple" "$private" false "$recovery" "$write_from" "$write_to"
   fi
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
   down_run

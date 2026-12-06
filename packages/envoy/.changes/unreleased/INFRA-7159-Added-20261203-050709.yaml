@@ -12,6 +12,9 @@ body: |-
   replays that mix at a multiple of its rate with `-probe` reading as a private project's member to
   count what it may not see. `loadgen judge` reads the run's series and the scratch copy's CPU and
   writes a pass-or-fail report against the response-time, error and access limits.
+  Cluster runs assemble judge input from the staged mix, keep tenfold's write-target census on
+  the mix's saved window after a later restore, and stage validated reused copy records before
+  starting Dispatch.
 time: 2026-12-03T05:07:09Z
 custom:
     Issue: INFRA-7159

@@ -1730,10 +1730,10 @@ up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --productio
 # Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
-# The saved mix cluster.sh replay-mix replays; its content is loadgen's to read, so the fixture is a
-# stub the fake loadgen never opens, and --mix only needs it to be a file.
+# The saved mix cluster.sh replay-mix replays. tenfold reads its source bounds for the copy census;
+# the rest of its content is loadgen's to read, and the fake loadgen never opens it.
 readonly replay_mix_file=$tmp/mix-2026-11-30.json
-echo '{"schema": 1}' >"$replay_mix_file"
+echo '{"schema": 1, "source": {"from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z"}}' >"$replay_mix_file"
 
 # pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
 # -- each Deployment's, StatefulSet's and the runner Job's pod template
