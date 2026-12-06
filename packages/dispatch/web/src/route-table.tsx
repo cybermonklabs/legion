@@ -7,7 +7,7 @@
  * map over `ROUTE_LOADERS` makes every lazy component, so two lazy routes can be swapped only in
  * `ROUTE_LOADERS`, where row T6 of route-table.test.ts catches it.
  */
-import { type ComponentType, lazy } from "react";
+import { type ComponentType, type FunctionComponent, lazy } from "react";
 
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
@@ -19,8 +19,13 @@ import { RouteRedirect } from "./route-redirect";
 /** The id of each entry of ROUTES whose page loads in a chunk of its own. */
 type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
 
-/** Every route receives its own entry; ordinary pages ignore the extra prop. */
-type RouteComponent = ComponentType<{ route: RouteEntry }>;
+/**
+ * A route's component; the router passes each its own entry as `route`. A page that reads the
+ * entry takes `{ route }`, as RouteRedirect does. Any other page is a function component that
+ * requires no prop and ignores it: tsc refuses `{ route }` to one whose props are all optional
+ * and none of them `route`, as NotFoundPage's are (TS2559), so the second member holds it.
+ */
+type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
 
 /**
  * Each lazy entry's loader: the dynamic import of its `module`, resolving to its export
