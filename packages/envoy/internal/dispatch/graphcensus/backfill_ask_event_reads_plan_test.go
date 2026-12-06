@@ -66,11 +66,11 @@ var askPlanStatistics = []string{`
 // where it has none. Then, on the seeded database's statistics (askPlanStatistics), with hash and
 // merge joins off and under each plan-cache mode, every read of events in the analyzed plan must
 // be a probe of events_ask_payload_id by its first key, run once for each ask of the batch, that
-// examines no event but the batch's own of the index's types (relationReads): no walk of events,
-// no read of it whole, and no bitmap AND with an index read whole. The control is the same read
-// with events_ask_payload_id dropped inside the explaining transaction, as a database without the
-// index stands: it must plan, run, and fail the check under both modes with a read of events that
-// ran.
+// examines no event but the batch's own of the index's types (relationReads and eventsExamined):
+// no walk of events, no read of it whole, and no bitmap AND with an index read whole. The control
+// is the same read with events_ask_payload_id dropped inside the explaining transaction, as a
+// database without the index stands: it must plan, run, and fail the check under both modes with
+// a read of events that ran.
 func TestTheAskBatchReadsEachAsksEventsByOneProbe(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -157,15 +157,12 @@ func askBatchEvents(t *testing.T, pool *store.Pool, ids []string) (opened, settl
 		t.Fatalf("read the ask batch: %v", err)
 	}
 	opened, settled = map[string]int64{}, map[string]int64{}
-	for rows.Next() {
-		var id string
-		var first, newest int64
-		if err := rows.Scan(&id, &first, &newest); err != nil {
-			t.Fatalf("read an ask of the batch: %v", err)
-		}
+	var id string
+	var first, newest int64
+	if _, err := pgx.ForEachRow(rows, []any{&id, &first, &newest}, func() error {
 		opened[id], settled[id] = first, newest
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		t.Fatalf("read the ask batch: %v", err)
 	}
 	return opened, settled
@@ -243,12 +240,9 @@ func seedAskEventPlan(t *testing.T, database *store.Store) (opened, settled map[
 		if err != nil {
 			t.Fatalf("record the %s events: %v", stage.eventType, err)
 		}
-		for rows.Next() {
-			var ask string
-			var id int64
-			if err := rows.Scan(&ask, &id); err != nil {
-				t.Fatalf("read a recorded %s event: %v", stage.eventType, err)
-			}
+		var ask string
+		var id int64
+		if _, err := pgx.ForEachRow(rows, []any{&ask, &id}, func() error {
 			switch stage.eventType {
 			case "ask.opened":
 				if opened[ask] == graphstore.NoEvent || id < opened[ask] {
@@ -261,8 +255,8 @@ func seedAskEventPlan(t *testing.T, database *store.Store) (opened, settled map[
 			if stage.eventType != "comment.created" {
 				indexed++
 			}
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		}); err != nil {
 			t.Fatalf("record the %s events: %v", stage.eventType, err)
 		}
 	}
