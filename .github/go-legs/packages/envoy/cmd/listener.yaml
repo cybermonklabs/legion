@@ -815,6 +815,7 @@
   - TestDocumentedGraceMarginIsTheListenerGraceMargin  # 0.6 s
   - TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing  # 0.3 s
   - TestDurableConsumerSurvivesUnsubscribe  # 0.0 s
+  - TestEachExpiryNoticeNamesWhyItsCopyEnded
   - TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing  # 0.0 s
   - TestEdgeForwardedAddressKeysEachCallersOwnBucket  # 0.0 s
   - TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation  # 0.0 s

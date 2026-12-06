@@ -86,12 +86,14 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //     and a start queued for an unknown one resumes it. The daemon resumes one it or its own exit
 //     suspended by rule (supervise's ByRule), at boot (DaemonBooted) and at the phase's next
 //     start, so the report leaves those sources out.
-//   - Its tree's architect: only its tree's admission starts it, whoever suspended it. A notice to a
-//     suspended one is held until it holds its role again, which nothing in the daemon brings
-//     about, and a notice to a failed or a retired one finishes undelivered (the notice executor).
-//     Its tree moves through its phases without it, and stops at the first decision that needs it.
-//     One the daemon or its own exit suspended, one that failed, and one a close retired while its
-//     tree runs again, are each stranded once no admission start is queued (StartFor).
+//   - Its tree's architect: its tree's admission starts it, whoever suspended it. One its own exit
+//     suspended also starts again on a message, a notice or a task for it (listenerWakeExited,
+//     internal/daemon's exitWake), but no such event is certain to come. A notice to one suspended
+//     otherwise is held until it holds its role again, which nothing in the daemon brings about,
+//     and a notice to a failed or a retired one finishes undelivered (the notice executor). Its
+//     tree moves through its phases without it, and stops at the first decision that needs it. One
+//     the daemon or its own exit suspended, one that failed, and one a close retired while its tree
+//     runs again, are each stranded once no admission start is queued (StartFor).
 //
 // A retired claim is here for the reason a failed one is, and a queued start is what takes either
 // of them out. The state is not the end of the claim: the outbox's start executor provisions the

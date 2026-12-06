@@ -253,20 +253,25 @@ test("a deferred copy whose forward to the role's holder was not confirmed is wa
   }
 });
 
-// A message to a Legion role whose agent the daemon suspended at a person's request failed with a
-// cause that ends in `SENT_NOTHING_CAUSE`: the server published nothing. Its card reads the cause
-// alone, with no line about a second delivery, and keeps the Retry that delivers once the daemon
-// resumes the agent.
+// A message to a Legion role whose agent the daemon suspended at a person's or at the controller's
+// request failed with a cause that ends in `SENT_NOTHING_CAUSE`: the server published nothing. Its
+// card reads the cause alone, with no line about a second delivery, and keeps the Retry that
+// delivers once the daemon resumes the agent.
 test("a role message the server sent nothing for reads its cause alone, beside Retry", () => {
-  const failure = `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at a person's request, and resumes it only at a person's request. ${SENT_NOTHING_CAUSE}`;
-  const view = render(card({ attempts: [attempt({ error: failure })] }));
-  try {
-    expect(screen.getByText(`Failed: ${failure}`)).toBeTruthy();
-    expect(screen.queryByText(/deliver it twice/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/delivers it again/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  } finally {
-    view.unmount();
+  const failures = [
+    `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at a person's request, and resumes it only at a person's request. ${SENT_NOTHING_CAUSE}`,
+    `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at the controller's request, and resumes it only at the request of the controller or of a person. ${SENT_NOTHING_CAUSE}`,
+  ];
+  for (const failure of failures) {
+    const view = render(card({ attempts: [attempt({ error: failure })] }));
+    try {
+      expect(screen.getByText(`Failed: ${failure}`)).toBeTruthy();
+      expect(screen.queryByText(/deliver it twice/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/delivers it again/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
   }
 });
 
