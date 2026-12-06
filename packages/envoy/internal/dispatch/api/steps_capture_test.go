@@ -17,6 +17,7 @@ import (
 // them (plan records and step runs over the daemon's credential). It skips unless
 // STEPS_CAPTURE_DIR is set.
 func TestCaptureTheStepsReadOfEachStateTableRow(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("STEPS_CAPTURE_DIR")
 	if dir == "" {
 		t.Skip("STEPS_CAPTURE_DIR is not set")

@@ -68,11 +68,6 @@ func quoted(word string) string {
 	return fmt.Sprintf("%s… (cut from %d bytes)", kept, len(redact.URLCredentials(word)))
 }
 
-// Quoted is word as a reason of a plan's refusal quotes it (quoted), for a reason written outside
-// this package, as every reason of a plan quotes the plan's words, within MostQuotedBytes and with
-// a URL's credentials removed, so the one rule holds every word a refusal of a plan quotes.
-func Quoted(word string) string { return quoted(word) }
-
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a
 // count of the rest.
 func listed(ids []string) string {

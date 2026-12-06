@@ -1335,20 +1335,17 @@ func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 // from the one plan step step (planned says one works the place), so the two name one step's agent
 // (RunningStep): agent is the plan's name of it (PlaceAgent), and claimAgent the name of the agent
 // whose claim runs the place, under which the record of what that agent took of the design is kept
-// (DesignTold.Agent). For a planned step that is not the key owner's claimAgent is the name
-// RunsAsAgent gives the step, where byTask says the plan of the run holds several tasks
-// (ClaimsByTask, pods.RunningRow.ByTask); "" for a planned step of the key owner, so its record is
-// the issue's own, which runs on the claim of the issue's own architect (OwnerClaim). The claim a
-// planned step's worker runs on is built from claimAgent (PlaceClaim), so the claim and the record
-// never drift. Every place no plan step works gives both names the role of at, as PlaceAgent names
-// it, the accepting place among them, where that role is the architect (OwnerClaim).
+// (DesignTold.Agent). For a planned step claimAgent is the name RunsAsAgent gives the step, where
+// byTask says the plan of the run holds several tasks (ClaimsByTask, pods.RunningRow.ByTask): ""
+// for a step of the key owner, so its record is the issue's own, which runs on the claim of the
+// issue's own architect (OwnerClaim). The claim a planned step's worker runs on is built from
+// claimAgent (PlaceClaim), so the claim and the record never drift. Every place no plan step works
+// gives both names the role of at, as PlaceAgent names it, the accepting place among them, where
+// that role is the architect (OwnerClaim).
 func PlaceAgents(step PlanStep, planned, byTask bool, at phase.Phase) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, at)
-	switch {
-	case !planned:
+	if !planned {
 		return agent, agent
-	case step.PlanAgent().Owner():
-		return agent, ""
 	}
 	return agent, step.RunsAsAgent(byTask)
 }

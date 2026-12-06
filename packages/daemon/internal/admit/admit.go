@@ -4512,9 +4512,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 type owedEntryRole struct {
 	Issue record.Issue
 	Role  claim.Role
-	// Step is the running step whose worker the role is (phaseWorker.step), whose task's scope it
-	// is sent its work on (workflow.Engine.StepScope); the zero step for a root's own architect.
-	Step  record.RunningStep
 	Row   record.PhaseRow
 	Scope workflow.TaskScope
 	Send  entrySend
