@@ -1,9 +1,10 @@
 # Legion worker image: every Legion agent process under `runtime: kubernetes` runs from this image.
 # Build context: the repo root. Built by .github/workflows/worker-image.yaml on the GitHub-hosted runner
 # (called from release.yaml beside its publish job, build only, then attested by a second call after
-# publish; from ci.yaml's worker-image job on every head of a pull request that touches a file it
-# builds from; or dispatched post-merge). Never build it on a workstation — no `docker build`,
-# `docker buildx`, or `docker compose build`; the CI runner is not a workstation.
+# publish; from ci.yaml's worker-image job in a merge group whose change touches a file it builds
+# from, which builds and probes it and pushes nothing; or dispatched on a branch, which pushes its
+# sha- tag). Never build it on a workstation — no `docker build`, `docker buildx`, or
+# `docker compose build`; the CI runner is not a workstation.
 #
 # --retry alone can miss a connection reset. --retry-all-errors includes resets.
 # --retry 1 gives each curl fetch or HEAD probe one more attempt before failing.
@@ -160,7 +161,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # whose jj binary is the one the `jj` row of .github/ci-tools.yaml pins), and the linux amd64
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
-# digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
+# digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261205-220237 pin, jj's at its
 # 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
@@ -1528,9 +1529,10 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
 # webkit-check (build only): the check R7 of dispatch://INFRA-3257 asks for. It downloads the
 # WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
 # launches it once, headless, through Playwright's own host validation
-# (packages/daemon/docker/webkit-launch.mjs), so a pull request that moves packages/dispatch to a
-# Playwright whose WebKit needs a library the runtime-base apt line lacks fails this build:
-# ci.yaml's worker-image job runs on bun.lock and packages/dispatch/package.json, and gates ci-ok.
+# (packages/daemon/docker/webkit-launch.mjs), so a change that moves packages/dispatch to a
+# Playwright whose WebKit needs a library the runtime-base apt line lacks fails this build in its
+# merge group: ci.yaml's worker-image job runs on bun.lock and packages/dispatch/package.json, and
+# gates ci-ok.
 # It runs as the runtime user, as a role does. It is a stage of its own because Playwright 1.64.1
 # checks that download against no hash, so nothing it writes may reach the image: in the runtime
 # stage that user owns /home/legion, and a file the download wrote outside the scratch directory

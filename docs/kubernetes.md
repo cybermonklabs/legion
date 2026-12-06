@@ -111,9 +111,10 @@ It carries:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](#the-deployments-private-name-rules)).
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
   The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
-  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
+  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's object and its author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
   A merge is read from its combined diff as git writes it, one line at a time, and one long line is held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
-  What grows with the push is the list of its commit ids, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
+  A tag of the push is read whole, one tag of its chain at a time, as a commit's object is.
+  What grows with the push is the list of its commit ids and the set of the ids it has read, which starts with every tag, blob and tree id the destination advertises that the clone has, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
 
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -935,7 +936,7 @@ The step checks `yq` with `--version` rather than `-v`, which is mikefarah's ver
 It reruns only when the toolchain or an earlier layer changes, so a commit that only rebuilds `legion` needs no package registry.
 A WebKit check runs in a build stage of its own, `webkit-check`, as `legion`, on the same base as the image.
 It downloads the WebKit build of the Playwright `packages/dispatch` locks, about 90 MB from Playwright's CDN, into a scratch directory it removes, and launches it once, headless, through Playwright's own host validation (`packages/daemon/docker/webkit-launch.mjs`).
-So a pull request that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the `worker-image` job.
+So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the `worker-image` job of its merge group.
 Playwright checks that download against no hash, so nothing it writes may reach the image:
 only the launch's one line, `webkit: Playwright <version> launched WebKit <version>`, crosses, as a marker file the runtime stage binds, prints and checks right after the toolchain step and the Claude Code pin.
 That bind is what makes BuildKit build the stage at all.
@@ -987,24 +988,25 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 
 Where the digest is published:
 
-- the job summary of every run that builds the image:
-  `release.yaml`'s run on `main`, `ci.yaml`'s run on a pull request (its `worker-image` job), or a dispatched `Worker Image` run (Actions → the run → Summary);
+- the job summary of every run that pushes the image:
+  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
+  the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
-Worker-image tags: `sha-<12 hex of the built commit>` on every run that builds (on a pull request that is the PR head, never the ephemeral merge commit);
+Worker-image tags: `sha-<12 hex of the built commit>` on every run that pushes (`release.yaml`'s runs and a dispatched `Worker Image` run; a merge group's build pushes no tag);
 `<legion version>` only on `main` when the `publish` job released that version in the same run, added after it by `release.yaml`'s `worker_image_release` job on the digest that run's `worker_image` pushed.
-Runs from any other ref publish the `sha-` worker-image tag only and never touch a release.
+A run from any other ref that pushes publishes the `sha-` worker-image tag only and never touches a release.
 The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
 each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.
 
 A tag does not say which run published it:
-a pull request run publishes the `sha-` tag of its head too, when two runs build one commit the tag names whichever pushed last, and a pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
+a dispatched `Worker Image` run of a branch publishes the `sha-` tag of the branch's head too, when two runs build one commit the tag names whichever pushed last, and a pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
 The digest's GitHub artifact attestation does say.
-Every run except a pull request's ends with the workflow's `attest` job, which attests the pushed digest with `actions/attest-build-provenance` and stores the attestation with GitHub;
-in `release.yaml` that is a second call of the workflow after the `publish` job, which on `main` attests only when both plugins the image links are on npm.
+A dispatched `Worker Image` run attests its pushed digest with `actions/attest-build-provenance` and stores the attestation with GitHub.
+`release.yaml` uses a second call after `publish`, and on `main` attests only when both plugins the image links are on npm.
 Its Sigstore certificate carries what the run's OIDC token says, which no workflow edit can change:
 its identity is the workflow file at the ref it was read from, and its source ref and source digest are the ref and commit the run started on.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
@@ -1039,38 +1041,33 @@ The attestation is separate from the image's own BuildKit provenance, which the 
 `.github/workflows/worker-image.yaml` builds on the GitHub-hosted runner with `docker/setup-buildx-action` and `docker/build-push-action` (the pair `release-envoy-listener.yaml` uses).
 Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
-a pull request's build reads what main wrote and writes none, because a newer head can cancel that build in the middle of a cache export, and because GitHub never lets a `main` run restore a branch's entries, so no pull request can put a layer into the attested release build.
+a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/ci-notes/ci-job-worker-image.md`, "Why only main writes the layer cache").
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
-(2) from the `worker-image` job of `ci.yaml` on every head of a pull request, on any base, whose diff its `worker_image` filter matches
-— building the PR head and publishing `sha-` only (a stacked pull request publishes a `sha-` tag too, which a pin never accepts)
-— and (3) by `gh workflow run worker-image.yaml --ref <ref>`.
-Trigger (2) does not build every head.
-A draft's head builds no image and publishes no `sha-` tag (ci.yaml's `changes` skips a draft).
-Marking the pull request ready builds that head.
-A pull request's builds share one concurrency group, so a newer push to the pull request cancels the build of an older head, waiting or running, and that older head gets no image.
-Closing the pull request cancels its build too: `.github/workflows/tests-closed.yaml` joins ci.yaml's concurrency group and cancels its run.
-No `main`, `release.yaml` or `workflow_dispatch` run is ever cancelled this way.
-A reopen within about a minute of the close can race that closed run: `.github/workflows/tests-closed.yaml` says what happens and what to do.
+(2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group whose change its `worker_image` filter matches
+— building and probing the group's commit, and pushing and attesting nothing
+— and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it.
+`e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
+No pull request run builds the image (`.github/ci-notes/ci-job-worker-image.md`, "Why the job runs on merge groups only").
+Builds of one commit share one concurrency group, and no run cancels a build that has started.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
-the OMP pin (`.omp-pin`); the whole Go module the image compiles `legion` from (`packages/daemon/**`) and its build inputs;
-the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it on a pull request).
+the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
+the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it on a merge group).
 What a pod executes is part of the image's behaviour
 — the command a Sandbox pod runs, the launch probes `legion probe-image` runs in the image's final step and in the Go daemon's probe Sandbox, and every package they import
-— so a change to any of it builds the image it is proven on, and a change that breaks the image fails on its own pull request rather than merging and publishing nothing.
+— so a change to any of it builds the image in its merge group, and a change that breaks the image fails that merge group rather than merging and publishing nothing.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds):
-the image compiles the Go `legion` at `go.work`'s Go version, so a change that moves it past the build stage's Go fails on its own pull request rather than in the next image build.
+the image compiles the Go `legion` at `go.work`'s Go version, so a change that moves it past the build stage's Go fails its merge group rather than the next image build.
 `.github/scripts/check-image-trigger-paths.sh` (the lint job of `ci.yaml`) parses the Dockerfile and fails when trigger (1) or (2) misses a file it reads, so these lists cannot drift from it.
-It also fails when trigger (2)'s `worker_image` filter matches a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names), since a pull request touching only that file would build an image for nothing;
+It also fails when trigger (2)'s `worker_image` filter matches a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names), since a merge group touching only that file would build an image for nothing;
 the filter's `!` patterns drop those, under its step's `some-with-excludes`.
-Trigger (2) selects by the pull request's whole diff:
-on `pull_request`, the `changes` job of `ci.yaml` reads the pull request's file list, so a later commit that touches none of those paths (a docs fix, say) still gets the build and the PR head never loses it.
-A filter on the pushed commits alone would leave such a head unguarded.
-The `worker-image` job of `ci.yaml` grants the called workflow its `packages`/`contents` permissions, which apply to same-repo pull requests (this repository takes no fork PRs, whose token would be read-only).
-The `attest` job's `id-token` and `attestations` scopes reach a pull request run only if it drops that job's `if:`, and its attestation then names `refs/pull/<n>/merge`, which the verify command above refuses.
+Trigger (2) selects by the change from main's commit under the merge group (the merge base that `ci.yaml`'s base step finds with `.github/scripts/edited-migrations-base.sh`) to the group's head, which holds the queued pull request's whole change and those of any entries ahead of it, so a pull request whose last push touched none of those paths still gets the build.
+The `worker-image` job of `ci.yaml` grants the called workflow every scope it declares, `packages: write` among them, since GitHub refuses a caller that grants less, and a merge group's build pushes nothing with it.
+The `attest` job's `id-token` and `attestations` scopes reach a merge group's run only if a change drops that job's `if:`, and its attestation then names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), which the verify command above refuses (`.github/ci-notes/ci-job-worker-image.md`, "Why the workflow declares these permissions").
 
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
@@ -1078,11 +1075,15 @@ If a required download still fails after its retries, the build fails.
 **The image is built only by this workflow, on the GitHub-hosted runner.**
 Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
 an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
-Iterate by pushing the PR branch (trigger 2;
-a draft builds only once it is marked ready, and a push cancels the previous head's build) or, once merged, dispatching (trigger 3);
+Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
 check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
+A branch's dispatch pushes the `sha-` tag of the branch's head, and its attestation names the branch, so the verify command above refuses it:
+pin a deployment only to a digest a run on `main` built.
 Pulling and running the published image locally is fine.
-A failed build is retried with `gh run rerun <run-id> --failed` or by pushing the branch again.
+Read a failed build's log before you run it again.
+A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
+a failure the change caused needs a fix and a new build.
+A merge group's build is never re-run: a re-run attempt of a merge-group run skips this job (`github.run_attempt == '1'`), and the queue tests the change again only in a new group, which builds the image again (`.github/ci-notes/ci.md`, "Why a re-run attempt of a merge-group run is refused in a step").
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
 A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;
@@ -7209,8 +7210,9 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 
 - neither: no leak guard at all, and every write is cleared with nothing read; the daemon says so in two boot lines, one that no leak check is configured and one that no rule file is named.
 
-Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
+Before the rules read what a push adds, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
+A tag object, a blob or a tree counts as held only where the destination advertises its id, at a ref or as what a tag peels to, and the clone has it.
 
 For a GitHub destination with a public fork parent, each commit a parent branch tip reaches also counts as held (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
 A commit a parent tag tip reaches counts as held if the clone has that tip.
@@ -7295,7 +7297,20 @@ A push has these records:
 
 - The ref name, labelled `the ref name`.
 
+- Each annotated tag that an update's ref is at, and each tag that tag is of in turn, down to the first object that is not a tag: its name, labelled `tag <sha7> name`, its tagger, labelled `tag <sha7> tagger`, each other header, its name with its value, labelled `tag <sha7> <name>` for a name git itself writes and `tag <sha7> header` for any other, and its message, labelled `tag <sha7> message`.
+  The guard asks git the type of the ref's object with `git cat-file -t` and reads each tag with `git cat-file tag`, both with `GIT_NO_LAZY_FETCH=1`, and follows a tag's first `object` and `type` lines to the next object.
+  A tag that the destination advertises at a ref and that the clone has, or that the push has read already, ends the walk.
+
+- A blob or a tree that an update's ref, or the last tag of its chain, is at, which no commit gives a path.
+  A blob is read as the lines of an added file, each labelled `blob <sha7>`, and a tree as a root commit's files are, against the tree that holds nothing: each path it holds, and each line of each of its files, labelled by the path.
+  The rules of an added line below hold for both: a blob whose first 8,000 bytes hold a zero byte adds no line, since no path gives it an attribute, and a text blob or a text file of a tree above 32 MiB refuses the push as a setup failure that names it, its size and the bound, and `legion leak-check pre-push` exits 2.
+  A blob or a tree that the destination advertises at a ref and that the clone has is not read.
+
 - Each commit's author, committer and message, labelled `commit <sha7> author`, `commit <sha7> committer` and `commit <sha7> message`.
+
+- Each other header of each commit, as one `git cat-file --batch` for the push answers the commit's object: its name with its value, its continuation lines joined to it, labelled `commit <sha7> <name>` for a name git itself writes (`tree`, `parent`, `author`, `committer`, `encoding`, `mergetag`, `gpgsig`, `gpgsig-sha256`) and `commit <sha7> header` for any other.
+  A `tree` or `parent` line with one whole object id, and an `author` or `committer` line that holds the identity `git show` gives and a date alone, adds no record.
+  So the `mergetag` header that `git merge` of a tag signed with `git tag -s` writes, which holds the whole tag with its tagger and its message, is read.
 
 - Each added or renamed path, labelled by the path.
 
@@ -7578,7 +7593,7 @@ Each repository cache pod and the image probe's pod run under gVisor whatever th
 So the boot's image probe runs the image under gVisor, and never in a microVM.
 
 **The roles' namespaces.**
-A microVM pod's launcher tells each role-init and each cache trimmer sweep's deleter it starts `--microvm`.
+A microVM pod's launcher tells each role-init, each cache trimmer sweep's deleter, its workspace read and each init of its git lock sweep's pack it starts `--microvm`.
 A role there runs without a PID namespace or a `/proc` of its own, with its home layer on a 256 MiB memory filesystem of its own, and can signal every process of the pod: "Each role in namespaces of its own" in [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) says what that changes and what it costs.
 
 **The stop-eviction annotations.**
@@ -8397,7 +8412,7 @@ reviewer, merger):
    - It runs a gVisor pod's memory guard, which near the limit ends one process that is neither Legion's own nor an agent's own, by the order of ends of [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod), and a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more.
      In a microVM issue pod it runs the guest watch instead, which steers the pod's own kernel to stop a command ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
-   - It sweeps the clone's stale git locks (item 3): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
+   - It sweeps the clone's stale git locks, and packs the loose refs under the clone's `refs/jj/` (items 3 and 4): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
      A launcher started any other way, by hand inside a role among them, sees that role's processes alone, or in a microVM pod is refused each other role's open files by its user namespace, and would remove a lock another role's git or jj holds, so it writes one `launcher: git lock sweep: off reason=the launcher is pid <n>, …` line and sweeps nothing (`serveGitLockSweep`).
 
    A generation whose role-init fails before it starts the shim, setting up the role's namespaces, exits 71 (`launcher.RoleInitSetupFailedExit`, a status role-init uses for nothing else) and is reported with the exit code `-2` (`shimwire.LauncherExitSetupFailed`), which no shim exits with, and the daemon's detail for it quotes the role's last lines, role-init's reason among them;
@@ -8428,6 +8443,78 @@ reviewer, merger):
    A role whose git or jj fails on a lock reads a note that says the same and tells the role to run the command again in about 16 minutes (`StaleGitLockNote`, `internal/workspace/jjgit.go`).
    The note's last sentence tells the role to tell the issue's architect if the lock is still there.
 
+4. In the same pass of the sweep (item 3), the launcher packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
+   jj writes one loose ref under `refs/jj/keep` for each commit it writes, and the clone's own configuration turns off git's own maintenance (`gc.auto=0`, `maintenance.auto=false`), so nothing else packs these refs.
+   On the issue's 9p volume each read of all refs reads one small file for each loose ref, and `git push` and `git send-pack` each read all refs: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
+
+   - When it packs.
+     The pack runs after the pass has decided the locks, under the sweep's own lock, and only when the pass could list the clone's locks.
+     The first pass packs when one or more refs under `refs/jj/` are loose.
+     A clock pass packs when 64 or more are loose, or when one or more are loose and either the pack before did not end with exit 0 or the layout check refused a first pass before it could pack.
+     A lock file is not a loose ref, and a pass with nothing to pack starts no git.
+
+   - The command.
+     It is `git --git-dir=<clone>/.git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sharedRepository=false -c core.packedRefsTimeout=1000 -c core.filesRefLockTimeout=100 pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_LAZY_FETCH=1`, run in the clone (`workspace.PackRefsCommand`).
+     So no hook runs, git reads no global or system configuration, and the layout check of the sweep holds the clone again right before each start.
+     With `GIT_NO_LAZY_FETCH=1` git fetches no object the clone lacks, because the clone's own configuration is every role's to write, and a lazy fetch through a promisor remote it names would run a program it names.
+     With `--no-pager` git starts no pager, whatever the clone's configuration names (`pager.pack-refs`, or `core.pager` where `pager.pack-refs` is true), even where a caller gives git a terminal for its standard output.
+     With `core.sharedRepository=false` git changes no mode of a file it creates by its path, where a link a role swapped in would carry the change outside the clone; the two lock timeouts are git's own defaults, so a role's setting of either to -1 makes git wait no longer for a lock than 1 s and 100 ms.
+     The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
+
+   - Where git runs.
+     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in a user, mount, PID and IPC namespace of its own, covered through the one function the launcher's workspace read uses (`containEveryRoleCover`): the cover a role's own namespace is built over (`RoleCover`), as the cache trimmer's deleter's is, and the volume's reviews directory, which every role but the reviewer covers.
+     There each role's private, state and agent-secrets directories, the pod's shared config home, the container's own temporary directories and the reviews directory, where the reviewer's own clone is, are empty, and the rest of `/legion`, where the clone is, is as the container mounted it.
+     So what git reads or writes through a path a role planted in the clone is a file that role could reach itself, whatever git reads and whatever release of git the image carries: git prints part of what it reads in its errors, and the pack's line carries them into the container's log, which every role reads.
+     That process is the namespace's init, and git is its child in a process group of its own and in the role's own unprivileged user namespace nested in the init's (`enterRoleUserNamespace`), where the covers are locked: git can neither unmount nor remount one.
+     The init passes the stop's SIGTERM on to git once and reports git's own end to the launcher, which reads how git ended from that report (`packEnd`).
+     A git that was the init itself would not die by the SIGTERM it re-raises from its handler, and the cleanup after the stop reads ownership from that death.
+     The launcher starts the init through its `pidGuard`, so the orphan reaper leaves its exit to the pack's own wait, and the memory guard does not choose it.
+     In a microVM pod the init is cloned as a microVM role-init is, with `--microvm`: its own user, mount and IPC namespaces and no PID namespace of its own, keeping the container's `/proc`; the launcher holds its user namespace from its start, ends an init whose namespace it cannot open with what that init started (`endUnheldRoleInit`), and once the init has ended kills every process left in that namespace or one nested under it (`sweepUserNamespace`), git among them, before it reads how git ended and which files the pack left ([Pods in microVMs](#pods-in-microvms)).
+
+   - What stops the pack before it starts.
+     The pack does not start while a path that git resolves for a write or a removal leads outside the clone's git directory: a symlink at `.git`, `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj`; a `packed-refs` that is there and is not a regular file; a `commondir` of any kind; or a configuration that names a ref storage other than `files`.
+     Through a symlinked directory under `refs`, git's prune deletes each ref-like file it packed there, outside the clone; through a symlinked `packed-refs`, git writes the new file where the link points; with a `commondir`, git reads and prunes the refs of the directory it names; and with the reftable store, git rewrites the tables under `reftable/`, which can be a link.
+     It also does not start while `HEAD`, `config` or `objects/info/alternates` is there and is not a regular file: every git command opens `HEAD` and `alternates`, and the launcher must read `config` for the ref-storage rule, through an open that follows no link and cannot block, which refuses any line that names `refstorage` other than git's own `refstorage = files`.
+     Nor does it start while `objects` or `objects/info` is a symlink or no directory, since the launcher reads `alternates` through them, one directory at a time with no link followed and no wait.
+     The launcher runs these refusals before the pack or its count of the loose refs reads anything under the git directory, so a symlinked `.git/refs` is refused before the count would read its target; the sweep's walk for stale locks, which runs earlier in each pass, follows no link.
+     The pass writes its line, and the next pass reads the clone again.
+     git's other waits, on a FIFO a role put where git opens a file (a loose object, a pack index, `shallow` under a later git), end at the pack's bound, and the launcher stops the pack as below: which files git opens depends on its release, so no list of refusals can end them.
+
+   - The dot-file.
+     Before each pack, the launcher writes `.git/refs/jj/keep/.keep` again where it is missing (`workspace.KeepPackDirectories`), with no link followed and through an open that cannot block.
+     After it packs every keep ref, git's prune removes `refs/jj/keep`, which is then empty, though not `refs/jj`.
+     jj makes that directory again before it writes a keep ref there, but the prune can remove it between jj's making of it and jj's creation of its lock file in it.
+     On 2026-12-01, with one pack each 0.05 s beside 239 jj and git commands, 3 of 8 runs without the dot-file had a `jj new` fail with `Another IO error occurred while obtaining the lock`, and 4 runs with it had no failure.
+     With the dot-file the directory never empties; git and jj read no ref whose name begins with a dot, and the launcher counts none.
+
+   - Its bound and its lines.
+     The first pass's pack runs under that pass's bound of 30 s, and does not start when the pass has used all of the bound.
+     Every other pack runs under a bound of its own, 30 s.
+     At the bound, or at the container's stop, the launcher sends SIGTERM to the pack's process group, whose init passes it on to git, and SIGKILL 1 s later if the pack has not ended, which ends git with the namespace; in a microVM pod that SIGKILL ends the init alone, and the launcher's sweep of the init's user namespace ends git.
+     The launcher writes a line for each pack that packed refs, with the loose counts before and after and the time it took.
+     It writes one line, once in a row, for a pack that ended with exit 0 and left the count as it was, for example over a broken ref.
+     It writes a line for each pack that did not start, exited with an error (with the end of what git printed) or was stopped, and the line says why.
+     In a microVM pod it also writes a line for a pack whose init's user namespace it could not open, which it ends at its start, and one for a pack after which it could not end every process left in that namespace.
+
+   - What a stopped pack left.
+     git holds `packed-refs.lock` with no open file descriptor (`packed_refs_lock` in git 2.47.3's `refs/packed-backend.c`), so the read of `/proc` cannot tell the pack's lock from a role's.
+     git's signal handler runs on SIGHUP, SIGINT, SIGQUIT, SIGPIPE and SIGTERM only (`remove_tempfiles_on_signal`, set through `sigchain_push_common` in git 2.47.3's `tempfile.c`), and it removes each lock file git holds, `packed-refs.lock` and `packed-refs.new` among them, before git dies by that signal.
+     A role's git that waits for the pack's lock can take `packed-refs.lock` between such a death of the pack and the launcher's read.
+     So the launcher reads which files the pack left from how the pack ended, from `packed-refs` and from the age of each file.
+     After a death by one of those five signals, a `packed-refs.lock` or `packed-refs.new` that is there at a clock pass is a role's, and it stays for the 15-minute rule; the first pass, where no role runs, removes them.
+     After a death by any other signal, which runs no handler of git's (the SIGKILL after the 1 s grace, the kernel's out-of-memory kill, or a crash such as SIGABRT, SIGSEGV or SIGBUS), the launcher takes `packed-refs.lock` and `packed-refs.new` as the pack's when the file was written no earlier than 2 s before the pack started, and `packed-refs` is as the launcher read it right before the start, or newer than the file.
+     After a death by any signal, it takes as the pack's each `.lock` file under `refs/jj/` written no earlier than 2 s before the start.
+     The walk that chooses these files runs behind the layout check of `internal/workspace` (`workspace.PackLeftoversOf`), and refuses a `.git/refs` or `.git/refs/jj` that is a symlink.
+     It removes these files in the same pass, with the read of `/proc` and with no 15-minute guard: at the first pass at once, and at a clock pass after the second read 2 s later.
+     After a pack that the container's stop ended, it uses the clock pass's rule, since roles can still run: it removes the files after the second read 2 s later, in at most 5 s.
+     Every other `packed-refs.lock` stays for the 15-minute rule, and the next pass packs again.
+
+   - A left `packed-refs.new`.
+     The sweep treats a `packed-refs.new` at the top of the clone's git directory as a lock (`workspace.GitLocksOf`).
+     git writes the new `packed-refs` to that file, and a git that a signal it runs no handler for (SIGKILL, or a crash) ends during that write leaves it there; after that, each later pack, each delete of a packed ref and each `git fetch --prune` that deletes one fails with `File exists`.
+     The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
+     The daemon's other removals of stale git locks remove it at any age, as they remove their `.lock` files, with no read of `/proc`: `workspace-init`'s (`workspace.RemoveStaleGitLocks`), the review clone's refresh and the repository cache's (`workspace.RemoveStaleCacheLocks`).
+
 The pod's disk is declared in the pod template itself, as a generic ephemeral volume (`issuePod.disk`, `podkind.go`):
 `ReadWriteOnce`, of `runtime.kubernetes.issue_volume` (50Gi by default) and `storage_class`.
 Kubernetes creates its claim when the pod starts, names it `<pod>-issue` after the pod and the volume, makes the pod its owner, and deletes it when the pod goes;
@@ -8435,7 +8522,7 @@ the claim carries no label, since the Sandbox CRD prunes whatever an ephemeral t
 An issue's Sandbox owns no `volumeClaimTemplates` entry at all (`issuePod.disk`), and no role's session is on the disk:
 every session is a row in the session database ([Selecting the store](#selecting-the-store)), which is what a role carries from one pod of its issue to the next.
 A microVM pod under `keep_volume` is the exception: its Sandbox owns the one `issue` claim template, and the pod mounts the claim `issue-<sandbox name>` that Agent Sandbox makes from it ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
-On such a volume a provision is not always the issue's first: `workspace-init` keeps the clone and the workspace that an earlier pod left, and removes the stale git locks that a process killed in an earlier pod left there.
+On such a volume a provision is not always the issue's first: `workspace-init` keeps the clone and the workspace that an earlier pod left, and removes the stale git locks and the `packed-refs.new` that a process killed in an earlier pod left there.
 `workspace-init` and the `roles` container mount the disk at `/legion`.
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
 volume at `/legion`.
@@ -8938,7 +9025,7 @@ A new clone runs these steps, in this order:
 
 - `inputs`, the checks of the provision's flags, variables, token and tools;
 
-- `stale-locks`, the removal of the stale git locks a killed process left;
+- `stale-locks`, the removal of the stale git locks and the `packed-refs.new` a killed process left;
 
 - `workspace-delete`, only where a stopped removal or `workspace-reset` (below) left the issue's workspace directory renamed aside to `<dir>.removing`: its delete, without following a link, before the rest of the provision;
 
