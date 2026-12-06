@@ -78,7 +78,11 @@
     },
     "packages/pi-legion/scripts/skill-scenarios/rig.test.ts": {
       "category": "outside-process-or-server",
-      "reason": "Polls service environment files written by a real spawned shell harness subprocess; also excluded by INFRA-7798."
+      "reason": "Polls service environment files written by a real spawned shell harness subprocess."
+    },
+    "packages/test-fixtures/src/fake-clock.test.ts": {
+      "category": "timing-as-subject",
+      "reason": "Proves that a bounded real-time wait ends while Bun's fake clock stands still, which is the premise the fake-clock module rests on."
     },
     "packages/test-fixtures/src/process-end.test.ts": {
       "category": "outside-process-or-server",

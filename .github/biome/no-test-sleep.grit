@@ -5,27 +5,34 @@ predicate sleep($wait, $why) {
   register_diagnostic(span=$wait, message=`no-test-sleep: $why in a test file; use a fake clock or wait for the fact itself.`)
 }
 
-// A sleep a file reaches is of one of two kinds, named by a string: "bun", Bun.sleep or Bun.sleepSync, members of the
-// Bun object, and "timers", the setTimeout of node:timers/promises, a member of that module. The kind is a string, never
-// a pattern passed on through a parameter: on Biome 2.5.15 such a parameter keeps the first node it matched and then
-// matches only that node's text, so a binding's second call, or a destructuring's second name, would go unreported.
+// A sleep a file reaches is of one of three kinds, named by a string: "bun", Bun.sleep or Bun.sleepSync, members of the
+// Bun object; "timers", the setTimeout of node:timers/promises, a member of that module; and "fake-clock", the realTime
+// of @legion/test-fixtures/fake-clock, a member of that module, which waits on the real clock while Bun's fake clock
+// stands still and takes no reason for its wait. The kind is a string, never a pattern passed on through a parameter:
+// on Biome 2.5.15 such a parameter keeps the first node it matched and then matches only that node's text, so a
+// binding's second call, or a destructuring's second name, would go unreported.
 predicate reports($wait, $kind) {
   or {
     and { $kind <: "bun", sleep($wait, `a call that sleeps on the real clock`) },
-    and { $kind <: "timers", sleep($wait, `a call of the setTimeout of node:timers/promises`) }
+    and { $kind <: "timers", sleep($wait, `a call of the setTimeout of node:timers/promises`) },
+    and {
+      $kind <: "fake-clock",
+      sleep($wait, `a call of the realTime of @legion/test-fixtures/fake-clock`)
+    }
   }
 }
 
 // The key, as a regular expression over the key's own text, under which `$what` is reached: "sleep" is the sleep, a
 // member of its object, and "object" the object, a member of its parent (Bun of `globalThis`, the `promises` of
-// node:timers). A key is the name bare, as an identifier or a member's name is written, or a string literal of it in
-// either quote.
+// node:timers). The object of realTime is its module, which no parent holds. A key is the name bare, as an identifier
+// or a member's name is written, or a string literal of it in either quote.
 pattern key_of($kind, $what) {
   or {
     r"[\"']?(?:sleep|sleepSync)[\"']?" where { $kind <: "bun", $what <: "sleep" },
     r"[\"']?Bun[\"']?" where { $kind <: "bun", $what <: "object" },
     r"[\"']?setTimeout[\"']?" where { $kind <: "timers", $what <: "sleep" },
-    r"[\"']?promises[\"']?" where { $kind <: "timers", $what <: "object" }
+    r"[\"']?promises[\"']?" where { $kind <: "timers", $what <: "object" },
+    r"[\"']?realTime[\"']?" where { $kind <: "fake-clock", $what <: "sleep" }
   }
 }
 
@@ -55,6 +62,16 @@ pattern timers_module() {
   }
 }
 
+// The module of realTime: @legion/test-fixtures/fake-clock, or `./fake-clock`, the name a test file beside it in
+// packages/test-fixtures/src gives it. Each is a regular expression over the string's own text, in either quote, as
+// key_of reads a key. The matcher cannot read a file's path, so it takes `./fake-clock` in each file it reads.
+pattern fake_clock_module() {
+  or {
+    r"[\"']@legion/test-fixtures/fake-clock[\"']",
+    r"[\"'][.]/fake-clock[\"']"
+  }
+}
+
 // `require(...)` or `await import(...)` of `$module`.
 pattern loads($module) {
   or {
@@ -65,13 +82,15 @@ pattern loads($module) {
 
 // The object of the sleeps of `$kind` as a file names it. Bun: `Bun`, Bun as a member of `globalThis`, or a load of
 // the bun module. node:timers/promises: a load of it, with node: or without, or the `promises` of a load of node:timers.
+// realTime: a load of its module.
 pattern object_of($kind) {
   or {
     `Bun` where { $kind <: "bun" },
     member(`globalThis`, key_of($kind, "object")) where { $kind <: "bun" },
     loads(`"bun"`) where { $kind <: "bun" },
     loads(timers_module()) where { $kind <: "timers" },
-    member(loads(`"node:timers"`), key_of($kind, "object")) where { $kind <: "timers" }
+    member(loads(`"node:timers"`), key_of($kind, "object")) where { $kind <: "timers" },
+    loads(fake_clock_module()) where { $kind <: "fake-clock" }
   }
 }
 
@@ -186,7 +205,9 @@ pattern sleeps($kind) {
     imports_whole(`"bun"`, $kind) where { $kind <: "bun" },
     imports(timers_module(), $kind, "sleep") where { $kind <: "timers" },
     imports_whole(timers_module(), $kind) where { $kind <: "timers" },
-    imports(`"node:timers"`, $kind, "object") where { $kind <: "timers" }
+    imports(`"node:timers"`, $kind, "object") where { $kind <: "timers" },
+    imports(fake_clock_module(), $kind, "sleep") where { $kind <: "fake-clock" },
+    imports_whole(fake_clock_module(), $kind) where { $kind <: "fake-clock" }
   }
 }
 
@@ -312,7 +333,8 @@ or {
   } as $node where {
     $node <: or {
       sleeps("bun"),
-      sleeps("timers")
+      sleeps("timers"),
+      sleeps("fake-clock")
     }
   },
   JsCallExpression(callee=$callee) as $wait where {

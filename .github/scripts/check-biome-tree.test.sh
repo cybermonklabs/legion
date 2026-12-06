@@ -37,6 +37,21 @@
 #     a member called with a bracket key or optionally), each call through a binding once, its
 #     second call too; and no call through a second alias, a computed key that is no string
 #     literal, a function argument, a return value or an object property;
+#   * the matcher reports each call of the realTime of @legion/test-fixtures/fake-clock, or of
+#     ./fake-clock, on its own line, through each form it follows for a sleep of Bun's: a named
+#     import with or without a name of its own, beside other names, in either quote, called twice
+#     or optionally; an import of the module whole, its member called with a dot, a string key or
+#     optionally; and a require or an `await import` of the module, its member called, or
+#     destructured by an identifier, a string or a computed string key, aliased, assigned later or
+#     destructured in a later assignment; and no call of turn, turnsUntil or realTimeDeadline, or of
+#     the span and quiet of @legion/test-fixtures/wait, which take the reason of their wait, and
+#     none through a second alias, a computed key that is no string literal, a template literal
+#     among them, a function argument, a return value, an object property, a realTime of another
+#     module or a name of the file's own;
+#   * a call of realTime that packages/contracts/src/actor-label.test.ts imports from
+#     @legion/test-fixtures/fake-clock in single quotes is reported with its file and line under
+#     the root's configuration, and so is one that a test file of packages/test-fixtures imports
+#     from ./fake-clock under that package's configuration;
 #   * a sleep is reported with its file and line under each of the three configuration shapes (the
 #     root's, packages/claude-envoy's and packages/test-fixtures'), in a new file of
 #     packages/dispatch outside its two excluded paths, and in a *.test.tsx and a *.e2e.ts file,
@@ -65,7 +80,7 @@
 #     in the tree; a configuration with no path a canary can go to fails, named; and with every
 #     configuration unchanged, a matcher Biome cannot compile and a matcher that matches nothing
 #     each name every configuration's canary as one the plugin did not report;
-#   * every run holds the list to the initial seed, the 24 paths of the harness's own SEED: as a
+#   * every run holds the list to the initial seed, the 25 paths of the harness's own SEED: as a
 #     first list, against a base that holds no list, the whole seed, the seed less one converted
 #     file, one seed path and no path pass, and the summary claims no shrink-only result; a path
 #     outside the seed, added to a first list, swapped into one for a converted seed path, or added
@@ -336,7 +351,7 @@ check "keeps Biome's summary" "$(contains "$out" '^Checked [0-9]* files in ')"
 check "says Biome skipped nothing" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
 check "says the sleep policy is clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 0 test file(s) in scope, 0 listed; ')"
 check "says it held the list to the seed alone, with no base, and proves no shrink-only result" \
-  "$(contains "$out" '; seed-bound validation only: compared with the initial seed of 24 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
+  "$(contains "$out" '; seed-bound validation only: compared with the initial seed of 25 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
 check "says the plugin reported the root configuration's canary" \
   "$(contains "$out" '^check-biome-tree: the plugin reported the canary of biome.json$')"
 
@@ -728,6 +743,119 @@ check "says each of the 12 calls of node:timers/promises' setTimeout is one, onc
 check "says each of the 30 calls of Bun's sleep sleeps on the real clock, once" \
   "$(is "$(grep -c 'no-test-sleep: a call that sleeps on the real clock in a test file' <<< "$out" || true)" 30)"
 
+# The matcher reports a call of the realTime of @legion/test-fixtures/fake-clock as it reports
+# Bun.sleep: realTime waits on the real clock and takes no reason for its wait. It reports a call
+# that a file names through its named import, from the package or, as the tests of
+# packages/test-fixtures name it, from ./fake-clock, and one that it reaches through one binding of
+# realTime or of its module: an import of the module whole, a require or an `await import`, bound
+# or used as a member, a destructuring by an identifier, a string or a computed string key, an
+# alias, a later assignment and a destructuring in one. It follows no value through a second
+# alias, a computed key that is no string literal, a function argument, a return value or an
+# object property. It reports no other helper of the module, no realTime of another module, no
+# name of the file's own, and neither span nor quiet of @legion/test-fixtures/wait, which take
+# the reason of their wait. Each file binds each name once, as the boundary's files do.
+echo "case: the matcher reports each direct or one-binding call of the fake-clock module's realTime, and none of its other helpers or through unfollowed values"
+root=$(marker_fixture real-time)
+cat > "$root/packages/real-time/named.test.ts" <<'TS'
+import { realTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { realTimeDeadline } from "@legion/test-fixtures/deadline";
+import { quiet, span } from "@legion/test-fixtures/wait";
+await realTime(1); // reports
+await realTime(2); // reports
+await realTime?.(3); // reports
+await turn(); // silent
+await turnsUntil(() => true, "a fact"); // silent
+await realTimeDeadline("a row").reached; // silent
+await span(10, "a span of real time that is the subject of the row"); // silent
+await quiet("an event", (async function* () {})(), 10, "a span in which no event comes"); // silent
+TS
+cat > "$root/packages/real-time/relative.test.ts" <<'TS'
+import { realTime, turn } from "./fake-clock";
+import { realTime as pause } from './fake-clock';
+await realTime(1); // reports
+await pause(2); // reports
+await turn(); // silent
+TS
+cat > "$root/packages/real-time/whole.test.ts" <<'TS'
+import * as clock from "@legion/test-fixtures/fake-clock";
+await clock.realTime(1); // reports
+await clock["realTime"](2); // reports
+await clock?.realTime(3); // reports
+await clock.realTime?.(4); // reports
+await clock.turn(); // silent
+TS
+cat > "$root/packages/real-time/loaded.test.ts" <<'TS'
+await require("@legion/test-fixtures/fake-clock").realTime(1); // reports
+await (await import('./fake-clock')).realTime(2); // reports
+await require("./fake-clock")["realTime"](3); // reports
+{ const { realTime: wait } = require("@legion/test-fixtures/fake-clock"); await wait(4); } // reports
+{ const { realTime } = await import("./fake-clock"); await realTime(5); } // reports
+{ const { "realTime": quoted } = require('./fake-clock'); await quoted(6); } // reports
+{ const { ["realTime"]: keyed } = await import("@legion/test-fixtures/fake-clock"); await keyed(7); } // reports
+{ const later = require("./fake-clock"); await later.realTime(8); } // reports
+{ const loaded = await import("@legion/test-fixtures/fake-clock"); await loaded["realTime"](9); } // reports
+{ const pause = require("@legion/test-fixtures/fake-clock").realTime; await pause(10); } // reports
+{ let late; late = require("./fake-clock").realTime; await late(11); } // reports
+{ let t; t = await import("./fake-clock"); await t.realTime?.(12); } // reports
+{ let doze; ({ realTime: doze } = require("@legion/test-fixtures/fake-clock")); await doze(13); } // reports
+TS
+cat > "$root/packages/real-time/unfollowed.test.ts" <<'TS'
+const k = "realTime";
+{ const a = require("./fake-clock"); const b = a; await b.realTime(1); } // silent
+{ const d = require("@legion/test-fixtures/fake-clock").realTime; const e = d; await e(2); } // silent
+{ const { [k]: q } = require("./fake-clock"); await q(3); } // silent
+{ const m = require("./fake-clock"); await m[k](4); } // silent
+{ const n = await import("@legion/test-fixtures/fake-clock"); await n[`realTime`](5); } // silent
+{ function f(s: (ms: number) => Promise<void>) { return s(6); } await f(require("./fake-clock").realTime); } // silent
+{ function g() { return require("./fake-clock").realTime; } const r = g(); await r(7); } // silent
+{ const o = { s: require("@legion/test-fixtures/fake-clock").realTime }; await o.s(8); } // silent
+{ const { realTime: other } = require("./other-clock"); await other(9); } // silent
+{ const realTime = (ms: number) => Promise.resolve(ms); await realTime(10); } // silent
+TS
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check_marked packages/real-time/named.test.ts packages/real-time/relative.test.ts packages/real-time/whole.test.ts \
+  packages/real-time/loaded.test.ts packages/real-time/unfollowed.test.ts
+check "the controls hold 22 reporting forms and 17 silent ones" "$(is "$forms $silent" "22 17")"
+check "reports 22 lines, no more" "$(is "$lines_reported" 22)"
+check "says each of the 22 calls of realTime is one, once" \
+  "$(is "$(grep -c 'no-test-sleep: a call of the realTime of @legion/test-fixtures/fake-clock in a test file' <<< "$out" || true)" 22)"
+
+# The import and the call that the verification of the rule plants in a test file of
+# packages/contracts, which is on no list: realTime imported by the package's name in single
+# quotes, under the root's configuration. Beside it, the form of packages/test-fixtures' own
+# tests, realTime imported from ./fake-clock, under that package's configuration.
+echo "case: a call of realTime imported from the fake-clock module is reported with its file and line, by the package's name under the root's configuration and from ./fake-clock under packages/test-fixtures'"
+root=$(fixture real-time-imported)
+fixtures_config "$root"
+mkdir -p "$root/packages/contracts/src" "$root/packages/test-fixtures/src"
+cat > "$root/packages/contracts/src/actor-label.test.ts" <<'TS'
+import { test } from "bun:test";
+import { realTime } from '@legion/test-fixtures/fake-clock';
+
+test("waits", async () => {
+  await realTime(1);
+});
+TS
+cat > "$root/packages/test-fixtures/src/clock-scratch.test.ts" <<'TS'
+import { test } from "bun:test";
+import { realTime, turn } from "./fake-clock";
+
+test("waits", async () => {
+  await realTime(50);
+  await turn();
+});
+TS
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+for path in packages/contracts/src/actor-label.test.ts packages/test-fixtures/src/clock-scratch.test.ts; do
+  check "reports $path:5" "$(contains "$out" "^$path:5:9 plugin")"
+done
+check "says each is a call of realTime, once" \
+  "$(is "$(grep -c 'no-test-sleep: a call of the realTime of @legion/test-fixtures/fake-clock in a test file' <<< "$out" || true)" 2)"
+
 echo "case: an unlisted sleep is reported with its file and line under each configuration shape and each suffix"
 root=$(fixture domains)
 envoy_config "$root"
@@ -873,7 +1001,7 @@ listing() {
   git -C "$root" add -A
 }
 
-# The initial seed: the 24 paths in the list's order. It is copied here, not read from the script,
+# The initial seed: the 25 paths in the list's order. It is copied here, not read from the script,
 # so a seed the script holds wrongly fails a case. Every run refuses a list key outside it.
 SEED=(
   packages/claude-envoy/tests/answers-hook.test.ts
@@ -896,6 +1024,7 @@ SEED=(
   packages/pi-envoy/extensions/envoy.test.ts
   packages/pi-legion/extensions/legion-phase-stall-omp.test.ts
   packages/pi-legion/scripts/skill-scenarios/rig.test.ts
+  packages/test-fixtures/src/fake-clock.test.ts
   packages/test-fixtures/src/process-end.test.ts
   scripts/e2e/lib/dispatch-thread-pages.test.ts
   scripts/e2e/lib/install-model-gateway.test.ts
@@ -927,7 +1056,7 @@ naming() {
 
 # outside_seed <path>: the problem line that refuses a list key outside the initial seed.
 outside_seed() {
-  printf 'check-biome-tree: .github/biome/bun-sleep-allowlist.json: %s: outside the initial seed of 24 paths, so the list cannot hold it; convert its sleeps' "$1"
+  printf 'check-biome-tree: .github/biome/bun-sleep-allowlist.json: %s: outside the initial seed of 25 paths, so the list cannot hold it; convert its sleeps' "$1"
 }
 
 echo "case: a listed file with a valid entry and its one \"!\" entry passes (the control)"
@@ -1356,7 +1485,7 @@ first_list() {
 
 # first_summary <in scope> <listed>: the clean summary of a first list against `base`, as a regex.
 first_summary() {
-  printf '^check-biome-tree: sleep policy clean: %s test file(s) in scope, %s listed; compared with the initial seed of 24 paths alone: commit %s (BIOME_SLEEP_BASE=%s) holds no list, so the seed is the limit$' \
+  printf '^check-biome-tree: sleep policy clean: %s test file(s) in scope, %s listed; compared with the initial seed of 25 paths alone: commit %s (BIOME_SLEEP_BASE=%s) holds no list, so the seed is the limit$' \
     "$1" "$2" "$base" "$base"
 }
 
@@ -1373,7 +1502,7 @@ listing "$root" "${SEED[@]}"
 run_check "$root" "BIOME_SLEEP_BASE=$base"
 check "exits 0" "$(is "$status" 0)"
 check "Biome reports no sleep in a listed file" "$(is "$(contains "$out" '^[^ ]*:[0-9]*:[0-9]* plugin')" false)"
-check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 24 24)")"
+check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 25 25)")"
 
 echo "case: the first list: the seed less one file passes once that file's sleeps are converted"
 first_list first-reduced
@@ -1382,7 +1511,7 @@ calm "$root/$converted"
 git -C "$root" add -A
 run_check "$root" "BIOME_SLEEP_BASE=$base"
 check "exits 0" "$(is "$status" 0)"
-check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 24 23)")"
+check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 25 24)")"
 
 echo "case: the first list: one seed path passes"
 first_list first-subset
@@ -1427,7 +1556,7 @@ check "fails" "$(is "$status" 1)"
 check "refuses $X as outside the initial seed, and finds nothing else" "$(only_problems "$(outside_seed "$X")")"
 check "names $X on that line alone: no unlisted sleep, parity or stale finding" "$(is "$(naming "$X")" 1)"
 check "says it held the list to the seed alone, and proves no shrink-only result" \
-  "$(contains "$out" '^check-biome-tree: the sleep policy found 1 problem(s); seed-bound validation only: compared with the initial seed of 24 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
+  "$(contains "$out" '^check-biome-tree: the sleep policy found 1 problem(s); seed-bound validation only: compared with the initial seed of 25 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
 
 # ---- Shrink-only: where the base holds a list, the list at HEAD against it too. Each addition,
 # swap and re-addition is of a seed path whose sleep, entry and "!" entry are valid at HEAD, so the
@@ -1443,7 +1572,7 @@ git -C "$root" add -A
 run_check "$root" "BIOME_SLEEP_BASE=$base"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared with" \
-  "$(contains "$out" "^check-biome-tree: sleep policy clean: 2 test file(s) in scope, 1 listed; compared with the initial seed of 24 paths and with the list at commit $base (BIOME_SLEEP_BASE=$base)$")"
+  "$(contains "$out" "^check-biome-tree: sleep policy clean: 2 test file(s) in scope, 1 listed; compared with the initial seed of 25 paths and with the list at commit $base (BIOME_SLEEP_BASE=$base)$")"
 
 echo "case: shrink-only: an addition fails, though its reason is valid and its configuration matches"
 root=$(fixture shrink-addition)
@@ -1560,7 +1689,7 @@ printf '{ "pull_request": { "head": { "sha": "%s" } } }\n' "$p2" > "$work/pr-2.j
 run_check "$root" GITHUB_EVENT_NAME=pull_request "GITHUB_EVENT_PATH=$work/pr-2.json"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared with" \
-  "$(contains "$out" "; compared with the initial seed of 24 paths and with the list at commit $m0 (the merge base of the pull request's head $p2 with origin/main)$")"
+  "$(contains "$out" "; compared with the initial seed of 25 paths and with the list at commit $m0 (the merge base of the pull request's head $p2 with origin/main)$")"
 
 echo "case: shrink-only: a merge group's base is the group's base commit, fetched into a one-commit-deep checkout"
 root=$(checkout_of group refs/heads/gh-readonly-queue/main/pr-1)

@@ -11,7 +11,13 @@
   },
   "overrides": [
     {
-      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts", "!src/process-end.test.ts"],
+      "includes": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.e2e.ts",
+        "!src/fake-clock.test.ts",
+        "!src/process-end.test.ts"
+      ],
       "plugins": ["../../.github/biome/no-test-sleep.grit"]
     }
   ]
