@@ -84,10 +84,12 @@ import {
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
 import { panelOf, pickNamed } from "../../__tests__/list-picks";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import type { IssueSummary, Message } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -228,9 +230,11 @@ async function openAgents(): Promise<Page> {
     { message: messageB, replies: [] },
     { message: messageA, replies: [] },
   ]);
+  // Dispatch's list views on the page's live socket: the Inbox the reader passes through lists no
+  // ask, and the shell's credential requests none.
+  const views = serveListViews();
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
     messages,
     spyOn(api, "listIssues").mockResolvedValue([coreIssue]),
@@ -276,6 +280,8 @@ async function openAgents(): Promise<Page> {
     },
     restore: () => {
       unmount();
+      liveSocketFor(queryClient).close();
+      views.restore();
       createAgentMessage.mockRestore();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();

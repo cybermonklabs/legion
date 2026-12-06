@@ -162,6 +162,73 @@ test("a local patch stays until the frame that carries its row", async () => {
   });
 });
 
+test("a rollback while a frame carrying its row is held behind the write's read hold shows that frame's row once the hold ends", async () => {
+  const { list } = credentialTestList();
+  const { socket, sub } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  const before = client.getQueryData<CredentialRead>(list.readQuery.queryKey);
+  const [first] = before?.pending ?? [];
+  if (first === undefined) throw new Error("the fixture holds 3 requests");
+
+  // A write takes the row out optimistically and holds the read while it is out.
+  const release = holdBackReads(client, { keys: [list.readQuery.queryKey] });
+  client.setQueryData<CredentialRead>(list.readQuery.queryKey, (read) =>
+    read === undefined || read === null
+      ? read
+      : { pending: (read.pending ?? []).filter((row) => row.record_id !== first.record_id) }
+  );
+  // Dispatch's frame that carries the row anew comes while the hold stands, and waits.
+  const newer = { ...first, reason: "asked again" };
+  socket.receive(listDeltaFrame(sub, "2", "pending", { upsert: [newer] }));
+  await settle();
+  // Dispatch refuses the write: its rollback puts back the rows as the read held them.
+  client.setQueryData<CredentialRead>(list.readQuery.queryKey, before);
+  release(1);
+  await settle();
+
+  expect(
+    client
+      .getQueryData<CredentialRead>(list.readQuery.queryKey)
+      ?.pending?.find((row) => row.record_id === first.record_id)
+  ).toEqual(newer);
+});
+
+test("a frame carrying a row a held write patched, landed once Dispatch takes the write, keeps the patch until the next frame that carries the row", async () => {
+  const { list } = credentialTestList();
+  const { socket, sub } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  const [first] = client.getQueryData<CredentialRead>(list.readQuery.queryKey)?.pending ?? [];
+  if (first === undefined) throw new Error("the fixture holds 3 requests");
+  const without = (read: CredentialRead | undefined) =>
+    read === undefined || read === null
+      ? read
+      : { pending: (read.pending ?? []).filter((row) => row.record_id !== first.record_id) };
+
+  // A write takes the row out optimistically and holds the read while it is out.
+  const release = holdBackReads(client, { keys: [list.readQuery.queryKey] });
+  client.setQueryData<CredentialRead>(list.readQuery.queryKey, without);
+  // A frame Dispatch composed before it took the write carries the row, and waits.
+  socket.receive(listDeltaFrame(sub, "2", "pending", { upsert: [{ ...first, reason: "again" }] }));
+  await settle();
+  // Dispatch takes the write: the held frame lands, and the row stays out, as the write left it.
+  release();
+  await settle();
+  expect(
+    client
+      .getQueryData<CredentialRead>(list.readQuery.queryKey)
+      ?.pending?.some((row) => row.record_id === first.record_id)
+  ).toBe(false);
+
+  // The frame Dispatch sends for the write carries the row as it holds it now.
+  socket.receive(listDeltaFrame(sub, "3", "pending", { remove: [first.record_id] }));
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual(
+    without({ pending: snapshotBody.pending })
+  );
+});
+
 test("the projected read's queryFn sends no request", async () => {
   const fetches = spyOn(globalThis, "fetch");
   const { list, routeReads } = credentialTestList();

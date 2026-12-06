@@ -4,13 +4,13 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
 import { api, isRetryableQueryError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { CredentialPendingResponse } from "../../api/types";
+import { useCredentialRequestsView } from "../credentials/pending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Inbox } from "./Inbox";
 
@@ -20,28 +20,28 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// A Dispatch with no secrets broker answers the credential-request list with `null`, an answer that
-// holds until the page reloads or the event feed has a gap (the server reads its broker setting at
-// boot). The QueryClient here is main.tsx's own. Every credential-list call after the first is held
-// open, so a refetch, had one started, would leave the list loading and the empty state off the
+// A Dispatch with no secrets broker answers the credential requests' view with `pending: null`,
+// an answer that holds until the server restarts with a broker configured (it reads its broker
+// setting at boot), which the view's resume on the next socket then says. The QueryClient here is
+// main.tsx's own. Nothing reads the route the view replaces (`GET /api/v1/credential-requests`):
+// a read of it is held open, so one would leave the list loading and the empty state off the
 // screen.
-const never = () => Promise.withResolvers<never>().promise;
-
+let views: ServedListViews;
 let whoAmI: Mock<typeof api.whoAmI>;
-let getInbox: Mock<typeof api.getInbox>;
 let getCredentialPending: Mock<typeof api.getCredentialPending>;
 let getCredentialCapabilities: Mock<typeof api.getCredentialCapabilities>;
 beforeEach(() => {
   window.localStorage.clear();
+  views = serveListViews();
+  views.credentials.serve(null);
   whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
     login: "alice",
   });
-  getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  getCredentialPending = spyOn(api, "getCredentialPending")
-    .mockResolvedValueOnce(null)
-    .mockImplementation(never);
+  getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
   // A listed request names what the broker can still do; this Dispatch has none, so it offers
   // the machine-code page to nobody.
   getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
@@ -50,8 +50,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  views.restore();
   whoAmI.mockRestore();
-  getInbox.mockRestore();
   getCredentialPending.mockRestore();
   getCredentialCapabilities.mockRestore();
   focusManager.setFocused(undefined);
@@ -89,20 +89,22 @@ function watchEmptyState(): { blinks: number; stop: () => void } {
 }
 
 test("a Dispatch with no broker is asked once per load, even when that answer beats the inbox list", async () => {
-  const inbox = Promise.withResolvers<[]>();
-  getInbox.mockReturnValue(inbox.promise);
-  const view = render(shell(productionQueryClient(), <Inbox />));
+  views.inbox.hold();
+  const queryClient = productionQueryClient();
+  const view = render(shell(queryClient, <Inbox />));
   try {
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(views.credentials.frames()).toBe(1));
     await act(async () => {
       await Promise.resolve();
     });
-    inbox.resolve([]);
+    await views.inbox.release();
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
     expect(screen.queryByText("Couldn't load credential requests.")).not.toBeInTheDocument();
-    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(views.credentials.subscribes()).toHaveLength(1);
+    expect(getCredentialPending).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    liveSocketFor(queryClient).close();
   }
 });
 
@@ -121,9 +123,6 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
       await Promise.resolve();
     });
     act(() => refreshQueries(queryClient));
-    // The refresh refetches the inbox list; once that has landed, any credential refetch it
-    // started would already be on the wire.
-    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
     await act(async () => {
       await Promise.resolve();
     });
@@ -138,36 +137,34 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
       await Promise.resolve();
     });
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
-    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(views.credentials.subscribes()).toHaveLength(1);
+    expect(getCredentialPending).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    liveSocketFor(queryClient).close();
   }
 });
 
-function EventFeed(): null {
+/** The shell's two holds the case needs: the event feed, and the credential requests' view. */
+function Shell(): null {
   useEventFeed();
+  useCredentialRequestsView();
   return null;
 }
 
-test("with no broker, a gap in the event feed asks the list again once, and a focus does not", async () => {
-  const sockets = installFakeLiveSockets();
-  // The server restarted with a broker: the second answer lists a request, and is held until the
-  // whole-cache refresh the gap starts has run.
-  const relisted = Promise.withResolvers<CredentialPendingResponse>();
-  getCredentialPending.mockReturnValueOnce(relisted.promise);
+test("with no broker, a restart that brings one lists its requests from the view's resume, and a focus asks nothing", async () => {
   const queryClient = productionQueryClient();
   const view = render(
     shell(
       queryClient,
       <>
-        <EventFeed />
+        <Shell />
         <Inbox />
       </>
     )
   );
   try {
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
-    act(() => sockets.latest().open());
 
     act(() => {
       focusManager.setFocused(false);
@@ -176,59 +173,31 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     await act(async () => {
       await Promise.resolve();
     });
-    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(views.credentials.subscribes()).toHaveLength(1);
 
-    const watch = watchEmptyState();
-    // Dispatch restarted: the socket closes (1012), the page's next one opens within the first
-    // attempt's spread, and once Dispatch starts the feed on it, saying its replay does not cover
-    // the gap, the page refreshes for the gap.
-    act(() => sockets.latest().restart());
-    await waitFor(() => expect(sockets.sockets).toHaveLength(2));
-    act(() => sockets.latest().open());
-    act(() => {
-      const socket = sockets.latest();
-      socket.receive({
-        type: "events_start",
-        sub: socket.subscribed("events").sub,
-        since: "0",
-        replay_complete: false,
-      });
-    });
-    // The gap's refresh goes through the scheduler, which fetches a read at most once a second
-    // (`api/query-refresh.ts`), and the page loaded the Inbox well under a second ago; each wait
-    // gives that interval room.
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(2));
-    // The gap's whole-cache refresh refetches the inbox list; the held answer is not asked a
-    // third time, and nothing blinks while the second call is out.
-    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
-    await act(async () => {
-      await Promise.resolve();
-    });
-    watch.stop();
-    expect(watch.blinks).toBe(0);
-    expect(getCredentialPending).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      relisted.resolve({
-        pending: [
-          {
-            approve_url: "https://secrets.example.com/approve/record-1",
-            dispatch_scopes: null,
-            identifiers: ["DEMO_API_KEY"],
-            kind: "agent_secret",
-            reason: "",
-            record_id: "record-1",
-            requested_at: new Date().toISOString(),
-            session: { enrollment: null, request: null },
-          },
-        ],
-      });
-    });
+    // Dispatch restarted with a broker configured, which lists a request: the socket closes
+    // (1012), the page's next one opens, and the view's resume there is answered with the list.
+    views.credentials.serve([
+      {
+        approve_url: "https://secrets.example.com/approve/record-1",
+        dispatch_scopes: null,
+        identifiers: ["DEMO_API_KEY"],
+        kind: "agent_secret",
+        reason: "",
+        record_id: "record-1",
+        requested_at: new Date().toISOString(),
+        session: { enrollment: null, request: null },
+      },
+    ]);
+    act(() => views.sockets.latest().restart());
+    await waitFor(() => expect(views.sockets.sockets).toHaveLength(2));
     expect(await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s })).toBeTruthy();
     expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+    const [, resumed] = views.credentials.subscribes();
+    expect(resumed?.resume, "the view's own resume, not a new subscribe").toBeDefined();
+    expect(getCredentialPending).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     liveSocketFor(queryClient).close();
-    sockets.restore();
   }
 });

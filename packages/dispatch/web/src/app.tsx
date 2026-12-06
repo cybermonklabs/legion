@@ -30,6 +30,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
+import { useCredentialRequestsView } from "./features/credentials/pending";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -1334,6 +1335,9 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
   useEventFeed();
+  // The reader's credential requests come from their live view, held here on every signed-in
+  // page, so the Inbox number, the Inbox's section and Settings draw what the broker holds now.
+  useCredentialRequestsView();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
   return (

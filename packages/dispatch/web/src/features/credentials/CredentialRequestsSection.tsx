@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -27,7 +26,7 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
 import { brokerPage } from "./logic/brokerPage";
 import { useMachineCodePage } from "./logic/capabilities";
-import { type CredentialRequests, credentialPendingQuery } from "./pending";
+import { type CredentialRequests, credentialPendingQuery, untilRequestLeaves } from "./pending";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
 const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
@@ -106,7 +105,7 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
 }
 
 /** What the section says when its list failed to load, and what an expired row says before why
- *  the list read after its dismissal has not settled. */
+ *  the frame that takes it away after its dismissal has not come. */
 const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
 
 /** One expired request's lines: the summary a pending row shows, marked "Expired", with a Dismiss
@@ -116,14 +115,15 @@ const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
  *  it is all that is left: the dismissal takes it out of every list for good, a shared request's
  *  included. Each row makes its own dismissal and shows its own refusal under it (the broker's
  *  message: `NOT_APPROVER`, `RECORD_PENDING`, `RECORD_TERMINAL`, `NOT_FOUND`), as
- *  `RevocableList` does for a revoke; a dismissal that lands and one refused both read the list
- *  again, since either answer says what the broker now holds. Dismiss is held (`heldPress`), not
- *  disabled, while its write is out and through the read that takes the row away, so it keeps the
- *  focus until the row goes; the submit guard drops a second press that lands before the hold is
- *  drawn. Every expired row's dismissal reads the one list again, so every row takes that list's
- *  one hold (`useListReadBound`): a later dismissal forgets why an earlier one's read had not
- *  settled, whichever row's it was, and a row says why that read has not settled only where its
- *  own dismissal made the latest one. */
+ *  `RevocableList` does for a revoke; neither answer reads the list: the credential requests' view
+ *  reads the broker at once after a dismissal through Dispatch, and its frame says what the broker
+ *  now holds. Dismiss is held (`heldPress`), not disabled, while its write is out and until the
+ *  frame that takes the row away lands (`untilRequestLeaves`), so it keeps the focus until the row
+ *  goes; the submit guard drops a second press that lands before the hold is drawn. Every expired
+ *  row's dismissal waits on the one list's read, so every row takes that list's one hold
+ *  (`useListReadBound`): a later dismissal forgets why an earlier one's frame had not come,
+ *  whichever row's it was, and a row says why that frame has not come only where its own
+ *  dismissal made the latest wait. */
 function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -137,25 +137,16 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const dismiss = useKeyedWrite({
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
-    onError: () => {
-      void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });
-    },
     onSettled: () => submitGuard.release(),
-    // Pending, and Dismiss held, through the read of the list that takes the row away. That read
-    // settles either way, and a failed one lets the button go. A read that has not settled by the
-    // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // it go then, and the row says why the list is not read yet (`useListReadBound`), until it
-    // settles or another row's dismissal makes the next one.
-    // The read waits on a fetch the network had already paused, which that deadline ends too
-    // (`invalidateWaitingForPaused`). The hold is the press's the dismissal began under
-    // (`pressOfWrite`).
+    // Pending, and Dismiss held, until the frame of the credential requests' view that takes the
+    // row away lands: the view reads the broker at once after the dismissal. A frame that has not
+    // come by the request deadline (`REQUEST_DEADLINE_MS`) - the socket down, say - lets the
+    // button go then, and the row says why the list is not read yet (`useListReadBound`), until
+    // the row goes or another row's dismissal makes the next wait. The hold is the press's the
+    // dismissal began under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_result, { recordId }, press: WritePress) =>
-      holdThrough(
-        recordId,
-        invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
-        press
-      ),
+      holdThrough(recordId, untilRequestLeaves(queryClient, recordId), press),
     method: "POST",
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
@@ -213,13 +204,12 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  one's is marked, links nowhere and offers Dismiss (`ExpiredRowLines`), and the broker lists
  *  every pending row before the expired ones. A Dispatch with no secrets broker lists none, so the
  *  whole section hides silently - the one deliberate quiet path; a failure is surfaced only when no
- *  list has ever loaded (a later poll failing keeps showing the last list it held,
- *  `useCredentialRequests`'s `status` stays `listed`). Reads the states of every session the
- *  list's rows name once (before either early return, so the hook always runs), rather than once
- *  per `CredentialSessionLines` instance, for every row's directory and machine; the shell's one
- *  poller (`AgentRegistryPoller`) refreshes that read, so N listed rows never phase N polls of
- *  their own (LEGION-587's review, round 3). A Dispatch sign-in names no session, so its row shows
- *  its reason where another shows its session (`SignInReasonLine`). */
+ *  list has ever loaded (`useCredentialRequests`'s `status` stays `listed` once one has). Reads
+ *  the states of every session the list's rows name once (before either early return, so the hook
+ *  always runs), rather than once per `CredentialSessionLines` instance, for every row's directory
+ *  and machine; the shell's one poller (`AgentRegistryPoller`) refreshes that read, so N listed
+ *  rows never phase N polls of their own (LEGION-587's review, round 3). A Dispatch sign-in names
+ *  no session, so its row shows its reason where another shows its session (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { requests, status },
 }: {

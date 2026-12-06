@@ -5,9 +5,11 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { liveSocketFor } from "../api/live-socket";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { jump, onFakeClock } from "./fake-clock";
+import { type ServedListViews, serveListViews } from "./live-socket-harness";
 import { statesOf } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
@@ -90,7 +92,6 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getAsksWaitingCount: api.getAsksWaitingCount,
-  getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
@@ -108,6 +109,10 @@ const originalApi = {
 };
 const originalMatchMedia = window.matchMedia;
 
+/** The list views Dispatch serves the shell (`serveListViews`), and the client the shell's live
+ *  socket belongs to, both let go after each row. */
+let served: { readonly client: QueryClient; readonly views: ServedListViews } | undefined;
+
 function setViewport(width: number): void {
   window.matchMedia = ((query: string) =>
     ({
@@ -124,8 +129,7 @@ function setViewport(width: number): void {
 
 /** The shell at `width`, at `at`, signed in as alice: `waiting` is what the count of the asks
  *  waiting on her answers, `unreadThreads` the threads she has not read, and `listedAgents` the
- *  sessions Dispatch lists. The Inbox is not answered: a read of it reaches the network, which
- *  fails the row. */
+ *  sessions Dispatch lists. The Inbox's view is not held, as no row here is on the Inbox. */
 function renderShellAt(
   width: number,
   waiting = 0,
@@ -143,8 +147,10 @@ function renderShellAt(
     total: unreadThreads,
   });
   // No secrets broker, which is a credential list that answered: the shell's one Inbox number
-  // is drawn only once every read it adds up has answered (`useInboxCount`).
-  api.getCredentialPending = async () => null;
+  // is drawn only once every read it adds up has answered (`useInboxCount`). The shell holds the
+  // credential requests' view, which Dispatch answers with `null`.
+  const views = serveListViews();
+  views.credentials.serve(null);
   api.listIssues = async () => [
     {
       advances: [],
@@ -205,6 +211,7 @@ function renderShellAt(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
+  served = { client: queryClient, views };
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[at]}>
@@ -217,6 +224,11 @@ function renderShellAt(
 
 afterEach(() => {
   cleanup();
+  if (served !== undefined) {
+    liveSocketFor(served.client).close();
+    served.views.restore();
+    served = undefined;
+  }
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;
   window.sessionStorage.removeItem("dispatch.agents.open:alice");

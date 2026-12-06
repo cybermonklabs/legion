@@ -17,7 +17,7 @@ import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
-import { credentialPendingQuery } from "../features/credentials/pending";
+import { credentialPendingQuery, useCredentialRequestsView } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
@@ -25,6 +25,7 @@ import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
+  listSnapshotFrame,
   RESTART_RECONNECT_MS,
 } from "./live-socket-harness";
 
@@ -451,32 +452,71 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
   }
 });
 
-test("the credential list held null is asked again after a gap", async () => {
+// A Dispatch with no secrets broker answers the credential requests' view with `null`. A gap is
+// the one moment the server may have restarted, perhaps with a broker configured: the view's
+// resume on the next socket is answered with what that server holds, so the list comes back with
+// no read of the route, and a rotation, which is no gap, changes nothing.
+test("the credential list held null comes back from the view's resume after a gap, and the route is never read", async () => {
   jest.useFakeTimers();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  sockets.restore();
+  sockets = installFakeLiveSockets({ answerCredentialRequests: false });
+  const getCredentialPending = spyOn(api, "getCredentialPending");
   const queryClient = newClient();
-  let hook: { unmount: () => void } | undefined;
+  const hook = renderHook(
+    () => {
+      useEventFeed();
+      useCredentialRequestsView();
+      return useQuery(credentialPendingQuery()).data;
+    },
+    { wrapper: wrapperFor(queryClient) }
+  );
   try {
-    // A Dispatch with no secrets broker answered the list with `null`, which no refresh asks again.
-    await queryClient.prefetchQuery(credentialPendingQuery());
-    expect(queryClient.getQueryData(credentialPendingQuery().queryKey)).toBeNull();
-    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-    openFeed();
+    const { socket } = openFeed();
+    receive(
+      socket,
+      listSnapshotFrame(socket.subscribed("credential_requests").sub, {
+        broker: "none",
+        pending: null,
+        total: 0,
+      })
+    );
+    await waitFor(() => expect(hook.result.current).toBeNull());
 
-    // A rotation is no gap, and asks nothing.
+    // A rotation is no gap: the view resumes there, and the list stays as it was.
     rotate();
     await advance(150);
-    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(hook.result.current).toBeNull();
 
-    // A gap is the one moment the server may have restarted, perhaps with a broker configured. A
-    // replay that covers the gap says nothing of that, so the list is asked again even then.
+    // The server restarts with a broker configured, which lists a request, and the view's resume
+    // on the next socket is answered with it.
     const before = sockets.sockets.length;
     act(() => sockets.latest().restart());
     await waitFor(() => expect(sockets.sockets).toHaveLength(before + 1));
-    openFeed("0", true);
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(2));
+    const { socket: next } = openFeed("0", true);
+    const resumed = next.subscribed("credential_requests");
+    expect(resumed.resume, "the view's own resume, not a new subscribe").toBeDefined();
+    receive(
+      next,
+      listSnapshotFrame(resumed.sub, {
+        broker: "answered",
+        pending: [
+          {
+            dispatch_scopes: null,
+            identifiers: ["DEMO_API_KEY"],
+            kind: "agent_secret",
+            reason: "",
+            record_id: "record-1",
+            requested_at: "2026-11-19T09:00:00Z",
+            session: { enrollment: null, request: null },
+          },
+        ],
+        total: 1,
+      })
+    );
+    await waitFor(() => expect(hook.result.current?.pending).toHaveLength(1));
+    expect(getCredentialPending).not.toHaveBeenCalled();
   } finally {
-    hook?.unmount();
+    hook.unmount();
     getCredentialPending.mockRestore();
     realClock();
   }

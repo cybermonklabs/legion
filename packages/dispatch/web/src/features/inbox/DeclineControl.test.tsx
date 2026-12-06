@@ -10,17 +10,19 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import type { Ask, AskRead, DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
+import { inboxQuery, useInboxView } from "./inbox-query";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -528,27 +530,36 @@ test("a read of the thread asked before a decline answered does not put back the
   }
 });
 
-/** The Inbox's own rows, by id, as its list draws them from its one read (`inboxQuery`). */
+/** The Inbox's own rows, by id in id order, as its list draws them from its one read
+ *  (`inboxQuery`), the Inbox's view held as the page holds it. */
 function InboxRows(): ReactNode {
+  useInboxView();
   const rows = useQuery(inboxQuery()).data;
-  return <output data-testid="inbox-rows">{rows?.map((row) => row.id).join(" ")}</output>;
+  return (
+    <output data-testid="inbox-rows">
+      {rows
+        ?.map((row) => row.id)
+        .sort()
+        .join(" ")}
+    </output>
+  );
 }
 
-// A decline takes its row out of the Inbox at once. An Inbox read asked while the decline is out -
-// an event's refresh, another surface's read - would reach Dispatch before the decline did, and
-// bring the declined question back into the list while the decline is still going through. It
-// waits for the decline's answer, and then reads what Dispatch holds after it.
-test("an Inbox read asked while a decline is out waits for its answer, and brings no row back", async () => {
+// A decline takes its row out of the Inbox at once. A frame of the Inbox's view that comes while
+// the decline is out - Dispatch reading the view again for another write - can be composed before
+// Dispatch took the decline, and would bring the declined question back into the list while the
+// decline is still going through. It waits for the decline's answer, lands without the declined
+// row, and Dispatch's next frame carries what it holds after the decline.
+test("a frame of the Inbox's view that comes while a decline is out waits for its answer, and brings no row back", async () => {
   const user = userEvent.setup();
   const open = openAsk();
   const declined = declinedAsk("");
   const out = Promise.withResolvers<Ask>();
   const other = issueAsk({ id: "ask-2" });
-  // What Dispatch lists before the decline is in, and after it: the declined question gone, and
-  // a question asked since.
-  let served: InboxRow[] = [issueAsk({ id: open.id }), other];
-  const after = [other, issueAsk({ id: "ask-3" })];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const asked = issueAsk({ id: "ask-3" });
+  // What Dispatch lists before the decline is in.
+  const views = serveListViews();
+  views.inbox.serve([issueAsk({ id: open.id }), other]);
   // Dispatch's own client (`main.tsx`), whose reads a write's holds keep back.
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -569,31 +580,30 @@ test("an Inbox read asked while a decline is out waits for its answer, and bring
   const listed = () => card.getByTestId("inbox-rows").textContent;
   try {
     await waitFor(() => expect(listed()).toBe("ask-1 ask-2"));
-    expect(getInbox).toHaveBeenCalledTimes(1);
     await user.click(await card.findByRole("button", { name: "Decline to answer" }));
     const dialog = card.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(listed()).toBe("ask-2"));
 
-    await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
-    });
-    // The read has started, and has asked Dispatch nothing.
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    // Dispatch has not taken the decline: its frame, which carries the question still open and
+    // edited, and a question asked since, waits.
+    await views.inbox.send([issueAsk({ id: open.id, question: "Edited?" }), other, asked]);
     expect(queryClient.getQueryState(inboxQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(listed()).toBe("ask-2");
 
-    served = after;
+    // Dispatch takes it: the held frame lands without the declined question, and the next frame
+    // carries what Dispatch holds after the decline.
     await act(async () => {
       out.resolve(declined);
     });
     await waitFor(() => expect(listed()).toBe("ask-2 ask-3"));
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await views.inbox.send([other, asked]);
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(listed()).toBe("ask-2 ask-3");
   } finally {
     view.unmount();
-    getInbox.mockRestore();
+    liveSocketFor(queryClient).close();
+    views.restore();
   }
 });
 
@@ -611,19 +621,20 @@ function askEvent(type: "ask.asked_of" | "ask.resolved", id: string): DispatchEv
   } as DispatchEvent;
 }
 
-// The Inbox lists the questions other people ask, so an Inbox read held until a decline's answer,
-// however late, would keep back a question asked meanwhile that long. The decline's own event -
-// `ask.resolved` for its ask - says Dispatch has taken it: the held read goes then, and lists the
-// new question without the declined one while the decline's answer is still out. Another ask's
-// decline, or a hand-on of this ask, leaves the read held.
-test("an Inbox read held behind a decline goes on the decline's own event, and shows a question asked meanwhile before its answer", async () => {
+// The Inbox lists the questions other people ask, so a frame of the Inbox's view held until a
+// decline's answer, however late, would keep back a question asked meanwhile that long. The
+// decline's own event - `ask.resolved` for its ask - says Dispatch has taken it: the held frame
+// lands then, and lists the new question without the declined one while the decline's answer is
+// still out. Another ask's decline, or a hand-on of this ask, leaves the frame held.
+test("a frame of the Inbox's view held behind a decline lands on the decline's own event, and shows a question asked meanwhile before its answer", async () => {
   const user = userEvent.setup();
   const open = openAsk();
   const declined = declinedAsk("");
   const out = Promise.withResolvers<Ask>();
   const other = issueAsk({ id: "ask-2" });
-  let served: InboxRow[] = [issueAsk({ id: open.id }), other];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const asked = issueAsk({ id: "ask-3" });
+  const views = serveListViews();
+  views.inbox.serve([issueAsk({ id: open.id }), other]);
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -641,9 +652,6 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
   );
   const card = within(view.container);
   const listed = () => card.getByTestId("inbox-rows").textContent;
-  const readInboxAgain = () => {
-    void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() => expect(listed()).toBe("ask-1 ask-2"));
     await user.click(await card.findByRole("button", { name: "Decline to answer" }));
@@ -651,35 +659,32 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(listed()).toBe("ask-2"));
 
-    // Dispatch has not taken the decline, so a read that reached it now would list the question.
+    // Dispatch has not taken the decline, and somebody asks a new question: the frame, which
+    // carries the declined question still open and edited, waits.
+    await views.inbox.send([issueAsk({ id: open.id, question: "Edited?" }), other, asked]);
     await act(async () => {
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(listed()).toBe("ask-2");
 
     // Neither another ask's decline nor a hand-on of this one is this decline.
     await act(async () => {
       hearLiveEvent(queryClient, askEvent("ask.resolved", "ask-4"), "alice");
       hearLiveEvent(queryClient, askEvent("ask.asked_of", open.id), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
     expect(listed()).toBe("ask-2");
 
-    // Dispatch takes the decline, and somebody asks a new question meanwhile: the decline's event
-    // comes, and the read it held goes, with the refresh the event asks for behind it.
-    served = [other, issueAsk({ id: "ask-3" })];
+    // Dispatch takes the decline: its event comes, and the frame it held lands with the new
+    // question and without the declined one.
     await act(async () => {
       hearLiveEvent(queryClient, askEvent("ask.resolved", open.id), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
     await waitFor(() => expect(listed()).toBe("ask-2 ask-3"));
     // The decline is still out: its dialog stands until Dispatch answers it.
     expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeInTheDocument();
+    await views.inbox.send([other, asked]);
 
     await act(async () => {
       out.resolve(declined);
@@ -689,7 +694,8 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
     expect(listed()).toBe("ask-2 ask-3");
   } finally {
     view.unmount();
-    getInbox.mockRestore();
+    liveSocketFor(queryClient).close();
+    views.restore();
   }
 });
 

@@ -893,6 +893,14 @@ const ROWS: readonly WriteRow[] = [
     key: ["inbox"],
     kind: "comment",
   },
+  // The Inbox's view's body, whose next frame lands the corrected row in the Inbox's read.
+  {
+    answer: { asks: [{ id: "ask-1", thread: askThread() }], total: 1 },
+    copies: (answer) => threadCopies(answer, "asks", 0, "thread"),
+    family: "live inbox",
+    key: ["live", "inbox"],
+    kind: "comment",
+  },
   {
     answer: [insertComment(), quotingReply("comment")],
     copies: (answer) => [marksAt(answer, 0), marksAt(answer, 1, "reply_block")],

@@ -2,6 +2,7 @@ import type {
   AskThreadPage,
   AskThreadRow,
   CommentThreadPage,
+  InboxLiveBody,
   MessageThreadPage,
 } from "@legion/contracts";
 import {
@@ -33,6 +34,7 @@ import type {
   GraphEdge,
   GraphReferences,
   IDCandidate,
+  InboxRow,
   IssueDetails,
   IssueReferencesAnswer,
   MessageEventPayload,
@@ -150,7 +152,8 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       ? markedPages(answer, (page) => markEach(page, marked))
       : markEach(rowsOf<DispatchEvent>(answer), marked);
   },
-  /** The Inbox's ask rows (`inboxQuery`, `["inbox"]`), each with its thread. */
+  /** The Inbox's ask rows (`inboxQuery`, `["inbox"]`), each with its thread. A frame of the
+   *  Inbox's view that carries a corrected row replaces the row written here. */
   inbox: ofKind("comment", markedAskRows),
   /** An issue's details (`["issue", key]`): the name of each version of each of its documents.
    *  Its references read (`["issue", key, "references"]`, the Artifacts tab's): each row of
@@ -174,6 +177,13 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** An issue's messages (`["issue-messages", key]`) and the margin's pinned ones
    *  (`["issue-messages", key, "margin-pinned", …]`). */
   "issue-messages": ofKind("message", markedMessageReads),
+  /** The Inbox's view's body (`["live", "inbox"]`): its ask rows, each with its thread, which the
+   *  next frame lands in the Inbox's read from. */
+  "live inbox": ofKind("comment", (answer, post) => {
+    const body = answer as InboxLiveBody;
+    const asks = markedAskRows(body.asks, post) as InboxRow[] | undefined;
+    return asks === undefined ? undefined : { ...body, asks };
+  }),
   /** The reader's answers and ask replies (`["me", "answers"]`, pages): each reply's body. */
   "me answers": ofKind("comment", (answer, post) =>
     isPages<MyAnswersResponse>(answer)
@@ -301,6 +311,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-daemon": "a project's Legion daemon setting",
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
+  "live credential_requests":
+    "the credential requests' view's body: the requests waiting on the reader, as `credential-pending` holds them",
   "machine-logins": "the reader's machine logins",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",

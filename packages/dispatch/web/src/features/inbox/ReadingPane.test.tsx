@@ -1153,10 +1153,10 @@ test("an approval of two documents answers the ask at the revision shown", async
     // The refresh's reads land before the stubs go, so none reaches the network.
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
-    // The reader's ask counts too: a settled answer reads them again.
+    // The reader's ask counts too: a settled answer reads them again. The Inbox's rows come from
+    // its view, so no write reads them (R8 of dispatch://INFRA-7334).
     const expected = [
       myAsksKey,
-      ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
       ["issues"],
@@ -1168,6 +1168,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     ];
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
+    expect(keys).not.toContainEqual(["inbox"]);
   } finally {
     // The view goes before the stubs: a refresh it starts after `isFetching` read 0 then has no
     // observer to run for, where with the stubs gone first it read the version from the network.
@@ -1226,9 +1227,9 @@ test("an Inbox approval refreshes the project document list and reference card",
       referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
     }).toEqual({ projectList: true, referenceCard: true });
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    // The Inbox's rows come from its view, so the approval reads none of them again.
     const expected = [
       myAsksKey,
-      ["inbox"],
       ["projects"],
       projectList,
       referenceCard,
@@ -1240,6 +1241,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     ];
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
+    expect(keys).not.toContainEqual(["inbox"]);
   } finally {
     view.unmount();
     answerAsk.mockRestore();

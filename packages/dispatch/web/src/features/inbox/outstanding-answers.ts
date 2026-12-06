@@ -12,12 +12,13 @@ import {
 } from "react";
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { myAsksKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
+import { inboxQuery } from "./inbox-query";
 
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
  *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
@@ -67,16 +68,17 @@ export interface OutstandingAnswerWrite<TVariables> {
  * and by an Inbox's alike, around what the surface writes it with (`surfaceOf`, for each press).
  * A write that takes its ask's row out of the Inbox's read (`removesRow`: an answer, a decline)
  * takes it out the moment it goes, puts it back where the server refuses it, and holds the
- * Inbox's reads until Dispatch has taken it (`holds`: its answer, or the ask's `ask.answered` or
- * `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one asked before could be answered with
- * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
- * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
- * recorded answer, a question back, a reply - takes nothing out and holds no read. Every write
- * of these reads the reader's ask counts again once it settles (`myAsksKey`): an answer, a
- * decline or a question back moves whose turn the ask is, which the Inbox number counts, and the
- * counts hold no row to take out at once. The write is inline: the surface shows a refusal
- * itself, over what the reader wrote, so the shell's indicator carries the write only while it
- * is out.
+ * frames of the Inbox's view out of its read until Dispatch has taken it (`holds`: its answer, or
+ * the ask's `ask.answered` or `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one Dispatch
+ * read before could hold the row still. The Inbox lists the asks other people open, so the hold
+ * ends on the event rather than wait out an answer that is late. Either way the row stays as the
+ * write left it until a frame carries it (`api/live-list-projection.ts`). A write that leaves the
+ * row alone - a change to a recorded answer, a question back, a reply - takes nothing out and
+ * holds no read. Every write of these reads the reader's ask counts again once it settles
+ * (`myAsksKey`): an answer, a decline or a question back moves whose turn the ask is, which the
+ * Inbox number counts, and the counts hold no row to take out at once. The write is inline: the
+ * surface shows a refusal itself, over what the reader wrote, so the shell's indicator carries
+ * the write only while it is out.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -102,10 +104,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       return { rows };
     },
     onError: (error, press, before) => {
-      if (before !== undefined) {
-        queryClient.setQueryData(inboxQuery().queryKey, before.rows);
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
-      }
+      if (before !== undefined) queryClient.setQueryData(inboxQuery().queryKey, before.rows);
       surfaceOf(press).onError?.(error, press, before);
     },
     onSettled: (_data, _error, press) => {

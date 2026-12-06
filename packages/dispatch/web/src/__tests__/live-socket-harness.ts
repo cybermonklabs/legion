@@ -1,6 +1,7 @@
 import { spyOn } from "bun:test";
 import type { CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
+import { act } from "@testing-library/react";
 
 import type { LiveList } from "../api/live-list-projection";
 import { RECONNECT_SPREAD_MS } from "../api/live-socket";
@@ -22,7 +23,7 @@ import type {
   LiveUnsubscribe,
   LiveView,
 } from "../api/types";
-import { KEYS } from "../features/delivery/lib/applyDelta";
+import { KEYS, ORDERS } from "../features/delivery/lib/applyDelta";
 
 type Listener = (event: Event) => void;
 
@@ -31,12 +32,22 @@ type Listener = (event: Event) => void;
  *  not always fire. */
 export const RESTART_RECONNECT_MS = 10;
 
+/** What a fake socket does of its own (`installFakeLiveSockets`). */
+interface FakeSocketBehaviour {
+  /** Answers a `credential_requests` subscribe at once with a snapshot of no requests. */
+  readonly answersCredentialRequests: boolean;
+  /** Opens a moment after the page makes it, as a Dispatch that takes every socket does, rather
+   *  than waiting for the test's `open`. */
+  readonly opensAtOnce: boolean;
+  /** Told each frame the page sends, once it is recorded. */
+  readonly heard: ((socket: FakeLiveSocket, frame: LiveClientFrame) => void) | undefined;
+}
+
 /** A WebSocket the test drives: `open`, `receive` and `drop` act as the server; `sent` is every
  *  frame the page sent. `close`, called by the page, only records its code, as a browser fires its
  *  close event later and the page has already let the socket go. A `credential_requests`
- *  subscribe is answered at once with a snapshot of no requests, as `network.ts` answers
- *  `GET /api/v1/credential-requests` with none, unless the test said otherwise
- *  (`installFakeLiveSockets`). */
+ *  subscribe is answered at once with a snapshot of no requests, as a broker with none for the
+ *  reader answers, unless the test said otherwise (`installFakeLiveSockets`). */
 export class FakeLiveSocket {
   readyState = 0;
   readonly sent: LiveClientFrame[] = [];
@@ -46,9 +57,15 @@ export class FakeLiveSocket {
   constructor(
     readonly url: string,
     registry: FakeLiveSocket[],
-    private readonly answersCredentialRequests = true
+    private readonly behaviour: FakeSocketBehaviour
   ) {
     registry.push(this);
+    // The page listens on the socket once it has made it, in the same task.
+    if (behaviour.opensAtOnce) {
+      queueMicrotask(() => {
+        if (this.readyState === 0) this.open();
+      });
+    }
   }
 
   addEventListener(type: string, listener: Listener): void {
@@ -69,12 +86,13 @@ export class FakeLiveSocket {
     const frame = JSON.parse(data) as LiveClientFrame;
     this.sent.push(frame);
     if (
-      this.answersCredentialRequests &&
+      this.behaviour.answersCredentialRequests &&
       frame.type === "subscribe" &&
       frame.view.kind === "credential_requests"
     ) {
       this.receive(listSnapshotFrame(frame.sub, NO_CREDENTIAL_REQUESTS));
     }
+    this.behaviour.heard?.(this, frame);
   }
 
   close(code = 1000): void {
@@ -150,16 +168,25 @@ export interface FakeLiveSockets {
 
 /** Replaces `WebSocket` with FakeLiveSocket until `restore`. `latest` is the socket the page
  *  opened last. `answerCredentialRequests: false` leaves a `credential_requests` subscribe
- *  unanswered, for a test that answers it itself. */
+ *  unanswered, for a test that answers it itself; `opensAtOnce` opens each socket a moment after
+ *  the page makes it; `heard` is told each frame the page sends. */
 export function installFakeLiveSockets(
-  options: { readonly answerCredentialRequests?: boolean } = {}
+  options: {
+    readonly answerCredentialRequests?: boolean;
+    readonly opensAtOnce?: boolean;
+    readonly heard?: (socket: FakeLiveSocket, frame: LiveClientFrame) => void;
+  } = {}
 ): FakeLiveSockets {
   const original = globalThis.WebSocket;
   const sockets: FakeLiveSocket[] = [];
-  const answers = options.answerCredentialRequests ?? true;
+  const behaviour: FakeSocketBehaviour = {
+    answersCredentialRequests: options.answerCredentialRequests ?? true,
+    opensAtOnce: options.opensAtOnce ?? false,
+    heard: options.heard,
+  };
   globalThis.WebSocket = class extends FakeLiveSocket {
     constructor(url: string | URL) {
-      super(String(url), sockets, answers);
+      super(String(url), sockets, behaviour);
     }
   } as unknown as typeof WebSocket;
   return {
@@ -325,6 +352,246 @@ export function inboxTestList(fallback: InboxRow[] = []): {
       },
     },
     routeReads: () => reads,
+  };
+}
+
+/** What Dispatch holds for one list view a page's test stands in for, and the frames it sends of
+ *  it (`serveListViews`). `Held` is what the view's body says: the rows, or for the credential
+ *  requests `null` where Dispatch has no broker. */
+export interface ServedList<Held> {
+  /** What Dispatch holds from now on: what the next subscribe of the view is answered with, and
+   *  each frame `send` sends. A function is read each time, so a test's own record of what
+   *  Dispatch holds - one a write's answer changes - is what the view reads. Sends no frame. */
+  serve(held: Held | (() => Held)): void;
+  /** What Dispatch holds now. */
+  served(): Held;
+  /** Dispatch reads the view again, holding `held` from now on where it is given: each
+   *  subscription of the view on an open socket gets one delta of the rows that came or changed
+   *  since the last frame it was sent and the ids that left - none where nothing moved - inside
+   *  `act`, which waits for the frame's landing. */
+  send(held?: Held): Promise<void>;
+  /** Dispatch answers nothing of the view from now on, as a read of it still out: a subscribe
+   *  waits, and `send` sends nothing, until `release`. */
+  hold(): void;
+  /** Dispatch answers what `hold` held back, as it holds now: each subscribe that waited gets its
+   *  snapshot, and each other subscription the delta `send` sends, inside `act`. */
+  release(): Promise<void>;
+  /** Every subscribe of the view the page sent, across its sockets, in order. */
+  subscribes(): LiveSubscribe[];
+  /** How many frames Dispatch sent of the view, snapshots and deltas. */
+  frames(): number;
+}
+
+/** The reader's credential requests as Dispatch holds them (`serveListViews`): a `ServedList`,
+ *  and whether Dispatch's last read of its broker failed. */
+export interface ServedCredentials extends ServedList<readonly CredentialPendingRow[] | null> {
+  /** Dispatch's reads of the broker fail from now on (`true`), or answer again (`false`): its view
+   *  keeps the rows it held and says the broker is `unavailable`. Sends no frame. */
+  brokerUnavailable(unavailable: boolean): void;
+}
+
+/** Dispatch's two list views on every socket a page opens (`serveListViews`). */
+export interface ServedListViews {
+  readonly sockets: FakeLiveSockets;
+  /** The Inbox's rows (`inbox`), none until a test serves some. */
+  readonly inbox: ServedList<readonly InboxRow[]>;
+  /** The reader's credential requests (`credential_requests`), none until a test serves some. */
+  readonly credentials: ServedCredentials;
+  restore(): void;
+}
+
+/** One list view's subscription Dispatch answers: the socket it is on, the `seq` of the last frame
+ *  it was sent, and what that frame left the page holding - each row's JSON by its id, whether the
+ *  body's list was `null`, and the body's other fields as JSON. */
+interface ServedSubscription {
+  readonly socket: FakeLiveSocket;
+  readonly sub: string;
+  seq: number;
+  sent: Map<string, string>;
+  none: boolean;
+  fields: string;
+}
+
+/** One served list view's own side: its kind, its list, its body for what it holds, and the
+ *  frames and subscriptions it answers. */
+function servedList<L extends keyof ListRows>(
+  kind: "inbox" | "credential_requests",
+  list: L,
+  bodyOf: (rows: ListRows[L][] | null) => CredentialRequestsLiveBody | InboxLiveBody
+) {
+  const key = KEYS[list] as (row: ListRows[L]) => string;
+  const order = ORDERS[list] as (a: ListRows[L], b: ListRows[L]) => number;
+  type Held = readonly ListRows[L][] | null;
+  let source: () => Held = () => [];
+  let frames = 0;
+  const subscriptions: ServedSubscription[] = [];
+  const subscribes: LiveSubscribe[] = [];
+  const sorted = () => {
+    const held = source();
+    return held === null ? null : [...held].sort(order);
+  };
+  const sentOf = (rows: ListRows[L][] | null) =>
+    new Map((rows ?? []).map((row) => [key(row), JSON.stringify(row)]));
+  const serve = (held: Held | (() => Held)) => {
+    if (typeof held === "function") {
+      source = held;
+    } else {
+      const rows = held === null ? null : [...held];
+      source = () => rows;
+    }
+  };
+  /** The body's fields beside its list, which a delta sends whole. */
+  const fieldsOf = (body: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(body).filter(([field]) => field !== list));
+  /** The delta that brings `subscription` from what it was last sent to what Dispatch holds,
+   *  `all` sending every row held whether it moved or not (a resume's answer); undefined where
+   *  nothing moved. */
+  const deltaFor = (subscription: ServedSubscription, all: boolean) => {
+    const rows = sorted();
+    const upsert = (rows ?? []).filter(
+      (row) => all || subscription.sent.get(key(row)) !== JSON.stringify(row)
+    );
+    const ids = new Set((rows ?? []).map(key));
+    const remove = [...subscription.sent.keys()].filter((id) => !ids.has(id));
+    const toggled = (rows === null) !== subscription.none;
+    const body = bodyOf(rows) as unknown as Record<string, unknown>;
+    const fields = fieldsOf(body);
+    const moved =
+      toggled ||
+      upsert.length > 0 ||
+      remove.length > 0 ||
+      JSON.stringify(fields) !== subscription.fields;
+    if (!all && !moved) return undefined;
+    subscription.seq += 1;
+    subscription.sent = sentOf(rows);
+    subscription.none = rows === null;
+    subscription.fields = JSON.stringify(fields);
+    frames += 1;
+    // A broker that came or went replaces the list whole.
+    return listDeltaFrame(subscription.sub, String(subscription.seq), list, {
+      upsert: rows === null ? [] : upsert,
+      remove,
+      set: toggled ? body : fields,
+    });
+  };
+  let holding = false;
+  const waiting: { readonly socket: FakeLiveSocket; readonly frame: LiveSubscribe }[] = [];
+  /** Answers the page's subscribe `frame` on `socket`: a resume with one delta against the rows
+   *  the page holds, as Dispatch answers every one, and else a snapshot. */
+  const answer = (socket: FakeLiveSocket, frame: LiveSubscribe) => {
+    if (frame.resume !== undefined && "revs" in frame.resume) {
+      const resumed = frame.resume.revs.items?.[list] ?? {};
+      const subscription: ServedSubscription = {
+        socket,
+        sub: frame.sub,
+        seq: Number(frame.resume.seq),
+        sent: new Map(Object.keys(resumed).map((id) => [id, ""])),
+        none: false,
+        fields: "",
+      };
+      subscriptions.push(subscription);
+      const delta = deltaFor(subscription, true);
+      if (delta !== undefined) socket.receive(delta);
+      return;
+    }
+    const rows = sorted();
+    const body = bodyOf(rows);
+    subscriptions.push({
+      socket,
+      sub: frame.sub,
+      seq: 1,
+      sent: sentOf(rows),
+      none: rows === null,
+      fields: JSON.stringify(fieldsOf(body as unknown as Record<string, unknown>)),
+    });
+    frames += 1;
+    socket.receive(listSnapshotFrame(frame.sub, body));
+  };
+  /** Each subscription on an open socket gets the delta that brings it to what Dispatch holds. */
+  const sendDeltas = () => {
+    for (const subscription of subscriptions) {
+      if (subscription.socket.readyState !== 1) continue;
+      const delta = deltaFor(subscription, false);
+      if (delta !== undefined) subscription.socket.receive(delta);
+    }
+  };
+  return {
+    /** A frame of the page's on `socket`: a subscribe of this view is answered, an unsubscribe
+     *  forgets its subscription. */
+    heard(socket: FakeLiveSocket, frame: LiveClientFrame) {
+      if (frame.type === "unsubscribe") {
+        const at = subscriptions.findIndex((one) => one.socket === socket && one.sub === frame.sub);
+        if (at !== -1) subscriptions.splice(at, 1);
+        const held = waiting.findIndex(
+          (one) => one.socket === socket && one.frame.sub === frame.sub
+        );
+        if (held !== -1) waiting.splice(held, 1);
+        return;
+      }
+      if (frame.type !== "subscribe" || frame.view.kind !== kind) return;
+      subscribes.push(frame);
+      if (holding) waiting.push({ frame, socket });
+      else answer(socket, frame);
+    },
+    served: (): Held => source(),
+    serve,
+    async send(held?: Held) {
+      if (held !== undefined) serve(held);
+      if (holding) return;
+      await act(async () => sendDeltas());
+    },
+    hold: () => {
+      holding = true;
+    },
+    async release() {
+      holding = false;
+      await act(async () => {
+        for (const { frame, socket } of waiting.splice(0)) {
+          if (socket.readyState === 1) answer(socket, frame);
+        }
+        sendDeltas();
+      });
+    },
+    subscribes: () => [...subscribes],
+    frames: () => frames,
+  };
+}
+
+/**
+ * Dispatch's list views as a page's test stands in for Dispatch: every socket the page opens
+ * opens a moment after it is made, and each `inbox` or `credential_requests` subscribe is answered
+ * with a snapshot of what Dispatch holds then (`ServedList.serve`), in Dispatch's order; a resume
+ * with one delta. `send` is Dispatch reading a view again after a write. Until `restore`.
+ */
+export function serveListViews(): ServedListViews {
+  const inbox = servedList("inbox", "asks", (rows) => ({
+    asks: rows ?? [],
+    total: rows?.length ?? 0,
+  }));
+  let brokerDown = false;
+  const credentials = servedList("credential_requests", "pending", (rows) => ({
+    pending: rows,
+    total: rows?.length ?? 0,
+    broker: rows === null ? "none" : brokerDown ? "unavailable" : "answered",
+  }));
+  const sockets = installFakeLiveSockets({
+    answerCredentialRequests: false,
+    opensAtOnce: true,
+    heard: (socket, frame) => {
+      inbox.heard(socket, frame);
+      credentials.heard(socket, frame);
+    },
+  });
+  return {
+    sockets,
+    inbox: inbox as ServedList<readonly InboxRow[]>,
+    credentials: {
+      ...(credentials as ServedList<readonly CredentialPendingRow[] | null>),
+      brokerUnavailable: (unavailable) => {
+        brokerDown = unavailable;
+      },
+    },
+    restore: sockets.restore,
   };
 }
 

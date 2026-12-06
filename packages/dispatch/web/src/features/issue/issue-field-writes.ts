@@ -29,7 +29,6 @@ import {
   cacheOf,
   everyField,
   fieldLook,
-  inboxKey,
   issueAnswer,
   issueLook,
   type Look,
@@ -523,11 +522,13 @@ function confirmLanding(
   });
 }
 
-/** Has the client read again what a pick of `issueKey` showed on, as Dispatch now holds it. */
+/** Has the client read again what a pick of `issueKey` showed on, as Dispatch now holds it: the
+ *  issue's detail and the lists of issues. The Inbox's rows of the issue are its view's, which
+ *  Dispatch reads again after the write, and a frame that carries such a row replaces the pick
+ *  shown over it (`features/inbox/inbox-query.ts`). */
 function readAgain(client: QueryClient, issueKey: string): void {
   void client.invalidateQueries({ queryKey: ["issue", issueKey] });
   void client.invalidateQueries({ queryKey: ["issues"] });
-  void client.invalidateQueries({ queryKey: inboxKey });
 }
 
 /** Holds each read out now on a cache a pick shows on that was sent before the answer `record`

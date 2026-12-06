@@ -8,7 +8,6 @@ import {
   replaceEqualDeep,
 } from "@tanstack/react-query";
 
-import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
@@ -24,7 +23,6 @@ import type {
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
-  InboxRow,
   IssueDetails,
   LegionIssueResponse,
   MyRepliesResponse,
@@ -40,23 +38,6 @@ export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
-  });
-
-/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
- *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
-export const inboxQuery = () =>
-  queryOptions({
-    queryKey: ["inbox"],
-    queryFn: async ({ client }) => {
-      const fetch = beginInboxFetch(client);
-      let asks: InboxRow[] | undefined;
-      try {
-        asks = await api.getInbox();
-        return asks;
-      } finally {
-        finishInboxFetch(client, fetch, asks);
-      }
-    },
   });
 
 /** The viewer's per-issue read/pin/dismiss state. */

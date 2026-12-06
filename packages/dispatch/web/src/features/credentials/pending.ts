@@ -1,58 +1,78 @@
-import { type Query, type QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryClient, useQuery } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { type LiveList, projectedReadQuery, useListView } from "../../api/live-list-projection";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 
-/** How long a credential request may sit unseen on an open tab before the poll below notices it:
- *  short enough that an approver waiting on it never feels the wait, long enough that one GET a
- *  tick, per open tab, is unremarkable broker load (`AgentRegistryPoller` polls the agent registry
- *  at the same cadence, for the same reason, but the two are independent constants - nothing ties
- *  them). */
-export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
-
-/** `null` is a Dispatch with no secrets broker; anything else - even an empty list - is one that
- *  answered. `enabled` and `refetchInterval` below both gate on this one fact through this one
- *  function, so the two can never drift apart: a `null`-holding query can neither fetch again on
- *  its own nor have the poll armed for it. */
-function holdsList(query: Query<CredentialPendingResponse | null>): boolean {
-  return query.state.data !== null;
-}
+/** The reader's own credential requests as a list view (INFRA-7334): the `credential_requests`
+ *  view, which Dispatch keeps current from its broker reader - every 15 s, and at once after a
+ *  decision or a dismissal through Dispatch - projected into the read every credential reader
+ *  draws (`credentialPendingQuery`). Its body's `pending` is `null` on a Dispatch with no secrets
+ *  broker, and so is the read. A broker Dispatch could not read (`broker: "unavailable"`) fails
+ *  the read as the route answers it (503 `AGENT_SECRETS_UNAVAILABLE`): a read that already listed
+ *  the requests keeps them, as the view's body does, and a first read has none to show. A process
+ *  of an older build refuses the view, and the read is then the route's
+ *  (`GET /api/v1/credential-requests?approver=me`), read once for each run of refusals. */
+const credentialRequestsList: LiveList<"pending", CredentialPendingResponse | null> = {
+  view: { kind: "credential_requests" },
+  list: "pending",
+  bodyQuery: { queryKey: ["live", "credential_requests"] },
+  readQuery: { queryKey: ["credential-pending"] },
+  toRead: (body, rows) => {
+    if (body.broker === "unavailable") {
+      throw new ApiError(503, {
+        code: "AGENT_SECRETS_UNAVAILABLE",
+        error: "the secrets broker did not answer",
+      });
+    }
+    return body.pending === null ? null : { pending: rows };
+  },
+  rowsOf: (read) => read?.pending ?? [],
+  fallback: () => api.getCredentialPending(),
+};
 
 /** Every credential request waiting on the viewer, as the Inbox's credential-requests section
- *  lists them; `null` is a Dispatch with no secrets broker. The server reads its broker setting
- *  once, at boot, so the query holds that answer until the page reloads or the event feed starts
- *  again after a gap (`reaskHeldCredentialList`): it is never fetched again while it holds `null` -
- *  not when a page mounts another reader, the window regains focus, or the event feed refreshes
- *  every query - so a deployment without a broker asks once per page load and once per gap. Once
- *  it holds a list, it also asks again every `CREDENTIAL_POLL_INTERVAL_MS` while the page is
- *  visible: TanStack's interval timer keeps ticking on a hidden tab, but leaves its fetch a no-op
- *  there unless `refetchIntervalInBackground` is set, which this query leaves unset - since no
- *  Dispatch event tells the page a request arrived at or left the broker. */
-export const credentialPendingQuery = () =>
-  queryOptions({
-    enabled: holdsList,
-    queryKey: ["credential-pending"],
-    queryFn: () => api.getCredentialPending(),
-    refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
-  });
+ *  lists them; `null` is a Dispatch with no secrets broker. The read of the credential requests'
+ *  view (`credentialRequestsList`), which the shell holds on every signed-in page
+ *  (`useCredentialRequestsView`): each frame lands in it, and nothing reads it again on a timer,
+ *  on focus or on an event. A server restarted with a broker configured since answers the view's
+ *  resume with its list. */
+export const credentialPendingQuery = () => projectedReadQuery(credentialRequestsList);
 
-/** The event feed's first start after a gap - any reconnect but a 4001 rotation whose next socket
- *  opens, which no restart causes (`api/live-socket.ts`) - is the one moment the server may have
- *  restarted, perhaps with a broker configured, so it asks a held `null` again. The fetch runs
- *  over the held answer, so the list stays listed and empty while it is out and nothing blinks; a
- *  list that comes back makes the query an ordinary one that every refresh refetches. */
-export function reaskHeldCredentialList(queryClient: QueryClient): void {
-  const query = credentialPendingQuery();
-  if (queryClient.getQueryData(query.queryKey) !== null) return;
-  void queryClient.prefetchQuery({ ...query, staleTime: 0 });
+/** Holds the credential requests' view: the shell, on every signed-in page, so every reader of
+ *  `credentialPendingQuery` - the Inbox's section and number, Settings - draws what the broker
+ *  holds now. */
+export function useCredentialRequestsView(): void {
+  useListView(credentialRequestsList);
+}
+
+/** Resolves once the credential requests' read holds no request `recordId`: the frame that takes
+ *  it out has landed, or no read of the list is kept any more. What a dismissal waits for: the view
+ *  reads the broker at once after it, and its frame takes the row away. */
+export function untilRequestLeaves(client: QueryClient, recordId: string): Promise<void> {
+  const queryKey = credentialPendingQuery().queryKey;
+  const hash = hashKey(queryKey);
+  const holds = () =>
+    client
+      .getQueryData<CredentialPendingResponse | null>(queryKey)
+      ?.pending?.some((row) => row.record_id === recordId) === true;
+  if (!holds()) return Promise.resolve();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.query.queryHash !== hash) return;
+    if (event.type !== "removed" && holds()) return;
+    stop();
+    resolve();
+  });
+  return promise;
 }
 
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the
  *  list, empty where the broker is not configured (a deployment without one has none); while the
  *  list is `loading`, `requests` is empty and the Inbox claims nothing about them. `failed` means
- *  no list has ever loaded; a poll that fails after a list already loaded keeps reporting that
- *  list as `listed` rather than blanking it, since TanStack keeps the last good `data` on a
- *  refetch error and only clears it on the query's first, still-`isLoadingError`, attempt. */
+ *  no list has ever loaded: the view refused, or the route read after a refusal failed. A frame
+ *  that comes after a list loaded replaces that list, and the broker's failure keeps its rows in
+ *  the view's body, so a list once `listed` stays `listed`. */
 export interface CredentialRequests {
   requests: readonly CredentialPendingRow[];
   status: "failed" | "listed" | "loading";

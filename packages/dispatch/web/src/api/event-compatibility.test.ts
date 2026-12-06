@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
+import { inboxQuery } from "../features/inbox/inbox-query";
 import {
   architectureQuery,
   artifactTextQuery,
@@ -307,11 +308,14 @@ const projectWideReaders = (project: string): QueryKey[] => [
   ["issue-ancestors", project, "CORE-9"],
   projectIssuesQuery(project, []).queryKey,
 ];
+// The Inbox's rows come from its view, so no event refreshes its read (R8 of
+// dispatch://INFRA-7334), whatever the event names.
 const projectOthers = [
   ...projectReaders("OPS"),
   ...projectWideReaders("CORE"),
   ...issueReaders("CORE-1"),
   ...documentReaders(DOCUMENT),
+  inboxQuery().queryKey,
 ];
 
 for (const [owner, raw, own, others] of [
@@ -319,13 +323,23 @@ for (const [owner, raw, own, others] of [
     "issue",
     { issue_key: "CORE-1", project: "CORE" },
     issueReaders("CORE-1"),
-    [...issueReaders("CORE-2"), ...documentReaders(DOCUMENT), ...projectReaders("CORE")],
+    [
+      ...issueReaders("CORE-2"),
+      ...documentReaders(DOCUMENT),
+      ...projectReaders("CORE"),
+      inboxQuery().queryKey,
+    ],
   ],
   [
     "document",
     { artifact_id: DOCUMENT, project: "CORE" },
     documentReaders(DOCUMENT),
-    [...documentReaders(OTHER_DOCUMENT), ...issueReaders("CORE-1"), ...projectReaders("CORE")],
+    [
+      ...documentReaders(OTHER_DOCUMENT),
+      ...issueReaders("CORE-1"),
+      ...projectReaders("CORE"),
+      inboxQuery().queryKey,
+    ],
   ],
   ["project", { project: "CORE" }, projectReaders("CORE"), projectOthers],
   ["payload's project", { payload: { project: "CORE" } }, projectReaders("CORE"), projectOthers],

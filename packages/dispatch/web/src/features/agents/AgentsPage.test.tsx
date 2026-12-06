@@ -20,6 +20,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
@@ -35,6 +36,7 @@ import {
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
 } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -237,6 +239,10 @@ function renderAgents({
   /** The query client the page reads through, a plain one unless the case needs the app's own. */
   queryClient?: QueryClient;
 } = {}) {
+  // Dispatch's list views on the page's live socket: the shell holds the credential requests'
+  // view, which a Dispatch with no secrets broker answers with `null`.
+  const views = serveListViews();
+  views.credentials.serve(null);
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
@@ -388,6 +394,8 @@ function renderAgents({
       served[session] = state;
     },
     restore: () => {
+      liveSocketFor(queryClient).close();
+      views.restore();
       getBroadcast.mockRestore();
       getMyAgentState.mockRestore();
       createComment.mockRestore();

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { liveSocketFor } from "../api/live-socket";
 import type {
   AnswerAskInput,
   Artifact,
@@ -31,6 +32,7 @@ import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
+import { serveListViews } from "./live-socket-harness";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
@@ -3249,7 +3251,8 @@ test("a document ask links its project and document page", async () => {
     document: { name: "Design notes", project: "CORE", slug: "design-notes" },
     issue_key: null,
   });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([
+  const views = serveListViews();
+  views.inbox.serve([
     {
       ...input,
       last_reply: null,
@@ -3296,7 +3299,8 @@ test("a document ask links its project and document page", async () => {
     );
   } finally {
     view.unmount();
-    getInbox.mockRestore();
+    liveSocketFor(queryClient).close();
+    views.restore();
     whoAmI.mockRestore();
     getArtifactSubscribers.mockRestore();
   }

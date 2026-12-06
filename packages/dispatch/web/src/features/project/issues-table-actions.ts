@@ -419,7 +419,6 @@ export function useIssueTableActions({
       // of its own (`invalidateWaitingForPaused`, `useReadBound`).
       const listed = invalidateWaitingForPaused(client, ["issues"]);
       void client.invalidateQueries({ queryKey: ["issue"] });
-      void client.invalidateQueries({ queryKey: ["inbox"] });
       if (mayHaveChanged) await holdThrough(listed, press);
       // The bar's going and its hand-off are one render. This line runs outside any event of the
       // reader's - the turn a write's answer takes, or the read's own bound - so React would

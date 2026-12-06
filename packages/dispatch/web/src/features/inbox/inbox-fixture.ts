@@ -1,24 +1,25 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
 
-/** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
- *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
+/** The mocks every Inbox render needs: the signed-in login, and Dispatch's list views - the Inbox's
+ *  rows and the credential requests waiting on the reader (`views`); an open ask card also reads
+ *  its owner's subscribers and its backlinks. */
 export interface InboxApiMocks {
   whoAmI: Mock<typeof api.whoAmI>;
   getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   getArtifactSubscribers: Mock<typeof api.getArtifactSubscribers>;
   getReferences: Mock<typeof api.getReferences>;
-  getCredentialPending: Mock<typeof api.getCredentialPending>;
+  views: ServedListViews;
 }
 
 /** Installs the shared fixtures `Inbox.test.tsx`, `Inbox.reading-view.test.tsx` and
  *  `InboxDrawer.test.tsx` all build on: call once at module scope. The returned object is stable
  *  across the file's `beforeEach` cycles even though what it holds is replaced each time, so a
- *  test may still override one mock's resolution in place
- *  (`mocks.getCredentialPending.mockResolvedValue(...)`). */
+ *  test may still serve its own rows in place (`mocks.views.inbox.serve(...)`). */
 export function installInboxApiMocks(): InboxApiMocks {
   const mocks = {} as InboxApiMocks;
   beforeEach(() => {
@@ -28,9 +29,7 @@ export function installInboxApiMocks(): InboxApiMocks {
       kind: "user",
       login: "alice",
     });
-    mocks.getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
-      pending: [],
-    });
+    mocks.views = serveListViews();
     mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
     mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
     mocks.getReferences = spyOn(api, "getReferences").mockResolvedValue({
@@ -40,7 +39,7 @@ export function installInboxApiMocks(): InboxApiMocks {
   });
   afterEach(() => {
     mocks.whoAmI.mockRestore();
-    mocks.getCredentialPending.mockRestore();
+    mocks.views.restore();
     mocks.getIssueSubscribers.mockRestore();
     mocks.getArtifactSubscribers.mockRestore();
     mocks.getReferences.mockRestore();
@@ -127,7 +126,7 @@ export function issueAsk(
   return withWaitingOnPerson(row, projectDefault);
 }
 
-/** Resolves `getAsk` for each row's full thread from the same fixtures `getInbox` already seeded. */
+/** Resolves `getAsk` for each row's full thread from the same rows the Inbox's view serves. */
 export function mockAskReads(rows: readonly InboxRow[]) {
   return spyOn(api, "getAsk").mockImplementation(async (id: string) => {
     const ask = rows.find((row) => row.id === id);

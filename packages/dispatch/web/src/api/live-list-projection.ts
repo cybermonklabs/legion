@@ -7,15 +7,16 @@
 // Inbox's `useInboxReads`, `keepAnswer` in `features/issue/issue-field-writes.ts`, the
 // thread-seeding guard of `api/event-feed.ts`), and a write's read hold of the key
 // (`holdBackReads`) keeps the frame out until the hold ends, as it keeps a fetch out. A writer's
-// local patch of a row of the read stays until a frame that carries that row replaces it. A
-// process of an older build refuses a list view it does not serve (`INVALID_FRAME`); the kind's
-// fallback then reads its route once, into the read, for each run of such refusals in a row.
+// local patch of a row of the read stays until a frame that carries that row replaces it, and a
+// frame that comes while a write holds the read back carries none. A process of an older build
+// refuses a list view it does not serve (`INVALID_FRAME`); the kind's fallback then reads its
+// route once, into the read, for each run of such refusals in a row.
 //
 // A kind is a `LiveList`: its view, the keys of its body and of its read, how the read is made from
-// the body's rows, and its fallback. A page holds the view by observing `listViewQuery(list)`, and
-// reads the read by `projectedReadQuery(list)`, which is the read's own options: live-owned
-// (`meta.live`), so the event feed's refreshes pass it by, and never stale, so no focus or
-// reconnect asks it again.
+// the body's rows, and its fallback. A page holds the view while it observes `listViewQuery(list)`
+// (`useListView`), and reads the read by `projectedReadQuery(list)`, which is the read's own
+// options: live-owned (`meta.live`), so the event feed's refreshes pass it by, and never stale, so
+// no focus or reconnect asks it again.
 import type {
   CredentialRequestsLiveBody,
   CredentialRequestsLiveView,
@@ -29,11 +30,14 @@ import {
   type QueryFunctionContext,
   type QueryKey,
   queryOptions,
+  replaceEqualDeep,
+  useQuery,
 } from "@tanstack/react-query";
 
 import { KEYS, ORDERS } from "../features/delivery/lib/applyDelta";
 import { type LiveListHandlers, liveSocketFor } from "./live-socket";
 import { LIVE } from "./queries";
+import { readsHeldBack } from "./query-client";
 
 /** The list a list view sends its rows in, by its name in the body: a `credential_requests`
  *  view's `pending`, an `inbox` view's `asks`. */
@@ -72,6 +76,10 @@ export interface LiveList<L extends LiveListName, R> {
   readonly rowsOf: (read: R) => readonly RowOf<L>[];
   /** Reads the route the view replaces, once, for the read: the answer of a run of refusals. */
   readonly fallback: () => Promise<R>;
+  /** What each answer of the read runs inside, the view's and the route's alike, where the kind
+   *  has one: the Inbox counts each as one of its reads for the threads its rows seed
+   *  (`beginInboxFetch`, `features/inbox/ask-thread-freshness.ts`). */
+  readonly answering?: (client: QueryClient, answer: () => Promise<R>) => Promise<R>;
 }
 
 /** What the projection keeps of one kind on one client. */
@@ -82,8 +90,15 @@ interface Projection {
   frames: number;
   landed: number;
   /** Each row a writer changed in the read by hand, by its key: `local` until a frame carries that
-   *  row, and `carried` once one has, which the next landing replaces with the frame's. */
+   *  row, and `carried` once one has, which the next landing replaces with the frame's. A frame
+   *  that comes while a write holds the read back (`readsHeldBack`) carries no patch: Dispatch may
+   *  have composed it before it took the write. */
   readonly patches: Map<string, "local" | "carried">;
+  /** Each row as Dispatch last sent it into the read, by its key: what the read's last answer took
+   *  from the view's body or the route, a row a writer has patched since keeping the one before.
+   *  A writer that puts a row back as it was there - a refused write's rollback - patches nothing,
+   *  so a frame held back while the write was out lands that row. */
+  served: Map<string, unknown>;
   /** The read's data as of the last change of it heard, which a writer's patch is told apart
    *  from. */
   shown: unknown;
@@ -115,6 +130,13 @@ export function listViewQuery<L extends LiveListName, R>(list: LiveList<L, R>) {
   });
 }
 
+/** Holds `list`'s view while the calling component is mounted. The holder draws nothing of the
+ *  view's body, which reaches the page through the read it is projected into
+ *  (`projectedReadQuery`), so no frame renders it. */
+export function useListView<L extends LiveListName, R>(list: LiveList<L, R>): void {
+  useQuery({ ...listViewQuery(list), notifyOnChangeProps: [] });
+}
+
 /** The options of the read `list`'s view replaces, live-owned: its function answers from the
  *  view's body, subscribing the view where nothing holds it, and sends no request, so the event
  *  feed's refreshes pass it by (`meta.live`) and no focus or reconnect asks it again. It keeps
@@ -124,7 +146,10 @@ export function projectedReadQuery<L extends LiveListName, R>(list: LiveList<L, 
   return queryOptions({
     meta: { live: true },
     queryKey: list.readQuery.queryKey,
-    queryFn: (context) => answer(context, list),
+    queryFn: (context) =>
+      list.answering === undefined
+        ? answer(context, list)
+        : list.answering(context.client, () => answer(context, list)),
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: Number.POSITIVE_INFINITY,
@@ -143,9 +168,13 @@ async function answer<L extends LiveListName, R>(
   if (body === undefined && !projection.fallbackDue) {
     // The view's first answer, which also subscribes it where nothing holds it yet, unless a
     // process refuses it first.
-    await Promise.race([client.fetchQuery(listViewQuery(list)), projection.refusal.promise]);
-    // A delta may have followed the snapshot before this turn.
-    body = client.getQueryData<ListBodies[L]>(list.bodyQuery.queryKey);
+    const first = await Promise.race([
+      client.fetchQuery(listViewQuery(list)),
+      projection.refusal.promise,
+    ]);
+    // A delta may have followed the snapshot before this turn. A view nothing holds may be
+    // collected (`gcTime` 0) before this turn, and its first answer is then the read's still.
+    body = client.getQueryData<ListBodies[L]>(list.bodyQuery.queryKey) ?? first ?? undefined;
   }
   if (projection.fallbackDue || body === undefined) {
     projection.fallbackDue = false;
@@ -217,14 +246,17 @@ function projectionOf<L extends LiveListName, R>(
         // Dispatch took the view: the body is the read's answer again.
         projection.fallbackDue = false;
         // Each patch whose row the frame carries - every row, for a snapshot - goes at the
-        // landing.
-        const changes = frame.type === "delta" ? frame.items[list.list] : undefined;
-        const ids =
-          frame.type === "snapshot"
-            ? [...projection.patches.keys()]
-            : [...((changes?.upsert ?? []) as RowOf<L>[]).map(key), ...(changes?.remove ?? [])];
-        for (const id of ids) {
-          if (projection.patches.has(id)) projection.patches.set(id, "carried");
+        // landing, unless a write holds the read back: the frame may predate that write, and
+        // would put back the row from before its press until Dispatch's next frame.
+        if (!readsHeldBack(client, list.readQuery.queryKey)) {
+          const changes = frame.type === "delta" ? frame.items[list.list] : undefined;
+          const ids =
+            frame.type === "snapshot"
+              ? [...projection.patches.keys()]
+              : [...((changes?.upsert ?? []) as RowOf<L>[]).map(key), ...(changes?.remove ?? [])];
+          for (const id of ids) {
+            if (projection.patches.has(id)) projection.patches.set(id, "carried");
+          }
         }
         land(client, list);
       },
@@ -242,6 +274,7 @@ function projectionOf<L extends LiveListName, R>(
     frames: 0,
     landed: 0,
     patches: new Map(),
+    served: new Map(),
     shown: client.getQueryData(list.readQuery.queryKey),
     fallbackDue: false,
     refusal: Promise.withResolvers<void>(),
@@ -274,23 +307,49 @@ function heard<L extends LiveListName, R>(
   if (event.query.queryHash !== readHash) return;
   if (event.type === "removed") {
     projection.patches.clear();
+    projection.served = new Map();
     projection.shown = undefined;
     return;
   }
   if (event.type !== "updated") return;
   const data = event.query.state.data as R | undefined;
+  const key = KEYS[list.list] as (row: RowOf<L>) => string;
   if (event.action.type === "success" && event.action.manual === true) {
-    const key = KEYS[list.list] as (row: RowOf<L>) => string;
     const before = projection.shown as R | undefined;
     const held = new Map(
       (before === undefined ? [] : list.rowsOf(before)).map((row) => [key(row), row])
     );
+    // A row put back as Dispatch last sent it, or one taken out that Dispatch never sent, is the
+    // writer's patch undone; any other change is a patch.
+    const patched = (id: string, row: RowOf<L> | undefined) => {
+      const served = projection.served.get(id);
+      const undone =
+        row === undefined
+          ? served === undefined
+          : served !== undefined && (served === row || replaceEqualDeep(served, row) === served);
+      if (undone) projection.patches.delete(id);
+      else projection.patches.set(id, "local");
+    };
     for (const row of data === undefined ? [] : list.rowsOf(data)) {
       const id = key(row);
-      if (held.get(id) !== row) projection.patches.set(id, "local");
+      if (held.get(id) !== row) patched(id, row);
       held.delete(id);
     }
-    for (const id of held.keys()) projection.patches.set(id, "local");
+    for (const id of held.keys()) patched(id, undefined);
+  } else if (event.action.type === "success") {
+    // An answer of the read: each row it took from Dispatch is what Dispatch last sent, and a
+    // patched row keeps what Dispatch sent before the patch.
+    const served = new Map<string, unknown>();
+    for (const row of data === undefined ? [] : list.rowsOf(data)) {
+      const id = key(row);
+      served.set(id, projection.patches.get(id) === "local" ? projection.served.get(id) : row);
+    }
+    for (const [id, patch] of projection.patches) {
+      if (patch === "local" && !served.has(id) && projection.served.has(id)) {
+        served.set(id, projection.served.get(id));
+      }
+    }
+    projection.served = served;
   }
   projection.shown = data;
   if (

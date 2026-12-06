@@ -3,7 +3,6 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import {
   buildDispatchReference,
@@ -14,7 +13,6 @@ import { issueProject } from "../lib/issue-key";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
-  inboxQuery,
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
@@ -37,7 +35,6 @@ import type {
   DocumentReferenceSummary,
   EventType,
   GraphReferences,
-  InboxRow,
   IssueDetails,
   IssueReferenceSummary,
   IssueSummary,
@@ -61,23 +58,18 @@ import { isViewer } from "./write-events";
  * existed, or by an older server mid-rollout - falls back to what any value could have moved.
  */
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
 /** The reader's ask counts (`myAsksKey`): the asks waiting on them over the whole Inbox and over
  *  one project, and each session's counts. They hold no row, so no test of cached rows decides
- *  them (`inboxRowsOf`, `inboxRowsDecidedByDefault`), and each rule below that can move one of
- *  them refreshes the whole prefix: an ask event, a reply in an ask's thread, a review of an
- *  approval request, a decision block's repair, an issue's close or reopen, an assignee or a
- *  project default moved from or to the viewer, the viewer's snooze, and an issue event of a type
- *  no branch routes. */
+ *  them, and each rule below that can move one of them refreshes the whole prefix: an ask event,
+ *  a reply in an ask's thread, a review of an approval request, a decision block's repair, an
+ *  issue's close or reopen, an assignee or a project default moved from or to the viewer, the
+ *  viewer's snooze, and an issue event of a type no branch routes. The Inbox's own rows are its
+ *  view's (`features/inbox/inbox-query.ts`), which Dispatch reads again for each of these writes,
+ *  and no event refreshes them here. */
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
-
-/** The Inbox and the reader's ask counts, pushed together, in this order, by the rules whose
- *  event can move an ask the Inbox lists: an ask that leaves or joins the Inbox, or whose turn or
- *  snooze moves, moves the counts too. */
-const INBOX_AND_ASK_COUNTS: readonly RefreshTarget[] = [{ queryKey: inboxKey }, ASK_COUNTS];
 
 /** An id as Dispatch stores it and every read of it writes it, a post's or a document's: a uuid,
  *  canonical and in lower case. */
@@ -289,22 +281,6 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
     : { ...target, when: (_data, query) => !answeredNotFound(query) };
 }
 
-/** The Inbox read (`inboxQuery`), when it holds a row of issue `key`'s open asks. */
-function inboxRowsOf(key: string): RefreshTarget {
-  return {
-    queryKey: inboxKey,
-    when: (data) => rowsOf<InboxRow>(data).some((row) => row.issue_key === key),
-  };
-}
-
-/** Every Inbox read that holds the row of ask `id`. */
-function inboxRowOfAsk(id: string): RefreshTarget {
-  return {
-    queryKey: inboxKey,
-    when: (data) => rowsOf<InboxRow>(data).some((row) => row.id === id),
-  };
-}
-
 /** Whether an ask is an open question nobody handed on: the person it waits on is then its
  *  issue's assignee, or its project's default while nobody holds the issue or the ask is on a
  *  project document (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an assignee move
@@ -314,27 +290,6 @@ function inboxRowOfAsk(id: string): RefreshTarget {
  *  tests it with this. */
 function openAndNotHandedOn(ask: Pick<Ask, "asked_of" | "state">): boolean {
   return ask.state === "open" && ask.asked_of === null;
-}
-
-/** Every Inbox read that holds an open ask of `project` whose person that project's default
- *  decides: the last step of `coalesce(a.asked_of, i.assignee, p.default_assignee)`, so an ask
- *  nobody handed on, on an issue nobody holds or on a project document. The Inbox read names no
- *  assignee (`inboxQuery`), so a reader's list holds every open ask she can see with the person
- *  the server resolved for it (`waiting_on_person`), whoever that is, and the assignee filter and
- *  the Asked-of badge read that field: moving the default moves it in every list holding such a
- *  row, not only in the two the event names. An issue row that does not say who holds its issue
- *  is counted as one nobody holds. */
-function inboxRowsDecidedByDefault(project: string): RefreshTarget {
-  return {
-    queryKey: inboxKey,
-    when: (data) =>
-      rowsOf<InboxRow>(data).some(
-        (row) =>
-          openAndNotHandedOn(row) &&
-          askProject(row) === project &&
-          (row.issue_key === null || (row.issue?.assignee ?? null) === null)
-      ),
-  };
 }
 
 /** Every ask list of an issue of `project` that holds an open question nobody handed on
@@ -460,8 +415,8 @@ function threadRowsOf(data: unknown): readonly MyReplyRow[] {
  *  shows its issue's title and priority, and whether it is listed at all turns on who waits on
  *  the ask (`myRepliesOwner` in the server's replies.go leaves out an open ask on an open issue
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
- *  assignee move changes for every ask nobody has handed on. Built like
- *  `inboxRowsOf`: it needs no field of the event's, so an older server's event reaches it too. */
+ *  assignee move changes for every ask nobody has handed on. It needs no field of the event's,
+ *  so an older server's event reaches it too. */
 function inboxThreadRowsOf(key: string): RefreshTarget {
   return {
     queryKey: inboxThreadsKey,
@@ -695,12 +650,11 @@ function isCommentLikeEvent(event: DispatchEvent): boolean {
   );
 }
 
-/** What an Inbox row reads of an ask or comment event: every ask event moves its ask's row (a
- *  follower, a hand-back between sections, an edit), and a reply in an ask's thread moves its
- *  `last_reply` and `waiting_on`. A comment outside every ask thread, and every message, moves no
- *  row: both write paths file a reply under the ask at the head of its thread (`ask_id`), and a
- *  delivery receipt names that ask too. A citation of an ask moves its row's backlink count, which
- *  the targets the event names restore (`changedReferenceTargets`). */
+/** What an Inbox row reads of an ask or comment event, which the reader's ask counts count over:
+ *  every ask event moves its ask's row (a follower, a hand-back between sections, an edit), and a
+ *  reply in an ask's thread moves its `last_reply` and `waiting_on`. A comment outside every ask
+ *  thread, and every message, moves no row: both write paths file a reply under the ask at the
+ *  head of its thread (`ask_id`), and a delivery receipt names that ask too. */
 function movesInboxRows(event: DispatchEvent): boolean {
   return (
     isAskEvent(event) ||
@@ -837,10 +791,8 @@ const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
  * moving that person moves the ask's thread into one person's Reply rows and out of the other's.
  *
  * A project-default write moves the person without touching the thread or naming an issue, so
- * it reads it for the two named people's whole Inbox as well, and every other reader's Inbox
- * tests the rows it holds (`inboxRowsDecidedByDefault`, from the project-default branch of
- * `ownerTargets`). An assignee write needs no such read: every reader's Inbox holds every open
- * ask of the issue, so the test against its rows (`inboxRowsOf`) finds each list it moves.
+ * it reads the two named people's ask counts as well (the project-default branch of
+ * `ownerTargets`).
  *
  * `thread_logins` names whose rows the write moved or reprinted - for an issue-less message the
  * thread root's author, which is the person whose Agent row it is, for a hand-on the person it
@@ -943,10 +895,10 @@ function issueWriteTargets(
 ): RefreshTarget[] {
   const changes = issueChanges(event);
   const moved = (field: string) => changes === undefined || changes.has(field);
-  // The priority an issue works at, and the issue it comes from, which every Inbox row and
-  // thread row of the issue shows: its own, or an event of its own when a write to an issue above
-  // it moves what it inherits (`changed` naming only `resolved_priority` and `priority_from`),
-  // which refreshes the issue's own detail as every event of it does.
+  // The priority an issue works at, and the issue it comes from, which every thread row of the
+  // issue shows: its own, or an event of its own when a write to an issue above it moves what it
+  // inherits (`changed` naming only `resolved_priority` and `priority_from`), which refreshes the
+  // issue's own detail as every event of it does.
   const priorityMoved = moved("priority") || moved("resolved_priority") || moved("priority_from");
   const created = event.type === "issue.created";
   const closed = event.type === "issue.closed";
@@ -990,17 +942,6 @@ function issueWriteTargets(
     targets.push(inboxThreadRowsOf(key));
   }
 
-  // An Inbox row shows its issue's title, status, priority and assignee, and lists an open ask
-  // only while its issue is open. A close drops the issue's rows, which a test against them finds.
-  // A reopen (`closed_at` moved, the issue left open) puts its open asks back, and the Inbox holds
-  // no row of a closed issue to test, so that refreshes it whole.
-  if (!created) {
-    if (moved("closed_at") && !closed) {
-      targets.push({ queryKey: inboxKey });
-    } else if (closed || moved("title") || moved("status") || priorityMoved || moved("assignee")) {
-      targets.push(inboxRowsOf(key));
-    }
-  }
   // The ask counts list an open ask only while its issue is open, so a close and a reopen move
   // every reader's, each session's entry among them. An assignee move hands the open asks nobody
   // handed on from the old assignee to the new one, both of whom the server names in
@@ -1385,7 +1326,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     appendCommentReads(targets, event);
   }
   if (movesInboxRows(event)) {
-    targets.push(...INBOX_AND_ASK_COUNTS);
+    targets.push(ASK_COUNTS);
   }
   if (movesOpenAsks(event)) {
     targets.push({ queryKey: projectsKey });
@@ -1439,29 +1380,26 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "settings.spec_source.updated") {
     return [];
   }
-  // The Settings table always, and the Inbox, issue, document and Reply-thread reads of a question
-  // the move carries: a project's default is the last step of the chain that decides who a
-  // question reaches, so every open ask of the project nobody handed on, on an issue nobody holds
-  // or on a project document, now waits on the new default. Every reader's Inbox holds those rows
-  // with the person they wait on, which its assignee filter and Asked-of badge read, so a reader
-  // whose list holds one reads it again whoever she is (`inboxRowsDecidedByDefault`). The issue
-  // page and the document page draw the same badge from their own ask lists, which read again
-  // when they hold such a question (`issueAskListsDecidedByDefault`,
-  // `DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT`), and the Inbox's Reply-thread card draws it from the
-  // question's thread, which reads again when it holds one (`askThreadsDecidedByDefault`). The
-  // two people `thread_logins` names (`movesInboxThreads`) read their whole Inbox and their Reply
-  // rows as well, since the move carries those threads between their Replies, and a reader whose
-  // reads hold no such question and whom the write does not name sends no read.
+  // The Settings table always, and the issue, document and Reply-thread reads of a question the
+  // move carries: a project's default is the last step of the chain that decides who a question
+  // reaches, so every open ask of the project nobody handed on, on an issue nobody holds or on a
+  // project document, now waits on the new default. The issue page and the document page draw the
+  // question's Asked-of badge from their own ask lists, which read again when they hold such a
+  // question (`issueAskListsDecidedByDefault`, `DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT`), and the
+  // Inbox's Reply-thread card draws it from the question's thread, which reads again when it holds
+  // one (`askThreadsDecidedByDefault`). The two people `thread_logins` names (`movesInboxThreads`)
+  // read their ask counts and their Reply rows as well, since the move carries those threads
+  // between their Replies, and a reader whose reads hold no such question and whom the write does
+  // not name sends no read.
   if (event.type === "settings.project_default_assignee.updated") {
     const targets: RefreshTarget[] = [
       { queryKey: projectDefaultAssigneesQuery().queryKey },
-      inboxRowsDecidedByDefault(event.payload.project),
       issueAskListsDecidedByDefault(event.payload.project),
       DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT,
       askThreadsDecidedByDefault(event.payload.project),
     ];
     if (movesInboxThreads(event, viewer)) {
-      targets.push(...INBOX_AND_ASK_COUNTS, { queryKey: myRepliesKey });
+      targets.push(ASK_COUNTS, { queryKey: myRepliesKey });
     }
     return targets;
   }
@@ -1483,10 +1421,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "user_state.updated") {
     // A pin, a read mark, a dismissal or a snooze in another tab or device of this viewer: the
-    // state's own read always (its `seq` moved), the pinned list only for a pin. Of these the Inbox
-    // reads only a snooze, its row's `snoozed_until`, from which its Later band, its banner and the
-    // Needs-you badge are all counted: every Inbox read, since the event names no ask (every
-    // signed-in feed carries it). An event without `changed` predates snooze events.
+    // state's own read always (its `seq` moved), the pinned list only for a pin, and for a snooze
+    // the ask counts, which leave a snoozed ask out. An event without `changed` predates snooze
+    // events.
     if (!isViewer(payloadString(event, "login"), viewer)) {
       return [];
     }
@@ -1496,7 +1433,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ exact: true, queryKey: pinnedKey });
     }
     if (changed?.includes("snoozed") === true) {
-      targets.push(...INBOX_AND_ASK_COUNTS);
+      targets.push(ASK_COUNTS);
     }
     return targets;
   }
@@ -1706,7 +1643,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["asks", key] },
-      ...INBOX_AND_ASK_COUNTS
+      ASK_COUNTS
     );
     if (event.payload.ask_id !== null) {
       targets.push(
@@ -1739,7 +1676,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    targets.push(...INBOX_AND_ASK_COUNTS);
+    targets.push(ASK_COUNTS);
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -1764,7 +1701,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["asks", key] },
       { queryKey: projectsKey },
-      ...INBOX_AND_ASK_COUNTS,
+      ASK_COUNTS,
       pinnedRow(key)
     );
     return targets;
@@ -1772,10 +1709,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (isCommentLikeEvent(event)) {
     targets.push({ queryKey: ["comments", key] });
     // A reply on an ask moves its `waiting_on`; the issue's ask list carries it, and a decision
-    // block reads its turn from that list rather than from the Inbox. The Conversation's card
-    // for that ask carries the reply itself.
+    // block reads its turn from that list. The Conversation's card for that ask carries the reply
+    // itself.
     if (payloadString(event, "ask_id") !== undefined) {
-      targets.push({ queryKey: ["asks", key] }, ...INBOX_AND_ASK_COUNTS);
+      targets.push({ queryKey: ["asks", key] }, ASK_COUNTS);
     }
     const document = eventDocument(event);
     if (document !== undefined) {
@@ -1842,7 +1779,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   // The branches above name every type an issue owns, so only a type added later reaches here,
   // and it refreshes what any issue write could have moved.
-  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
+  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ASK_COUNTS);
   return targets;
 }
 
@@ -1861,7 +1798,6 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["asks"] },
   { queryKey: ["ask-thread"] },
   { queryKey: ["artifact"] },
-  { queryKey: inboxKey },
   { queryKey: ["references", "to"] },
 ];
 
@@ -1869,10 +1805,9 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
  *  kind from `references_changed` refreshes in place of the targets it no longer names: every
  *  issue's detail and references tab and every issue panel; every ask's read and thread, every
  *  ask list (an issue's, and a document's, the `["artifact", id, "asks"]` read whose rows are
- *  asks), the Inbox and every ask panel; every document panel; every graph read of a block of a
- *  document and every document panel, which lists the edges at its blocks. A block of a comment,
- *  a message or an ask is counted as its item (`refs.CountedChanges`), so no cut of blocks moves
- *  its read. */
+ *  asks) and every ask panel; every document panel; every graph read of a block of a document and
+ *  every document panel, which lists the edges at its blocks. A block of a comment, a message or
+ *  an ask is counted as its item (`refs.CountedChanges`), so no cut of blocks moves its read. */
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
   artifact: [referencePanels(({ node }) => node.kind === "artifact")],
   ask: [
@@ -1883,7 +1818,6 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
       queryKey: ["artifact"],
       when: (data) => rowsOf<{ question?: unknown }>(data).some((row) => "question" in row),
     },
-    { queryKey: inboxKey },
     referencePanels(({ node }) => node.kind === "ask"),
   ],
   block: [
@@ -1904,9 +1838,9 @@ const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
  * The reads that carry a changed target's backlinks, which `refs.CountedChanges` names in the
  * transaction that appends the event: an issue's detail (its count), its references tab and its
  * panel; an ask's read, its thread, the list its row lives in (its issue's asks, or its
- * document's), the Inbox row showing its count, and its panel; a document's panel; a block's
- * graph read, which its panel and every link to it share (pinned or not), and its document's
- * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
+ * document's) and its panel; a document's panel; a block's graph read, which its panel and every
+ * link to it share (pinned or not), and its document's panel, which lists the edges at its
+ * blocks. Past the server's cap of one kind the event names
  * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
  * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
  * without the list (an older server) cut issues or asks, and one that lists a kind this build
@@ -1962,7 +1896,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     const id = target.id;
     // An answered card reads its ask from the thread, which is fetched once (staleTime
     // Infinity): without it a citation added after the answer never moves its control.
-    targets.push({ queryKey: ["ask", id] }, { queryKey: ["ask-thread", id] }, inboxRowOfAsk(id));
+    targets.push({ queryKey: ["ask", id] }, { queryKey: ["ask-thread", id] });
     if (target.issue_key !== undefined && target.issue_key !== null) {
       targets.push(
         { queryKey: ["asks", target.issue_key] },

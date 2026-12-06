@@ -565,6 +565,14 @@ function holdsRead(holds: ReadHolds, queryKey: QueryKey): boolean {
   return false;
 }
 
+/** Whether a write holds back the reads of `queryKey`, by its exact key (`holdBackReads`): what a
+ *  list view's projection asks of a frame, which may then have been composed before that write was
+ *  taken (`api/live-list-projection.ts`). */
+export function readsHeldBack(client: QueryClient, queryKey: QueryKey): boolean {
+  const holds = readHolds.get(client);
+  return holds !== undefined && holdsRead(holds, queryKey);
+}
+
 /** Lets go the reads `hold` holds back, once: each read waiting that no other hold names asks,
  *  and each query whose held read was given up, and that no hold names now, is read again. */
 function letReadsGo(client: QueryClient, holds: ReadHolds, hold: HeldReads): void {

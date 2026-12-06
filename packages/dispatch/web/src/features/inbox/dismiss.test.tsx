@@ -19,13 +19,13 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
-  inboxQuery,
   inboxThreadsQuery,
   myRepliesCountQuery,
   myRepliesKey,
@@ -45,6 +45,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { inboxQuery } from "./inbox-query";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -81,9 +82,12 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
 }
 
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in the Inbox's own
- *  thread read. The refetch a landed press triggers is answered from the same rows. */
+ *  thread read. Dispatch's views hold the same asks and no credential request; a refetch of the
+ *  threads a landed press triggers is answered from the same rows. */
 function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
-  restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
+  const views = serveListViews();
+  views.inbox.serve([...asks]);
+  restores.push({ mockRestore: views.restore });
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
   // The reading column reads the issue behind the thread row it is on, with that issue's
@@ -888,8 +892,6 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   );
   restores.push(snoozes);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  // The pick reads the Inbox again once its writes settle.
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
   const client = seeded([], [ask]);
   renderInbox(client);
   try {

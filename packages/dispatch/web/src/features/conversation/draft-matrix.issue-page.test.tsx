@@ -167,7 +167,6 @@ async function openIssuePage(
       key === otherIssue.key ? otherIssue : issue
     ),
     spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": state, "CORE-2": state }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),

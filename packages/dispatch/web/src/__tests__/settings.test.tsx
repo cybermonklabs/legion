@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { liveSocketFor } from "../api/live-socket";
 import type { CreatedProject, Project, ProjectDefaultAssignee } from "../api/types";
 import { App } from "../app";
 // The Settings page is a lazy route of the app. Its module's first compile is not what a wait is
@@ -16,6 +17,7 @@ import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { keyedAttempt } from "./keyed-attempt";
 import { panelOf } from "./list-picks";
+import { serveListViews } from "./live-socket-harness";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -50,9 +52,10 @@ test("a human creates a project from Settings and it appears in the project pick
   });
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  // Dispatch's list views on the page's live socket: no secrets broker.
+  const views = serveListViews();
+  views.credentials.serve(null);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -117,13 +120,13 @@ test("a human creates a project from Settings and it appears in the project pick
     expect(screen.getByLabelText("Key")).toHaveProperty("value", "");
   } finally {
     cleanup();
+    liveSocketFor(queryClient).close();
+    views.restore();
     queryClient.clear();
     whoAmI.mockRestore();
     listIssues.mockRestore();
-    getInbox.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
-    getCredentialPending.mockRestore();
     getCredentialCapabilities.mockRestore();
     listArchitectureSources.mockRestore();
     getLegionDaemon.mockRestore();
@@ -151,9 +154,9 @@ test("creating a project with a taken key shows the server's error inline", asyn
   });
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const views = serveListViews();
+  views.credentials.serve(null);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -189,13 +192,13 @@ test("creating a project with a taken key shows the server's error inline", asyn
     );
   } finally {
     cleanup();
+    liveSocketFor(queryClient).close();
+    views.restore();
     queryClient.clear();
     whoAmI.mockRestore();
     listIssues.mockRestore();
-    getInbox.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
-    getCredentialPending.mockRestore();
     getCredentialCapabilities.mockRestore();
     listArchitectureSources.mockRestore();
     getLegionDaemon.mockRestore();
@@ -248,13 +251,13 @@ function renderSettings(projects: string[]): {
   leave: () => void;
   reopen: () => void;
 } {
+  const views = serveListViews();
+  views.credentials.serve(null);
   const stubs = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgentTokens").mockResolvedValue([]),
-    spyOn(api, "getCredentialPending").mockResolvedValue(null),
     spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
       machine_code_page: false,
@@ -285,6 +288,8 @@ function renderSettings(projects: string[]): {
   return {
     done: () => {
       cleanup();
+      liveSocketFor(queryClient).close();
+      views.restore();
       queryClient.clear();
       for (const stub of stubs) {
         stub.mockRestore();

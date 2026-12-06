@@ -19,7 +19,7 @@ import {
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -133,6 +133,7 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { inboxQuery, useInboxView } from "./inbox-query";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -941,11 +942,12 @@ interface SnoozeName {
 
 /**
  * How many reads of the Inbox (`inboxQuery`) Dispatch has answered since the list mounted: each
- * fetch of it that succeeded, and none of the changes a write makes to its data itself - an
- * optimistic update, a rollback - which no answer of Dispatch's is. A read answered with what the
- * data already held counts as well, though it leaves that data as it was, the same array: the
- * read the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the
- * moment the optimistic update already drew.
+ * frame of the Inbox's view that landed in the read, and the route's read after a refusal - each
+ * a fetch of the read that succeeded (`api/live-list-projection.ts`) - and none of the changes a
+ * write makes to its data itself - an optimistic update, a rollback - which no answer of
+ * Dispatch's is. A frame that leaves the data as it held counts as well, the same array: the read
+ * the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the moment the
+ * optimistic update already drew.
  */
 function useInboxReads(): number {
   const queryClient = useQueryClient();
@@ -1217,8 +1219,11 @@ function InboxBody({
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
   const inboxCount = useInboxCount();
-  // One inbox query, which only this page and its drawer read; the list below is a client-side
-  // partition of it, so an answered row leaves every list of it at once.
+  // The Inbox's view, held while this list is drawn - the page, or the drawer while it is open,
+  // the only readers of the Inbox's rows - and its rows, which each of its frames lands in; the
+  // list below is a client-side partition of them, so an answered row leaves every part of it at
+  // once.
+  useInboxView();
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of

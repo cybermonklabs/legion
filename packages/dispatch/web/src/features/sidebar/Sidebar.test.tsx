@@ -5,9 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import { whoAmIQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
@@ -46,7 +48,10 @@ const clients: QueryClient[] = [];
 
 afterEach(() => {
   cleanup();
-  for (const client of clients.splice(0)) liveViewsOf(client).signOut("alice");
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("alice");
+    liveSocketFor(client).close();
+  }
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
   window.sessionStorage.removeItem("dispatch.agents.last-live:alice");
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -77,7 +82,9 @@ function Rail(): ReactNode {
 }
 
 /** The rail, signed in as alice, with `agentState` her per-agent state and `listed` the sessions
- *  Dispatch lists. `entries` is the history it is rendered over, newest last. */
+ *  Dispatch lists. `entries` is the history it is rendered over, newest last. Dispatch's list
+ *  views answer the rail's live socket: the credential requests' with `null`, a Dispatch with no
+ *  secrets broker. */
 function renderRail({
   agentState = {},
   entries = ["/"],
@@ -86,10 +93,16 @@ function renderRail({
   agentState?: UserAgentStates;
   entries?: string[];
   listed?: Agent[];
-} = {}): { putAgentState: Mock<typeof api.putAgentState>; queryClient: QueryClient } {
+} = {}): {
+  putAgentState: Mock<typeof api.putAgentState>;
+  queryClient: QueryClient;
+  views: ServedListViews;
+} {
+  const views = serveListViews();
+  views.credentials.serve(null);
   spies.push(
+    { mockRestore: views.restore },
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getCredentialPending").mockResolvedValue(null),
     // The rail reads the two fault counts on every page; this deployment has written no
     // priority, so its entry carries no number and these rows are about the agents alone.
     spyOn(api, "listPriorities").mockResolvedValue({
@@ -125,7 +138,7 @@ function renderRail({
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { putAgentState, queryClient };
+  return { putAgentState, queryClient, views };
 }
 
 /** The rows under the Agents heading, as the rail draws them. */

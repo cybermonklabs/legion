@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
+import { serveListViews } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
@@ -30,7 +30,9 @@ export function renderApp({
   queryClient?: QueryClient;
   whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;
 }) {
-  const sockets = installFakeLiveSockets();
+  // Dispatch's list views on the page's live socket: the Inbox at `/` lists no ask, and the
+  // shell's credential requests none.
+  const views = serveListViews();
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -54,7 +56,6 @@ export function renderApp({
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   // A write this tab keeps is resumed from its stored request through `api.send`, which no spy
   // above covers. It is answered here as alice's own attempts answer: failing at the connection,
@@ -77,7 +78,7 @@ export function renderApp({
     teardown: () => {
       view.unmount();
       liveSocketFor(queryClient).close();
-      sockets.restore();
+      views.restore();
       for (const spy of spies) spy.mockRestore();
       logoutSpy.mockRestore();
       window.matchMedia = originalMatchMedia;

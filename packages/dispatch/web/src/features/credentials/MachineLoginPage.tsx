@@ -172,12 +172,11 @@ export function MachineLoginPage(): ReactNode {
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
-      if (boxApprove) {
-        void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
-      } else {
-        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
-        void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
-      }
+      // The credential requests come from their live view, which reads the broker at once after
+      // a decision through Dispatch and takes the request away.
+      void queryClient.invalidateQueries({
+        queryKey: boxApprove ? signInsQuery().queryKey : machineLoginsQuery().queryKey,
+      });
       // Decided, with no answer to say how: the record is looked up again for its decision.
       if (decided === null) lookup.mutate(press.code);
     },
@@ -208,9 +207,6 @@ export function MachineLoginPage(): ReactNode {
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
-      if (!boxApprove) {
-        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
-      }
       if (decided === null) lookup.mutate(lookedUpCode);
     },
   });

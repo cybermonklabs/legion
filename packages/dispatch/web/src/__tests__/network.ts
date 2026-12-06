@@ -96,7 +96,6 @@ const shellHandlers: RequestHandler[] = [
   // on a daemon spies `api.getLegionDaemon` above MSW and never reaches this.
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
-  http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   // The shell's Inbox number reads the count of the asks waiting on the reader wherever a person is
   // signed in (`useInboxCount`, drawn by the sidebar and the compact header), the project page
   // reads one project's count for its Blocked on you pill (`ProjectPage.tsx`), and the Agents page

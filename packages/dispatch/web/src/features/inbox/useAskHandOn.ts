@@ -2,11 +2,12 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { createContext, useMemo } from "react";
 
 import { api, type WriteMethod } from "../../api/client";
-import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { myAsksKey, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { type KeyedWriteOptions, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
+import { inboxQuery } from "./inbox-query";
 import { invalidateOwnerReads } from "./owner-reads";
 
 export interface AskHandOnWrite {
@@ -39,17 +40,18 @@ const STOPPED_HAND_ON = "the hand-on of this question";
  * What every hand-on is written with, by a card's own write (`useAskHandOn`) and by an Inbox's
  * (`useAskHandOnWrites`) alike, over `PUT /api/v1/asks/{id}/asked-of`. The new person lands on
  * every inbox cache at once, so the row leaves the list it was in and joins theirs on the press,
- * rolls back if the server refuses, and every read carrying the ask - the Inbox and its owner's
- * lists (`invalidateOwnerReads`), the ask's own thread, and the reader's ask counts (`myAsksKey`,
- * which count whom it waits on) - refetches once the hand-on settles.
+ * rolls back if the server refuses, and stays as the press left it until a frame of the Inbox's
+ * view carries it; every other read carrying the ask - its owner's lists
+ * (`invalidateOwnerReads`), the ask's own thread, and the reader's ask counts (`myAsksKey`, which
+ * count whom it waits on) - refetches once the hand-on settles.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
  * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
  * handed to the assignee of its own issue, since an empty field means the ask follows that
  * issue again; `asked_of_by`, the reader; and `asked_of_at`, now. The reader is taken from the
  * `/auth/whoami` read the shell already holds rather than read again: it is in the cache before
- * any card can be pressed, and a hand-on made without it leaves the pair unnamed until the
- * refetch answers.
+ * any card can be pressed, and a hand-on made without it leaves the pair unnamed until a frame
+ * of the Inbox's view carries the row.
  *
  * Each press carries the ask it hands on: a Retry runs the newest render's `write` and callbacks
  * with the press's own values (`useKeyedWrite`), and a host may draw one card for one ask after
@@ -60,9 +62,10 @@ function handOnWrite(
   queryClient: QueryClient
 ): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
   const inboxKey = inboxQuery().queryKey;
-  // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
-  // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
-  // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
+  // The card says why its hand-on was refused, where the reader pressed it. A frame of the
+  // Inbox's view that comes while the hand-on is out waits until Dispatch has taken it (its answer
+  // or the ask's `ask.asked_of` event): Dispatch can have read it before, with the person from
+  // before the press.
   return {
     method: HAND_ON_METHOD,
     write: (press, bounds) => api.handAskTo(press.ask.id, press.askedOf, bounds),
@@ -100,8 +103,8 @@ function handOnWrite(
     onSettled: (_data, _error, press) => {
       // Every surface that draws this ask follows the write, not the `ask.asked_of` event that
       // lands after it: on the issue page, in a document's margin and in its ask block the card
-      // reads the ask from its owner's list, where the control's own value comes from, so an
-      // Inbox-only refresh would snap the picker back to the person before the hand-on.
+      // reads the ask from its owner's list, where the control's own value comes from, so leaving
+      // it to the Inbox's view would snap the picker back to the person before the hand-on.
       invalidateOwnerReads(queryClient, press.ask);
       // The Inbox's own Reply-thread card is the one surface that reads the ask from its thread
       // instead (`ThreadBody`, `askThreadQuery`), which is kept for the session and never goes

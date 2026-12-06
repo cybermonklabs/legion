@@ -525,7 +525,6 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
@@ -566,7 +565,6 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
     view.unmount();
     restoreMatchMedia();
     getIssue.mockRestore();
-    getInbox.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();

@@ -47,15 +47,14 @@
  * entry chunk, `br`, with a `Vary` that names `Accept-Encoding`.
  *
  * The separate compatibility row keeps real clocks running for eight future-type events at a
- * 7.5-second cadence. It counts every GET in each event's refresh window, synchronizing with the
- * app's own credential-poll interval so independent polling stays between those windows. It
- * prints the real event ids and each window's reads before checking their exact scope.
+ * 7.5-second cadence. It counts every GET in each event's refresh window; the credential requests
+ * come from their live view and no poll of them (INFRA-7334), so they send no read into those
+ * windows. It prints the real event ids and each window's reads before checking their exact scope.
  */
 
 import { setTimeout as delay } from "node:timers/promises";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import {
   answerAsk,
   createAsk,
@@ -647,15 +646,6 @@ test("unknown event types refresh only their issue over eight events per minute"
   // Eight events 7.5 s apart take a minute on their own, more than the suite's 60 s.
   const { shape, shapeName } = selectedShape(120_000);
   const cadenceMs = 7_500;
-  const pollPhaseMs = cadenceMs / 2;
-  expect(
-    CREDENTIAL_POLL_INTERVAL_MS >= cadenceMs &&
-      CREDENTIAL_POLL_INTERVAL_MS % cadenceMs === 0 &&
-      pollPhaseMs > SETTLE_MS,
-    `Credential polling (${CREDENTIAL_POLL_INTERVAL_MS} ms) must be a positive multiple of ` +
-      `the event cadence (${cadenceMs} ms), with half that cadence longer than the ` +
-      `${SETTLE_MS} ms refresh window; rephase this row if either interval changes.`
-  ).toBe(true);
   await createProject({ key: "CORE", name: "Core" });
   const shown = await createIssue({
     project: "CORE",
@@ -777,18 +767,6 @@ test("unknown event types refresh only their issue over eight events per minute"
       referenceReads.length,
       "the control must load an unrelated reference list"
     ).toBeGreaterThan(0);
-    // Synchronize with the real independent broker poll, not a guessed delay from navigation.
-    const credentialPoll = await page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/credential-requests" &&
-        new URL(response.url()).searchParams.get("approver") === "me"
-    );
-    expect(credentialPoll.ok(), "the independent credential poll must complete normally").toBe(
-      true
-    );
-    // Place each event midway between real polling ticks while every client timer keeps running.
-    await delay(pollPhaseMs);
     await expect.poll(() => quietFor(0)).toBe(true);
     gets.length = 0;
     const started = performance.now();

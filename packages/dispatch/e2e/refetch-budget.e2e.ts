@@ -2,7 +2,6 @@
 import { writeFile } from "node:fs/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
@@ -34,30 +33,29 @@ import { asUser } from "./users";
 // alice's browser is real.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-/** The page's two polls: the Inbox's credential list (`credentialPendingQuery`,
- *  `web/src/features/credentials/pending.ts`) and the agent registry's states read of the sessions
- *  and roles the page draws (`AgentRegistryPoller`, `web/src/features/refs/agent-registry.ts`, one
- *  query per chunk of them; the full list, `GET /api/v1/agents`, is polled only while a reader of
- *  every session is open, and no page here opens one). Each is a TanStack query whose
- *  `refetchInterval` is a `setInterval` of 15 s (`QueryObserver`'s `#updateRefetchInterval`),
- *  which TanStack starts again only when that query's own observer subscribes, changes its
- *  options or sees its own query update. An issue's status write refreshes neither query -
- *  `eventRefreshTargets` names no credential key and no `agent-states` key, and the one `agents`
- *  key it names is `["agents", "issue-picker"]`, exactly - so it neither starts nor resets either
- *  timer. A window that spans a tick holds that tick's read, which no write sent: two runs of the
- *  status writes row counted one against the move to done, the credential list once and the
- *  registry once. */
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents/states"];
+/** The page's one poll: the agent registry's states read of the sessions and roles the page draws
+ *  (`AgentRegistryPoller`, `web/src/features/refs/agent-registry.ts`, one query per chunk of them;
+ *  the full list, `GET /api/v1/agents`, is polled only while a reader of every session is open,
+ *  and no page here opens one). It is a TanStack query whose `refetchInterval` is a `setInterval`
+ *  of 15 s (`QueryObserver`'s `#updateRefetchInterval`), which TanStack starts again only when
+ *  that query's own observer subscribes, changes its options or sees its own query update. The
+ *  credential requests come from their live view and no poll (INFRA-7334). An issue's status
+ *  write does not refresh the registry - `eventRefreshTargets` names no `agent-states` key, and
+ *  the one `agents` key it names is `["agents", "issue-picker"]`, exactly - so it neither starts
+ *  nor resets the timer. A window that spans a tick holds that tick's read, which no write sent:
+ *  two runs of the status writes row counted one against the move to done, the credential list
+ *  once and the registry once. */
+const TIMED_POLLS: readonly string[] = ["/api/v1/agents/states"];
 
-/** The intervals of `TIMED_POLLS`, which two constants hold apart (`pending.ts` says why). */
-const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
+/** The intervals of `TIMED_POLLS`. */
+const POLL_INTERVALS_MS: readonly number[] = [AGENT_REGISTRY_POLL_MS];
 
 /** The header `tagTimedPolls` puts on a read that a page starts on a poll's own timer. */
 const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
 
 /** Where `tagTimedPolls` counts, on the page's `window`, the poll intervals it has wrapped: each
- *  one the credential list's query starts, and each one a query of the states read starts, one
- *  query per chunk of the sessions and roles the page draws. */
+ *  one a query of the states read starts, one query per chunk of the sessions and roles the page
+ *  draws. */
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
 
 /**
@@ -433,9 +431,9 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 const FIRST_LOAD_GETS = 69;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
-// summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
-// is no read of the first load: the page's clock is installed and the polls' reads tagged, as the
-// status writes row does, so a load that takes past 15 s counts the same.
+// summary its name is read from. A tick of the agent registry's 15 s poll is no read of the first
+// load: the page's clock is installed and the poll's reads tagged, as the status writes row does,
+// so a load that takes past 15 s counts the same.
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // waited out to half a second of quiet traffic.
 test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
@@ -458,7 +456,7 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
       turns.getByRole("link", { name: /^CORE-\d+(, Triage,)? Cited issue \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
     await settled(traffic);
-    // The credential poll has started its timer by now; none wrapped would mean a tick's read is
+    // The registry's poll has started its timer by now; none wrapped would mean a tick's read is
     // counted, and the row would only fail more often, never less.
     expect(
       await page.evaluate(
@@ -516,7 +514,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     ).toHaveCount(50, { timeout: 60_000 });
     await eventBarrier(page, traffic, source.key, source.title);
     await drainRefreshWindow(page, traffic);
-    // Both polls have started their timers by now; none wrapped would mean every poll read is
+    // The poll has started its timer by now; none wrapped would mean every poll read is
     // counted, and the row would only fail more often, never less.
     expect(
       await page.evaluate(

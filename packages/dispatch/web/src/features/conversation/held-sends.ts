@@ -159,7 +159,6 @@ function refreshAfter(client: QueryClient, { anchor, owner }: SentRequest): void
     return;
   }
   void client.invalidateQueries({ queryKey: commentListKey(owner) });
-  void client.invalidateQueries({ queryKey: ["inbox"] });
   if (anchor !== undefined) {
     void client.invalidateQueries({ queryKey: ["artifact", anchor.artifact, "blocks"] });
   }

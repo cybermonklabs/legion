@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { createContext, type ReactNode, useMemo, useState } from "react";
 
 import { api, askSnoozeRequest, type WriteMethod } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -10,6 +10,7 @@ import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { useAskWrites, useInboxWrites } from "./ask-writes";
+import { inboxQuery } from "./inbox-query";
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -98,10 +99,11 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
 
 /**
  * The one way the SPA writes a row's snooze, for every row of one Inbox. The new moment lands on
- * every inbox cache at once, the ask's own moment is put back if the server refuses, and the list
- * and the reader's ask counts (`myAsksKey`, which the Inbox number reads and which leave a
- * snoozed ask out) refetch once the save settles - the same shape as the issue field writes,
- * without their cross-surface caches: a snooze is on the ask and shows nowhere else.
+ * every inbox cache at once, the ask's own moment is put back if the server refuses, and the
+ * reader's ask counts (`myAsksKey`, which the Inbox number reads and which leave a snoozed ask
+ * out) refetch once the save settles; the row keeps the moment written until a frame of the
+ * Inbox's view carries it - the same shape as the issue field writes, without their
+ * cross-surface caches: a snooze is on the ask and shows nowhere else.
  *
  * The Inbox holds these writes by ask (`useAskWrites`), and the control that pressed holds none
  * of them. A control can go while its write is out: the reading column's head goes when the
@@ -124,9 +126,9 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
   const inboxKey = inboxQuery().queryKey;
-  // A read of the Inbox asked while a snooze is out waits until Dispatch has taken it (its answer
-  // or the viewer's snooze event): Dispatch can answer it before, with the row's moment from
-  // before the press.
+  // A frame of the Inbox's view that comes while a snooze is out waits until Dispatch has taken
+  // it (its answer or the viewer's snooze event): Dispatch can have read it before, with the
+  // row's moment from before the press.
   const writes = useAskWrites(snoozeAsk, {
     holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
     method: snoozeMethod,
@@ -151,7 +153,6 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       putSnoozesBack(queryClient, previous ?? [], new Set([press.askId]));
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
     },
   });
@@ -205,7 +206,7 @@ export interface AskSnoozeManyWrite {
 /**
  * The bulk form of a row's snooze (`useAskSnoozeWrites`), over the same route once per ask: the
  * marked rows take the moment on the pick through the same optimistic write on every inbox
- * cache, and the list and the reader's ask counts refetch once the whole set has settled.
+ * cache, and the reader's ask counts refetch once the whole set has settled.
  * Outside the Blocked on you narrowing, which lists no snoozed ask and keeps a row only while the
  * reader's hand is on it, the Inbox keeps the rows where the reader saw them until `submit`'s
  * promise settles (`useInboxSelection`'s `snoozing`), so they move into `Later` once the whole
@@ -214,10 +215,10 @@ export interface AskSnoozeManyWrite {
  * a transport failure is tried again rather than counted a refusal, and each settles on its own:
  * a refusal rolls back that row alone - to the moment it had before, not to null, which would
  * un-snooze a row that was already deferred - and the ones the server took stay where they
- * landed. A read of the Inbox asked while the set is out waits until the last of them is decided,
- * or until as many snooze events as asks have come, as a row's own snooze's does; an ask
- * Dispatch refused with no earlier attempt of its snooze that may have landed unseen publishes no
- * event, and the hold waits for none of it.
+ * landed. A frame of the Inbox's view that comes while the set is out waits until the last of
+ * them is decided, or until as many snooze events as asks have come, as a row's own snooze's
+ * does; an ask Dispatch refused with no earlier attempt of its snooze that may have landed unseen
+ * publishes no event, and the hold waits for none of it.
  */
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
@@ -286,7 +287,6 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
         // Whatever happens above: a hold left on would keep every read of the Inbox waiting.
         release(refusals);
       }
-      void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       setPending((count) => count - 1);
       return { failed };

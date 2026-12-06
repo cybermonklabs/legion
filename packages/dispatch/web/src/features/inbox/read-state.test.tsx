@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates, answerThreadReads } from "../../__tests__/send-answers";
@@ -18,7 +19,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import {
-  inboxQuery,
   inboxThreadsQuery,
   myRepliesCountQuery,
   myRepliesOwnerQuery,
@@ -39,6 +39,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
+import { inboxQuery } from "./inbox-query";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -109,8 +110,11 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
-/** A client holding everything the Inbox reads but the thread's own comments. */
+/** A client holding everything the Inbox reads but the thread's own comments; Dispatch's views
+ *  hold no ask and no credential request. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
+  const views = serveListViews();
+  restores.push({ mockRestore: views.restore });
   const client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -162,7 +166,6 @@ function widenToReadingPane(): () => void {
 
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", { pending: [] });
   spy("listComments", [
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {

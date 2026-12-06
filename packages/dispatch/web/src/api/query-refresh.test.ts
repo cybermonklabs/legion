@@ -204,19 +204,19 @@ test.each([
 
 test("a fetch slower than a second is fetched again the moment it settles", async () => {
   const queryClient = newClient();
-  const inbox = servedQuery(queryClient, ["inbox"], 1_500);
+  const pinned = servedQuery(queryClient, ["issues", "pinned"], 1_500);
   try {
     await advance(100);
-    refreshQueries(queryClient, [{ queryKey: ["inbox"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "pinned"] }]);
     await advance(4_000);
 
     // It settles at 1,500 ms; the next fetch starts on the following tick, not at the 1 s mark.
-    expect(inbox.starts).toHaveLength(2);
-    expect(inbox.starts[1]).toBeGreaterThanOrEqual(1_500);
-    expect(inbox.starts[1]).toBeLessThan(1_510);
-    expect(inbox.mostInFlight()).toBe(1);
+    expect(pinned.starts).toHaveLength(2);
+    expect(pinned.starts[1]).toBeGreaterThanOrEqual(1_500);
+    expect(pinned.starts[1]).toBeLessThan(1_510);
+    expect(pinned.mostInFlight()).toBe(1);
   } finally {
-    inbox.stop();
+    pinned.stop();
   }
 });
 
@@ -370,14 +370,16 @@ test("the whole-cache refresh keeps the same rules: a recent fetch waits out its
 
 test("a test of a first load's data runs on the response that lands, and fetches again only when it holds", async () => {
   const queryClient = newClient();
-  // Two Inbox reads on their first load: one lands holding a row of CORE-1's, one does not.
-  const holds = servedQuery(queryClient, ["inbox"], 300, () => [{ issue_key: "CORE-1" }]);
-  const lacks = servedQuery(queryClient, ["inbox", "OTHER"], 300, () => [{ issue_key: "OTHER-1" }]);
+  // Two issues' ask lists on their first load: one lands holding a row of CORE-1's, one does not.
+  const holds = servedQuery(queryClient, ["asks", "CORE-1"], 300, () => [{ issue_key: "CORE-1" }]);
+  const lacks = servedQuery(queryClient, ["asks", "OTHER-1"], 300, () => [
+    { issue_key: "OTHER-1" },
+  ]);
   try {
     await advance(100);
     refreshQueries(queryClient, [
       {
-        queryKey: ["inbox"],
+        queryKey: ["asks"],
         when: (data) =>
           Array.isArray(data) &&
           data.some((row: { issue_key: string }) => row.issue_key === "CORE-1"),
@@ -464,27 +466,26 @@ test("a test of a read's data while a fetch is out runs on the response that lan
   const queryClient = newClient();
   // The second fetch's body, composed before the test below, holds a row of CORE-1's; the data
   // on screen when the test runs does not.
-  const inbox = servedQuery(queryClient, ["inbox"], 400, (fetch) =>
-    fetch === 2 ? [{ issue_key: "OTHER-1" }, { issue_key: "CORE-1" }] : [{ issue_key: "OTHER-1" }]
+  const pinned = servedQuery(queryClient, ["issues", "pinned"], 400, (fetch) =>
+    fetch === 2 ? [{ key: "OTHER-1" }, { key: "CORE-1" }] : [{ key: "OTHER-1" }]
   );
   try {
     await advance(1_500);
-    refreshQueries(queryClient, [{ queryKey: ["inbox"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "pinned"] }]);
     await advance(100);
     refreshQueries(queryClient, [
       {
-        queryKey: ["inbox"],
+        queryKey: ["issues", "pinned"],
         when: (data) =>
-          Array.isArray(data) &&
-          data.some((row: { issue_key: string }) => row.issue_key === "CORE-1"),
+          Array.isArray(data) && data.some((row: { key: string }) => row.key === "CORE-1"),
       },
     ]);
     await advance(3_000);
 
-    expect(inbox.starts).toEqual([0, 1_500, 2_500]);
-    expect(inbox.mostInFlight()).toBe(1);
+    expect(pinned.starts).toEqual([0, 1_500, 2_500]);
+    expect(pinned.mostInFlight()).toBe(1);
   } finally {
-    inbox.stop();
+    pinned.stop();
   }
 });
 
