@@ -265,8 +265,6 @@ export class ConversationPage {
             const box = anchor.getBoundingClientRect();
             const anchorTop = box.top - viewportTop;
             const anchorBottom = box.bottom - viewportTop;
-            // Inside the Send: its top more than a pixel above the viewport's top edge, and its
-            // body more than a pixel across that edge.
             if (reader === "inside-send" && (anchorTop >= -1 || anchorBottom <= 1)) return;
             anchors[at] = anchor;
             record.baselines[at] = {

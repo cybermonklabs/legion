@@ -899,9 +899,6 @@ export async function checkPhase({
         failures.push("a row drawn above the pending Send moved the reader's place");
       }
       if (insideSend) {
-        // The anchor is the Send itself: its top more than a pixel above the viewport's top edge,
-        // its body more than a pixel across that edge, and the reader more than a pixel from the
-        // live end.
         const inside = (place: ReaderPlace | null): place is ReaderPlace =>
           place !== null &&
           place.anchorId === watch.sendId &&
