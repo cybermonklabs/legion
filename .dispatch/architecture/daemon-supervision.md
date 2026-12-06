@@ -28,9 +28,8 @@ The daemon composes the system prompt for a tmux launch and for a pod launch, fr
 It gives one rebuilt assembled file (`subOwnerParts`).
 It takes `architect`, `planner`, `implementer`, `tester` and `reviewer`, and refuses each other role with an error that names it. No launch calls `ComposeSubOwner` yet.
 
-Every launch carries `LEGION_ROLE_PROFILE=rebuilt`; the project key `role_profile` is accepted and ignored.
+Every launch carries `LEGION_ROLE_PROFILE=rebuilt`, and `legion.yaml` names no role catalog.
 Every Oh My Pi role launch adds the rebuilt agent-only extension root before the ordinary plugin roots.
-The plugin's native `task.disabledAgents` setting hides legacy-only agents while preserving the operator's disables.
 Claude Code always loads its role's generated plugins at `legion/roles/<role>/`.
 A Claude Code relaunch on another profile starts a fresh session, because `--resume` keeps the earlier session's system prompt (`supervise.Machine.start`).
 `Machine.launchedProfile` keeps the last started process's profile separate from a candidate launch whose session hold failed.

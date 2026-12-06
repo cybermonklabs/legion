@@ -27,10 +27,7 @@ It carries:
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
   It embeds Legion's role prompts under `packages/daemon/internal/prompts`.
-  Under the default `role_profile`, `legacy`, they are the legacy catalog in `legacy/roles` and `legacy/go`:
-  Legion's phase workers compose `core/<role>.md`, `mechanics/headless.md`, and the per-role residue, and a role of the deployment composes `mechanics/headless.md`, its own `prompt_file` and the daemon's `worker-common.md`;
-  merger composes headless plus its residue; root architect, controller, and sub-architect prompts remain single-file.
-  Under `role_profile: rebuilt`, `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
+  `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
 - `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
@@ -50,8 +47,7 @@ It carries:
   there is no Claude Code in the image to fall back to.
   And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
   Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
-  Under the default `legacy` profile, Claude Code loads `legion/`, the generated Legion plugin (the skills, the task agents and the reminder's hooks), as a second `--plugin-dir`.
-  Under `role_profile: rebuilt`, it loads the role's generated Legion plugin and one plugin for each selected community package under its original name, from `legion/roles/<role>/`.
+  Claude Code loads the role's generated Legion plugin and one plugin for each selected community package under its original name, from `legion/roles/<role>/`.
   Those plugins include the helpers the skills run, with their executable paths intact.
   The image's `plugin` stage builds these files from source using `scripts/build.ts --out` and the Bun pin in `.bun-version`.
   The repository ignores the generated `dist/` and `legion/` directories, and the image does not install a published npm package.
@@ -65,8 +61,7 @@ It carries:
   the build resolves nothing from npm), the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
   — the `codegraph` tool each role's prompt says when to query.
-  Under `legacy`, `packages/daemon/internal/prompts/legacy/roles/core/common.md` says what a missing tool or an empty, stale or partial answer asks of a role.
-  Under `role_profile: rebuilt`, the part every role gets (`packages/daemon/internal/prompts/roles/core/common.md`) says what to do if the tool cannot answer.
+  The part every role gets (`packages/daemon/internal/prompts/roles/core/common.md`) says what to do if the tool cannot answer.
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](#the-deployments-capability-report));
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
@@ -401,9 +396,8 @@ E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are y
 So `apt` cannot write a system prefix in an unprivileged container.
 Unpacking a package's files by hand is a separate question
 — it works for some tools and not for others (the extraction item below)
-— and what rules it out is not the unpacking but the test the role's own skill states, in `skills/legion-worker/references/withheld-capability.md`, "What the withheld capability is, and what it is not":
+— and what rules it out is not the unpacking but the test the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role:
 an extraction under that writable `$HOME` is outside the sanctioned form whatever a role scopes it to, and so is a client left where the role's later commands and its subagents resolve it, which is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`).
-Under `role_profile: rebuilt`, the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role the same test.
 A test harness's own prefix on the issue's disk, reached by an absolute path or through a `PATH` its own script exports around its own commands, passes that test and is the role's own business
 — which is how the Dispatch browser suite's rootless Postgres with pgvector is stood up in a pod today.
 So a role wanting a client of its own on its `PATH` has the image, a pinned runner, or `uv run --with` for a library.
@@ -419,7 +413,7 @@ Each item below names an option and its measurement, then the verdict on it.
   **chosen**
 
 - a per-issue install onto the issue's disk
-  — the issue's disk is 49 GiB, and every cache already sits on it (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `TMPDIR`, `GOCACHE`, `GOMODCACHE`, `BUN_INSTALL_CACHE_DIR`, `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR`, the nine `skills/legion-worker/references/withheld-capability.md` lists), so disk is not what rules it out
+  — the issue's disk is 49 GiB, and every cache already sits on it (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `TMPDIR`, `GOCACHE`, `GOMODCACHE`, `BUN_INSTALL_CACHE_DIR`, `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR`), so disk is not what rules it out
 
   **rejected for a compiled client on a role's `PATH`**:
   `apt` refuses above, and leaving one unpacked where a role's later commands resolve it is the withheld `operator-setup` capability (decision dispatch://LEGION-200), the extraction item below.
@@ -437,7 +431,7 @@ Each item below names an option and its measurement, then the verdict on it.
   `redis-cli`, `sqlite3` and `dig` ran from the prefix with `LD_LIBRARY_PATH` set and `psql` did not, Debian's `/usr/bin/psql` being a Perl wrapper that loads `PgCommon.pm` through Perl's own search path, which no extraction prefix is on
 
   **rejected as the way to get these five clients onto a role's `PATH`**:
-  that is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`, decision dispatch://LEGION-200) under the test in `skills/legion-worker/references/withheld-capability.md`, "What the withheld capability is, and what it is not", and it is fragile for exactly the client this change exists for.
+  that is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`, decision dispatch://LEGION-200) under the test the shared issue prompt gives a role, and it is fragile for exactly the client this change exists for.
   The same unpacking inside a test harness's own environment passes that test and is a different verdict — and it would not have got a role `psql` either way
 
 - `runtime.kubernetes.setup`, the operator-set command run before each role's agent starts — it runs on every start of every role
@@ -445,8 +439,7 @@ Each item below names an option and its measurement, then the verdict on it.
   **rejected**: it buys nothing the image does not, since it is still an unprivileged container
 
 The forms a role types, the rule that a pin names a coordinate as well as a version, and the line between a sanctioned pinned run and the withheld `operator-setup` capability are a role's own documentation rather than an operator's.
-Under the default `legacy`, they live in one place, `skills/legion-worker/references/tools.md`, and the worker image ships that skill, so a role reads it where it works.
-Under `role_profile: rebuilt`, the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role the same rule.
+The shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role that rule.
 A tool no runner reaches is an image change, which carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the smoke step of `packages/daemon/docker/worker.Dockerfile` included.
 The change adds the tool to the `toolchain` row of `packages/daemon/internal/capabilities/image.go` only when every deployment's image must carry it, since the probe refuses an image without it.
 
@@ -551,7 +544,7 @@ Then:
   The image build runs the same sequence in its own toolchain self-check, under the builder's runtime.
 
 - `legion-testpg ensure` refuses a DSN that carries a password or names a host that is not loopback, so a wrong deployment line logs a refusal instead of starting a server.
-  It does not stop a test from using such a DSN; under `legacy`, the skill rule does (`skills/legion-worker/references/tools.md`, "The database your tests use"), and under `role_profile: rebuilt`, the shared issue prompt does (`packages/daemon/internal/prompts/roles/pod.md`).
+  It does not stop a test from using such a DSN; the shared issue prompt does (`packages/daemon/internal/prompts/roles/pod.md`).
 
 - `template1` carries the `vector` extension, so every database made from it has pgvector, and the Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
 
@@ -702,8 +695,6 @@ The two probes the daemon shares hold the Legion plugin to the daemon's own cont
 
 The Legion plugin ships these in `agents/`:
 
-- `oracle`, under the default `legacy` profile alone
-
 - `deep-worker`
 
 - `thermonuclear-deep-review`
@@ -712,32 +703,24 @@ The Legion plugin ships these in `agents/`:
 
 - the architect's `design-outsider`
 
-- the planner's `plan-gap-analyst` and `plan-reviewer`; `plan-gap-analyst` runs under the default `legacy` profile alone
+- the planner's `plan-reviewer`
 
 - the architect's `goal-red-team`
 
-Under `role_profile: rebuilt`, its `profiles/rebuilt/agents/` holds that profile's `deep-worker` and `plan-reviewer`, and the architect's `spec-reviewer`, and the rebuilt profile hides `oracle` and `plan-gap-analyst` (`LEGACY_ONLY_AGENTS` in `packages/pi-shared/src/role-profile.ts`).
+Its `profiles/rebuilt/agents/` holds the rebuilt `deep-worker` and `plan-reviewer`, which every launch puts in place of the shared ones, and the architect's `spec-reviewer`.
 
-It ships the skills of both profiles in its `dist/skills`:
-
-- the legacy catalog of `packages/pi-shared/src/legacy-skills.json`: `legion-architect`, `legion-controller`, `legion-oracle`, `legion-retro`, `legion-worker` and `simplify-settled-diff`
-
-- the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-stalled-work`, and `legion-retro`, which both catalogs ship
-
+It ships the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name in its `dist/skills`: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and `legion-stalled-work`.
 It bundles the community skill packages `superpowers` and `compound-engineering`, each at the release its manifest pins.
-Under the default `legacy` profile, a session gets the legacy catalog.
-Under `role_profile: rebuilt`, each role gets the skills of its row of the role skill table, so only the architect sees `brainstorming`.
+Each role gets the skills of its row of the role skill table, so only the architect sees `brainstorming`.
 The launch probes resolve every skill some row names.
 
 The Envoy plugin ships these skills in its `dist/skills`:
 
 - `agent-secrets`
 
-- `approval-review`
-
 - `asd-ste100`
 
-- `dispatch`
+- `asking-well`
 
 - `dispatch-first`
 
@@ -745,12 +728,12 @@ The Envoy plugin ships these skills in its `dist/skills`:
 
 - `envoy`
 
-- `outside-message`
-
 - `plain-words`
 
 - the reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, which both
   harnesses install
+
+- `using-dispatch`
 
 The build has none of the operator's model configuration, so it leaves those agents' models unresolved (`--skip-agent-models`).
 It then checks every image-site row of the capability table (`packages/daemon/internal/capabilities`) against the image, as a worker's Oh My Pi would find each
@@ -1832,10 +1815,9 @@ Where the read finds no process behind a claim stored working the two part: the 
 The project's own controller claim is the one exception: the fresh session refuses it in every state, and the daemon's controller keeper ends a turn of a controller stored working only once that turn has stayed open longer than `controller_turn_bound_minutes` (90 by default, `0` off), so the compaction names the operator's `legion claims suspend --claim <token>` and then `legion claims resume --claim <token>` instead, which wait for no bound.
 Each refusal says what the claim is doing when it is given, and which operation reaches each state `legion claims list` shows: it names no report, turn, hold or relaunch to come, and ends by telling the caller to ask again later and read the claim's state in that list.
 The compaction refuses three more: a claim that is suspended, failed or retired, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness, which has no Oh My Pi session to compact at all.
-The project's controller holds both as tools of its own, `compact (issue, role)` and `fresh_session (issue, role)`, which name the agent by its issue and role rather than by its claim's token, which the controller never sees, and a `provider-errors on <KEY>` notice is where the controller reaches for them, the compaction first for an agent whose session the provider keeps refusing and a fresh session when the agent is still refused after it, and the fresh session alone for an agent whose claim no process stands behind, which the compaction refuses by name (`skills/legion-controller`).
+The project's controller holds both as tools of its own, `compact (issue, role)` and `fresh_session (issue, role)`, which name the agent by its issue and role rather than by its claim's token, which the controller never sees, and a `provider-errors on <KEY>` notice is where the controller reaches for them, the compaction first for an agent whose session the provider keeps refusing and a fresh session when the agent is still refused after it, and the fresh session alone for an agent whose claim no process stands behind, which the compaction refuses by name.
 The daemon serves both, and the four other actions on an agent, `POST /legion/v1/agents/stop`, `agents/retry`, `agents/suspend` and `agents/resume`, to the project's controller alone: every other grant, an architect's included, is refused `403 CONTROLLER_REQUIRED` before any claim is read (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
-Under the default `legacy` profile, an architect or a phase worker that needs one of the six asks the controller with a Dispatch comment on that agent's issue that mentions the controller's role (`skills/legion-architect`, `skills/legion-worker`).
-Under `role_profile: rebuilt`, an architect asks it with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`).
+An architect asks the controller for one of the six with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`).
 The controller's compaction has the operator's effect, codes and answer, and only the authentication and two refusal sentences differ.
 For an agent the operator's own suspension holds, landed or held over it, the controller's sentence names that hold and the operator's `legion claims resume` as what starts the agent, where the operator's names the fresh session or asks again later, since that suspension refuses the controller's fresh session (`refuseNotRunning`, `packages/daemon/internal/api/compact.go`, and `refuseHeldSuspension`, `packages/daemon/internal/api/freshsession.go`).
 The controller's fresh session has the operator's effect and answer, but not every refusal of the operator's: the suspension and the resume it runs are the controller's own, so before it reads anything else of the claim it is refused `409 SUSPENDED_BY_OPERATOR` for an agent the operator's own suspension holds, landed or held for a turn (`claimFreshSession`, `packages/daemon/internal/api/freshsession.go`).
@@ -5415,7 +5397,7 @@ A tree's own root carries its architect's handshake whatever phase it stands in,
 any other issue carries the handshake of the role of its current phase.
 Both are absent where no entry was queued to that claim in the issue's current generation, so a root re-admitted carries neither until its new architect entry is queued, and `entryConfirmedAt` alone is absent while no turn has confirmed a task of the entry.
 A caller from a pod whose claims record a contract below 146 is served the issues without either time and without `architectStalls` (`withoutEntryTimes` in `internal/api/shaping.go`).
-The daemon wakes the project's controller with `architect-stalled on <KEY>` (under `legacy`, `skill://legion-controller/references/wakes.md` says what it does), once for each arm in each run of the root:
+The daemon wakes the project's controller with `architect-stalled on <KEY>`, once for each arm in each run of the root:
 
 - the architect took nothing: the task of the entry its `phases` row names stands queued to its claim with no turn confirming it, more than ten minutes after the later of its first queueing and the moment the claim's agent last said it was ready (`claims.last_ready`).
   The claim keeps one such moment, for the entry it was last queued a task of: when that entry's task was first queued (`claims.handshake_queued_at`), so a task the daemon sends again for that entry is counted from that first queueing and not from the send.
@@ -6555,7 +6537,7 @@ a lower request makes that pod `Burstable` ([Issue sizing](#issue-sizing-one-res
 | `controller` (`controller: daemon`) | 1 / 1 | 4Gi / 4Gi | 10Gi / 1Gi |
 | the image probe (fixed, not a `resources` key) | 500m / 500m | 1Gi / 1Gi | 5Gi / 1Gi |
 
-The `issue` default is the size INFRA's issue pods have run at since dispatch://INFRA-3504's roll (read 2026-11-25), with heavy builds and whole test suites run in CI or where the deployment's instructions send them, not in the pod (`skills/legion-worker/references/tools.md` under `legacy`, `packages/daemon/internal/prompts/roles/pod.md` under `role_profile: rebuilt`).
+The `issue` default is the size INFRA's issue pods have run at since dispatch://INFRA-3504's roll (read 2026-11-25), with heavy builds and whole test suites run in CI or where the deployment's instructions send them, not in the pod (`packages/daemon/internal/prompts/roles/pod.md`).
 One number frees nothing at run time: under gVisor every process of a pod already used whatever the pod had free, so the pod's peak must fit its reservation
 — an issue pod that still ran its own builds, measured at 1-minute resolution, used its whole 19Gi for minutes while its reviewer ran a review (2026-10-21).
 On GKE Autopilot the cap is 10Gi of ephemeral storage for the main containers' sum and 10Gi for each init container (server dry runs, 2026-10-24), and GKE clamps a container's limit to its request, so a GKE deployment sets `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`.
@@ -8314,7 +8296,7 @@ the image rows are `present` once the probe passed and `unchecked` before it or 
 compare its `incarnation` with the claim's `locator.incarnation` to tell the running process's report from a predecessor's.
 A plugin from contract 25 to 212 accepts only `configuration` or `boot` as a `source`, and refuses the whole state for any other word.
 So a caller below contract 213 is served each row whose `source` is `caches` without its `source`, with every other field of the row (`withoutUnadmittedCapabilitySources` in `internal/api/shaping.go`), where a value follows the contract the caller states in `Legion-Plugin-Contract`, else the lowest contract its pod's claims record.
-The controller's `tick` notice, whose `openCapabilities` names the open rows, live rows beside the deployment gaps, so the day's report names each (`skills/legion-controller/SKILL.md` under `legacy`, the controller's role prompt under `role_profile: rebuilt`).
+The controller's `tick` notice, whose `openCapabilities` names the open rows, live rows beside the deployment gaps, so the day's report names each (the controller's role prompt).
 And `legion config check`, which prints after its OK line the rows the file alone leaves open.
 Nothing refuses to start over a gap: a daemon that would not run its pods would itself keep workers from working, so a deployment gap is the operator's to close or to decide, by name and with the reason, and a live gap is the session's environment to fix.
 The example `legion.yaml` (`deploy/kubernetes/daemon/legion.yaml.example`) leaves its `resources` block commented out, so the daemon's defaults reserve CPU and memory for every role, and decides `secrets`.
@@ -11254,7 +11236,7 @@ What the last sweep decided under the two limits is one line of `legion claims l
 
 A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
 What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's, each named with its holder and with who can resume it (`holdSentences`) — a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`; under `legacy`, `skill://legion-controller/references/escalation.md` says what the controller does with it).
+Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
 No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds, and where a suspension that holds is over an agent of the same round, the notice names that suspension and its holder in place of the unread pod, since only a resume can end it.
 One round is told once, however many sweeps find it open.
@@ -13846,7 +13828,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **Model roles.**
   Legion's shipped agents dispatch by role alias:
-  `oracle`, the architect's `design-outsider`, the planner's `plan-gap-analyst` under `legacy` and the architect's `spec-reviewer` under `role_profile: rebuilt` as `@oracle`;
+  the architect's `design-outsider` and `spec-reviewer` as `@oracle`;
   both review agents, the planner's `plan-reviewer` and the architect's `goal-red-team` as `@review`; and `deep-worker`, which writes the implementer's code, as `@deep`.
   The boot gate refuses, by agent, any whose role the operator's settings (`modelRoles`, or `task.agentModelOverrides`) leave unconfigured, or whose model's key does not work, because Oh My Pi's task tool would quietly run it on the parent session's model.
   The bundled agents Legion's prompts also dispatch use Oh My Pi's built-in roles: `scout` is `@smol` and `reviewer` is `@slow`.

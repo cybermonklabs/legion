@@ -8,7 +8,7 @@
 #   bash scripts/e2e/controller-scratch.sh --control agent-drop  # a filter that drops source agent
 #   bash scripts/e2e/controller-scratch.sh --control no-record   # a request kept in the conversation
 #
-# The daemon launches the project's controller (`controller: daemon`, `role_profile: rebuilt`) on
+# The daemon launches the project's controller (`controller: daemon`, on the rebuilt roles) on
 # the rig (packages/daemon/internal/daemon/RIG.md, lib/live-rig.sh): the whole daemon through `run`,
 # a real Oh My Pi under the real `legion worker-shim` with this checkout's plugins, the listener
 # production pins, NATS with production's grants, PostgreSQL (LEGION_TEST_PG_DSN) and a scratch

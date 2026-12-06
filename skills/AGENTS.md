@@ -27,7 +27,7 @@ A new skill joins one list in `scripts/pi-plugin-prepack.sh` and that plugin's v
 
 ## Links and names
 
-- A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/` or `packages/daemon/internal/prompts/legacy/`, or an agent in `packages/pi-legion/agents/` or `packages/pi-legion/profiles/rebuilt/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
+- A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/`, or an agent in `packages/pi-legion/agents/` or `packages/pi-legion/profiles/rebuilt/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
   the daemon's boot gate checks only those forms.
 
 - A task agent runs as a background job, so a prompt that dispatches one also names `wait`, the tool that reads its result.

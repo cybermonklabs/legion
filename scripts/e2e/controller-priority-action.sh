@@ -9,7 +9,7 @@
 #   bash scripts/e2e/controller-priority-action.sh --control wrong-work      # admits the Alpha work
 #   bash scripts/e2e/controller-priority-action.sh --control success-reply   # answers done, changes nothing
 #
-# The daemon launches the project's controller (`controller: daemon`, `role_profile: rebuilt`) on
+# The daemon launches the project's controller (`controller: daemon`, on the rebuilt roles) on
 # the rig (packages/daemon/internal/daemon/RIG.md, lib/live-rig.sh): the whole daemon through `run`,
 # a real Oh My Pi under the real `legion worker-shim` with this checkout's plugins, the listener
 # production pins, NATS with production's grants, PostgreSQL (LEGION_TEST_PG_DSN), a scratch

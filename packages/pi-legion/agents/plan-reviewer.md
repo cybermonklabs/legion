@@ -50,9 +50,10 @@ A block your caller names as the owner's task is not under review. The rest of t
    settle: reject, and say so. Never "approve when in doubt" here: doubt is a rejection that
    says what is unclear.
 7. **Tests named before code.** Each requirement clause has a test row, and a requirement of one
-   of the four kinds in the reference the caller carries, `legion-worker/references/plan-tests.md`,
-   has its inventory test, fixtures, state table or list of readers and writers before any task
-   that writes code. A clause with no row, or a kind with no list, is a rejection that names it.
+   of four kinds has its list before any task that writes code: a requirement over a class of
+   things its inventory test, the parse of another system's output its captured fixtures, UI state
+   with timing its table of states and events, and a change to a shared data shape its list of
+   readers and writers. A clause with no row, or a kind with no list, is a rejection that names it.
 8. **Each block under its task.** Where your caller says that each block of the plan stands under
    the owner's task by its `parent`, check each task block. Use the reference your caller names for
    the owner's task block as the expected `parent`. Reject the plan if a task block other than the

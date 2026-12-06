@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Repository role files in every launch, with or without the retained profile key.
+// Repository role files in every launch.
 
 package daemon
 

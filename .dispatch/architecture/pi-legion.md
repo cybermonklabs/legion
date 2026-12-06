@@ -13,14 +13,13 @@ Its Dispatch client, its listener publisher and the production-Dispatch reader o
 
 Dispatch requests it makes, the handoff record's read among them, name it in their `User-Agent` as `pi-legion/<version>`, from its own `package.json` (`PI_LEGION_USER_AGENT`, `extensions/legion.ts`). It still calls `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
 
-Role resources always use the rebuilt catalog, regardless of a retained `role_profile` key or launch variable.
+Role resources always use the rebuilt catalog, whatever the launch variable says.
 The manifest names its skill directory under `legion.skills`, not `omp.skills`, so Oh My Pi gives no session a skill of the plugin by itself.
 The `resources_discover` hook gives each session its row of `role-skills.json` as one directory of links (`src/role-skills.ts`, `sessionSkills`).
 Skills from the repository, deployment and Envoy plugin remain visible beside that row.
 The plugin pins and bundles `superpowers` and `compound-engineering` (`dependencies`, `bundledDependencies`), and runs no extension or start text of either.
 A role the deployment defines gets the implementer's Legion skills alone.
 Every role launch adds `profiles/rebuilt` as an agent-only extension root before the plugin, replacing agents of the same name.
-`applyAgentProfile` adds `LEGACY_ONLY_AGENTS` from `packages/pi-shared/src/role-profile.ts` to `task.disabledAgents`, preserving the operator's disabled names.
 Both controller launch forms set `watchedWorkflowsRoleOwned` and `controllerProcess` on the shared bridge, enabling pi-envoy's inbound filter.
 The controller always reads back daemon notices with its grant (`src/controller-notice-reader.ts`, `readControllerNotice`).
 After compaction and restart, its first model request carries its job and open records (`src/controller-open-records.ts`).

@@ -68,7 +68,6 @@ import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
-import { applyAgentProfile } from "../src/agent-profile";
 import {
   type CapabilityBudgets,
   type CapabilityHost,
@@ -234,7 +233,6 @@ export default function legionExtension(pi: PiApi): void {
   // collection cannot be made gets none of this plugin's skills and the reason in the log; the
   // daemon's boot gate refuses a plugin missing a skill a row names before any role launches.
   pi.on("resources_discover", async () => {
-    await applyAgentProfile();
     try {
       const { key, skills } = sessionSkills(classifySession(process.env));
       return { skillPaths: [skillCollections.collection(key, skills)] };

@@ -129,10 +129,6 @@
       "types": "./src/role-skills.ts",
       "bun": "./src/role-skills.ts"
     },
-    "./role-profile": {
-      "types": "./src/role-profile.ts",
-      "bun": "./src/role-profile.ts"
-    },
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"

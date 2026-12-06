@@ -44,7 +44,7 @@ With a topic, the daemon also sends each failed run of a watched workflow there,
 With no topic, the controller gets an alert's notice as it gets every other notice, and follows the watched workflows itself.
 
 The daemon embeds only the rebuilt prompts under `internal/prompts/roles` (`prompts.New`).
-`projects.<KEY>.role_profile` is accepted and ignored; the legacy prompt directory remains on disk, unchanged and unread.
+The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project, and no other prompt directory is on disk.
 So the role prompt of one of Legion's roles is the text of this repository, and no key of `legion.yaml` replaces it.
 A role the deployment defines in `roles` has its `prompt_file` instead, which the daemon's start refuses when it cannot read it (`config.ReadRolePrompt`) and copies below the state directory, to `role-prompts/<name>.md` (`config.RolePromptCopy`), as it copies the instructions.
 Each launch reads the file again into that copy first, and a file that no longer reads keeps the copy last read (`instructionsCopies.refresh`).
@@ -81,8 +81,8 @@ Two test sessions exercise the page's Stop outcomes and withdrawal receipts.
 The rig also runs the base plugin, released plugin and CLI, and production dashboard against the same local stack.
 See `scripts/e2e/README.md` for the check names and evidence files.
 
-`scripts/e2e/role-profile-tmux.sh` and `scripts/e2e/role-profile-kind.sh` prove the role profile end to end, under tmux and on a kind cluster.
-Each proves rebuilt prompts, skill rows and task agents with `role_profile` omitted, retained as `rebuilt` and retained as `legacy`, reading every launch's first model request.
+`scripts/e2e/role-profile-tmux.sh` and `scripts/e2e/role-profile-kind.sh` prove the rebuilt roles end to end, under tmux and on a kind cluster.
+Each proves rebuilt prompts, skill rows and task agents for a project whose file names no role catalog, reading every launch's first model request.
 Both drive `internal/daemon/role_profile_live_test.go`, and `scripts/e2e/README.md` lists their checks.
 
 `scripts/e2e/claude-backend-tmux.sh`, the Claude Code test deployment, runs on a devbox from the operator's own session and in a Legion issue pod, where no Docker and no `claude` are on `PATH`: Postgres is a private `legion-testpg` cluster and NATS a `go run` of the pinned nats-server, and Claude Code is installed from `/opt/legion/claude-code`'s lockfile with `npm ci`. Where no command for the review App's key is given, every GitHub call of a role's credential goes through the secrets broker's airlock proxy: the driver's proof of the Apps and `legion start` each run inside an `agent-secrets GITHUB_WRITE --target <smoke repository>` run, both roles act as the implement App under `github_apps.one_app_for_both_roles`, each role's `token_command` prints a release whose token is a nested run's placeholder (`GITHUB_WRITE`, or `GITHUB_READ` for a read-only request), and the panes' `git` trusts the airlock's bundle through `GIT_SSL_CAINFO` in `runtime.tmux.pane_env`. No process of the run holds a GitHub token or an App key. Before its teardown the script reads its own Claude Code step's record with `scripts/e2e/step-models-check.sh`, with and without `--lower-one`: the check `c-real`.

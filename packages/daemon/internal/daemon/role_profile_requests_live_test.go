@@ -626,24 +626,6 @@ func constString(path, name string) (string, error) {
 	return string(match[1]), nil
 }
 
-// constStrings is the members of the string array constant name that the TypeScript source at
-// path declares (`const NAME = ["a", "b"] as const`).
-func constStrings(path, name string) ([]string, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	match := regexp.MustCompile(`const ` + regexp.QuoteMeta(name) + `\s*=\s*\[([^\]]*)\]`).FindSubmatch(raw)
-	if match == nil {
-		return nil, fmt.Errorf("%s declares no array constant %s", path, name)
-	}
-	var members []string
-	for _, quoted := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(match[1], -1) {
-		members = append(members, string(quoted[1]))
-	}
-	return members, nil
-}
-
 // textDigest is the hex SHA-256 of text, which a report names a text by.
 func textDigest(text string) string {
 	sum := sha256.Sum256([]byte(text))

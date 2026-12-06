@@ -29,7 +29,7 @@ outside a Legion pane or the operator's controller its entry does nothing.
 - Both plugins release from one commit, with one version, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
 
 - Every Legion session gets its role's rebuilt row from `packages/pi-shared/src/role-skills.json`, with no profile selection.
-  Launches overlay `profiles/rebuilt/agents/` on shared agents and disable legacy-only task names without changing the operator's disables.
+  Launches overlay `profiles/rebuilt/agents/` on shared agents.
   Both controller launch forms always enable the inbound filter and notice read-back.
 
 - Legion's role prompts name the task agents of `agents/` and the Legion skills; `skills/AGENTS.md`, "Links and names", says how a prompt names them, which the daemon's boot gate checks.

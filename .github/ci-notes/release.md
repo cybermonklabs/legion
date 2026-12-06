@@ -77,8 +77,7 @@ release.
 
 The Legion Oh My Pi plugin, seeded as the Envoy one is. scripts/pi-plugin-prepack.sh copies
 into dist/skills each Legion skill a row of the role skill table names
-(packages/pi-shared/src/role-skills.json) and each skill of the legacy catalog
-(packages/pi-shared/src/legacy-skills.json), today the eight listed, which a Legion pane's prompts
+(packages/pi-shared/src/role-skills.json), today the five listed, which a Legion pane's prompts
 load, so a commit there releases whatever its type. The community skill packages the tarball
 bundles whole are pinned in packages/pi-legion/package.json. Its notices generator, the prepack
 itself with the module it runs to list those bundled packages (scripts/bundled-dependencies.ts),

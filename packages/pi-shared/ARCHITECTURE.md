@@ -11,8 +11,7 @@ claude-envoy's bundles inline it too.
 - The Legion modules that pi-legion and claude-envoy's MCP server both run:
   the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
 
-- `src/role-skills.json` is the only runtime role skill catalog.
-  `src/role-profile.ts` names legacy-only task agents to exclude; it reads no profile setting.
+- `src/role-skills.json` is the only role skill catalog: each role's skills, and the Legion skills pi-legion ships.
 
 - `src/accept-user-turn.ts`: the one way a person's message from Dispatch becomes the user's own turn, which every host runs.
 

@@ -616,9 +616,8 @@ What each part is for:
   read for nothing: the loader warns once per project that sets it, `legion start` logs each
   warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
-- **`projects.<KEY>.role_profile`** is accepted and ignored while deployments remove it.
-  Every project runs rebuilt prompts, role skill rows, task agents and controller input policy,
-  whether the key is omitted, `rebuilt` or `legacy`.
+- **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
+  Every project runs rebuilt prompts, role skill rows, task agents and controller input policy.
 
   Every built-in role reads its repository's `.legion/roles/<role>.md` when that file exists.
   Workers read their issue's repository at the default branch the issue records, never the issue's

@@ -5,7 +5,6 @@ and puts them into the current Claude Code session's own conversation, and takes
 message from Dispatch's Agents page as that person's own turn.
 
 Legion always loads that role's rebuilt plugins under `legion/roles/<role>/`.
-The daemon accepts and ignores a retained `role_profile` key.
 Every role and ordinary install with Dispatch gets the dispatch-first startup text.
 
 ## Architecture
@@ -387,7 +386,7 @@ stand-in model; it skips without one, and nothing in CI installs Codex.
 
 ## Skills
 
-The plugin ships thirteen skills.
+The plugin ships ten skills.
 `claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
 for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:dispatch-first` is the injected routing text.
@@ -395,8 +394,6 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:plain-words` cover messaging, credentials and writing.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
-The legacy `claude-envoy:dispatch`, `claude-envoy:outside-message` and
-`claude-envoy:approval-review` skills remain shipped for callers that still name them.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
 stays their only source; the pack resolves each link into the skill's own files, since a published
 package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`).

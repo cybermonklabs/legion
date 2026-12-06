@@ -3,7 +3,6 @@ package daemon
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -20,13 +19,11 @@ import (
 // run: a change that refuses a proof's file, or reads another role catalog from it, fails this
 // package's tests rather than the next live run.
 
-// roleProfileFile is what one boot of a role-profile proof configures: the project and its
-// role_profile setting ("" leaves the key out, which is the setting omitted), the runtime and the
-// addresses the run's own services answer on. Every path is absolute.
+// roleProfileFile is what the boot of a role-profile proof configures: the project, the runtime
+// and the addresses the run's own services answer on. Every path is absolute.
 type roleProfileFile struct {
 	Dir                                             string
 	Project                                         string
-	Setting                                         string
 	StateDir, DSN                                   string
 	Bind, AdvertiseHost                             string
 	Port, WorkerStreamPort                          int
@@ -74,10 +71,6 @@ const (
 // writeRoleProfileConfig writes f's legion.yaml under f.Dir and answers its path.
 func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	t.Helper()
-	project := map[string]any{}
-	if f.Setting != "" {
-		project["role_profile"] = f.Setting
-	}
 	file := map[string]any{
 		"project":                     f.Project,
 		"port":                        f.Port,
@@ -98,7 +91,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 		// The proof waits on bounded times, so its file turns the wake pacing off, as every
 		// proof's legion.yaml does (scripts/e2e/README.md).
 		"worker_wakes_per_minute": 0,
-		"projects":                map[string]any{f.Project: project},
+		"projects":                map[string]any{f.Project: map[string]any{}},
 		// A workflow's file names its two Apps (config's github_apps is required), and the loader
 		// reads each key when it loads the file; the driver boots the daemon with the workflow's App
 		// tokens stood in for (overrides.workflowTokens), so neither key signs anything.
@@ -179,9 +172,9 @@ func loadRoleProfileConfig(t testing.TB, path string) config.Config {
 	return cfg
 }
 
-// Each proof file passes the real loader, with or without the ignored profile key.
-// The daemon launches its controller itself; tmux puts the implementer on Claude Code.
-func TestTheRoleProfileProofsFilesAlwaysLoadRebuilt(t *testing.T) {
+// The proof's file passes the real loader under each runtime. The daemon launches its controller
+// itself; tmux puts the implementer on Claude Code.
+func TestTheRoleProfileProofsFilesLoad(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	for _, name := range []string{"envoy-token", "operator-token", "dispatch-token", "kubeconfig"} {
@@ -198,39 +191,37 @@ func TestTheRoleProfileProofsFilesAlwaysLoadRebuilt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"tmux", "kubernetes"} {
-		for setting, want := range map[string]string{"": "rebuilt", "legacy": "rebuilt", "rebuilt": "rebuilt"} {
-			t.Run(kind+"/"+want+"/"+strconv.Quote(setting), func(t *testing.T) {
-				t.Parallel()
-				f := roleProfileFile{
-					Dir: t.TempDir(), Project: "RPCHECK", Setting: setting, StateDir: filepath.Join(dir, "state-"+kind+setting),
-					DSN: "postgres://legion@127.0.0.1:5432/legion?sslmode=disable", Port: 18080,
-					EnvoyTokenFile: filepath.Join(dir, "envoy-token"), OperatorTokenFile: filepath.Join(dir, "operator-token"),
-					DispatchFile: filepath.Join(dir, "dispatch-token"), Instructions: instructions,
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := roleProfileFile{
+				Dir: t.TempDir(), Project: "RPCHECK", StateDir: filepath.Join(dir, "state-"+kind),
+				DSN: "postgres://legion@127.0.0.1:5432/legion?sslmode=disable", Port: 18080,
+				EnvoyTokenFile: filepath.Join(dir, "envoy-token"), OperatorTokenFile: filepath.Join(dir, "operator-token"),
+				DispatchFile: filepath.Join(dir, "dispatch-token"), Instructions: instructions,
+			}
+			if kind == "tmux" {
+				f.Bind, f.DaemonURL = "127.0.0.1", "http://127.0.0.1:18080"
+				f.EnvoyURL, f.DispatchURL, f.NatsURLs = "http://127.0.0.1:18081", "http://127.0.0.1:18082", []string{"nats://127.0.0.1:18083"}
+				f.Tmux = &roleProfileTmux{PaneEnv: map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:18084"}, Claude: []claim.Role{claim.RoleImplementer}}
+			} else {
+				f.Bind, f.AdvertiseHost, f.WorkerStreamPort, f.DaemonURL = "0.0.0.0", "172.18.0.9", 18085, "http://172.18.0.9:18080"
+				f.EnvoyURL, f.DispatchURL, f.NatsURLs = "http://172.18.0.9:18081", "http://172.18.0.9:18082", []string{"nats://172.18.0.9:18083"}
+				f.Kubernetes = &roleProfileKubernetes{
+					Image:      "ghcr.io/cybermonklabs/legion-worker@sha256:" + digest.ManifestSHA256,
+					Kubeconfig: filepath.Join(dir, "kubeconfig"), Context: "kind-role-profile", RouteConfigMap: "role-profile-route",
+					LeakCheckRepository: digest.Repository.String(), LeakCheckDigest: digest.ManifestSHA256,
 				}
-				if kind == "tmux" {
-					f.Bind, f.DaemonURL = "127.0.0.1", "http://127.0.0.1:18080"
-					f.EnvoyURL, f.DispatchURL, f.NatsURLs = "http://127.0.0.1:18081", "http://127.0.0.1:18082", []string{"nats://127.0.0.1:18083"}
-					f.Tmux = &roleProfileTmux{PaneEnv: map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:18084"}, Claude: []claim.Role{claim.RoleImplementer}}
-				} else {
-					f.Bind, f.AdvertiseHost, f.WorkerStreamPort, f.DaemonURL = "0.0.0.0", "172.18.0.9", 18085, "http://172.18.0.9:18080"
-					f.EnvoyURL, f.DispatchURL, f.NatsURLs = "http://172.18.0.9:18081", "http://172.18.0.9:18082", []string{"nats://172.18.0.9:18083"}
-					f.Kubernetes = &roleProfileKubernetes{
-						Image:      "ghcr.io/cybermonklabs/legion-worker@sha256:" + digest.ManifestSHA256,
-						Kubeconfig: filepath.Join(dir, "kubeconfig"), Context: "kind-role-profile", RouteConfigMap: "role-profile-route",
-						LeakCheckRepository: digest.Repository.String(), LeakCheckDigest: digest.ManifestSHA256,
-					}
-				}
-				cfg := loadRoleProfileConfig(t, writeRoleProfileConfig(t, f))
-				if cfg.Runtime.Name != kind {
-					t.Errorf("the file loads the %q runtime, want %q", cfg.Runtime.Name, kind)
-				}
-				if cfg.ControllerLaunch != config.ControllerLaunchDaemon {
-					t.Errorf("the file launches the controller %q, want the daemon's own (%q)", cfg.ControllerLaunch, config.ControllerLaunchDaemon)
-				}
-				if backend := cfg.WorkerBackends[claim.RoleImplementer]; kind == "tmux" && backend != runtime.BackendClaude {
-					t.Errorf("worker_backends puts the implementer on %q, want %q", backend, runtime.BackendClaude)
-				}
-			})
-		}
+			}
+			cfg := loadRoleProfileConfig(t, writeRoleProfileConfig(t, f))
+			if cfg.Runtime.Name != kind {
+				t.Errorf("the file loads the %q runtime, want %q", cfg.Runtime.Name, kind)
+			}
+			if cfg.ControllerLaunch != config.ControllerLaunchDaemon {
+				t.Errorf("the file launches the controller %q, want the daemon's own (%q)", cfg.ControllerLaunch, config.ControllerLaunchDaemon)
+			}
+			if backend := cfg.WorkerBackends[claim.RoleImplementer]; kind == "tmux" && backend != runtime.BackendClaude {
+				t.Errorf("worker_backends puts the implementer on %q, want %q", backend, runtime.BackendClaude)
+			}
+		})
 	}
 }

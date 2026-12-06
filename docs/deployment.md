@@ -20,9 +20,7 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 ## Rebuilt role resources
 
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
-`projects.<KEY>.role_profile` is accepted and ignored while deployments remove it.
-Omission, `rebuilt` and `legacy` all produce the same rebuilt launches.
-The legacy files remain on disk but are not selected.
+The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
 The controller keeps each person's request in an open Dispatch record: an issue with the label `person-request`, a task in that issue's plan or an ask on it.
 After each compaction and each restart, its next model request gets its job, the labelled issues with their asks, and the records closed since its last read with their outcomes, read again from Dispatch; the controller reads the tasks in their plans itself.

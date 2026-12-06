@@ -382,10 +382,10 @@ var (
 var sessionsVersion2 = regexp.MustCompile(`(?i)\b(version\s*2|v2)\b`)
 
 // sessionsApprovedReview is the first of comments, the bodies of the comments on child, that
-// approves version 2 of child's Verification document in the form a parent architect posts its
-// review of a child's spec and checks (skill://legion-architect/references/decomposition.md,
-// "Reviewing a child's spec"): a line `Spec review of <child> v<n> by <parent>: approved`, and a
-// line opening `Verification document v2`. It is "" when none does. The a4 step reads back with
+// approves version 2 of child's Verification document in the form the proof's parent architect
+// posts its review of a child's spec and checks: a line
+// `Spec review of <child> v<n> by <parent>: approved`, and a line opening
+// `Verification document v2`. It is "" when none does. The a4 step reads back with
 // it the review it posts as the child's parent (reviewAsParent), so a review whose words leave
 // that form fails the run's harness rather than leaving the child's architect waiting for an
 // approval it never got. A review that requests changes, one of another version of the

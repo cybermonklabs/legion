@@ -98,7 +98,7 @@ A change to a guide governs pull requests after it merges into their base branch
 applies the same repository rules to each pull request it reviews. You don't need a separate CI
 reviewer to apply those rules to Legion's work.
 
-Read the [reference Legion's agents follow](https://github.com/cybermonklabs/legion/blob/main/skills/legion-worker/references/repository-guides.md).
+Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/prompts/roles/core/common.md), whose workflow says how a role finds and reads your guides.
 
 ## A file for each of Legion's roles
 

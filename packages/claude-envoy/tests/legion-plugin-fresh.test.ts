@@ -187,7 +187,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
     "# a comment about the model role",
     'model: ["@deep"]',
     "tools: read, glob, grep, bash, edit, write, todo",
-    "autoloadSkills: [legion-worker, simplify-settled-diff]",
+    "autoloadSkills: [legion-pr-state, legion-fast-feedback]",
     "color: cyan",
     "---",
     "",
@@ -195,7 +195,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
     "",
   ].join("\n")
   expect(
-    claudeAgent("worker.md", source, new Set(["legion-worker", "simplify-settled-diff"])),
+    claudeAgent("worker.md", source, new Set(["legion-pr-state", "legion-fast-feedback"])),
   ).toBe(
     [
       "---",
@@ -204,7 +204,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
       "  Two lines",
       "  of description.",
       "tools: Read, Bash, Edit, Write",
-      "skills: [legion:legion-worker, legion:simplify-settled-diff]",
+      "skills: [legion:legion-pr-state, legion:legion-fast-feedback]",
       "color: cyan",
       "---",
       "",

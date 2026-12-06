@@ -251,7 +251,7 @@ import {
   RoleNotHeldError,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
-import { shippedLegionSkills } from "@legion/pi-shared/role-skills";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import {
   type LiveAgentSession,
@@ -821,8 +821,8 @@ function envoySkillsDirectory(): string {
   if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
   if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
 
-  // Exclude both on-disk Legion partitions, including retained legacy names that no role loads.
-  const legion = new Set(shippedLegionSkills());
+  // Exclude Legion's partition: every skill a row of the role skill table names.
+  const legion = new Set(everyRowSkills().legion);
   const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
   try {
     for (const name of readdirSync(SKILLS_DIRECTORY)) {

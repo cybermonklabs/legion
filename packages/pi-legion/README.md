@@ -39,23 +39,21 @@ controller, installs both the same way.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (both the legacy catalog and the rebuilt `legion-fast-feedback`, `legion-plan-review`,
-`legion-pr-state` and `legion-stalled-work` skills), the pinned community packages under `node_modules/`, and
-the task agents under `agents/` (legacy) and `profiles/rebuilt/agents/`. The root `agents/`
-preserves ordinary installs. Rebuilt launches add the rebuilt agent-only extension root first,
-so its same-name definitions win, and hide legacy-only names with the native
-`task.disabledAgents` runtime setting. Existing disabled names remain disabled. Agents
+`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and
+`legion-stalled-work`), the pinned community packages under `node_modules/`, and
+the task agents under `agents/` and `profiles/rebuilt/agents/`. The root `agents/`
+preserves ordinary installs. Daemon launches add the rebuilt agent-only extension root first,
+so its same-name definitions win. Agents
 declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles").
 The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
 `using-dispatch` covers work records, `asking-well` covers questions for a person, and `dispatch-writing-specs` covers specs and plans.
-The legacy `dispatch`, `outside-message` and `approval-review` skills remain there for callers that still name them.
 Cross-plugin links use names such as `skill://using-dispatch`, which resolve once both plugins are installed.
 
 The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
 directory holds. The extension's `resources_discover` hook always gives the role its rebuilt row
 from `packages/pi-shared/src/role-skills.json`; it reads no role-profile setting.
-Every daemon launch overlays `profiles/rebuilt/agents/` on shared agents and disables legacy-only
-task names. Other sessions get the rebuilt Legion skills without a community row.
+Every daemon launch overlays `profiles/rebuilt/agents/` on shared agents.
+Other sessions get the rebuilt Legion skills without a community row.
 The hook adds links to selected skill directories and runs no community extension or start text.
 Skills from pi-envoy, the repository and the deployment remain visible.
 `legion.skills: ["dist/skills"]` tells the boot gate where the rebuilt Legion skills ship.

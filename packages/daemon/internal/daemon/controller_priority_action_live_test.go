@@ -3,7 +3,7 @@
 // The driver of scripts/e2e/controller-priority-action.sh: dispatch://INFRA-6331's check
 // c-controller-priority-action, which dispatch://INFRA-7972's a-controller-priority-action runs
 // at its head. A real controller model, in a scratch project and a scratch repository: the daemon
-// launches the project's controller itself (`controller: daemon`, `role_profile: rebuilt`) on the
+// launches the project's controller itself (`controller: daemon`, on the rebuilt roles) on the
 // rig (RIG.md), against a scratch Dispatch of the run's own, which the daemon reads as its
 // Dispatch, and a GitHub stand-in (githubtest.Pulls) over a git repository the run makes, whose
 // check script runs on each pull request's head and whose merge waits for that check to pass.

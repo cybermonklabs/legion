@@ -5191,7 +5191,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
   process.env.LEGION_PROJECT = project;
   process.env.LEGION_STATE_DIR = stateDir;
   process.env.LEGION_CONTROLLER_START_MESSAGE =
-    options.startMessage ?? "Legion controller start: follow skill://legion-controller";
+    options.startMessage ?? "Legion controller start: read your open records and the live state";
 
   const requests: DaemonRequest[] = [];
   const goldenState = JSON.parse(
@@ -5631,7 +5631,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // startup-turn mark is set sent right before the send.
   test("/legion-controller-start sends LEGION_CONTROLLER_START_MESSAGE once, after the registration and before the role claim and the controller topic's registration, marking the start turn sent before it", async () => {
     const topic = "notifications.legion.omp.controller";
-    const message = "Legion controller start: follow skill://legion-controller's start procedure";
+    const message = "Legion controller start: read your open records and the live state";
     const sentAtRegister: string[][] = [];
     const sentAtRoleClaim: string[][] = [];
     /** What had been sent, and the startup-turn mark, at each registration carrying the topic. */
@@ -5735,7 +5735,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
     expect(registrations).toBe(1);
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
   });
 
@@ -5794,7 +5794,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(registrations).toBe(2);
     expect(mostInFlight).toBe(1);
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
   });
 
@@ -5853,7 +5853,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await claimCommand.handler("", commandContext(controller.context("ses_controller_refused")));
 
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_refused",
@@ -5889,7 +5889,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(notices).toEqual([claimRefusedAfterSend("this registration was not requested")]);
     // The start was sent before the role claim, which went through; then the subscribe threw.
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_subscribe_retry",
@@ -5918,7 +5918,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       )
     ).toContain(topic);
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
   });
 
@@ -5944,7 +5944,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const started = startRefusedController(controller, context);
     await roleClaimReached.promise;
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
 
     // The start turn's calls, made while the role claim is still unanswered.
@@ -6022,7 +6022,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "notifications.legion.omp.controller"
     );
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
   });
@@ -6074,7 +6074,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     // One send, from the fresh launch's start command; the hand-started takeover added none.
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
   });
 
@@ -6090,7 +6090,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ).toEqual([NOTHING_TO_DO]);
 
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
   });
 
@@ -6148,7 +6148,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(notices).toEqual([]);
     expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
   });
 
@@ -6304,7 +6304,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(await runStartCommand(controller, context, { idle: false })).toEqual([]);
 
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(controller.sentUserMessageOptions).toEqual([{ deliverAs: "followUp" }]);
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
@@ -6385,7 +6385,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   test("a /new during the start command's claim sends nothing from that claim, and the session change's re-claim registers the new session, sends the one start message there, and says so where the /new's reset leaves it", async () => {
     const before = "ses_controller_before_new";
     const after = "ses_controller_after_new";
-    const message = "Legion controller start: follow skill://legion-controller";
+    const message = "Legion controller start: read your open records and the live state";
     let current = before;
     const firstRegistration = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
@@ -6523,7 +6523,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
     await startOperatorController(controller, controller.context("ses_controller_send_failed"));
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(marksAtSend).toEqual([
       { session: "ses_controller_send_failed", sentAt: expect.any(Number) },
@@ -6605,7 +6605,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       { session, sentAt: undefined },
     ]);
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(envoyPluginInterface().startupTurn).toEqual({ session, sentAt: expect.any(Number) });
   });
@@ -6647,7 +6647,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     expect(marksAtRegister).toEqual([{ session: "ses_controller_pending", sentAt: undefined }]);
     expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: follow skill://legion-controller",
+      "Legion controller start: read your open records and the live state",
     ]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_pending",
@@ -10063,19 +10063,6 @@ describe("the stall watch the plugin's entry arms", () => {
 // the row of the session's role (src/role-skills.ts), and nothing of a community package outside
 // that row. Oh My Pi scans the directory's children, so its entries are what the session finds.
 describe("the skills of the session's row", () => {
-  let nativeDisabled: string[] = [];
-  const nativeSettings = {
-    getModelRole: () => undefined,
-    writeValue: (_setting: unknown, value: string[]) => {
-      nativeDisabled = value;
-    },
-  };
-  beforeAll(() => {
-    mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({ settings: nativeSettings }));
-    mock.module("@oh-my-pi/pi-coding-agent/task/settings", () => ({
-      cfgTaskDisabledAgents: { get: () => nativeDisabled },
-    }));
-  });
   const entries = (directory: unknown): string[] => {
     if (typeof directory !== "string") throw new Error(`no collection directory: ${directory}`);
     return readdirSync(directory).sort();

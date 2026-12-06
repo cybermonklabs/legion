@@ -39,14 +39,13 @@ plugin() {
   @sjawhar/pi-envoy)
     entry=envoy
     skills=(
-      agent-secrets approval-review asd-ste100 asking-well dispatch dispatch-first dispatch-writing-specs
-      envoy outside-message plain-words thermonuclear-code-quality thermonuclear-deep-review using-dispatch
+      agent-secrets asd-ste100 asking-well dispatch-first dispatch-writing-specs
+      envoy plain-words thermonuclear-code-quality thermonuclear-deep-review using-dispatch
     )
     ;;
   @sjawhar/pi-legion)
     entry=legion
-    # Ship both catalogs. The extension gives a session only its selected profile's skills.
-    mapfile -t skills < <(jq -r --slurpfile legacy "$root/packages/pi-shared/src/legacy-skills.json" '([.[] | objects | .legion] | add) + $legacy[0] | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
+    mapfile -t skills < <(jq -r '[.[] | objects | .legion] | add | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
     [ "${#skills[@]}" -gt 0 ] || refuse "no Legion skill is named in $root/packages/pi-shared/src/role-skills.json"
     ;;
   *)

@@ -1,0 +1,5 @@
+kind: Removed
+body: 'The legacy role prompts under `internal/prompts/legacy/`, which no launch read, are deleted, and the loader now refuses `projects.<KEY>.role_profile` as an unknown key (`Unknown key "projects.<KEY>.role_profile"`). Remove the key from each project of `legion.yaml` before you upgrade: every launch already ran the rebuilt roles whatever it said.'
+time: 2026-12-06T18:00:00Z
+custom:
+    Issue: INFRA-6331

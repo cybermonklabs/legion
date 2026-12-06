@@ -19,7 +19,7 @@ The exception is a run with no plan rows at all, which walks today's line (`toda
 
 The `review_round_cap` counts a task's review rounds less its conflict rounds (`recordRound`).
 From the counted round that reaches it, the architect gets a `pr-blocked` notice at each counted round, one for each, and never at a conflict round; the cap's message on the issue and its prompts to the agents of the task go once for each value the cap holds, marked by `record.ReturnCounts.CapTold`.
-The engine always writes the rebuilt role notices, independent of the retained, ignored `role_profile` key.
+The engine always writes the rebuilt role notices.
 The `pr-blocked` notice names `skill://legion-stalled-work`; the root's design-approved notice and its resume task tell the architect it owns the work (`ownsTheWork`).
 An architect's `sign_off` into retro or merging wakes the controller (`record.IssueAcceptedNotice`, `tellAccepted`).
 

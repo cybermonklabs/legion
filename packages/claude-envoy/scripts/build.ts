@@ -34,7 +34,6 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract"
-import { LEGACY_ONLY_AGENTS } from "@legion/pi-shared/role-profile"
 import {
   COMMUNITY_PACKAGES,
   type CommunityPackage,
@@ -378,7 +377,7 @@ async function writePluginManifest(root: string, manifest: Record<string, string
 /** The task agents by file name, each with the path it is read from and its text. */
 type ProfileAgents = ReadonlyMap<string, { readonly path: string; readonly text: string }>
 
-/** Overlay rebuilt agents on pi-legion's shared agents, excluding legacy-only tasks. */
+/** Overlay rebuilt agents on pi-legion's shared agents. */
 async function profileAgents(): Promise<ProfileAgents> {
   const base = join(repoRoot, "packages", "pi-legion", "agents")
   const directories = [
@@ -388,7 +387,6 @@ async function profileAgents(): Promise<ProfileAgents> {
   const sources = new Map<string, string>()
   for (const directory of directories) {
     for (const name of (await readdir(directory)).filter((file) => file.endsWith(".md")).sort()) {
-      if (LEGACY_ONLY_AGENTS.some((agent) => name === `${agent}.md`)) continue
       sources.set(name, join(directory, name))
     }
   }

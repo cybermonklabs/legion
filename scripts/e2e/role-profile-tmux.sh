@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The rebuilt-only launch proof under tmux: every role gets the rebuilt prompt, skill row,
-# task agents and controller input policy, with role_profile omitted, retained as rebuilt,
-# and retained as legacy. The daemon boots as `legion start` boots it, on a private tmux server.
+# task agents and controller input policy, on a project whose file names no role catalog.
+# The daemon boots as `legion start` boots it, on a private tmux server.
 # The implementer runs Claude Code through worker_backends; every other role runs Oh My Pi.
 # Every model request reaches the driver's Anthropic stand-in and is recorded whole.
 # GitHub's API is stood in by the driver, which serves .legion/roles/<role>.md for every role

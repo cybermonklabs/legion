@@ -609,8 +609,6 @@ var nestedKeys = []memberGroup{
 			Description: "The App's installation id for each owner, where the deployment pins them rather than letting the daemon look each one up."},
 	}},
 	{Path: "projects.<KEY>", Members: []member{
-		{Name: "role_profile", Default: "ignored", RequiredBy: "no",
-			Description: "Accepted and ignored while deployments remove this key. Every launch uses the rebuilt role prompts, skill rows, task agents and controller input policy, whether this key is present or absent."},
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",
 			Description: "The repositories whose commits carry their issue key, as the `Dispatch: <KEY>` trailer the pane's jj appends, so a squash landing the branch carries the key; the load checks each name's shape and refuses two names of one repository, and a pane working any other repository stamps nothing."},
 		{Name: "default_steps", Default: "`[" + strings.Join(defaultStepWords, ", ") + "]`, today's line up to the owner's acceptance", RequiredBy: "no",

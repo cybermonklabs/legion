@@ -12,7 +12,6 @@ The root and package `ARCHITECTURE.md` files hold design guidance and link these
 `using-dispatch` explains work records and delivery answers, while `asking-well` covers questions for a person.
 `dispatch-writing-specs` covers specs and plans, and `plain-words` covers all text a person reads.
 Both Envoy plugins ship these skills.
-The legacy `dispatch`, `outside-message` and `approval-review` skills remain available until their callers are removed.
 
 The architect and the planner give each plan task that they write an estimate, as the block's `size`.
 The estimate is the task's expected working time, in minutes or hours.
@@ -27,4 +26,4 @@ The architect's prompt states that rule whole in `roles/architect.md`, and a `ba
 `packages/pi-shared/src/role-skills.json` names the only loaded role catalog: rebuilt per-role rows and pinned community sources.
 The rows include `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state` and `legion-stalled-work`; the implementer's row also names `legion-retro`.
 Discovery gives every role its row without hiding repository, deployment or Envoy skills.
-The legacy catalog, prompts and old skill directories remain on disk, unchanged and unselected, until the rollout's final deletion.
+The plugin pack also reads its Legion skill list from these rows; no separate legacy catalog remains.

@@ -418,9 +418,9 @@ func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T
 	}
 }
 
-// A stale plan is the planner's own work wherever its task places its step, so a planner's news ends with the planner's own
-// answer, as its prompt gives it (prompts/legacy/go/planner.md): a stale plan is revised in place and its
-// plan review run again, and a current one gets a comment. No move back is named.
+// A stale plan is the planner's own work wherever its task places its step, so a planner's news
+// ends with the planner's own answer: a stale plan is revised in place and its plan review run
+// again, and a current one gets a comment. No move back is named.
 func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(plannerHolderNews())

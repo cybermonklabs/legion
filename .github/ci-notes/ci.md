@@ -514,7 +514,7 @@ makes one of those gates true. The engine adds each step gate's reads to its job
 
 The tooling-checks job: the Claude Code plugin build, check and pack, the plugin's build-input
 list check, the changelog fragments' render check, the guides' layout step, and the lints and
-typechecks of scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval
+typechecks of scripts/dispatch, scripts/github-apps, scripts/sessions
 and scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. They were steps of
 the test job, beside its harnesses; this filter names what they read and none of the harness
 groups, which stay on the `test` filter.
@@ -3241,7 +3241,7 @@ and pack as the release runs them, the check that the plugin's build-input list 
 build reads, the render check of every changelog fragment with the changie it installs, the
 guides' layout step behind its own guide_layout filter, read out of the same list of matched
 filters (#one-list-for-the-test-jobs-step-gates), and the lints and typechecks of
-scripts/dispatch, scripts/github-apps, scripts/sessions and scripts/approval-eval, with the
+scripts/dispatch, scripts/github-apps and scripts/sessions, with the
 typecheck of scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in
 scripts/e2e beside it. They are builds, lints and typechecks, which a pull request runs
 whatever their time, and they come to 1.0 minutes at the 90th percentile

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import * as path from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { everyRowSkills, roleSkills, shippedLegionSkills } from "@legion/pi-shared/role-skills";
+import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import {
   type Cleanup,
   type LegionPane,
@@ -140,7 +140,7 @@ test.skipIf(guard.skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
-    const ours = new Set([...Object.values(every).flat(), ...shippedLegionSkills()]);
+    const ours = new Set(Object.values(every).flat());
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
     // The control first: the person's session shows the start text that the role's request must

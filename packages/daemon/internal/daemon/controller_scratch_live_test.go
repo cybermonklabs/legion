@@ -2,7 +2,7 @@
 
 // The driver of scripts/e2e/controller-scratch.sh: dispatch://INFRA-6331's check
 // c-controller-scratch, which dispatch://INFRA-7972's a-controller-scratch runs at its head. The
-// daemon launches the project's controller itself (`controller: daemon`, `role_profile: rebuilt`)
+// daemon launches the project's controller itself (`controller: daemon`, on the rebuilt roles)
 // on the rig (RIG.md), a real Oh My Pi under the real `legion worker-shim` with this checkout's two
 // plugins, against a scratch Dispatch of the run's own that delivers through the rig's pinned
 // listener. The run sends the controller three requests as a person; the controller makes each an

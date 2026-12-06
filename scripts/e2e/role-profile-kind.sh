@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The rebuilt-only launch proof on a throwaway kind cluster: every role the daemon starts on its
 # Sandbox runtime gets rebuilt prompts, skill rows, task agents and controller input policy.
-# The whole daemon boots a project with role_profile omitted, retained as rebuilt and retained as
-# legacy; each first model request proves the same rebuilt resources in every case. Each
+# The whole daemon boots once, on a project whose file names no role catalog, and each first model
+# request proves the rebuilt resources. Each
 # launch is a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of this
 # checkout's commit, every role on Oh My Pi. Every model request reaches the driver's own Anthropic
 # stand-in, which records each request whole; the issues' repository is a public one cloned by

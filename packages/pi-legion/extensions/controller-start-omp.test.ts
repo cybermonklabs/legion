@@ -95,7 +95,7 @@ const natsUrl = process.env.LEGION_TEST_NATS_URL;
  * packages/daemon/internal/daemon/controller.go, copied literally.
  */
 const START_MESSAGE =
-  'Legion controller start: follow skill://legion-controller\'s start procedure now ("What happened before you started"), then end the turn.';
+  "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.";
 
 /** The start message inside JSON (a request body, a transcript line), its quotes escaped. */
 const START_MESSAGE_JSON = JSON.stringify(START_MESSAGE).slice(1, -1);

@@ -61,8 +61,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 ## Role prompts
 
 - The daemon embeds and composes only the rebuilt role prompts under `internal/prompts/roles` (`prompts.New`).
-  `projects.<KEY>.role_profile` is accepted and ignored while deployments remove the key.
-  The old files under `internal/prompts/legacy` remain on disk but are not embedded or read.
+  The loader refuses `projects.<KEY>.role_profile`, the key that once chose between catalogs, as an unknown key.
 
 - A repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and the addressing.
 

@@ -12,13 +12,12 @@ Its build also writes `legion/`, the plugins that a Legion role's Claude Code pa
 For each row of `role-skills.json`, three plugins at `legion/roles/<role>/` hold the skills of that row: `legion`, `superpowers` and `compound-engineering`.
 The `legion` plugin also holds the rebuilt task agents and the phase hooks.
 `profileAgents` in `scripts/build.ts` always overlays `packages/pi-legion/profiles/rebuilt/agents/` on the shared agents.
-It excludes each name in `LEGACY_ONLY_AGENTS` from `packages/pi-shared/src/role-profile.ts`.
 The two community plugins are copies of the releases that this package pins in `devDependencies`, with no hook, command or agent of either package.
 The build drops the `disable-model-invocation` line of `ce-dogfood`, so a role can load that skill (`MODEL_INVOKED`).
 
 The tracked `skills/` links select shared root skills for both Claude Code and Codex.
 `scripts/pack-skills.sh` resolves them into files for the package and restores the links afterward.
-`.dispatch/architecture/skills.md` describes the Dispatch skill split and retained legacy skills.
+`.dispatch/architecture/skills.md` describes the Dispatch skill split.
 
 The channel records each handled Send or Aside attempt before asking Dispatch to accept it, one request at a time in relay order.
 It does not wait for earlier Claude Code writes before asking.

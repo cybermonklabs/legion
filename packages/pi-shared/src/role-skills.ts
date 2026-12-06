@@ -20,14 +20,7 @@
  */
 
 import { LEGION_ROLES } from "@legion/contracts/legion-roles";
-import legacySkills from "./legacy-skills.json" with { type: "json" };
 import table from "./role-skills.json" with { type: "json" };
-
-/** Both on-disk catalogs belong to Legion's packaging partition. Envoy must exclude the retained
- * legacy names too, even though no session selects that catalog. */
-export function shippedLegionSkills(): readonly string[] {
-  return SHIPPED_LEGION;
-}
 
 /** The community packages Legion pins and bundles, each the name of its npm package. */
 export const COMMUNITY_PACKAGES = ["superpowers", "compound-engineering"] as const;
@@ -119,10 +112,6 @@ const EVERY_ROW: RoleSkills = (() => {
   }
   return Object.freeze(every);
 })();
-
-const SHIPPED_LEGION: readonly string[] = Object.freeze(
-  [...new Set([...legacySkills, ...EVERY_ROW.legion])].sort()
-);
 
 /** The skills of `row`. */
 export function roleSkills(row: RoleSkillRow): RoleSkills {

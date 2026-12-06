@@ -83,10 +83,10 @@ test("a packed plugin's Legion skills are the ones its prepack staged into dist/
 
 test("a skill of a row its plugin does not hold is refused, naming the skill and where it looked", () => {
   const root = path.join(work, "missing");
-  mkdirSync(path.join(root, "dist", "skills", "legion-worker"), { recursive: true });
-  writeFileSync(path.join(root, "dist", "skills", "legion-worker", "SKILL.md"), "---\n---\n");
+  mkdirSync(path.join(root, "dist", "skills", "legion-pr-state"), { recursive: true });
+  writeFileSync(path.join(root, "dist", "skills", "legion-pr-state", "SKILL.md"), "---\n---\n");
   const row = {
-    legion: ["legion-worker"],
+    legion: ["legion-pr-state"],
     superpowers: ["brainstorming"],
     "compound-engineering": [],
   };
@@ -135,12 +135,12 @@ test("two sources naming one skill in a row are refused, since one directory can
   const collections = new SkillCollections(PACKAGE_ROOT, path.join(work, "clash"));
   try {
     const row = {
-      legion: ["legion-worker"],
-      superpowers: ["legion-worker"],
+      legion: ["legion-pr-state"],
+      superpowers: ["legion-pr-state"],
       "compound-engineering": [],
     };
     expect(() => collections.collection("clash", row)).toThrow(
-      'the row "clash" names the skill "legion-worker" twice, from legion and from superpowers'
+      'the row "clash" names the skill "legion-pr-state" twice, from legion and from superpowers'
     );
   } finally {
     collections.dispose();
