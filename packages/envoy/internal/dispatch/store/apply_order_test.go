@@ -640,6 +640,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_resolved":          {meets: "issue_resolved_pkey: a trigger writes its row on an insert into issues", rows: noSeedRows},
+	"issue_resolved_fill":     {meets: "issue_resolved_fill_pkey: its migration inserts its one row", rows: noSeedRows},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
 	"issue_sessions_fill":     {meets: "issue_sessions_fill_pkey, one row: its singleton key defaults to true", rows: oneSeedRow},
 	"legion_reads": {
