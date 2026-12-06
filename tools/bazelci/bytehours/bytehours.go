@@ -27,9 +27,9 @@ import (
 	"time"
 )
 
-// gb is S3's GB of storage and of transfer: "1 GB / 1,073,741,824 bytes", as the S3 FAQs'
+// GB is S3's GB of storage and of transfer: "1 GB / 1,073,741,824 bytes", as the S3 FAQs'
 // conversion of byte-hours to GB-months writes it (https://aws.amazon.com/s3/faqs/).
-const gb = 1 << 30
+const GB = 1 << 30
 
 // Object is one object as a listing gives it: its key, its size, its creation (S3's LastModified,
 // which an overwrite or a copy sets anew) and its tags.
@@ -317,14 +317,23 @@ func liveAt(vs []*version, c *version) *version {
 
 // add counts size bytes held over [from, to), split at each month's start.
 func (r *Reading) add(size int64, from, to time.Time) {
-	for t := from; t.Before(to); {
+	monthSpans(from, to, func(hours, hoursOfMonth float64) {
+		bh := float64(size) * hours
+		r.ByteHours += bh
+		r.GBMonths += bh / GB / hoursOfMonth
+	})
+}
+
+// monthSpans calls f, in order, for each part of [from, to) that one calendar month (UTC) holds,
+// with the part's hours and the hours of its month.
+func monthSpans(from, to time.Time, f func(hours, hoursOfMonth float64)) {
+	to = to.UTC()
+	for t := from.UTC(); t.Before(to); {
 		next := monthStart(t).AddDate(0, 1, 0)
 		if next.After(to) {
 			next = to
 		}
-		bh := float64(size) * next.Sub(t).Hours()
-		r.ByteHours += bh
-		r.GBMonths += bh / gb / monthHours(t)
+		f(next.Sub(t).Hours(), monthHours(t))
 		t = next
 	}
 }
@@ -342,13 +351,6 @@ func monthHours(t time.Time) float64 {
 // month (UTC): the share of a monthly allowance that the window takes.
 func Months(start, end time.Time) float64 {
 	months := 0.0
-	for t := start.UTC(); t.Before(end); {
-		next := monthStart(t).AddDate(0, 1, 0)
-		if next.After(end) {
-			next = end.UTC()
-		}
-		months += next.Sub(t).Hours() / monthHours(t)
-		t = next
-	}
+	monthSpans(start, end, func(hours, hoursOfMonth float64) { months += hours / hoursOfMonth })
 	return months
 }

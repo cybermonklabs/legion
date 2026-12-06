@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -55,12 +56,7 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "costs",
 		Short: "Read what the cache cost over a window from the jobs' S3 request records and the bucket's listings, beside the replay's estimate (INFRA-7803 R10, c-times)",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				return usageError{fmt.Errorf("no arguments are taken, and %q was given", args)}
-			}
-			return nil
-		},
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return o.run(stdout)
 		},
@@ -300,11 +296,7 @@ func (o *costsOptions) run(stdout io.Writer) error {
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintln(stdout, "S3 requests by method, with the bytes of their bodies:")
-	methods := make([]string, 0, len(sums.methods))
-	for m := range sums.methods {
-		methods = append(methods, m)
-	}
-	slices.Sort(methods)
+	methods := slices.Sorted(maps.Keys(sums.methods))
 	for _, m := range methods {
 		s := sums.methods[m]
 		fmt.Fprintf(stdout, "  %-7s %d requests, %d bytes sent, %d bytes answered\n", m, s.requests, s.sent, s.answered)
@@ -312,11 +304,7 @@ func (o *costsOptions) run(stdout io.Writer) error {
 	fmt.Fprintf(stdout, "S3 requests billed, by price class: %s %d; %s %d; %s %d\n",
 		s3record.ClassPut, sums.classes[s3record.ClassPut], s3record.ClassGet, sums.classes[s3record.ClassGet], s3record.ClassFree, sums.classes[s3record.ClassFree])
 	fmt.Fprintf(stdout, "  not billed (no answer, or a 3xx or 5xx answer): %d\n", sums.unbilled)
-	codes := make([]string, 0, len(sums.clientErrors))
-	for c := range sums.clientErrors {
-		codes = append(codes, c)
-	}
-	slices.Sort(codes)
+	codes := slices.Sorted(maps.Keys(sums.clientErrors))
 	parts := make([]string, 0, len(codes))
 	for _, c := range codes {
 		parts = append(parts, fmt.Sprintf("%s %d", c, sums.clientErrors[c]))

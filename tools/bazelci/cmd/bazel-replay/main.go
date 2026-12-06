@@ -93,6 +93,14 @@ type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
+// noArgs refuses every positional argument, as a usageError.
+func noArgs(_ *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return usageError{fmt.Errorf("no arguments are taken, and %q was given", args)}
+	}
+	return nil
+}
+
 func execute(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	line := []string{filepath.Base(argv[0])}
 	for _, a := range argv[1:] {
@@ -134,12 +142,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 		Short:         "Replay the recorded ci.yaml runs of a window through a simulated Bazel cache (INFRA-7803 R10, R11)",
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				return usageError{fmt.Errorf("no arguments are taken, and %q was given", args)}
-			}
-			return nil
-		},
+		Args:          noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return o.run(cmd.Context(), stdout, stderr)
 		},

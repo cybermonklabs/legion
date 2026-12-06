@@ -64,9 +64,7 @@ func getJSON(ctx context.Context, address, authorization string, v any) error {
 	if err != nil {
 		return errors.New("the address does not parse")
 	}
-	if authorization != "" {
-		req.Header.Set("Authorization", authorization)
-	}
+	req.Header.Set("Authorization", authorization)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		var u *url.Error

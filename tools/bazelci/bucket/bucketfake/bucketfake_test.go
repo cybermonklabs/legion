@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
 )
@@ -50,5 +51,27 @@ func TestAnAWSChunkedBodyIsStoredDecoded(t *testing.T) {
 	}
 	if r := fake.Requests(); len(r) != 3 || r[2].ErrorCode != "IncompleteBody" {
 		t.Errorf("the requests are %+v, want the third refused with IncompleteBody", r)
+	}
+}
+
+// A list with max-keys=0, which bucket.S3 never sends, is refused as a parameter the stand-in does
+// not implement, with 501 NotImplemented. Taken as a page of no key, a key under the prefix made
+// the list index the name before its first: a panic while the stand-in held its lock, after which
+// its record of the request waited for that lock, and the list was never answered.
+func TestAListOfMaxKeysZeroIsRefused(t *testing.T) {
+	fake := bucketfake.New("legion-cache-test")
+	fake.Put("index/v1/a", []byte("x"), nil, nil, time.Time{})
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	resp, err := srv.Client().Get(srv.URL + "/legion-cache-test?list-type=2&prefix=index/&max-keys=0")
+	if err != nil {
+		t.Fatalf("the list got no answer: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotImplemented {
+		t.Errorf("the list answered %d, want 501", resp.StatusCode)
+	}
+	if r := fake.Requests(); len(r) != 1 || r[0].ErrorCode != "NotImplemented" {
+		t.Errorf("the requests are %+v, want the list refused with NotImplemented", r)
 	}
 }

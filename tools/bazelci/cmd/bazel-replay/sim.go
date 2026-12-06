@@ -784,14 +784,14 @@ func (s *sim) storeBuild(ck cacheKey, b int32, at float64) {
 		return
 	}
 	s.stored[ck] = true
-	bytes := int64(0)
+	blobBytes := int64(0)
 	for _, o := range outs {
-		bytes += o.size
+		blobBytes += o.size
 	}
 	c.Writes += objects
 	c.StoredObjects += objects
-	c.StoredBytes += actionResultBytes + bytes
-	s.record(ck, actionResultBytes, bytes, at)
+	c.StoredBytes += actionResultBytes + blobBytes
+	s.record(ck, actionResultBytes, blobBytes, at)
 }
 
 // passTags are the tags the upload sets on each object of a pass (the spec's lifecycle rules

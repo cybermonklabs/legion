@@ -3,7 +3,7 @@ package s3record
 import (
 	"bytes"
 	"io"
-	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -101,7 +101,7 @@ func newRecord(req *http.Request) Record {
 		Time:             time.Now().UTC(),
 		Method:           req.Method,
 		Key:              objectKey(hostOf(req), req.URL.Path),
-		Query:            queryNames(req.URL.RawQuery),
+		Query:            slices.Sorted(maps.Keys(req.URL.Query())),
 		Tagging:          req.Header.Get("X-Amz-Tagging"),
 		TaggingDirective: req.Header.Get("X-Amz-Tagging-Directive"),
 		CopySource:       copySourceKey(req.Header.Get("X-Amz-Copy-Source")),
@@ -119,10 +119,7 @@ func newRecord(req *http.Request) Record {
 // and the path is the key; on any other host (the endpoint itself, a stand-in's loopback
 // address) the path's first segment is the bucket.
 func objectKey(host, path string) string {
-	name := host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		name = h
-	}
+	name, _ := splitHost(host)
 	if label, rest, ok := strings.Cut(name, "."); ok && label != "s3" && (strings.HasPrefix(rest, "s3.") || strings.HasPrefix(rest, "s3-")) {
 		return strings.TrimPrefix(path, "/")
 	}
@@ -142,20 +139,6 @@ func copySourceKey(v string) string {
 	}
 	_, key, _ := strings.Cut(strings.TrimPrefix(v, "/"), "/")
 	return key
-}
-
-// queryNames is the sorted names of a raw query's parameters.
-func queryNames(raw string) []string {
-	if raw == "" {
-		return nil
-	}
-	q, _ := url.ParseQuery(raw)
-	names := make([]string, 0, len(q))
-	for k := range q {
-		names = append(names, k)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // errorCode is the Code of an S3 error body's head, "" where it holds none.

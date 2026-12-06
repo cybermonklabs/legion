@@ -174,9 +174,9 @@ func (r *Recorder) Close() error {
 	return r.err
 }
 
-// ReadFile reads one record file. A line it cannot read, a torn last line among them, is an
-// error that names the file and the line.
-func ReadFile(path string) ([]Record, error) {
+// readFile reads one record file for ReadDir. A line it cannot read, a torn last line among them,
+// is an error that names the file and the line.
+func readFile(path string) ([]Record, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -210,7 +210,7 @@ func ReadDir(dir string) (records []Record, files int, err error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), FileSuffix) {
 			continue
 		}
-		recs, err := ReadFile(filepath.Join(dir, e.Name()))
+		recs, err := readFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return nil, files, err
 		}

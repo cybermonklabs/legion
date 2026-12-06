@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,9 +43,7 @@ func mustParse(data []byte) []Rule {
 
 // SpecRules returns the expiration rules of SpecLifecycle.
 func SpecRules() []Rule {
-	out := make([]Rule, len(specRules))
-	copy(out, specRules)
-	return out
+	return slices.Clone(specRules)
 }
 
 // The lifecycle configuration as put-bucket-lifecycle-configuration takes it and

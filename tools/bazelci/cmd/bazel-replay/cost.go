@@ -30,8 +30,6 @@ const (
 	freeEgressGBPerMonth = 100
 )
 
-const gb = 1 << 30
-
 // actionResultBytes is the size of one ActionResult entry, ac/<D>: the median of the six entries
 // of the captured disk cache, tools/bazelci/testdata/bazel/cold/disk-cache/ac (304, 319, 328, 333,
 // 341 and 615 bytes; `find tools/bazelci/testdata/bazel/cold/disk-cache/ac -type f -printf '%s\n'`).
@@ -92,11 +90,11 @@ type Bill struct {
 // bill prices u. The free egress is the window's share of the monthly 100 GB: the account's
 // allowance, taken here as the bucket's alone.
 func (u Usage) bill() Bill {
-	free := freeEgressGBPerMonth * gb * bytehours.Months(u.Since, u.Until)
+	free := freeEgressGBPerMonth * bytehours.GB * bytehours.Months(u.Since, u.Until)
 	return Bill{
 		Storage:  u.Storage.GBMonths * storagePerGBMonth,
 		Requests: float64(u.PutRequests)*putPerThousand/1000 + float64(u.GetRequests)*getPerThousand/1000,
-		Egress:   max(0, float64(u.DownloadedBytes)-free) / gb * egressPerGB,
+		Egress:   max(0, float64(u.DownloadedBytes)-free) / bytehours.GB * egressPerGB,
 	}
 }
 
@@ -169,14 +167,8 @@ func writeEstimate(path string, e Estimate) error {
 
 func readEstimate(path string) (Estimate, error) {
 	var e Estimate
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return e, err
-	}
-	if err := json.Unmarshal(data, &e); err != nil {
-		return e, fmt.Errorf("%s: %w", path, err)
-	}
-	return e, nil
+	err := readJSON(path, &e)
+	return e, err
 }
 
 // costRow is one row of a table of costs per merged change.

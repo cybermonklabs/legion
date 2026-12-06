@@ -26,11 +26,16 @@ type ProxyOptions struct {
 
 // DefaultUpstream is the transport the proxy forwards with: net/http's default one with no proxy
 // of its own, since the job's HTTP_PROXY names this very proxy, and with no compression asked for,
-// so each answer's bytes are the ones S3 sent.
+// so each answer's bytes are the ones S3 sent. It keeps as many idle connections to a host as in
+// all, not net/http's 2 per host: it reaches the S3 endpoint's host alone, S3 answers over
+// HTTP/1.1, so each request in flight holds a connection of its own, and bazel-remote's reads and
+// the upload's and the daily comparison's 16 workers come in bursts, after each of which a cap of
+// 2 would close the other connections and the next burst would dial them all again.
 func DefaultUpstream() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
 	t.DisableCompression = true
+	t.MaxIdleConnsPerHost = t.MaxIdleConns
 	return t
 }
 

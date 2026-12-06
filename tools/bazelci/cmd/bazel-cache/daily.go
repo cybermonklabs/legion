@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -45,8 +45,8 @@ import (
 //
 // A row of the index is no cached pass: a D with no entry is a missing comparison. A build-only
 // target has no test spawn and no comparison. It names each object through bucket.Namespace, takes
-// D from each row's own bytes, and writes nothing: the upload job reads the same run and records
-// a failure for D where the daily run failed and the cache held a pass (upload.go, step 1).
+// D from each row's name, and writes nothing: the upload job reads the same run and records a
+// failure for D where the daily run failed and the cache held a pass (upload.go, step 1).
 
 // dailyOptions are the daily comparison's flags.
 type dailyOptions struct {
@@ -90,7 +90,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 	f.DurationVar(&o.retry.Max, "retry-max", o.retry.Max, "the longest wait between two tries")
 	f.DurationVar(&o.retry.TryTimeout, "try-timeout", o.retry.TryTimeout, "the time one try waits for the bucket's answer")
 	// As many reads at once as the upload sends writes: a full run has thousands of test spawns,
-	// each a list, a read of each row and a read of each entry.
+	// each a list and a read of each entry.
 	f.IntVar(&o.readers, "readers", 16, "the requests the comparison sends the bucket at once")
 	for _, hidden := range []string{"retry-initial", "retry-max", "try-timeout", "readers"} {
 		_ = f.MarkHidden(hidden)
@@ -243,19 +243,10 @@ func readDailyInvocation(dir string) *dailyInvocation {
 	return inv
 }
 
-// dailyKey is what the index answers for one input key: the rows listed under it, and the
-// digests they name.
+// dailyKey is what the index answers for one input key: the digests its rows name.
 type dailyKey struct {
 	key     string
-	rows    []string
 	digests map[string]bool
-}
-
-// dailyRow is one index row to read, and the digest it names.
-type dailyRow struct {
-	key    *dailyKey
-	name   string
-	digest string
 }
 
 // dailyEntry is the cache's entry for one digest: its status, and whether the cache holds one.
@@ -267,19 +258,12 @@ type dailyEntry struct {
 
 // dailyComparison is one comparison's reads of the bucket.
 type dailyComparison struct {
-	b     bucket.Bucket
-	ns    bucket.Namespace
-	out   io.Writer
-	logMu sync.Mutex
+	lineLog
+	b  bucket.Bucket
+	ns bucket.Namespace
 
 	keys    map[string]*dailyKey
 	entries map[string]*dailyEntry
-}
-
-func (d *dailyComparison) logf(format string, args ...any) {
-	d.logMu.Lock()
-	defer d.logMu.Unlock()
-	fmt.Fprintf(d.out, format+"\n", args...)
 }
 
 func (o dailyOptions) compare(ctx context.Context, out io.Writer) error {
@@ -289,7 +273,7 @@ func (o dailyOptions) compare(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("daily comparison: %w", err)
 	}
-	d := &dailyComparison{ns: namespaceOf(o.event, o.branch), out: out}
+	d := &dailyComparison{lineLog: lineLog{out: out}, ns: namespaceOf(o.event, o.branch)}
 	d.logf("daily comparison in namespace %s of the %d invocations under %s", d.ns, len(dirs), o.events)
 	invocations := make([]*dailyInvocation, len(dirs))
 	var tests []*dailyTest
@@ -319,9 +303,13 @@ func (o dailyOptions) compare(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
-// read lists the index rows of each test's input key, reads each row for the digest it names, and
+// read lists the index rows of each test's input key, takes the digest each row's name holds, and
 // reads the entry of each digest, each step with at most readers requests at once. A test with no
-// daily result or no input key has nothing to compare, so it reads nothing.
+// daily result or no input key has nothing to compare, so it reads nothing. It reads no row's
+// bytes: a row's name is index/v1/<K>/<D>/<run>-<attempt>-<invocation>-<shard>.json, and the
+// upload writes each row's name and bytes from the one input key and digest (writeRows), so a read
+// of each row would learn nothing the listing does not give, at the cost of a GET for each run
+// executed on the key and a third phase of reads between the lists and the entries.
 func (d *dailyComparison) read(ctx context.Context, readers int, tests []*dailyTest) error {
 	d.keys = map[string]*dailyKey{}
 	for _, t := range tests {
@@ -331,48 +319,22 @@ func (d *dailyComparison) read(ctx context.Context, readers int, tests []*dailyT
 	}
 	keys := slices.Collect(maps.Values(d.keys))
 	err := parallel(ctx, readers, keys, func(ctx context.Context, k *dailyKey) error {
-		list, err := d.b.List(ctx, d.ns.IndexKey(k.key))
+		prefix := d.ns.IndexKey(k.key)
+		list, err := d.b.List(ctx, prefix)
 		for _, a := range list {
-			k.rows = append(k.rows, a.Name)
+			if digest, _, ok := strings.Cut(strings.TrimPrefix(a.Name, prefix), "/"); ok {
+				k.digests[digest] = true
+			}
 		}
 		return err
-	})
-	if err != nil {
-		return err
-	}
-	var rows []*dailyRow
-	for _, k := range keys {
-		for _, name := range k.rows {
-			rows = append(rows, &dailyRow{key: k, name: name})
-		}
-	}
-	err = parallel(ctx, readers, rows, func(ctx context.Context, r *dailyRow) error {
-		data, err := d.b.Read(ctx, r.name)
-		if errors.Is(err, bucket.ErrNotExist) {
-			// The lifecycle rule deleted it between the list and the read.
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		row, err := decodeRow(data)
-		if err != nil {
-			return fmt.Errorf("%s: %w", r.name, err)
-		}
-		if row.InputKey != r.key.key {
-			return fmt.Errorf("the index row %s holds the input key %s, and is listed under %s", r.name, row.InputKey, r.key.key)
-		}
-		r.digest = row.Digest
-		return nil
 	})
 	if err != nil {
 		return err
 	}
 	d.entries = map[string]*dailyEntry{}
-	for _, r := range rows {
-		if r.digest != "" {
-			r.key.digests[r.digest] = true
-			d.entries[r.digest] = &dailyEntry{digest: r.digest}
+	for _, k := range keys {
+		for digest := range k.digests {
+			d.entries[digest] = &dailyEntry{digest: digest}
 		}
 	}
 	return parallel(ctx, readers, slices.Collect(maps.Values(d.entries)), func(ctx context.Context, e *dailyEntry) error {

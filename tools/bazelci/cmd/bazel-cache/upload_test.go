@@ -845,15 +845,12 @@ func blobOf(t *testing.T, cache, hash string) string {
 func rowsOf(t *testing.T, h *harness, ns bucket.Namespace, digest string) []row {
 	t.Helper()
 	var rows []row
-	for _, name := range h.fake.Names() {
-		if strings.HasPrefix(name, string(ns)+"index/v1/") && strings.Contains(name, "/"+digest+"/") {
-			o, _ := h.fake.Object(name)
-			r, err := decodeRow(o.Data)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			rows = append(rows, r)
+	for _, o := range rowObjects(h, ns, digest) {
+		r, err := decodeRow(o.Data)
+		if err != nil {
+			t.Fatalf("%s: %v", o.Name, err)
 		}
+		rows = append(rows, r)
 	}
 	return rows
 }

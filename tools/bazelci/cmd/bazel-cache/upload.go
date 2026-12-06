@@ -157,11 +157,23 @@ func fork(run *github.Run) bool {
 	return run.HeadRepository == nil || run.HeadRepository.ID != run.Repository.ID || run.HeadRepository.FullName != run.Repository.FullName
 }
 
+// lineLog writes whole lines to out, one writer at a time.
+type lineLog struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (l *lineLog) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fmt.Fprintf(l.out, format+"\n", args...)
+}
+
 // uploader is one upload's state.
 type uploader struct {
-	o     uploadOptions
-	out   io.Writer
-	logMu sync.Mutex
+	o uploadOptions
+	// lineLog's mutex guards problems too.
+	lineLog
 
 	gh    *github.Client
 	b     bucket.Bucket
@@ -177,15 +189,9 @@ type uploader struct {
 	failures, blobsWritten, blobsFound, passes, existed, refused, rows atomic.Int64
 }
 
-func (u *uploader) logf(format string, args ...any) {
-	u.logMu.Lock()
-	defer u.logMu.Unlock()
-	fmt.Fprintf(u.out, format+"\n", args...)
-}
-
 func (u *uploader) problem(format string, args ...any) {
-	u.logMu.Lock()
-	defer u.logMu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.problems = append(u.problems, fmt.Sprintf(format, args...))
 }
 
@@ -250,7 +256,7 @@ func openBucket(b bucketFlags) (bucket.Bucket, func() error, error) {
 func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, o.deadline)
 	defer cancel()
-	u := &uploader{o: o, out: out, now: time.Now().UTC().Truncate(time.Millisecond)}
+	u := &uploader{o: o, lineLog: lineLog{out: out}, now: time.Now().UTC().Truncate(time.Millisecond)}
 	u.gh = github.NewClient(o.githubAPI, o.repository, os.Getenv("GITHUB_TOKEN"))
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("upload of run %d attempt %d: %s; nothing written", o.run, o.attempt, fmt.Sprintf(format, args...))

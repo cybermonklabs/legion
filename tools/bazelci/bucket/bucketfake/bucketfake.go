@@ -6,9 +6,9 @@
 // and it serves what the upload and the daily comparison call and nothing else. It refuses with
 // 501 NotImplemented, rather than ignore, each header and parameter of those calls that would
 // change the answer and that it does not implement (a range, a condition other than
-// If-None-Match: *, a list's delimiter, start-after or encoding, a version), and every other call.
-// It checks no signature and no checksum: S3 refuses a request whose signature or checksum is
-// wrong, and the stand-in answers it as S3 answers a right one. It serves:
+// If-None-Match: *, a list's delimiter, start-after, encoding or max-keys of 0, a version), and
+// every other call. It checks no signature and no checksum: S3 refuses a request whose signature
+// or checksum is wrong, and the stand-in answers it as S3 answers a right one. It serves:
 //
 //   - PutObject (PUT /<bucket>/<key>) with user metadata (x-amz-meta-*), tags (x-amz-tagging) and
 //     If-None-Match: *, a conditional create, which answers 412 PreconditionFailed where the key
@@ -744,6 +744,10 @@ func (s *Server) list(w *recorder, r *http.Request) {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
 			s.writeError(w, r, http.StatusBadRequest, "InvalidArgument", "Provided max-keys not an integer or within integer range", "")
+			return
+		}
+		if n == 0 {
+			s.notImplemented(w, r, "bucketfake does not implement max-keys=0")
 			return
 		}
 		limit = min(n, limit)

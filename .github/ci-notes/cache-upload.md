@@ -62,9 +62,10 @@ Where the names live is a person's choice, open while this is written.
 
 The program records every request it sends the bucket, each try included, where the request leaves the program: its S3 client sends through `tools/bazelci/s3record`'s transport, which writes one JSON line per request with its method, its key, the names of its query's parameters, its status and the bytes each way.
 The cost reading after the cut-over (`bazel-replay costs`, dispatch://INFRA-7803 R10) sums these records of every job that reached the bucket, the upload jobs among them.
-A record names the object's key and never the bucket, and keeps no header value but a write's tags and its copy's source, so the public artifact names no private name and holds no credential.
+A record names the object's key and never the bucket, and keeps no header value but those that say what a write stored: its tags and tagging directive, its copy's source and its decoded length, so the public artifact names no private name and holds no credential.
 
 The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days, as long as the run's own results artifacts.
 The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
-An upload that sent the bucket nothing, the upload of a run with no invocation artifacts or one refused before its first request, leaves no record and keeps no artifact.
+An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt or its artifact list (a fork's run, a run or attempt it refuses, an attempt with no invocation artifacts), and one that finds no AWS credentials.
+An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.
