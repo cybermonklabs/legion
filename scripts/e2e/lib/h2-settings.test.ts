@@ -53,7 +53,6 @@ afterEach(() => {
   for (const close of closers.splice(0)) close();
 });
 
-/** Listens `server` on a loopback port and returns it; the row's end closes it. */
 async function listen(server: net.Server): Promise<number> {
   const listening = Promise.withResolvers<void>();
   server.listen(0, "127.0.0.1", () => listening.resolve());
