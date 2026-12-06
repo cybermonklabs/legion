@@ -37,7 +37,7 @@ You write the issue workspace for one thing only: a merge of the base forward an
      `BEHIND` is no conflict.
      It starts a merge of the base only on a strict base with no merge queue: a ruleset's `required_status_checks` rule with `strict_required_status_checks_policy: true`, or classic protection whose required status checks are `strict`, which `gh api repos/<o>/<r>/branches/<base>/protection/required_status_checks --jq .strict` reads (*The strict base* in `skill://legion-worker/references/conflicts-and-rewrites-steps.md` gives both reads).
      GitHub then merges no head that is behind it, which is a named check that cannot run on an unpushed merge tree, and the forward-merge comment names that rule as the reason.
-     The classic read needs the administration read: where GitHub refuses it, a head that GitHub reads `BEHIND` on a base with no merge queue (no `merge_queue` rule among the base's rules, which step 2 reads) is on a strict base, since GitHub's own `BEHIND` is its up-to-date rule, so merge the base forward (*A head that conflicts with its base*, below), and the forward-merge comment names the `BEHIND` read, the refused read and the base SHA.
+     The classic read needs the administration read: where GitHub refuses it, a head that GitHub reads `BEHIND` on a base with no merge queue (step 2's merge-queue read prints `none`) is on a strict base, since GitHub's own `BEHIND` is its up-to-date rule, so merge the base forward (*A head that conflicts with its base*, below), and the forward-merge comment names the `BEHIND` read, the refused read and the base SHA.
      On any other base, `BEHIND` starts no merge.
    - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
@@ -54,8 +54,11 @@ You write the issue workspace for one thing only: a merge of the base forward an
    base=$(gh pr view <n> -R <o>/<r> --json baseRefName -q .baseRefName) && \
      base_path=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') && \
      gh api "repos/<o>/<r>" --jq '[.default_branch, .allow_merge_commit, .squash_merge_commit_title, .squash_merge_commit_message] | @tsv' && \
-     gh api --paginate "repos/<o>/<r>/rules/branches/$base_path" --jq '.[].type'
+     gh api --paginate "repos/<o>/<r>/rules/branches/$base_path" --jq '.[].type' && \
+     gh api graphql -f query='query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeQueue(branch:$b){id}}}' -f o='<o>' -f r='<r>' -f b="$base" --jq '.data.repository.mergeQueue.id // "none"'
    ```
+
+   The last line prints the base's merge queue, or `none`: it answers a queue that a ruleset or classic protection requires, while the rules list holds a `merge_queue` rule for a ruleset's queue alone.
 
    `squash_merge_commit_message` of `COMMIT_MESSAGES` is GitHub's default, and it joins every commit message of the pull request into the squash commit: this tree's `Dispatch:` keys and its `Omp-Session:` and `Legion-Role:` trailers would land on the default branch, where they are no part of the change's history. Step 3 passes the message itself and never lets GitHub write it; step 4 cannot, which is why the setting is read here.
 3. Merge at that head, writing the message yourself:
@@ -67,7 +70,7 @@ You write the issue workspace for one thing only: a merge of the base forward an
    GitHub refuses the merge when the head has moved, which is the point of naming it. `--subject` is the pull request's own title and number, the line GitHub's `PR_TITLE` setting would write, and `--body ''` is the empty body that keeps every commit message of the branch off the default branch; pass both on every merge, whatever the repository's setting says, since the setting can change under you.
 
    A squash into a base that is not the default branch leaves each open pull request built on the merged branch a conflict of history alone, because the commits it builds on are not in the base after the squash. So into such a base, where `allow_merge_commit` is `true` and the rules step 2 read hold no `required_linear_history`, pass `--merge` in place of `--squash`, with the same head, subject and body. Otherwise squash, and once GitHub reports the merge, tell the architect with `envoy_publish` to its encoded role token which open pull requests of the tree build on the merged branch: those whose base is that branch, and those on the same base whose head holds the head you merged (`gh api repos/<o>/<r>/compare/<head>...<their head> --jq .status` answers `ahead` or `identical`). Each one whose issue stands past `implementing` and that GitHub then reports `CONFLICTING` stays in its phase: before `merging` the daemon asks its implementer to merge the base forward once the next step needs a head that merges, and in `merging` its merger merges the base forward when it merges. The implementer of one whose issue is still in `implementing` merges the base forward once it confirms the conflict GitHub reports (*Reintegrating the base* in `skill://legion-worker/references/conflicts-and-rewrites.md`); the architect you told tells each such implementer whose issue it owns to expect it. Into the default branch, squash as above.
-4. A `merge_queue` rule among the base branch's rules is a base you enqueue the pull request on instead of merging it, with the head you read as `expectedHeadOid`, because `gh pr merge` on such a base turns auto-merge on while a required check is pending, which arms the pull request rather than queueing it.
+4. A base whose merge queue step 2's read prints (not `none`) is a base you enqueue the pull request on instead of merging it, with the head you read as `expectedHeadOid`, because `gh pr merge` on such a base turns auto-merge on while a required check is pending, which arms the pull request rather than queueing it.
 
    ```bash
    gh api graphql -f query='mutation($pr:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$pr,expectedHeadOid:$head}){mergeQueueEntry{position}}}' \
