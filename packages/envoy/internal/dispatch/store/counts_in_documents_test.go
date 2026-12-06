@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// The connection-count documents state every count of this package's pools.
-// The check holds each count to the constant that decides it, from the shared pool to the listeners.
-// The sum's terms, the per-process total and the two-process ceiling are beside them. Three rounds of
+// Every count the documents of the connection-count check state of this package's pools, held to
+// the constant that decides it, from the shared pool to the listeners, with the sum's own terms,
+// the per-process total and the two-process ceiling beside them. Three rounds of
 // dispatch://INFRA-558 went to one class: a constant is raised, every test of both sides stays
 // green because no test reads a sentence, and the number a person reads is left behind. These
 // entries read those sentences, so the next raise fails here instead of in a person's reading.
@@ -31,8 +31,9 @@ import (
 // internal/dispatch/processes register their own constants and documents with in the same shape;
 // what is here is the registration, and nothing else. Each entry names one sentence: the file, a
 // pattern over docnumbers.Number, the constant that number must equal, and what the number is of.
-// A word reads as readily as digits.
-// A pattern that matches nothing fails too, and a match that reads the tail of a longer token is no match at all.
+// A word reads as readily as digits, since the site page spells several of its counts, a pattern
+// that matches nothing fails too, and a match that reads the tail of a longer token is no match at
+// all.
 //
 // One sentence of the site page is declined rather than registered, and this is where that is
 // said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
@@ -41,8 +42,8 @@ import (
 // listenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
-// Keep it to the counts these documents state of this package. A number another package
-// owns belongs to that package's own registration (the heartbeat and the live window are
+// Keep it to the counts these documents state of this package. A number another package owns
+// belongs to that package's own registration (the heartbeat and the live window are
 // internal/dispatch/processes'), and a number of something else - a migration version, a review
 // round - belongs to no entry anywhere here.
 func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {

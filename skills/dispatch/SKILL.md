@@ -67,7 +67,7 @@ A claim (or `dispatch issue-update --route session:<your id>`, `--route ''` to r
 ## Architecture components
 
 Attach each architectural issue to its components (`--components-json`), the root first.
-Update a component's front matter (`paths`, `parent`, `depends_on`) when the code's layout or dependencies change.
+Update a component's `.dispatch/architecture/<id>.md` front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.
 
 ## References
 
