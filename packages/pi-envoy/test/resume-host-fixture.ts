@@ -1,13 +1,13 @@
 import { expect } from "bun:test";
-import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
 import { createHash } from "node:crypto";
 import { closeSync, createReadStream, fstatSync, openSync, readSync } from "node:fs";
-import { chmod, cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
 import { githubDefaultBranchWorkflowSubject, roleTopic } from "@legion/contracts";
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {
   type Block,
   type Cleanup,
@@ -18,27 +18,27 @@ import {
   messageStream,
   type PaneTranscriptStorage,
   type Request,
-  roleLaneEnvelope,
   type Rpc,
+  roleLaneEnvelope,
+  rpcSessionState,
   runLegionPane,
   sendRelayFrame,
-  rpcSessionState,
 } from "@legion/pi-shared/test/omp-harness";
-import { settled, until } from "@legion/test-fixtures/wait";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, createInbox, headers, type Msg, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
-import { SHELL_OUTPUT_MAX } from "../src/typed-shell";
-import { ITEM, LIST } from "./session-answers-requests";
+import charter from "../extensions/askgate/askgate-system.md" with { type: "text" };
+import rules from "../extensions/askgate/rule-check-system.md" with { type: "text" };
+import checks from "./resume-host-checks.json";
 import {
   RESUME_HOST_PREFIX_GATE,
   RESUME_HOST_TRACE,
-  type ResumeHostEvent,
   RESUME_PROOF_ROOT,
+  type ResumeHostEvent,
 } from "./resume-host-contract";
-import checks from "./resume-host-checks.json";
-import charter from "../extensions/askgate/askgate-system.md" with { type: "text" };
-import rules from "../extensions/askgate/rule-check-system.md" with { type: "text" };
+import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
+import { ITEM, LIST } from "./session-answers-requests";
 
 export const HOUR = 3_600_000;
 export const START = Date.parse("2026-12-01T00:00:00.000Z");

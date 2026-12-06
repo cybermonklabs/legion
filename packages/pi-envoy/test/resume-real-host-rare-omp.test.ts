@@ -7,14 +7,14 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { WARM_CELL, warmedWedge } from "../../pi-legion/test/stall-watchdog-pane";
 import {
   assertPartial,
+  COLD_GUARD_MS,
   card,
   clock,
-  COLD_GUARD_MS,
   compact,
-  compare,
   compactionRow,
-  cut,
+  compare,
   customMessage,
+  cut,
   flush,
   idle,
   life,
@@ -26,8 +26,8 @@ import {
   required,
   seedBytes,
   startProof,
-  textOf,
   TWO_LIFE_GUARD_MS,
+  textOf,
   witnessesOf,
 } from "./resume-host-fixture";
 

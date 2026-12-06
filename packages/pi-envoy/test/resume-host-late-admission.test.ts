@@ -14,12 +14,12 @@ import {
   privateSnapshot,
   prompt,
   required,
-  restore,
   restorationEffects,
+  restore,
   seedBytes,
   startProof,
-  textOf,
   TWO_LIFE_GUARD_MS,
+  textOf,
   withoutResume,
 } from "./resume-host-fixture";
 

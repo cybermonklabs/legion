@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { type Cleanup, serveStandin } from "./omp-harness";
 import { settled } from "@legion/test-fixtures/wait";
+import { type Cleanup, serveStandin } from "./omp-harness";
 
 const cleanup: Cleanup = [];
 afterEach(async () => {

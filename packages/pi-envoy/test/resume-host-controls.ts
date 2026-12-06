@@ -2,9 +2,9 @@
 // only when all five fail for their specified reason, not during import, setup or compilation.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { RESUME_PROOF_ROOT, type ResumeHostEvent } from "./resume-host-contract";
-import { z } from "zod";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { z } from "zod";
+import { RESUME_PROOF_ROOT, type ResumeHostEvent } from "./resume-host-contract";
 import { storedCoverage } from "./resume-host-stored-coverage";
 
 const output = process.env.LEGION_RESUME_PROOF_OUTPUT;

@@ -11,20 +11,23 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
+import checks from "./resume-host-checks.json";
+import { RESUME_PROOF_ROOT, type ResumeHostEvent } from "./resume-host-contract";
+import { compareFullFallback, FALLBACKS, fallbackInput } from "./resume-host-fallbacks";
 import {
   ANSWER_WORDS,
   answerAt,
   appendShellBytes,
   assertPartial,
+  COLD_GUARD_MS,
   card,
   clock,
-  COLD_GUARD_MS,
   compact,
-  compare,
   compactionRow,
-  cut as keepCut,
+  compare,
   customMessage,
   digest,
   fileDigest,
@@ -36,36 +39,33 @@ import {
   idle,
   jsonLines,
   jsonLinesFrom,
+  cut as keepCut,
   life,
   type ObserverRow,
+  type PRODUCERS,
   type Proof,
   prepareRecord as prepared,
   privateSnapshot,
-  type PRODUCERS,
   prompt,
   reachableWorkspaceIds,
   records,
   relay,
-  required,
-  restore,
   releaseRecordings,
+  required,
   restorationEffects,
+  restore,
+  START,
   seedBytes,
   send,
   sessionId,
   sourceManifest,
-  START,
   startProof,
-  textOf,
   TWO_LIFE_GUARD_MS,
-  witnessesOf,
+  textOf,
   withoutResume,
+  witnessesOf,
 } from "./resume-host-fixture";
-import { RESUME_PROOF_ROOT, type ResumeHostEvent } from "./resume-host-contract";
 import { sqlTranscriptStorage } from "./resume-host-storage";
-import { writtenLines } from "@legion/test-fixtures/transcript-lines";
-import { compareFullFallback, FALLBACKS, fallbackInput } from "./resume-host-fallbacks";
-import checks from "./resume-host-checks.json";
 
 // Opt-in because these are external-build proofs, not a new default whole-package workload.
 // Once selected, every input is mandatory; a missing integrated binary/seam/database fails.

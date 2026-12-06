@@ -1,19 +1,19 @@
 import { expect } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
 import {
   ANSWER_WORDS,
   digest,
   life,
-  privateSnapshot,
   type Proof,
+  privateSnapshot,
   prompt,
   records,
   restore,
   textOf,
   withoutResume,
 } from "./resume-host-fixture";
-import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
 
 export const FALLBACKS = [
   "no-compaction",

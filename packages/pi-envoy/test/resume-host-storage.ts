@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { SQL } from "bun";
 import type { PaneTranscriptStorage } from "@legion/pi-shared/test/omp-harness";
+import { SQL } from "bun";
 
 interface HostStorage {
   refresh(): Promise<void>;
