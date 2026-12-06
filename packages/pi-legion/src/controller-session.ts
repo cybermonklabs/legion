@@ -80,8 +80,8 @@ export interface ControllerSession {
 const CLAIM_WIDGET = "legion-controller-claim";
 
 /** How many tries a person's controller claim makes while the listener answers it 503: four
- * waits of 1, 2, 4 and 8 seconds at the default first wait (`roleClaimRetryFirstDelayMs`), then
- * the command fails with the listener's answer. */
+ * waits of 1, 2, 4 and 8 seconds (`claimRoleAgainOnBusy`'s first wait, which a test may shorten:
+ * `roleClaimRetryFirstDelayMs`), then the command fails with the listener's answer. */
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
 
 /** Tests only: the variable that sets the first wait before the controller's role claim, or one
@@ -104,7 +104,7 @@ const ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE = "LEGION_ROLE_CLAIM_RETRY_FIRST_DEL
 function roleClaimRetryFirstDelayMs(env: Record<string, string | undefined>): number | undefined {
   const raw = env[ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE];
   if (raw === undefined) return undefined;
-  const value = raw.trim() === "" ? Number.NaN : Number(raw);
+  const value = Number(raw);
   if (!Number.isInteger(value) || value < 1) {
     logger.warn(
       `legion: ${ROLE_CLAIM_RETRY_FIRST_DELAY_VARIABLE} is not an integer of 1 or more; the claim keeps its default first wait`,

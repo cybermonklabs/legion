@@ -226,17 +226,18 @@ export const STARTUP_CARD_CAP_MS = 30_000;
  *  operator's sent mark, whose failed send the Legion entry clears itself, is capped too. Piece C
  *  of INFRA-3149 removes this cap, in the same commit as the daemon's retry of a failed start
  *  delivery and its relaunch of the controller claim after those retries. Every deployment runs on
- *  this cap; a test may set another (`STARTUP_TURN_CAP_SETTING`). */
+ *  this cap; a test may set another (`STARTUP_TURN_CAP_VARIABLE`). */
 export const STARTUP_TURN_CAP_MS = 30_000;
 
 /** How long after an idle check the start-turn mark held the check reads the mark again, or
- *  sooner, at a sent mark's `STARTUP_TURN_CAP_MS`. This is a re-read, never a cap of its own: an
- *  unsent mark's hold ends only once the mark is gone, and a sent one's then or at its cap. It
- *  polls because no event tells this module that the Legion entry cleared the mark on a fact with
- *  no run of this session behind it (a start claim refused before the send, a failed send, a
- *  session change before the send). The facts that start a run need no poll, since that run's
- *  `agent_end` checks again. An event for the clearing would be a hook on the plugin interface,
- *  which every reader of it would have to take at a new interface version. */
+ *  sooner, at a sent mark's cap (`CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` by
+ *  default). This is a re-read, never a cap of its own: an unsent mark's hold ends only once the
+ *  mark is gone, and a sent one's then or at its cap. It polls because no event tells this module
+ *  that the Legion entry cleared the mark on a fact with no run of this session behind it (a start
+ *  claim refused before the send, a failed send, a session change before the send). The facts that
+ *  start a run need no poll, since that run's `agent_end` checks again. An event for the clearing
+ *  would be a hook on the plugin interface, which every reader of it would have to take at a new
+ *  interface version. */
 export const STARTUP_TURN_POLL_MS = 1_000;
 
 /** How often a check reads the task-turn mark again while it holds: no event tells this module
@@ -336,8 +337,8 @@ export interface CardWakeDeps {
    *  live one. */
   readonly isOwnSession: (session: string) => boolean;
   /** How long a sent start-turn mark holds the startup wake back, from its start's send
-   *  (`startupTurnCap`); undefined is `STARTUP_TURN_CAP_MS`, as every deployment runs. An unsent
-   *  mark has no cap and never reads it. */
+   *  (`startupTurnCap`); undefined, as every deployment runs, leaves `STARTUP_TURN_CAP_MS`. An
+   *  unsent mark has no cap and never reads it. */
   readonly startupTurnCapMs?: number | undefined;
   /** The tests' record of what each check decided (`CardWakeStep`, `cardWakeRecord`); unset in
    *  production. */
@@ -377,14 +378,15 @@ export function cardWakeRecord(
  *  stand-in never delivers the controller's start waits out a cap shorter than 30 s. Unset, as
  *  every deployment runs, the cap is `STARTUP_TURN_CAP_MS`. An unsent mark has no cap, so this
  *  changes nothing for it. */
-export const STARTUP_TURN_CAP_SETTING = "ENVOY_STARTUP_TURN_CAP_MS";
+const STARTUP_TURN_CAP_VARIABLE = "ENVOY_STARTUP_TURN_CAP_MS";
 
-/** The sent start-turn mark's cap `env` sets (`STARTUP_TURN_CAP_SETTING`): any other value than a
- *  whole number of 1 or more, unset included, is `STARTUP_TURN_CAP_MS`, as this plugin's other
- *  millisecond settings fall back to their defaults (`ENVOY_SELF_CHECK_TIMEOUT_MS`). */
-export function startupTurnCap(env: Record<string, string | undefined>): number {
-  const value = Number(env[STARTUP_TURN_CAP_SETTING] ?? "");
-  return Number.isInteger(value) && value > 0 ? value : STARTUP_TURN_CAP_MS;
+/** The sent start-turn mark's cap `env` sets (`STARTUP_TURN_CAP_VARIABLE`): the value when it is a
+ *  whole number of 1 or more, else undefined, unset included, as this plugin's other millisecond
+ *  settings fall back to their defaults on any other value (`ENVOY_SELF_CHECK_TIMEOUT_MS`).
+ *  Undefined, as every deployment runs, leaves `STARTUP_TURN_CAP_MS`. */
+export function startupTurnCap(env: Record<string, string | undefined>): number | undefined {
+  const value = Number(env[STARTUP_TURN_CAP_VARIABLE]);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 /** A card whose `message_end` was seen and that waits for the check: the run it came in, and

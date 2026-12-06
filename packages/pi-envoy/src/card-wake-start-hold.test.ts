@@ -14,6 +14,7 @@ import {
   type CardWakeContext,
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
+  startupTurnCap,
 } from "./card-wake";
 
 // The Legion controller's start message is its session's first turn however slowly the pod
@@ -212,4 +213,22 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     await host.fire();
     expect(host.sent).toEqual([]);
   });
+});
+
+// The cap envoy.ts hands the wake from ENVOY_STARTUP_TURN_CAP_MS (`startupTurnCap`): only a whole
+// number of 1 or more is a cap; any other value, or none, is undefined, which leaves the wake
+// `STARTUP_TURN_CAP_MS`.
+test("ENVOY_STARTUP_TURN_CAP_MS sets a cap only as a whole number of milliseconds of 1 or more, and any other value or none sets none", () => {
+  expect(startupTurnCap({})).toBeUndefined();
+  const values = ["", "0", "-5", "1.5", "abc", "3000"];
+  expect(
+    values.map((value) => [value, startupTurnCap({ ENVOY_STARTUP_TURN_CAP_MS: value })])
+  ).toStrictEqual([
+    ["", undefined],
+    ["0", undefined],
+    ["-5", undefined],
+    ["1.5", undefined],
+    ["abc", undefined],
+    ["3000", 3_000],
+  ]);
 });

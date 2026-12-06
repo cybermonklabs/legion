@@ -137,19 +137,19 @@ function tellWatched(pi: PiApi, content: string): void {
  * whether the next watched topic is to be subscribed. Envoy's 503 (an edge listener that cannot
  * read the project's repositories answers `repositories_unknown`) is waited out as a role claim's
  * is (`claimRoleAgainOnBusy`: the claim's `retryFirstDelayMs`, 1 s unless a test sets it, doubling
- * to 30 s, a log line per wait). The claim's session is
- * told once that the topic waits, naming Envoy's answer, and the session is told once that it
- * landed. What was told is the process's, not the claim's (`toldWaiting`): a later claim says
- * nothing of a wait its own session was told of already, a claim of another session (after a
- * `/new` or `/resume`) tells that session the topic waits, and the subscription that lands tells
- * the landed notice an earlier claim's wait promised. A refusal because the session's stop has
- * begun (`claimRefusedForStop`) is that stop (`stopHeard`), and says nothing; one because the
- * session holds the role no more (`refusedForRoleNotHeld`) ends the watched subscriptions with
- * one log line. Any other failure is logged and told, and gives this topic up alone: a landed
- * notice it owed stays owed, and the next claim's 503 tells the wait again. Once `signal` aborts -
- * the stop, a session change or a later registration - nothing more is asked or said: an attempt
- * in flight at the abort says nothing whatever it is answered, a 503 included, since
- * `claimRoleAgainOnBusy` calls no `log` once the signal has aborted.
+ * to 30 s, a log line per wait). The claim's session is told once that the topic waits, naming
+ * Envoy's answer, and the session is told once that it landed. What was told is the process's, not
+ * the claim's (`toldWaiting`): a later claim says nothing of a wait its own session was told of
+ * already, a claim of another session (after a `/new` or `/resume`) tells that session the topic
+ * waits, and the subscription that lands tells the landed notice an earlier claim's wait promised.
+ * A refusal because the session's stop has begun (`claimRefusedForStop`) is that stop
+ * (`stopHeard`), and says nothing; one because the session holds the role no more
+ * (`refusedForRoleNotHeld`) ends the watched subscriptions with one log line. Any other failure is
+ * logged and told, and gives this topic up alone: a landed notice it owed stays owed, and the next
+ * claim's 503 tells the wait again. Once `signal` aborts - the stop, a session change or a later
+ * registration - nothing more is asked or said: an attempt in flight at the abort says nothing
+ * whatever it is answered, a 503 included, since `claimRoleAgainOnBusy` calls no `log` once the
+ * signal has aborted.
  *
  * At a `/new` or `/resume` the host moves the claim's context to another session first, and the
  * session change's re-claim aborts `signal` only later, if it gets that far. So the task reads the

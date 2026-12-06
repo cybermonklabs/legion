@@ -1682,11 +1682,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     startupTurn: () => publishedInterface?.startupTurn,
     taskTurnPending: () => publishedInterface?.taskTurnPending,
     isOwnSession: (session) => sessionOpen(session),
-    // A sent start-turn mark's cap: STARTUP_TURN_CAP_MS, or the shorter one a test sets in
+    // A sent start-turn mark's cap: STARTUP_TURN_CAP_MS, or the one a test sets in
     // ENVOY_STARTUP_TURN_CAP_MS, which no deployment sets.
     startupTurnCapMs: startupTurnCap(process.env),
-    // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
-    // names a file.
+    // The tests' record of what each check decided, written only where
+    // ENVOY_CARD_WAKE_RECORD_FILE names a file.
     record: cardWakeRecord(process.env),
   });
 

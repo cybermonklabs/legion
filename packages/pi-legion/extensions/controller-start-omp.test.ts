@@ -268,12 +268,13 @@ interface ControllerSession {
   /** Resolves once the screen shows all of `texts` at once; fails on `what` at the row's
    * deadline. */
   shows(what: string, ...texts: readonly string[]): Promise<void>;
-  /** pi-envoy's own record of the startup phase (`CardWakeStep`, packages/pi-envoy/src/
-   *  card-wake.ts, written to ENVOY_CARD_WAKE_RECORD_FILE), in the order it wrote it. */
+  /** pi-envoy's own record of what each card-wake check decided (`CardWakeStep`,
+   *  packages/pi-envoy/src/card-wake.ts, written to ENVOY_CARD_WAKE_RECORD_FILE), in the order it
+   *  wrote it. */
   cardWakeSteps(): Promise<z.infer<typeof CardWakeStepSchema>[]>;
 }
 
-/** One line of pi-envoy's record of the startup phase (`CardWakeStep`, pi-envoy's
+/** One line of pi-envoy's record of what each card-wake check decided (`CardWakeStep`, pi-envoy's
  *  src/card-wake.ts): a check the start-turn mark held, with the delay it reads the mark again
  *  after and the moment the decision read; a check an unseen startup card held back, with the
  *  delay to that card's cap, the moment the decision read and the card's send; the wake a check
@@ -619,7 +620,8 @@ async function startController(
   // words out of the refusal the operator reads ("invalid controller capability").
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
-  // pi-envoy's record of its startup phase (`ENVOY_CARD_WAKE_RECORD_FILE`), which no deployment sets.
+  // pi-envoy's record of what each card-wake check decided (`ENVOY_CARD_WAKE_RECORD_FILE`), which
+  // no deployment sets.
   const cardWakeRecord = path.join(root, "card-wake-record.jsonl");
   if (hooks.startupHold !== undefined) await writeFile(startupHold, STARTUP_HOLD_EXTENSION);
 
@@ -1734,7 +1736,8 @@ test.skipIf(skip)(
 // before the role claim (`claimWith`), so it is sent either way. The listener answers 503 to each
 // transport attempt of a claim (LISTENER_CALL_ATTEMPTS), so a claim answered 503 costs that many
 // requests. The control is a listener that answers one claim's attempts 503 and then takes the
-// claim: the wait shows, and the role lands. Both panes wait BUSY_FIRST_DELAY_MS first, not 1 s.
+// claim: the wait shows, and the role lands. Both panes wait BUSY_FIRST_DELAY_MS first, not 1 s,
+// and the first wait's line on screen names it, so a pane that ignored the setting fails both.
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
@@ -1752,7 +1755,7 @@ test.skipIf(skip)(
     );
     await session.shows(
       "a wait of the busy claim on screen",
-      "was answered 503 at attempt 1; claiming it again in"
+      `was answered 503 at attempt 1; claiming it again in ${BUSY_FIRST_DELAY_MS} ms`
     );
     await session.shows(
       "the busy claim's failure on screen",
@@ -1780,7 +1783,7 @@ test.skipIf(skip)(
     );
     await session.shows(
       "a wait of the busy claim on screen",
-      "was answered 503 at attempt 1; claiming it again in"
+      `was answered 503 at attempt 1; claiming it again in ${BUSY_FIRST_DELAY_MS} ms`
     );
     await settled("the role claim the listener takes after its 503s", landed.promise);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);

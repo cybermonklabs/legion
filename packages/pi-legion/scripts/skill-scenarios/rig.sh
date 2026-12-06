@@ -2961,7 +2961,8 @@ controller_session() {
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
   # A test's own cap on the controller's sent start-turn mark (SKILL_SCENARIOS_STARTUP_TURN_CAP_MS,
-  # the header). Unset, as in every scored run, the pane gets no line for it.
+  # the header). Unset, as in every scored run, the pane gets no line for it. cmd_batch_scored
+  # checks it once before its services start; this check is for a direct `rig.sh run`.
   if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
     [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
       fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
@@ -3858,6 +3859,13 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
+  # SKILL_SCENARIOS_STARTUP_TURN_CAP_MS (the header), checked once here so a bad value fails the
+  # batch before its services start, not each launch of the cell (controller_session checks it
+  # again for a direct `rig.sh run`).
+  if [ "$scenario" = controller-p0 ] && [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
+    [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
+      fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
+  fi
   if [ "$scenario" = owner-walk ]; then
     case=$(owner_walk_case) || exit 1
   else
