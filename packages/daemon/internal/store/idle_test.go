@@ -998,7 +998,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers(t *t
 // agent: the fault they catch is the claim of the role's newest phases row read in place of the
 // role's own (its control: the predicate's subquery taking the claim of the role's phases row with
 // the highest entry where that row runs a step and names a claim, `order by p.entry desc ... limit
-// 1`, coalesced with the role's own token, as the predicate before this change did), under which
+// 1`, coalesced with the role's own token), under which
 // the fourth holds the pod for a claim the row is never published to and the fifth holds none
 // though the role's own claim is idle in it.
 func TestAKeptRowNamingNoClaimIsHeldByItsRolesOwnClaim(t *testing.T) {

@@ -1166,7 +1166,7 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 // runs with no plan rows, whose role keeps one row of no step and whose worker is the role's own
 // claim (record.NoPlanRowsClaim, by its name): so the implementer's own claim runs the retro and is
 // the run's record, also where its phases row names the planner's claim on a step of task a, a row
-// no step of such a run writes, which a reader of the role's row now would take for the worker.
+// no step of such a run writes, which a reader of the role's latest row would take for the worker.
 // The control is the implementer's row as the run left it.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()

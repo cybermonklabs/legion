@@ -26,7 +26,7 @@ import (
 // start at entry 3 that names no plan task is fenced on the role's latest row
 // (record.RowNamingNoTask), b's on entry 5, and finishes unrun.
 //
-// The fault it catches is the fence on the role's row now (its control: rowOfStart in
+// The fault it catches is the fence on the role's latest row (its control: rowOfStart in
 // internal/daemon/outbox.go returning `record.RowNamingNoTask(rows, payload.Role)` for every
 // start, under which the repair's start of a's step finishes unrun at b's entry 5).
 func TestTheEntryFenceOfAStartThatNamesItsTaskReadsThatTasksOwnRow(t *testing.T) {

@@ -335,7 +335,7 @@ close_run_pull_requests() {
 # the merger stand on; nothing for a completion that reported none), when the issue stands in one
 # of the PHASEs (any phase when none is named). A role has a row for each step it runs, so it
 # prints the commit of the latest of them that holds one: the highest entry, then the later step,
-# as the daemon picks a role's row now (record.PhaseRowOf).
+# as the daemon picks a role's latest row.
 role_handoff() {
   local issue=$1 role=$2 phases='' p
   shift 2

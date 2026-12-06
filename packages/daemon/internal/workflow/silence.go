@@ -161,7 +161,16 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, err
 	}
 	issue = &scope.issue
-	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, step)
+	var row record.PhaseRow
+	var owed bool
+	if stored == nil {
+		row, owed, err = PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, step)
+	} else {
+		if finished, err := e.phaseFinished(ctx, tx, *issue); err != nil || finished {
+			return nil, err
+		}
+		row, owed = phaseWorkerOwedRow(*issue, step, phases)
+	}
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -175,14 +184,16 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, err
 	}
 	// The run is the run of the agent that works the step (record.StepClaim over the step's own
-	// row PhaseWorkerOwedTurn read).
+	// row used for the owed-turn decision).
 	token, err := record.StepClaim(project, issue.Key, row)
 	if err != nil {
 		return nil, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, *issue, role)
-	if err != nil {
-		return nil, err
+	run := held
+	if token != own {
+		if run, err = e.store.RoleRun(ctx, tx, token, *issue, role); err != nil {
+			return nil, err
+		}
 	}
 	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
 }
@@ -251,7 +262,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	}
 	// A held worker that stopped as its hold says is up between turns with no task, so the work
 	// goes with the hold, by the rule of every start (holdSentWorker).
-	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, nil); err != nil {
+	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, nil, nil); err != nil {
 		return err
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))

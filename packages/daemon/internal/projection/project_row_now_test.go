@@ -52,14 +52,14 @@ func TestTheStateServesARolesRowNow(t *testing.T) {
 			}
 			issue := got.Issues["LEGION-208"]
 			if issue.PhaseEntry != tc.entry {
-				t.Errorf("the served phase entry = %d, want %d, the entry of the implementer's row now", issue.PhaseEntry, tc.entry)
+				t.Errorf("the served phase entry = %d, want %d, the entry of the implementer's latest row", issue.PhaseEntry, tc.entry)
 			}
 			worker, served := issue.Workers[claim.RoleImplementer]
 			if !served {
 				t.Fatal("the implementer is served no worker")
 			}
 			if worker.HandoffRecord != nil {
-				t.Errorf("the served implementer's handoff record = %+v, want none, as its row now holds none", worker.HandoffRecord)
+				t.Errorf("the served implementer's handoff record = %+v, want none, as its latest row holds none", worker.HandoffRecord)
 			}
 		})
 	}

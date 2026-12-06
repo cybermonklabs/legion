@@ -90,7 +90,7 @@ const (
 // with the class of the task its scope is.
 var pullRequestReads = []string{
 	"PullRequest", "PullRequestRow",
-	"PullRequestOfTask", "MergePullRequest", "MergePullRequestRow", "TaskPullRequests", "TaskPullRequestRows",
+	"PullRequestOfTask", "MergePullRequest", "MergePullRequestRow", "TaskPullRequests", "TaskPullRequestRows", "TaskPullRequestRowsOf",
 	"PullRequestOnBranch", "PullRequestRowOnBranch",
 	"scopePullRequest", "scopePullRequestRow", "mergedPullRequestForClose",
 }
@@ -143,7 +143,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	// The pull request of the task whose reviewer's step the due row is (its StepTask), among each
 	// task's rows; the issue's own for a run with no plan rows, whose row names no task.
-	{file: "internal/workflow/deferred_review.go", fn: "Engine.expireDeferredReviews"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "round 5",
+	{file: "internal/workflow/deferred_review.go", fn: "Engine.expireDeferredReviews"}: {reads: []string{"TaskPullRequestRowsOf"}, class: itsAgent, part: "slice 9 part 3",
 		test: "TestDeferredTechnicalReviewWaitExpiresWithoutGitHub"},
 	{file: "internal/workflow/effects.go", fn: "phaseFinishedBy"}: {reads: []string{"TaskPullRequestRows", "MergePullRequestRow"}, class: itsScope, part: "slice 9 part 3",
 		test: "TestPhaseFinishedReadsTheMergingTasksPullRequest"},

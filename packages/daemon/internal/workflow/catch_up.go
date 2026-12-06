@@ -74,7 +74,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, "", nil); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, "", nil, nil); err != nil {
 			return intake.Result{}, err
 		}
 	} else {
@@ -97,16 +97,26 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
+		// These readers need the claim's given entry. Read the full run once only where one
+		// reaches it; readyWorkerTask also needs its queued starts and reuses that same read.
+		var run *record.RoleRun
+		if stored != nil && record.InWorkflow(*issue) && (fact.Launch != 0 || record.MergeForwardReaches(record.MergeForwardHold, fact.Role)) {
+			read, err := e.store.RoleRun(ctx, tx, token, *issue, fact.Role)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			run = &read
+		}
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token, &workers, run); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers, run); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, &workers); err != nil {
+		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, &workers, run); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, fact, token, workers)
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, fact, token, workers, run)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -260,7 +270,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStep) - token, the claim of the worker on the steps of the role the
+// work is this claim's (claimsOpenStep) - token, the claim of the worker on the steps of the role the
 // ready names (record.RoleStepsClaim), and workers, the issue's phases rows, which claimReady read once for the
 // ready - its tree does not linger, and its phase's own terminating fact has not arrived
 // (PhaseFinished) —
@@ -327,16 +337,30 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
 // label" in docs/site/src/content/docs/legion/concepts.md. stored is the plan of issue's run, which
 // claimReady read once for the ready.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, workers stepWorkers, read *record.RoleRun) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	// The run of the ready's claim is read first: what its record holds of its work (the entry it
-	// was last given) names the step whose task the ready gives (claimsOpenStep), and the rest of
-	// the decision reads its task.
-	run, err := e.store.RoleRun(ctx, tx, token, issue, fact.Role)
-	if err != nil {
-		return err
+	works := false
+	for _, step := range issue.Running {
+		if step.Role == fact.Role && issue.TakesWork(step) {
+			works = true
+			break
+		}
+	}
+	if !works {
+		return nil
+	}
+	var run record.RoleRun
+	if read != nil {
+		run = *read
+	} else if stored != nil {
+		// A planned claim needs its given entry to choose its own step before scoping it.
+		var err error
+		if run, err = e.store.RoleRun(ctx, tx, token, issue, fact.Role); err != nil {
+			return err
+		}
+		read = &run
 	}
 	step, ok := claimsOpenStep(issue, stored, workers.rows, fact.Role, token, run)
 	if !ok {
@@ -358,6 +382,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	finished, err := e.phaseFinished(ctx, tx, issue)
 	if err != nil || finished {
 		return err
+	}
+	if read == nil {
+		// A run with no plan rows needs no claim read until the step, root and phase guards pass.
+		if run, err = e.store.RoleRun(ctx, tx, token, issue, role); err != nil {
+			return err
+		}
 	}
 	// A claim holding only the daemon's own delivery of a relaunch's record, or only a task of news
 	// alone, holds no work (above), and nor does one holding only the task of a production check

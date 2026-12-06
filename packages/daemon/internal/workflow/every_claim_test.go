@@ -23,7 +23,7 @@ import (
 // Each role whose step's claim is none of those gets one row naming no claim, which reaches a
 // claim that comes up after the walk. A walk that leaves out the claim the production check's own
 // close reaches, which names that check's role, leaves it out by name and by role: the leave hands
-// it the claim of the worker on the role's step (Engine.workerClaim), here `…-implementer`. The test
+// it the role's own claim (claimNamingNoTask), whatever claim the step's row names. The test
 // proves which rows are queued. The executor acts on the claim each row stands for, which the
 // daemon's TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves of a tree_close (ClaimOf).
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {

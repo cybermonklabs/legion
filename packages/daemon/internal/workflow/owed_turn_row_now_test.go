@@ -31,7 +31,7 @@ func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]record.PhaseR
 // the step the worker serves. Here task a's tester's step at place 3 holds no completion on entry
 // 3, between rows of a at places 1 and 2 that hold one, while task b's tester's step started since
 // on entry 4 and completed: the step at a's place 3 is owed its turn and answered its own row,
-// where a read of the role's row now would answer b's completed row and owe nothing. b's step is
+// where a read of the role's latest row would answer b's completed row and owe nothing. b's step is
 // owed nothing, its own row completed. A step whose role has no row is answered the empty row
 // naming the issue, the role, the task and the place, and is owed its turn.
 func TestThePhaseWorkerOwedTurnIsReadOffTheStepsOwnRow(t *testing.T) {

@@ -147,7 +147,7 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 // reader of the steps that take work reads it (OpenStepsOf): task a runs at its implementer's step
 // and task b stands held at its reviewer's, each step its own agent's, and c, which needs both,
 // waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
-// given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
+// given no task, since no open step is the reviewer's (claimsOpenStep); and a CI settlement of the
 // issue's pull request wakes a's released implementer and not b's released reviewer
 // (settlementWakeRoles). A step the issue's hold does not hold takes work beside it: with a held
 // at its implementer's step, the issue held from implementing, and b at its retro, both merging,

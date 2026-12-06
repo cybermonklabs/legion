@@ -4561,8 +4561,7 @@ func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Ro
 	if !w.Stored {
 		return record.NoPlanRowsRowOf(rows, role), 0, record.RowOfNoPlanRows
 	}
-	task, _ := record.TaskOf(w.Task)
-	return record.RoleRowAt(rows, role, task, w.Place, w.Steps, w.Merges, record.StandsAt(issue))
+	return record.RoleRowAt(rows, role, w.taskID(), w.Place, w.Steps, w.Merges, record.StandsAt(issue))
 }
 
 // stepWorkers is one read of an issue's phases rows under its project token, what a reader of the

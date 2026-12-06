@@ -718,9 +718,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 // out. The issues are every issue the full state lists, each with the members the definition of
 // the full state's views decides (listIssues), put on by the function that puts them on the full
 // state's issues (putListed), and each claim view as api.ClaimViewOf builds it. Every other member
-// of an issue is empty. It reads the issues, the project's phase rows and its plans' tasks in one
-// statement each (the plans say which task's rows each issue's view shows, stateTasksOf), the slots
-// and what the admission judgement reads, and it makes no statement for any one issue.
+// of an issue is empty. It reads the issues, the project's phase rows and its plans' task graphs in
+// one statement each (the graph's issue, task and needs choose the view's task, stateTasksOf), the
+// slots and what the admission judgement reads, and it makes no statement for any one issue.
 func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
@@ -730,7 +730,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
+	planTasks, err := in.Store.PlanTaskGraphOf(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -882,8 +882,9 @@ type stateTask struct {
 }
 
 // stateTasksOf is the task of each issue's view (stateTask), by issue, from tasks, every task of
-// the plan of each issue at its generation, by issue and then task. An issue with no plan rows has
-// none, which reads as the zero stateTask: a run with no plan rows.
+// the plan of each issue at its generation, by issue and then task. It consumes only Issue, Task
+// and Needs (OneTask, MergingTask through plan.Sinks), so Observe reads just those graph fields.
+// An issue with no plan rows has none, which reads as the zero stateTask: a run with no plan rows.
 func stateTasksOf(tasks []record.PlanTask) map[string]stateTask {
 	plans := make(map[string]*record.StoredPlan)
 	for _, task := range tasks {

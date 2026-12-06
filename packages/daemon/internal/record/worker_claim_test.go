@@ -166,6 +166,27 @@ func TestTheIdleClaimsReadTheRolesEntryNow(t *testing.T) {
 	}
 }
 
+// A tied entry uses the later task and place, the same row the latest-row order chooses.
+// A role with no row has neither an entry nor a completed row.
+func TestTheIdleClaimsReadTheLatestTiedRowAndAnAbsentRolesZeroRow(t *testing.T) {
+	t.Parallel()
+	store := phaseRowsStore{rows: []PhaseRow{
+		{Role: claim.RoleTester, StepTask: "b", StepPlace: 2, Entry: 3, HandoffRecord: "test-b"},
+		{Role: claim.RoleTester, StepTask: "a", StepPlace: 3, Entry: 3},
+		{Role: claim.RoleTester, StepTask: "b", StepPlace: 1, Entry: 3},
+	}}
+	claims := []pods.IdleClaim{{Role: claim.RoleTester}, {Role: claim.RoleReviewer}}
+	if err := FillIdleClaims(context.Background(), store, nil, Issue{Key: "LEGION-12"}, claims); err != nil {
+		t.Fatal(err)
+	}
+	if got := claims[0]; got.RowEntry != 3 || !got.RowCompleted {
+		t.Fatalf("the tester reads entry %d, completed %t, want the later tied row's entry 3 and completion", got.RowEntry, got.RowCompleted)
+	}
+	if got := claims[1]; got.RowEntry != 0 || got.RowCompleted {
+		t.Fatalf("the absent reviewer reads entry %d, completed %t, want zero and false", got.RowEntry, got.RowCompleted)
+	}
+}
+
 // A key that names no role yields no claim, as claim.NewToken refuses it, so a caller that reads
 // that refusal as "no claim of this key" keeps reading it. A deployment's role is any name of the
 // role grammar, so the name here is outside it.

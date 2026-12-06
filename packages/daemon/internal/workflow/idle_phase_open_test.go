@@ -40,7 +40,7 @@ func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 		{"the other claim where its row runs no step", stepless, pods.IdleClaim{Token: keyed, Role: claim.RoleTester, ServingGeneration: 3}, false},
 		{"the tester's own claim where its row runs no step", stepless, pods.IdleClaim{Token: own, Role: claim.RoleTester, ServingGeneration: 3}, true},
 	} {
-		if got := idlePhaseOpen(c.view, IdleOpenSteps(c.view), c.claim); got != c.want {
+		if got := idlePhaseOpen(c.view, IdleOpenSteps(c.view), idlePhaseRows(c.view), c.claim); got != c.want {
 			t.Errorf("%s: idlePhaseOpen = %t, want %t", c.name, got, c.want)
 		}
 	}

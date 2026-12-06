@@ -226,9 +226,11 @@ func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr r
 			return err
 		}
 		pr.ConflictingHead = pr.HeadSHA
-		reviewer := record.RowNamingNoTask(rows, claim.RoleReviewer)
+		var reviewer record.PhaseRow
 		if task, named := record.TaskOf(pr.Task); named {
 			reviewer = record.TaskRowOf(rows, claim.RoleReviewer, task)
+		} else {
+			reviewer = record.RowNamingNoTask(rows, claim.RoleReviewer)
 		}
 		needed = classify.ReviewedConflictingHead(&reviewer, &pr)
 		return nil

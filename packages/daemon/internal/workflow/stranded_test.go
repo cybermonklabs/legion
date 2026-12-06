@@ -21,8 +21,8 @@ import (
 
 // strandedStore is the issue record, the admission slots, the phases rows, the queued supervise
 // rows and the plans Stranded reads; every claim's stored row is the one its role run reads back.
-// phases is each issue's rows whole, which the batched read (PhasesOfIssues) and the read of one
-// issue (Phases) answer, and from which each step's worker is read from its own row.
+// phases is each issue's rows, which the batched read (PhasesOfIssues) answers and from which each
+// step's worker is read from its own row.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
@@ -71,11 +71,6 @@ func (s *strandedStore) PhasesOfIssues(_ context.Context, _ pgx.Tx, issues []str
 		}
 	}
 	return read, nil
-}
-
-// Phases is the fixture's phases rows of key, none where it gives none.
-func (s *strandedStore) Phases(_ context.Context, _ pgx.Tx, key string) ([]record.PhaseRow, error) {
-	return s.phases[key], nil
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }

@@ -22,7 +22,7 @@ import (
 // step.
 //
 // The fault it catches is the step read by the role alone (its control: claimsOpenStep answering
-// the first open step of role in task id order, the readyStep of a plan of one task, under which
+// the first open step of role in task id order, under which
 // the claim given b's entry reaches a's step and the claim given none reaches a's too).
 func TestTheReadyOfAClaimReachesTheStepOfTheTaskItsWorkNames(t *testing.T) {
 	t.Parallel()

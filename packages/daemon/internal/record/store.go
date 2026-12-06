@@ -1754,6 +1754,31 @@ func (s *Postgres) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue str
 	return taskPullRequests(ctx, tx, issue, "TaskPullRequestRows")
 }
 
+// TaskPullRequestRowsOf is the batched TaskPullRequestRows read: each issue's rows are in task
+// order, and rows of one task in branch order, with no settled-head history.
+func (s *Postgres) TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	describe := fmt.Sprintf("read the task pull requests of %d issues from %s", len(issues), issues[0])
+	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = any($1) order by issue, branch", issues)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	prs, err := collectPullRequests(rows, describe, "TaskPullRequestRowsOf")
+	if err != nil {
+		return nil, err
+	}
+	byIssue := make(map[string][]PullRequest, len(issues))
+	for _, pr := range prs {
+		byIssue[pr.Issue] = append(byIssue[pr.Issue], pr)
+	}
+	for _, prs := range byIssue {
+		slices.SortStableFunc(prs, func(a, b PullRequest) int { return strings.Compare(a.Task, b.Task) })
+	}
+	return byIssue, nil
+}
+
 func (s *Postgres) PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
 	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRowOnBranch", pullRequestByIssue, issue, branch)
 	if err != nil {

@@ -317,6 +317,43 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	}
 }
 
+// The silence reading shares the phase rows used to choose its step and the run of the role's own
+// claim. A run with no plan rows still reads phases only after its phase-finished guard.
+func TestTheSilenceReadingReusesItsPhasesRowsAndOwnRun(t *testing.T) {
+	t.Parallel()
+	for _, planned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("planned=%t", planned), func(t *testing.T) {
+			pool := migratedPool(t)
+			seedSilence(t, pool, aSilentTester())
+			if planned {
+				seedStepsPlan(t, pool, silenceIssue, 1, "tester")
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().MoveTask(t.Context(), tx, silenceIssue, 1, "a",
+						record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+				})
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			bootBefore(t, pool, engine)
+			counted := &phasesReads{Store: engine.store}
+			engine.store = counted
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				read, err := engine.phaseWorkerRecord(ctx, tx, silenceIssue, 1, claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				if read == nil || read.run.Claim == nil {
+					t.Fatal("the silence reading found no worker, want the tester's own claim")
+				}
+				return nil
+			})
+			if counted.reads != 1 || counted.runReads != 1 || counted.claimReads != 0 {
+				t.Fatalf("the silence reading read phases %d times, role runs %d times and claims alone %d times; want one phases read and one shared run",
+					counted.reads, counted.runReads, counted.claimReads)
+			}
+		})
+	}
+}
+
 // Every reading that says there is nothing to do leaves the record exactly as it stood: no
 // supervise row of the handler's and no notice at all. Each row changes one term of the told
 // case above, and together they are R6 of dispatch://INFRA-3163, the workers the daemon must

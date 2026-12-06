@@ -8,7 +8,7 @@ package record
 // one claim and share one agent name. A reader of a task's step therefore takes the task as a
 // TaskID, and a TaskID is made only from a non-empty id (TaskOf), so such a reader cannot be called
 // with a role, an agent or a claim alone. Its zero value names no task: each function that takes
-// one answers for no step with it, never for the role's first step or its row now.
+// one answers for no step with it, never for the role's first step or its latest row.
 //
 // Data stays a string (RunningStep.Task, SuperviseRequest.PlanTask, supervise.Delivery.PlanTask,
 // PhaseRow.StepTask): a caller that holds a string crosses into a TaskID through TaskOf, and

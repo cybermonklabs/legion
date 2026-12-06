@@ -1010,12 +1010,8 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullR
 // plan rows. The session is "" when the claim has no row or records none: the outbox makes the
 // claim with none, and only the registration of the reviewer's agent writes one.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, reviewer record.PhaseRow) (claim.Token, string, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", "", err
-	}
 	reviewer.Role = claim.RoleReviewer
-	token, err := record.StepClaim(project, issue.Key, reviewer)
+	token, err := stepClaimOf(issue, reviewer)
 	if err != nil {
 		return "", "", err
 	}

@@ -16,12 +16,12 @@ import (
 
 // A cancel of a release while the project is paused arms the backstop of the claim of each step
 // that takes work by that step's own phases row (outbox.pausedCancel, record.StepRowOf), never the
-// role's row now: with task a held or stopped at its reviewer's step beside task b's, a's reviewer
+// role's latest row: with task a held or stopped at its reviewer's step beside task b's, a's reviewer
 // row standing above b's at a later entry and naming another claim, the claim is b's row's; beside
 // a held at its implementer's step it is b's reviewer row's too; and a plan of one task arms the
 // claim of its one step's row.
 //
-// The fault it catches is the claim of the role's row now (its control: pausedCancel arming, for
+// The fault it catches is the claim of the role's latest row (its control: pausedCancel arming, for
 // each role workflow.OpenWorkers names, the claim of that role's latest phases row over every row
 // of the issue, whatever task it names, under which a's row's claim is armed for b's step).
 func TestAPausedCancelArmsTheClaimOfEachOpenStepByItsOwnRow(t *testing.T) {

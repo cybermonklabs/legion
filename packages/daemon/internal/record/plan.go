@@ -869,6 +869,33 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 	return tasks, nil
 }
 
+// PlanTaskGraphOf reads the task graph of every issue of project at its current generation.
+// OneTask and MergingTask need only the issue, task and needs; no task text or run state is read.
+func (s *Postgres) PlanTaskGraphOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error) {
+	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, plan_tasks.needs from plan_tasks
+		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
+		where issues.project = $1 order by plan_tasks.issue, plan_tasks.task`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the plan task graphs of every issue of %s: %w", project, err)
+	}
+	defer rows.Close()
+	var tasks []PlanTask
+	for rows.Next() {
+		var task PlanTask
+		if err := rows.Scan(&task.Issue, &task.Task, &task.Needs); err != nil {
+			return nil, fmt.Errorf("read the plan task graphs of every issue of %s: %w", project, err)
+		}
+		if len(task.Needs) == 0 {
+			task.Needs = nil
+		}
+		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the plan task graphs of every issue of %s: %w", project, err)
+	}
+	return tasks, nil
+}
+
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,

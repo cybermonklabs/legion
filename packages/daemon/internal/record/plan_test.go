@@ -710,6 +710,42 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 	})
 }
 
+// The observed state reads only the task graph, in one statement for the project at each issue's
+// generation. Text and run state stay out of the result; an ended run and another project do too.
+func TestPlanTaskGraphOfReadsOnlyTheCurrentProjectsTaskGraph(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	current, older, elsewhere := issueFixture(planIssue), issueFixture("LEGION-209"), issueFixture("OTHER-1")
+	elsewhere.Project = "OTHER"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{current, older, elsewhere} {
+			must(t, records.PutIssue(ctx, tx, issue))
+			generation := issue.Generation
+			if issue.Key == older.Key {
+				generation--
+			}
+			v, tasks, steps := ownersPlan(issue.Key, generation, 1, planOwner, planGivenAt)
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: generation, Task: "b", PlanVersion: 1,
+				BlockText: "Do b.", State: TaskWaiting})
+			putPlan(t, tx, v, tasks, steps)
+		}
+		counting := &queryCountingTx{Tx: tx}
+		got, err := records.PlanTaskGraphOf(ctx, counting, "LEGION")
+		must(t, err)
+		want := []PlanTask{{Issue: current.Key, Task: "a", Needs: []string{"b"}}, {Issue: current.Key, Task: "b"}}
+		if !reflect.DeepEqual(got, want) || counting.statements != 1 {
+			t.Fatalf("the task graph = %+v in %d statements, want %+v in one", got, counting.statements, want)
+		}
+		counting = &queryCountingTx{Tx: tx}
+		none, err := records.PlanTaskGraphOf(ctx, counting, "NOPLANS")
+		must(t, err)
+		if len(none) != 0 || counting.statements != 1 {
+			t.Fatalf("a project with no plans reads %+v in %d statements, want none in one", none, counting.statements)
+		}
+	})
+}
+
 // Where a task stands names the place a step runs at, for the count of its starts and for its
 // record (record.StepPlace, the key of step_starts): the task, the kind and the place, in the words
 // the count of starts already writes (workflow's placeOnWalk), so the start the walk counts for a task at

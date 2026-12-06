@@ -435,8 +435,19 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
 	open := IdleOpenSteps(view)
+	var rows []record.PhaseRow
+	rowsRead := false
 	for _, c := range view.Claims {
-		if !c.Live() || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
+		if !c.Live() || c.ServingGeneration != view.Generation {
+			continue
+		}
+		if _, works := openStepIn(open, c.Role); !works {
+			continue
+		}
+		if !rowsRead {
+			rows, rowsRead = idlePhaseRows(view), true
+		}
+		if !idlePhaseOpen(view, open, rows, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
 			continue
 		}
@@ -845,6 +856,15 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
 }
 
+// idlePhaseRows converts the idle view's phase fields once for all claims in that view.
+func idlePhaseRows(view pods.IdleView) []record.PhaseRow {
+	rows := make([]record.PhaseRow, 0, len(view.Phases))
+	for _, row := range view.Phases {
+		rows = append(rows, record.PhaseRow{Issue: view.Issue, Role: row.Role, Claim: row.Claim, StepTask: row.StepTask, StepPlace: row.StepPlace})
+	}
+	return rows
+}
+
 // idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
@@ -854,13 +874,9 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 // after a close arms the reminder too (api's owedBy owes "the retro after the close of
 // <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
 // holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
-func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
+func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, rows []record.PhaseRow, c pods.IdleClaim) bool {
 	if c.ServingGeneration != view.Generation {
 		return false
-	}
-	rows := make([]record.PhaseRow, 0, len(view.Phases))
-	for _, row := range view.Phases {
-		rows = append(rows, record.PhaseRow{Issue: view.Issue, Role: row.Role, Claim: row.Claim, StepTask: row.StepTask, StepPlace: row.StepPlace})
 	}
 	for _, step := range open {
 		if step.Role != c.Role {

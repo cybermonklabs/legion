@@ -94,6 +94,28 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 		if len(merges) != 2 || merges[planIssue].Number != b.Number || merges[noPlan.Key].Number != alone.Number {
 			t.Fatalf("the pull requests of %s and %s = %+v, want #%d and #%d, the row of each one's merge", planIssue, noPlan.Key, merges, b.Number, alone.Number)
 		}
+		counting := &queryCountingTx{Tx: tx}
+		batched, err := records.TaskPullRequestRowsOf(ctx, counting, []string{planIssue, noPlan.Key, "LEGION-999"})
+		must(t, err)
+		if len(batched) != 2 || counting.statements != 1 {
+			t.Fatalf("each task's rows of two issues and a missing issue = %+v in %d statements, want two issues in one", batched, counting.statements)
+		}
+		for _, key := range []string{planIssue, noPlan.Key} {
+			single, err := records.TaskPullRequestRows(ctx, tx, key)
+			must(t, err)
+			for i := range single {
+				single[i].readBy = "TaskPullRequestRowsOf"
+			}
+			if !reflect.DeepEqual(batched[key], single) {
+				t.Fatalf("the batch reads %+v for %s, want its single-issue rows %+v in the same order", batched[key], key, single)
+			}
+		}
+		counting = &queryCountingTx{Tx: tx}
+		none, err := records.TaskPullRequestRowsOf(ctx, counting, nil)
+		must(t, err)
+		if len(none) != 0 || counting.statements != 0 {
+			t.Fatalf("no issues reads %+v in %d statements, want none without a statement", none, counting.statements)
+		}
 	})
 }
 

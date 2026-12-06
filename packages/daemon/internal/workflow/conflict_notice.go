@@ -129,7 +129,7 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 // the pull request of the task that claim works (agentTask, record.ClaimTaskOf, on stored, the plan
 // of owner's run, and workers, which the architect's ready does not read).
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
-	token claim.Token, workers *stepWorkers,
+	token claim.Token, workers *stepWorkers, run *record.RoleRun,
 ) error {
 	if fact.Launch == 0 || !record.InWorkflow(owner) {
 		return nil
@@ -141,7 +141,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 	}
 	if fact.Role != claim.RoleArchitect {
-		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token, workers)
+		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token, workers, run)
 		if err != nil {
 			return err
 		}

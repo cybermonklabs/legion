@@ -339,10 +339,7 @@ func worksItsRolesStep(c supervise.Claim, issue record.Issue, rows []record.Phas
 // issue's own hold, read in tx on s), and its start names the phase the issue stands in. reads
 // holds what Stranded reads of each issue, so each is read once whatever number of its claims asks.
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim, reads *strandedReads) ([]phase.Phase, bool, error) {
-	rows, err := reads.rowsOf(ctx, tx, s, issue)
-	if err != nil {
-		return nil, false, err
-	}
+	rows := reads.rows[issue.Key]
 	var phases []phase.Phase
 	for _, step := range issue.Running {
 		if step.Role != c.Role {
@@ -365,6 +362,7 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 	}
 	roles, seen := reads.stopped[issue.Key]
 	if !seen {
+		var err error
 		if roles, err = StoppedStepRoles(ctx, s, tx, issue); err != nil {
 			return nil, false, err
 		}
@@ -375,21 +373,8 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 
 // strandedReads is what Stranded reads of an issue for the steps of its claims, each once whatever
 // number of its claims asks, by issue key: the roles of the steps its stopped tasks stand at
-// (StoppedStepRoles) and its phases rows (rowsOf).
+// (StoppedStepRoles) and its prefetched phases rows (record.Store.PhasesOfIssues).
 type strandedReads struct {
 	stopped map[string][]claim.Role
 	rows    map[string][]record.PhaseRow
-}
-
-// rowsOf is issue's phases rows, read in tx on s once for each issue (strandedStep).
-func (r *strandedReads) rowsOf(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue) ([]record.PhaseRow, error) {
-	if rows, seen := r.rows[issue.Key]; seen {
-		return rows, nil
-	}
-	rows, err := s.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	r.rows[issue.Key] = rows
-	return rows, nil
 }

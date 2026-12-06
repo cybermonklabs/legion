@@ -3613,6 +3613,9 @@ type Store interface {
 	PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
+	// TaskPullRequestRowsOf reads TaskPullRequestRows for issues in one statement, keyed by issue,
+	// each issue's rows in the same task and branch order. No issues reads nothing.
+	TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 	PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
 	PullRequestRowByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*PullRequest, error)
 	PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error)
@@ -4201,6 +4204,9 @@ type Store interface {
 	// PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
 	// current generation, in one read; an issue with no plan rows at that generation has none.
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	// PlanTaskGraphOf reads only the issue, task and needs of PlanTasksOf, in the same order and
+	// at each issue's current generation, for a reader that chooses the one task or sole sink.
+	PlanTaskGraphOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
 	// GatesOf is every design gate issue holds, by step: one entry for each step the issue's
 	// architect has registered. An issue with no gate at all gives an empty map, and a step with
 	// no row has no entry.
@@ -5201,9 +5207,9 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // FillIdleClaims gives each of claims, the claims of the pod of issue as the idle view reads them
 // (pods.IdleView), what the record holds of its role while issue stands at issue.Phase, with the
 // running steps issue carries (Issue.Running: those the idle view read with the issue,
-// IssueStanding, or the issue's own): the highest entry of its role's phases rows (RoleEntryNow),
-// the entry the role's one claim is compared with, and whether the row that entry raised records a
-// completion (entryRow, PhaseRow.Completed), zero and false where the role has no row; whether a
+// IssueStanding, or the issue's own): its role's latest phases row (latestRowOf), whose entry is
+// the highest of its role and the one its one claim is compared with, and whether that row records
+// a completion (PhaseRow.Completed), zero and false where the role has no row; whether a
 // merge forward of the pull request of the issue's task that merges holds the role
 // (MergeForwardHolds, whose worker at step is the role of that task's running step there, the task
 // whose branch the pull request is on, PullRequest.Task; MergeForwardHoldsNoPlanRows for a run with
@@ -5237,8 +5243,8 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, cl
 		task, named = TaskOf(pr.Task)
 	}
 	for i := range claims {
-		entry := RoleEntryNow(rows, claims[i].Role)
-		claims[i].RowEntry, claims[i].RowCompleted = entry, entryRow(rows, claims[i].Role, entry).Completed()
+		row := latestRowOf(rows, claims[i].Role)
+		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
 		if named {
 			claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, task, issue.Phase, claims[i].Role)
 		} else {
@@ -5247,23 +5253,6 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, cl
 		claims[i].MergedInMerging = merged
 	}
 	return nil
-}
-
-// entryRow is the row of role among rows that stands on entry, of rows level on it the later step
-// (rowAbove), and the zero row where none does: each start of a role raises its entry one above
-// every row of that role (workflow's enter), so one entry names one row of the role, the row of the
-// step that start was of (ClaimTaskOf reads a claim's task by the same rule).
-func entryRow(rows []PhaseRow, role claim.Role, entry int64) PhaseRow {
-	on := -1
-	for i := range rows {
-		if rows[i].Role == role && rows[i].Entry == entry && (on < 0 || rowAbove(&rows[i], &rows[on])) {
-			on = i
-		}
-	}
-	if on < 0 {
-		return PhaseRow{}
-	}
-	return rows[on]
 }
 
 // Lingers says whether the root lingers after its close: its linger deadline is set, and

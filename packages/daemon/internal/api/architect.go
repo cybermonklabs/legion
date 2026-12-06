@@ -1652,9 +1652,11 @@ func (s *server) taskOfClaim(ctx context.Context, key string, work record.ClaimW
 			return err
 		}
 		planned = true
-		rows, err := s.records.Phases(ctx, tx, key)
-		if err != nil {
-			return err
+		var rows []record.PhaseRow
+		if work.Task == "" && work.Entry > 0 {
+			if rows, err = s.records.Phases(ctx, tx, key); err != nil {
+				return err
+			}
 		}
 		id, named := record.ClaimTaskOf(*issue, stored, rows, work)
 		if !named {

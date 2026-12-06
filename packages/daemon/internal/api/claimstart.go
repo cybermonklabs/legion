@@ -222,11 +222,14 @@ func (s *server) ownStep(ctx context.Context, recorded *record.Issue, c supervis
 		if err != nil || stored == nil || len(stored.Tasks) <= 1 {
 			return err
 		}
-		rows, err := s.records.Phases(ctx, tx, recorded.Key)
-		if err != nil {
-			return err
+		work := intake.ClaimWorkOf(c)
+		var rows []record.PhaseRow
+		if work.Task == "" && work.Entry > 0 {
+			if rows, err = s.records.Phases(ctx, tx, recorded.Key); err != nil {
+				return err
+			}
 		}
-		if task, named := record.ClaimTaskOf(*recorded, stored, rows, intake.ClaimWorkOf(c)); named {
+		if task, named := record.ClaimTaskOf(*recorded, stored, rows, work); named {
 			own = taskRetry(*recorded, stored, task, c.Role)
 		}
 		return nil

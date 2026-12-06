@@ -131,6 +131,9 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// silence repair weighs, and the one step of a run with no plan rows.
 	{file: "internal/workflow/catch_up.go", fn: "claimsOpenStep"}: {calls: 2, tests: []string{
 		"TestTheReadyOfAClaimReachesTheStepOfTheTaskItsWorkNames", "TestEachResumePathReachesEachRunningStep"}},
+	// The ready's cheap role guard precedes its claim read when no earlier reader needed the run.
+	{file: "internal/workflow/catch_up.go", fn: "Engine.readyWorkerTask"}: {calls: 1, tests: []string{
+		"TestAWorkersReadyReadsTheIssuesPhasesRowsOnce", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
 	// Whether any step of a role takes work, the role as a whole, which a silent worker's rule and the
 	// silence repair's cheap refusal read.
 	{file: "internal/workflow/effects.go", fn: "unpromptedPhaseWorker"}:    {calls: 1, tests: []string{"TestEachResumePathReachesEachRunningStep"}},

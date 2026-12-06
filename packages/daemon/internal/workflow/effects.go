@@ -219,9 +219,16 @@ func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, iss
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
+	row, owed := phaseWorkerOwedRow(issue, step, rows)
+	return row, owed, nil
+}
+
+// phaseWorkerOwedRow is PhaseWorkerOwedTurn's row decision after the phase-finished guard.
+// A caller that already read the rows reuses them instead of querying the issue again.
+func phaseWorkerOwedRow(issue record.Issue, step record.RunningStep, rows []record.PhaseRow) (record.PhaseRow, bool) {
 	row, _ := record.StepRowOf(rows, step.Role, step.TaskID(), step.Place.Position)
 	row.Issue, row.Role = issue.Key, step.Role
-	return row, row.CompletedAt.IsZero(), nil
+	return row, row.CompletedAt.IsZero()
 }
 
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
@@ -961,7 +968,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	if err := e.sendOwedEntry(ctx, tx, s, role, row, nil, startMarks{}); err != nil {
 		return err
 	}
-	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, nil)
+	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, nil, nil)
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
@@ -1534,12 +1541,14 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
-	row := record.ArchitectRowOf(rows)
+	var row record.PhaseRow
 	worker := role != claim.RoleArchitect
 	if worker {
 		if row, err = e.stepRunRow(ctx, tx, issue, s.walk, rows, role); err != nil {
 			return 0, "", err
 		}
+	} else {
+		row = record.ArchitectRowOf(rows)
 	}
 	row.Issue, row.Role = issue.Key, role
 	row.Entry = record.RoleEntryNow(rows, role) + 1
@@ -1608,7 +1617,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // rows (record.RowOfNoPlanRows), are raised as they stand, on the step they name.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, role claim.Role) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
-	task, _ := record.TaskOf(w.Task)
+	task := w.taskID()
 	switch found {
 	case record.RowOfTheStep:
 		row.LastHandoff = record.TaskRowOf(rows, role, task).LastHandoff

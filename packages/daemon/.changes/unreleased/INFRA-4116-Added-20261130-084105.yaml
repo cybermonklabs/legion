@@ -8,6 +8,9 @@ body: |-
     and recorded merges of that run. `register_plan` still accepts only one-task plans.
     If more than one task merges under the rule, `plan.Supported` refuses the plan and lists
     the merging tasks.
+    Task-specific readers require a typed plan-task ID. Acts that share a claim run
+    one at a time. Stopping one task does not suspend a claim that another task's
+    step holds. Observed-state reads fetch only the task graph fields they need.
 time: 2026-11-30T08:41:05Z
 custom:
     Issue: INFRA-4116

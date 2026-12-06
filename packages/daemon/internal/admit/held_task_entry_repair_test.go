@@ -77,7 +77,7 @@ func putEntryRepairPlan(t *testing.T, pool *pgxpool.Pool, key string, tasks []en
 //
 // The faults it catches are a candidate gated on the issue's own phase (its control: phaseWorkersOf
 // gating every open step on record.AtWork of the held member itself, under which b's implementer is
-// sent nothing) and the entry of the role's row now (its control: owedOf weighing and sending the
+// sent nothing) and the entry of the role's latest row (its control: owedOf weighing and sending the
 // entry of the role's latest phases row, whatever task it names, under which b's implementer is
 // sent a's entry on b's copy).
 func TestTheEntryRepairSendsEachStepTheEntryOfItsOwnRow(t *testing.T) {

@@ -75,11 +75,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 // read from that step's own row, reviewer (record.StepClaim), which the architect asks the decision
 // on.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, reviewer record.PhaseRow, r round, by string) error {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return err
-	}
-	token, err := record.StepClaim(project, issue.Key, reviewer)
+	token, err := stepClaimOf(issue, reviewer)
 	if err != nil {
 		return err
 	}
@@ -99,7 +95,7 @@ func deferredReviewCutoff(at time.Time) time.Time {
 // expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
 // neither the wait nor its deadline is lost on restart. Each due row is the reviewer's latest row in
 // one task (record.Store.DeferredReviewRows), judged against that task's own pull request among the
-// issue's rows (record.Store.TaskPullRequestRows, pullRequestOfTaskIn on the row's step task: ""
+// issue's rows (record.Store.TaskPullRequestRowsOf, pullRequestOfTaskIn on the row's step task: ""
 // for a run with no plan rows, whose pull request is the issue's own), never the pull request of
 // another task.
 func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
@@ -118,14 +114,16 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	byKey := make(map[string]*record.Issue, len(issues))
+	keys = keys[:0]
 	for i := range issues {
-		byKey[issues[i].Key] = &issues[i]
-	}
-	pulls := make(map[string][]record.PullRequest, len(keys))
-	for _, key := range keys {
-		if pulls[key], err = e.store.TaskPullRequestRows(ctx, tx, key); err != nil {
-			return err
+		if record.InWorkflow(issues[i]) {
+			byKey[issues[i].Key] = &issues[i]
+			keys = append(keys, issues[i].Key)
 		}
+	}
+	pulls, err := e.store.TaskPullRequestRowsOf(ctx, tx, keys)
+	if err != nil {
+		return err
 	}
 	for _, row := range due {
 		issue := byKey[row.Issue]

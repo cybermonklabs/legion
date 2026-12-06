@@ -458,7 +458,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 }
 
 // A phase worker's move back is of the task of its own step for a plan of any count of tasks, one
-// among them (taskOfAgent): the tester of LEGION-216, whose plan's one task a stands at the tester's
+// among them (taskOfClaim): the tester of LEGION-216, whose plan's one task a stands at the tester's
 // step, moves it back, and the fact names task a. The move of an issue with no plan rows,
 // LEGION-217, names none (the control).
 //

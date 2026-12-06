@@ -1149,10 +1149,6 @@ func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, is
 // (record.StepClaim): the topic a notice tells the architect to reach the implementer on, not a
 // topic spelled from the role.
 func implementerWorker(issue record.Issue, row record.PhaseRow) (claim.Token, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
 	row.Role = claim.RoleImplementer
-	return record.StepClaim(project, issue.Key, row)
+	return stepClaimOf(issue, row)
 }

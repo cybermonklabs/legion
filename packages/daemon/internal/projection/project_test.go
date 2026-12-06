@@ -61,6 +61,10 @@ func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.
 	return s.planTasks, nil
 }
 
+func (s projectionStore) PlanTaskGraphOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
+	return s.planTasks, nil
+}
+
 func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
 	return s.branchRefusals, nil
 }

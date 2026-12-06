@@ -211,11 +211,12 @@ func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *test
 	}
 }
 
-// phasesReads is a store that counts its reads of issues' phases rows, one issue's
-// (record.Store.Phases) and a batch's (record.Store.PhasesOfIssues).
+// phasesReads counts phase-row and claim reads so the ready and silence paths can pin reuse.
 type phasesReads struct {
 	record.Store
-	reads int
+	reads      int
+	runReads   int
+	claimReads int
 }
 
 func (s *phasesReads) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
@@ -226,6 +227,16 @@ func (s *phasesReads) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]re
 func (s *phasesReads) PhasesOfIssues(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]record.PhaseRow, error) {
 	s.reads++
 	return s.Store.PhasesOfIssues(ctx, tx, issues)
+}
+
+func (s *phasesReads) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue, role claim.Role) (record.RoleRun, error) {
+	s.runReads++
+	return s.Store.RoleRun(ctx, tx, token, issue, role)
+}
+
+func (s *phasesReads) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*record.RoleClaim, error) {
+	s.claimReads++
+	return s.Store.RoleClaims(ctx, tx, tokens)
 }
 
 // A worker's ready reads the issue's phases rows once under the fact lock: the claim it is of, the
@@ -252,6 +263,9 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		result, err := intake.ApplyFact(t.Context(), pool, "supervise", "ready", intake.ClaimReady{Issue: "LEGION-208", Role: role, Launch: 2}, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("apply the %s's ready: %+v, %v", role, result.Refusal, err)
+		}
+		if counted.runReads != 1 || counted.claimReads != 0 {
+			t.Fatalf("the %s's ready read its role run %d times and its claim alone %d times, want one shared run read", role, counted.runReads, counted.claimReads)
 		}
 		return counted.reads
 	}

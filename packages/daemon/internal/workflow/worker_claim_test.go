@@ -134,7 +134,10 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Run("the silence watch reads its run", func(t *testing.T) {
 		pool := seed(t, "ready", "")
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		bootBefore(t, pool, engine)
+		counted := &phasesReads{Store: engine.store}
+		engine.store = counted
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			read, err := engine.phaseWorkerRecord(ctx, tx, entryIssue, 1, claim.RoleTester)
 			if err != nil {
 				return err
@@ -147,6 +150,10 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			}
 			return nil
 		})
+		if counted.reads != 1 || counted.runReads != 2 || counted.claimReads != 0 {
+			t.Fatalf("the keyed silence reading read phases %d times, role runs %d times and claims alone %d times; want one phases read and the distinct own and keyed runs",
+				counted.reads, counted.runReads, counted.claimReads)
+		}
 	})
 
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {
@@ -289,6 +296,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		t.Fatalf("read the idle view: %v", err)
 	}
 	read := 0
+	rows := idlePhaseRows(view)
 	for _, c := range view.Claims {
 		if c.Token != old && c.Token != worker {
 			continue
@@ -298,7 +306,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		if serves := c.ServingGeneration == wakeIssueGeneration; serves != want {
 			t.Errorf("the claim %s serves run %d, want the issue's run %t", c.Token, c.ServingGeneration, want)
 		}
-		if holds := idlePhaseOpen(view, IdleOpenSteps(view), c); holds != want {
+		if holds := idlePhaseOpen(view, IdleOpenSteps(view), rows, c); holds != want {
 			t.Errorf("the claim %s holds the pod on its phase reminder %t, want %t", c.Token, holds, want)
 		}
 	}
