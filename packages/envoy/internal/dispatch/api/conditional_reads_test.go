@@ -454,6 +454,9 @@ var v1TaggedReads = []string{
 	"GET /api/v1/agents/states",
 	"GET /api/v1/credential-requests",
 	"GET /api/v1/inbox",
+	"GET /api/v1/me/asks/by-session",
+	"GET /api/v1/me/asks/waiting-count",
+	"GET /api/v1/projects/{key}/asks/waiting-count",
 }
 
 // TestTheTagLayerServesTheseV1Reads holds the /api/v1 mounts the conditional-read layer serves to
@@ -658,6 +661,30 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 	}, {
 		name:  "inbox of the person an ask waits on, read by another",
 		route: "GET /api/v1/inbox", target: "/api/v1/inbox?assignee=me",
+		seed: openAnAsk, otherReader: "bob",
+	}, {
+		name:  "waiting count, an ask opens",
+		route: "GET /api/v1/me/asks/waiting-count", target: "/api/v1/me/asks/waiting-count",
+		seed: openAnAsk, answers: `{"count":1}`, change: openAnotherAsk,
+	}, {
+		name:  "waiting count of the person an ask waits on, read by another",
+		route: "GET /api/v1/me/asks/waiting-count", target: "/api/v1/me/asks/waiting-count",
+		seed: openAnAsk, otherReader: "bob",
+	}, {
+		name:  "waiting count of one project, an ask opens",
+		route: "GET /api/v1/projects/{key}/asks/waiting-count", target: "/api/v1/projects/" + v1ConditionalProject + "/asks/waiting-count",
+		seed: openAnAsk, answers: `{"count":1}`, change: openAnotherAsk,
+	}, {
+		name:  "waiting count of one project, of the person an ask waits on, read by another",
+		route: "GET /api/v1/projects/{key}/asks/waiting-count", target: "/api/v1/projects/" + v1ConditionalProject + "/asks/waiting-count",
+		seed: openAnAsk, otherReader: "bob",
+	}, {
+		name:  "counts by session, an ask opens",
+		route: "GET /api/v1/me/asks/by-session", target: "/api/v1/me/asks/by-session",
+		seed: openAnAsk, change: openAnotherAsk,
+	}, {
+		name:  "counts by session of the person an ask waits on, read by another",
+		route: "GET /api/v1/me/asks/by-session", target: "/api/v1/me/asks/by-session",
 		seed: openAnAsk, otherReader: "bob",
 	}}
 	for _, name := range v1TaggedReads {

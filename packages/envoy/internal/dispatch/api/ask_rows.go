@@ -90,26 +90,29 @@ end`
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
 // reaches a person.
 //
-// Six reads share it. One is askReadColumns below, the column list every ask read selects: the
+// Seven reads share it. One is askReadColumns below, the column list every ask read selects: the
 // Inbox's rows (api/inbox.go), one ask, an issue's ask list, a document's ask list (api/asks.go)
-// and the decisions read (api/decisions.go). The other five write it into a statement of their
-// own: the Inbox read's person filter (?assignee=, listInbox in api/inbox.go), the author's read
-// behind `dispatch open-asks` (the active CTE of listOpenAsks in api/asks.go), the open ask the
-// Replies list leaves out, since the Inbox already lists it (myRepliesOwner in api/replies.go),
-// the read the hand-on route takes before it writes, which is whom the question waited on
-// until then (putAskAskedOf in api/ask_asked_of.go), and the person a write that opens a
-// question answers with (askWaitingOnPerson below).
+// and the decisions read (api/decisions.go). The other six write it into a statement of their
+// own: the Inbox read's person filter (?assignee=, listInbox in api/inbox.go), the count reads'
+// one statement, which selects it and narrows the waiting count by it (inboxCountRowsStatement and
+// inboxCountsOfCaller in api/inbox_counts.go), the author's read behind `dispatch open-asks` (the
+// active CTE of listOpenAsks in api/asks.go), the open ask the Replies list leaves out, since the
+// Inbox already lists it (myRepliesOwner in api/replies.go), the read the hand-on route takes
+// before it writes, which is whom the question waited on until then (putAskAskedOf in
+// api/ask_asked_of.go), and the person a write that opens a question answers with
+// (askWaitingOnPerson below).
 //
 // It names the ask a, its issue i and its project p, so every query reading it joins all three
 // the way askReadFrom does, the ask's own document among them: a question owned by an issue has
 // no document row and one owned by a document has no issue row, so the project is reached
 // through coalesce(i.project_key, ar.project_key). A query that reads the expression without
 // those joins fails at run time rather than at compile time, which is why
-// TestOneExpressionDecidesWhoWaits drives the routes behind the reads and
-// TestTheWriteNamesThePerson the writes behind askWaitingOnPerson; the joins themselves are
-// askedOfPersonJoins below, which every statement reading the expression builds its FROM clause
-// from - the Inbox's person filter through askReadFrom, as it sits in the statement that
-// selects askReadColumns.
+// TestOneExpressionDecidesWhoWaits drives the routes behind the reads,
+// TestTheCountReadsAgreeWithTheInbox the count reads and TestTheWriteNamesThePerson the writes
+// behind askWaitingOnPerson; the joins themselves are askedOfPersonJoins below, which every
+// statement reading the expression builds its FROM clause from - the Inbox's person filter
+// through askReadFrom, as it sits in the statement that selects askReadColumns, and the count
+// reads' statement through askReadFrom too.
 //
 // It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
 // issues.assignee and projects.default_assignee all hold what model.CanonicalLogin returns, so
@@ -129,9 +132,10 @@ const ownerProjectJoin = `
 // listOpenAsks (api/asks.go), the not-exists subquery of myRepliesOwner (api/replies.go), the
 // read putAskAskedOf takes before it writes (api/ask_asked_of.go) and projectOfAsk
 // (api/project_scope.go) - and each builds them from this one text, so the rule and the tables
-// it names move together. The six clauses serve seven reads: askReadFrom serves two of them,
-// askReadColumns and the Inbox's person filter, which share one statement, and each other clause
-// serves one. TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
+// it names move together. The six clauses serve eight reads: askReadFrom serves three of them,
+// askReadColumns and the Inbox's person filter, which share one statement, and the count reads'
+// statement (inboxCountRowsStatement), and each other clause serves one.
+// TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
 // expression to its own.
 //
 // Each is an outer join: a question owned by an issue has no document row and one owned by a
@@ -265,15 +269,16 @@ func askNodeStateOf(ask string) string {
 		askNodeValueOf(ask, graphstore.TupleAnswerState) + `, '` + asks.StateOpen + `') end`
 }
 
-// askOpenOf is how a statement that reads open asks across owners - the Inbox (listInbox), the
-// asks the Replies list leaves out for it (myRepliesOwner), a session's or a project's open asks
-// (listOpenAsks) and the open approval requests of a list of documents
-// (openApprovalAsksStatement) - picks the open ask aliased ask: its row's state open, which the
-// partial index asks_open (0001) holds, so the index picks the candidates out of every ask
-// stored, and its node's state open (askNodeStateOf), which decides (R3). An ask its node holds
-// anything but open is never picked. The two agree outside a roll; inside its window the row is
-// the newer of the two, written by a process of the release before and not yet stated on the node
-// by the decisions step's catch-up, so an ask that process answered is left out until then.
+// askOpenOf is how a statement that reads open asks across owners - the Inbox (listInbox) and the
+// count reads (inboxCountRowsStatement), both through inboxListedAsks, the asks the Replies list
+// leaves out for it (myRepliesOwner), a session's or a project's open asks (listOpenAsks) and the
+// open approval requests of a list of documents (openApprovalAsksStatement) - picks the open ask
+// aliased ask: its row's state open, which the partial index asks_open (0001) holds, so the index
+// picks the candidates out of every ask stored, and its node's state open (askNodeStateOf), which
+// decides (R3). An ask its node holds anything but open is never picked. The two agree outside a
+// roll; inside its window the row is the newer of the two, written by a process of the release
+// before and not yet stated on the node by the decisions step's catch-up, so an ask that process
+// answered is left out until then.
 func askOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `' and ` + askNodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }

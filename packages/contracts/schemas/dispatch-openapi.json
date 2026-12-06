@@ -10103,6 +10103,130 @@
         ]
       }
     },
+    "/api/v1/me/asks/by-session": {
+      "get": {
+        "description": "The caller's counts (the person scope) of the open asks each session wrote, by the rules the web app applies to the rows of GET /api/v1/inbox: {sessions}, one entry for each session that wrote at least one ask the Inbox lists, ordered by session_id, each holding session_id, waiting_on_you (its asks waiting on the caller, by the rule of /me/asks/waiting-count), waiting_on_agent (its asks whose turn is the agent's, whoever they wait on and whatever the caller snoozed) and issue_keys (the distinct keys of the issues of its asks, ascending; an ask on a project document names none). An ask a person wrote is in no entry, and the answer holds no ask row and no text. The Agents page and a machine page read it.",
+        "operationId": "getApiV1MeAsksBySession",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAskCountsRead"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ]
+      }
+    },
+    "/api/v1/me/asks/waiting-count": {
+      "get": {
+        "description": "The number of open asks waiting on the caller (the person scope), by the rule the web app applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue or a project document - whose turn is a person's (waiting_on human), that the caller has not snoozed past now (no snoozed_until, or one not after the server's clock), and whose person is the caller (the person it was handed to, else its issue's assignee, else its project's default assignee). {count}, and no ask row. The Inbox number adds the caller's credential requests that await a decision and their unread threads (GET /api/v1/me/replies). A snooze that ends moves the count at the next read.",
+        "operationId": "getApiV1MeAsksWaitingCount",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsksWaitingCount"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ]
+      }
+    },
     "/api/v1/me/asks/{id}/snooze": {
       "put": {
         "description": "Snooze an inbox row for the caller until snoozed_until.",
@@ -12852,6 +12976,76 @@
           }
         },
         "x-auth": "any"
+      }
+    },
+    "/api/v1/projects/{key}/asks/waiting-count": {
+      "get": {
+        "description": "The number of open asks of one project waiting on the caller (the person scope), by the rule of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or whose project document, is the project's, whose turn is a person's, that the caller has not snoozed past now, and whose person is the caller. {count}, and no ask row. The project page's Blocked on you reads it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "operationId": "getApiV1ProjectsByKeyAsksWaitingCount",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsksWaitingCount"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ]
       }
     },
     "/api/v1/projects/{key}/controller": {
@@ -18648,6 +18842,17 @@
           "asked_of",
           "asked_of_by",
           "asked_of_at"
+        ],
+        "type": "object"
+      },
+      "AsksWaitingCount": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
         ],
         "type": "object"
       },
@@ -33143,6 +33348,52 @@
           "since",
           "total",
           "items"
+        ],
+        "type": "object"
+      },
+      "SessionAskCount": {
+        "properties": {
+          "issue_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "waiting_on_agent": {
+            "type": "integer"
+          },
+          "waiting_on_you": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "waiting_on_you",
+          "waiting_on_agent",
+          "issue_keys"
+        ],
+        "type": "object"
+      },
+      "SessionAskCountsRead": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAskCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sessions"
         ],
         "type": "object"
       },

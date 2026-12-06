@@ -6430,7 +6430,7 @@ Each item below names a rule, then what a caller meets.
 
   An unknown path under `/api/v2` is a JSON 404 `{"code":"NO_ROUTE","error":"no route for GET /api/v2/issue","hint":"GET /api/v2 lists every route"}`.
 
-Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`), and so is each `/api/v1` read whose row says why it is one too (`routeShape.TaggedAtV1`): `GET /api/v1/agents`, `GET /api/v1/agents/states`, `GET /api/v1/inbox` and `GET /api/v1/credential-requests`.
+Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`), and so is each `/api/v1` read whose row says why it is one too (`routeShape.TaggedAtV1`): `GET /api/v1/agents`, `GET /api/v1/agents/states`, `GET /api/v1/inbox`, `GET /api/v1/credential-requests`, `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`.
 Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and `Cache-Control: private, no-cache` unless its route sets a `Cache-Control` of its own.
 On `/api/v2` and on those `/api/v1` reads, `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
 A read whose `If-None-Match` matches is answered `304` with no body, carrying the same `ETag`, `Cache-Control` and `Vary` as the `200` and no `Content-Type`, `Content-Encoding` or `Content-Length`.
@@ -6805,6 +6805,25 @@ Each item below names a path with its method and identity, then its purpose.
   List open asks newest-first, including their issue key, title, and assignee.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
+
+- `/api/v1/me/asks/waiting-count` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The number of open asks waiting on the caller, `{count}`, and no ask row: the asks `GET /api/v1/inbox` lists whose turn is a person's (`waiting_on` `human`), that the caller has not snoozed past now by the server's clock, and whose person is the caller, the person `assignee=me` keeps; it is the rule the web app's `waitingOnYou` applies to the Inbox's rows.
+  The Inbox number of the sidebar and the compact header adds to it the caller's credential requests that await a decision (`/api/v1/credential-requests?approver=me`) and their unread threads (`/api/v1/me/replies`).
+  A snooze that ends moves the count at the next read.
+  It is a conditional read, so a page that names the tag of the count it holds is answered `304` until the count changes, and `GET /api/v2/me/asks/waiting-count` answers the same.
+
+- `/api/v1/projects/{key}/asks/waiting-count` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The same count over one project's asks, the asks `GET /api/v1/inbox?project={key}` lists, which the project page's Blocked on you draws; `404 PROJECT_NOT_FOUND` for a project that does not exist.
+  It is a path of its own because `/api/v2` takes a `project` filter only on a top-level list across projects.
+  It is a conditional read, and `GET /api/v2/projects/{key}/asks/waiting-count` answers the same.
+
+- `/api/v1/me/asks/by-session` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The counts the Agents page and a machine page draw for each session, `{sessions: [{session_id, waiting_on_you, waiting_on_agent, issue_keys}]}`: one entry for each session that wrote an ask `GET /api/v1/inbox` lists, ordered by `session_id`, with its asks waiting on the caller (the rule of `/api/v1/me/asks/waiting-count`), its asks whose turn is the agent's (whoever they wait on, snoozed or not) and the distinct keys of its asks' issues, ascending.
+  An ask a person wrote is in no entry, an ask on a project document names no key, and the answer holds no ask row and no text.
+  It is a conditional read, and `GET /api/v2/me/asks/by-session` answers the same.
 
 - `/api/v1/me/answers?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
