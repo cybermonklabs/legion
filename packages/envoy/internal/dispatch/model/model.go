@@ -3017,6 +3017,11 @@ type AskAnsweredEventPayload struct {
 // one it was given to, for the two together the sorted union of both, and for any other status
 // move []. Each is absent from an event written before them.
 //
+// For these three event types, the transaction reads the issue and its reference changes as the
+// table owner. Changed compares the owner's reads before and after the write.
+// The record therefore keeps parents, blockers and priority sources that the writer cannot see.
+// Event feeds and the live socket mask each reader's copy (api's maskIssueEvents).
+//
 // An issue.updated whose Changed names only resolved_priority, priority_from or both is the quiet
 // event of J3 (dispatch://INFRA-5793): a write of an issue's own priority or of its parent that
 // moves what the issue passes down appends one on each issue under it that takes its priority

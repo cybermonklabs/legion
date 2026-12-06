@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // unsetIssue is the issue an issue.created's changed list is measured from: no field holds a
@@ -76,10 +77,9 @@ func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string
 	return refs.IssueAncestors(ctx, q, issue.Key)
 }
 
-// newIssueEventPayload is the payload of an issue.created, issue.updated or issue.closed: the
-// issue after the write, what it moved in the reference graph, the fields it changed, and the
-// issue's ancestors read in tx. The caller adds thread_logins when the status or the assignee
-// moved (api/issue_patch.go, events.IssueLoginsOf).
+// newIssueEventPayload records the owner's issue read, its reference changes and its ancestors.
+// changed compares the owner's reads before and after the write (ownerIssueRead).
+// The caller adds thread_logins when the status or assignee changes (events.IssueLoginsOf).
 func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, changes model.ReferenceChanges, changed []string) (model.IssueEventPayload, error) {
 	ancestors, err := issueAncestors(ctx, tx, issue)
 	if err != nil {
@@ -91,6 +91,30 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	return payload, nil
 }
 
+// readsAsTheOwner identifies system work and viewers that see every project.
+// These readers reuse their existing reads without another statement.
+func readsAsTheOwner(ctx context.Context) bool {
+	viewer, ok := store.ViewerFrom(ctx)
+	return !ok || viewer.SeesEveryProject()
+}
+
+// ownerIssueRead reads only key as the owner, inside the request's transaction.
+// The event log keeps this read even when the writer cannot see its parent or blockers.
+// The write's answer keeps read, its own view. Event feeds mask each reader's copy.
+// On the fast path, read is already the owner's read and no statement is added.
+func (s *server) ownerIssueRead(ctx context.Context, tx pgx.Tx, key string, read model.Issue) (model.Issue, error) {
+	if readsAsTheOwner(ctx) {
+		return read, nil
+	}
+	var owned model.Issue
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		owned, err = s.loadIssue(ctx, tx, key)
+		return err
+	})
+	return owned, err
+}
+
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own
 // child_of and blocked_by edges. A retitle (retitled) names its parent and the issues it is blocked
 // by: the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an issue's
@@ -98,6 +122,11 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 // referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
 // blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
 // name appears once.
+//
+// before and after are the owner's reads (ownerIssueRead), which can name a parent and blockers
+// the writer does not see. CountedChanges leaves out each issue that its reader does not see, so
+// it counts the targets as the owner (store.AsOwner) in tx, where the request's reads are not the
+// owner's (readsAsTheOwner) and there is a target to count.
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {
@@ -121,5 +150,14 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			name(blocker)
 		}
 	}
-	return refs.CountedChanges(ctx, tx, targets)
+	if len(targets) == 0 || readsAsTheOwner(ctx) {
+		return refs.CountedChanges(ctx, tx, targets)
+	}
+	var changes model.ReferenceChanges
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		changes, err = refs.CountedChanges(ctx, tx, targets)
+		return err
+	})
+	return changes, err
 }

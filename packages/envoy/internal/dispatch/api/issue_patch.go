@@ -826,6 +826,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	// The issue as the owner reads it before the write, which the event's changed list is
+	// measured from (ownerIssueRead): read once the refusals above have passed and before the
+	// first write, and only by a write that appends the event.
+	ownerBefore := before
+	if changed || input.ExternalLinks != nil {
+		if ownerBefore, err = s.ownerIssueRead(ctx, tx, key, before); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The write phase: the statements from here on run back to back.
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
@@ -953,13 +962,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// What the write changed, the issue's ancestors, and, for a status or an assignee move, whose
 	// Inbox rows it can move. A retitle keeps the issue's child_of and blocked_by edges but moves
 	// the excerpt they show, so it names their targets; a blocked_by change moves the count of
-	// each blocker it added or removed, so it names those.
-	changedFields := issueChangedFields(before, after)
-	edgeChanges, err := issueEdgeChanges(ctx, tx, before, after, slices.Contains(changedFields, "title"))
+	// each blocker it added or removed, so it names those. The event records the issue as the owner
+	// reads it before and after the write (ownerIssueRead), whoever writes; the answer gives after,
+	// the writer's own read.
+	ownerAfter, err := s.ownerIssueRead(ctx, tx, key, after)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	payload, err := newIssueEventPayload(ctx, tx, after, edgeChanges, changedFields)
+	changedFields := issueChangedFields(ownerBefore, ownerAfter)
+	edgeChanges, err := issueEdgeChanges(ctx, tx, ownerBefore, ownerAfter, slices.Contains(changedFields, "title"))
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	payload, err := newIssueEventPayload(ctx, tx, ownerAfter, edgeChanges, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1328,15 +1343,17 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // which the write's batch fills in as it runs.
 //
 // The descent reads every such issue, in any project, as the owner
-// (refs.IssueInheritingDescendantRows), and loadIssues reads them under the request's viewer, so
-// an issue it does not answer is one the viewer does not see. Each of those still takes its event
-// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990): it is read as the owner
-// (store.AsOwner) and its event appended as the owner in the request's own transaction, right
-// after the write phase's batch (docs.Ledger.AfterWrites), as queueParentEvent appends a hidden
-// parent's, since the request role may not append an event of an issue it does not see. Such an
-// event is the hidden issue's bookkeeping of the caller's own write: nothing of it is read back
-// into the request, and it is not among the events answered, so the write neither answers nor
-// publishes it, and its project's viewers read it from the log.
+// (refs.IssueInheritingDescendantRows), and each payload is the issue as the owner reads it, the
+// record of the write (ownerIssueRead says why). Where the request's reads are the owner's
+// (readsAsTheOwner), loadIssues under the request is that read, and the viewer sees each issue.
+// Else loadIssues reads them as the owner (store.AsOwner), and one read under the viewer says
+// which of them it does not see (hiddenReferences). Each of those still takes its event
+// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990), appended as the owner in
+// the request's own transaction, right after the write phase's batch (docs.Ledger.AfterWrites),
+// as queueParentEvent appends a hidden parent's, since the request role may not append an event of
+// an issue it does not see. Such an event is the hidden issue's bookkeeping of the caller's own
+// write: nothing of it is read back into the request, and it is not among the events answered,
+// so the write neither answers nor publishes it, and its project's viewers read it from the log.
 func (s *server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
 	inheriting []refs.IssueDescendant, changed []string,
@@ -1357,7 +1374,18 @@ func (s *server) queueInheritedPriorityEvents(
 		chains[below.Key] = append(append(chain, below.Parent), above...)
 		keys = append(keys, below.Key)
 	}
-	issues, err := s.loadIssues(ctx, tx, keys)
+	var issues map[string]model.Issue
+	var sight referenceSight
+	var err error
+	if readsAsTheOwner(ctx) {
+		issues, err = s.loadIssues(ctx, tx, keys)
+	} else if sight, err = hiddenReferences(ctx, tx, keys, nil, nil); err == nil {
+		err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			var err error
+			issues, err = s.loadIssues(ctx, tx, keys)
+			return err
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1368,11 +1396,14 @@ func (s *server) queueInheritedPriorityEvents(
 		return issueOwner(issue.Key).event("issue.updated", actor, payload)
 	}
 	queued := make([]*model.Event, 0, len(keys))
-	var hidden []string
+	var unseen []model.Event
 	for _, key := range keys {
 		issue, stored := issues[key]
 		if !stored {
-			hidden = append(hidden, key)
+			continue
+		}
+		if sight.hidesIssue(key) {
+			unseen = append(unseen, event(issue))
 			continue
 		}
 		appended, err := s.queueEvent(ledger, event(issue))
@@ -1380,23 +1411,6 @@ func (s *server) queueInheritedPriorityEvents(
 			return nil, err
 		}
 		queued = append(queued, appended)
-	}
-	if len(hidden) == 0 {
-		return queued, nil
-	}
-	var owned map[string]model.Issue
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-		var err error
-		owned, err = s.loadIssues(ctx, tx, hidden)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	unseen := make([]model.Event, 0, len(hidden))
-	for _, key := range hidden {
-		if issue, stored := owned[key]; stored {
-			unseen = append(unseen, event(issue))
-		}
 	}
 	if len(unseen) == 0 {
 		return queued, nil

@@ -32,7 +32,9 @@ body: |-
   answers, graph reads, event feeds and the live socket: each reads as for an issue that does
   not exist, and the listing's `parent=` filter answers such a parent as a key no issue holds. A
   write that sends `parent` null on an issue whose parent its writer does not see keeps that
-  parent.
+  parent. The stored event of an issue's create, update or close records the issue as the owner
+  reads it, whoever wrote it, so a writer who does not see its parent, a blocker or the issue its
+  priority comes from still records them; each reader's event feed names only what it sees.
   An issue's collaborators, on both API versions, list no session the reader may not see: such a
   session has no row, no title and no Legion entry, and no other session's entry names it as the
   session that took its role.

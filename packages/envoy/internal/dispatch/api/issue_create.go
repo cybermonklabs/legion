@@ -635,14 +635,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
+	// The event records the new issue as the owner reads it (ownerIssueRead), whoever files it: its
+	// ancestors and the issue its priority comes from can be issues the filer does not see. The
+	// answer gives issue, the filer's own read.
+	recorded, err := s.ownerIssueRead(r.Context(), tx, key, issue)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
+	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, recorded, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A new issue changed every field it holds a value in, measured from an issue with none.
-	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
+	payload, err := newIssueEventPayload(r.Context(), tx, recorded, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, recorded))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
