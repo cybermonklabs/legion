@@ -148,7 +148,7 @@ export async function assertFitsItsBox(locator: Locator): Promise<void> {
  * Runs `assertFitsItsBox`'s reading (`"scrolls-only"`, `down: true`, and the right-edge check
  * against each element's parent) over every element matched by `rows` - or only the elements at
  * `indices`, where a caller filters in the page - in one `evaluateAll` round trip, and fails once
- * naming every element that fails, with up to `CLIPS_NAMED` clips per element.
+ * naming every element that fails and every missing index, with up to `CLIPS_NAMED` clips per element.
  */
 export async function assertEachFitsItsBox(
   rows: Locator,
@@ -212,14 +212,27 @@ interface UnclippedFinding {
 /**
  * In-page reading shared between `assertUnclipped` (`locator.evaluate`) and
  * `assertEachFitsItsBox` (`locator.evaluateAll`): self-contained so Playwright serializes it into
- * the browser with no closure references.
+ * the browser with no closure references. The bun case `__tests__/unclipped.test.ts` reads it too.
  */
-function readUnclipped(target: Element | Element[], asked: UnclippedArgs): UnclippedFinding[] {
+export function readUnclipped(
+  target: Element | Element[],
+  asked: UnclippedArgs
+): UnclippedFinding[] {
   const all = Array.isArray(target) ? target : [target];
+  const findings: UnclippedFinding[] = [];
   const elements =
     asked.indices === undefined
       ? all
-      : asked.indices.flatMap((index) => (all[index] === undefined ? [] : [all[index]]));
+      : asked.indices.flatMap((index) => {
+          const element = all[index];
+          if (element !== undefined) return [element];
+          findings.push({
+            clips: [`index ${index} names no element of the ${all.length} the locator matched`],
+            label: `index ${index}`,
+            over: null,
+          });
+          return [];
+        });
   const where = (node: Element) => {
     // Runs in the browser inside `evaluate` / `evaluateAll` on a DOM Element, not a Playwright locator.
     const classes = node.getAttribute("class");
@@ -229,7 +242,6 @@ function readUnclipped(target: Element | Element[], asked: UnclippedArgs): Uncli
     asked.readsEveryWord
       ? overflow !== "visible"
       : overflow === "auto" || overflow === "scroll" || overflow === "overlay";
-  const findings: UnclippedFinding[] = [];
   for (const element of elements) {
     const found: string[] = [];
     const read = (node: Element) => {
