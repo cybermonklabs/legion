@@ -23,7 +23,7 @@
 -- with them and 94 with this predicate. The predicate keeps no event out for its payload, so each
 -- whole-issue event whose blocked_by is JSON null or [] adds one entry, under a key no read of a
 -- target uses: about 2,100 entries an hour at the last measured rate, against about 450 when the
--- predicate kept those events out (dispatch://INFRA-8085/spec, v5).
+-- predicate kept those events out.
 --
 -- A GIN index has no order by time. So the read takes from it every whole-issue event whose
 -- blocked_by names the target, at any time, and drops those after the cut by their created_at,
@@ -38,7 +38,7 @@
 --
 -- The size of the index was not measured on production. On the database cmd/dispatch-seed writes
 -- at --scale 1 (1,342,000 events, 59,357 of them whole-issue events), its build took 0.5 s and
--- the index holds 0.9 MB (2026-12-06). Each insert of an issue.created,
+-- the index holds 0.9 MB. Each insert of an issue.created,
 -- issue.updated or issue.closed adds one entry for each issue its blocked_by names, or one entry
 -- where it names none, and the outbox's publish update writes them again for the event's new row
 -- version until vacuum removes the dead version.

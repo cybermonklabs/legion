@@ -23,7 +23,7 @@
 --
 -- The size of the index was not measured on production. On the database cmd/dispatch-seed writes
 -- at --scale 1 (1,342,000 events, 59,357 of them whole-issue events), its build took 1.2 s and
--- the index holds 1.8 MB (2026-12-06). Each insert of an issue.created,
+-- the index holds 1.8 MB. Each insert of an issue.created,
 -- issue.updated or issue.closed whose payload names a parent adds one index entry, and the
 -- outbox's publish update writes a second entry for the event's new row version until vacuum
 -- removes the dead version.

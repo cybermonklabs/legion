@@ -483,7 +483,9 @@ func issueCandidates(candidates string) string {
 // inside, which answers columns under alias. parent is a SQL expression, $1 or a column of the
 // statement around it (i.key, s.key).
 //
-// It is the one place the test on parent lives. The candidates are a superset of the children:
+// It holds the test on parent for each read that starts from the candidates.
+// issueChildrenStatementAtCut's read of each direct child it answers starts from the rollup's root
+// by key and repeats the same test, c.parent_key = $1. The candidates are a superset of the children:
 // an issue moved away from parent before the cut is named by its earlier events. So the lateral
 // keeps the shadow's own parent_key = parent beside the key, and that test decides the answer.
 // issueChildrenStatementAtCut says why each read by a candidate is a fenced lateral.

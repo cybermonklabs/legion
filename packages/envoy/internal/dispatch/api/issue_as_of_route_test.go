@@ -16,8 +16,7 @@ import (
 // in its read-only transaction (store's cutBatchResults), so each is a statement the counter
 // counts on its own. ao-bounded and ao-same read the statements themselves, bound by hand: a read
 // that sent main's statements at a cut would answer what this change's answer, pass both, and
-// build the state of every issue in the database on each call, as it did in production before
-// this change.
+// build the state of every issue in the database on each call.
 func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	t.Parallel()
 	requireTheRowAtCutArguments(t)
