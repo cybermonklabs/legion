@@ -26679,6 +26679,9 @@
           "revision": {
             "type": "integer"
           },
+          "scope_artifact_id": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -26902,6 +26905,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "scope_artifact_id": {
+            "type": "string"
           },
           "state": {
             "type": "string"
@@ -27133,6 +27139,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "scope_artifact_id": {
+            "type": "string"
           },
           "state": {
             "type": "string"

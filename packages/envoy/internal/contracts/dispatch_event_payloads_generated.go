@@ -4222,6 +4222,9 @@ const DispatchEventPayloadsSchemaJSON = `{
         },
         "restored": {
           "type": "boolean"
+        },
+        "scope_artifact_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -5492,6 +5495,9 @@ const DispatchEventPayloadsSchemaJSON = `{
         },
         "restored": {
           "type": "boolean"
+        },
+        "scope_artifact_id": {
+          "type": "string"
         },
         "previous_answer": {
           "readOnly": true,
@@ -6841,6 +6847,9 @@ const DispatchEventPayloadsSchemaJSON = `{
         "restored": {
           "type": "boolean"
         },
+        "scope_artifact_id": {
+          "type": "string"
+        },
         "previous": {
           "readOnly": true,
           "type": "object",
@@ -7190,6 +7199,9 @@ const DispatchEventPayloadsSchemaJSON = `{
               "additionalProperties": false
             }
           ]
+        },
+        "scope_artifact_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -8451,6 +8463,9 @@ const DispatchEventPayloadsSchemaJSON = `{
         },
         "restored": {
           "type": "boolean"
+        },
+        "scope_artifact_id": {
+          "type": "string"
         }
       },
       "required": [
