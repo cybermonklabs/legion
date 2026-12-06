@@ -14,14 +14,14 @@ This is a maintainability review of one diff: the current branch's changes, or t
 
 The first line is the verdict, with the short sha of the head you reviewed (`git rev-parse --short=8 HEAD`, or the sha your brief names when you have no shell). Put nothing before it: a PR gate reads only the first line.
 
-- `Verdict: APPROVE at <sha>` when no finding stands.
+- `Verdict: APPROVE at <sha>` when no blocking finding stands.
 - `Verdict: CHANGES at <sha>` when one does.
 
 Then one entry per finding: `path:line`, the smell, the cost it adds, and the remedy. Report few findings, each one you are sure of. Order them costliest first: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest. Write each as a plain request: `this adds another special-case branch to an already busy flow. Move it into its own function.`
 
 ## Steps
 
-1. Read the diff and each changed file around its hunks. Flag lines the pull request (the current branch against its base) adds or changes, and existing code it makes harder to follow, such as a function it lengthens or adds a branch or parameter to. A finding on code the pull request leaves alone blocks it for work it did not cause. A range limits what you must read, never what you flag: a smell you see in code the pull request changed before the range starts is a finding.
+1. Read the diff and each changed file around its hunks. Flag lines the pull request (the current branch against its base) adds or changes, and existing code it makes harder to follow, such as a function it lengthens or adds a branch or parameter to. A finding on code the pull request leaves alone asks for work it did not cause. A range limits what you must read, never what you flag: a smell you see in code the pull request changed before the range starts is a finding.
 2. Look for the code-judo move first: a restructure onto the existing architecture that deletes whole branches, helpers, modes, conditionals or layers. It often removes the line-level findings with it.
 3. For a refactor, count the concepts (types, functions, flags, modes) a reader must know before and after. A move that keeps the count is not a simplification: say so. When the problem is structural, do not suggest a rename.
 4. Check every hunk against the table below. For file size, compare `git show <base>:<path> | wc -l` with `wc -l <path>`; `<base>` is the range start your brief names, else `git merge-base HEAD origin/<default branch>`.
@@ -48,8 +48,8 @@ Then one entry per finding: `path:line`, the smell, the cost it adds, and the re
 
 ## Approval bar
 
-- A structural regression, a hacky or magic abstraction, a boundary leak, or a missed obvious decomposition blocks whatever the PR says.
-- Every other finding blocks, and the verdict is CHANGES, unless the PR gives evidence that the simpler form fails: a caller it breaks, a measured cost, or a constraint outside the diff that the PR names with `path:line` or a link. "It works" and "tests pass" are no such evidence: this review judges structure, not behavior.
+- A part of the change that the request does not need blocks whatever the PR says, and so does a structural regression, a hacky or magic abstraction or a boundary leak that the pull request adds.
+- Every other finding is a note and does not block, such as a missed decomposition or one that asks for more than the request needs.
 - State a blocking finding as blocking, directly and without rudeness. A "maybe" or "consider" finding reads as optional.
 
 ## Findings

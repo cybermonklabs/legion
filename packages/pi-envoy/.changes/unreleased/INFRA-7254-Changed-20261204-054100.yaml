@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch-writing-specs`: a requirement's `From:` names the person's words, or a code fact they
+  need, and a fresh reader's finding that the request does not need is answered "not needed".
+  `thermonuclear-deep-review` reports a defect the pull request makes, in code it changes, in an
+  unchanged consumer it breaks or in the pull request body's claims, and rates every other finding
+  Minor. `thermonuclear-code-quality` blocks a part of the change the request does not need, and a
+  structural regression, a hacky abstraction or a boundary leak the pull request adds; every other
+  finding is a note.
+time: 2026-12-04T05:41:00Z
+custom:
+  Issue: INFRA-7254

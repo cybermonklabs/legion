@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The agents and skills this plugin ships ask for the work a request needs and no more.
+  `plan-reviewer` rejects a behaviour with no test and a planned test the request does not need,
+  and asks for a list only where a requirement names its kind; `plan-gap-analyst` says for each
+  finding whether the request fails without it; `deep-worker` rewrites only the sentences its
+  change makes false; the `thermonuclear-deep-review` agent reports no issue in unchanged code
+  except a defect in a consumer the change breaks. `legion-worker` fixes in the pull request a
+  defect the change makes or that the request needs fixed, and sends a fix the request does not
+  need to a separate pull request from `main`; its `plan-tests.md` asks for one test for each
+  behaviour. `legion-architect`'s design gate asks for one test for each behaviour and answers "not
+  needed" to a reader's finding the request does not need, and its acceptance asks only for what
+  the request needs.
+  `simplify-settled-diff`'s caller may fix a reported defect in a separate pull request.
+time: 2026-12-04T05:41:00Z
+custom:
+  Issue: INFRA-7254

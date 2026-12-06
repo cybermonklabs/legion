@@ -12,8 +12,7 @@ A child's own architect runs no gate.
   Each point the person decides is an ask block.
 
 - Upload `verification.md` beside it (`--force` from its second version).
-  Each clause of a check's `negative_control` names the test row or run that drives it.
-  A requirement over every member of a class iterates the class's list, never a sample.
+  Each behaviour the change adds or changes gets one test, and a check's `negative_control` names one case that fails when the property breaks.
 
 - When your `Production check` line names a role, write one `after_merge` check in the Verification document, with the spec, while the issue is open:
   a closed issue refuses every new document.
@@ -61,9 +60,9 @@ For each gated step, once every child is filed:
 
 2. Settle every ask block (`skill://dispatch-writing-specs`, "Approval").
 
-3. Where the spec is large or changed past what you can check alone,
-   `task(agent="plan-gap-analyst")` can find its gaps and `task(agent="plan-reviewer")`, told the
-   document is a spec, can check its factual claims; `wait` for each result.
+3. For a large spec, or one you cannot check alone, `task(agent="plan-gap-analyst")` finds gaps
+   and `task(agent="plan-reviewer")`, told it is a spec, checks claims; `wait` for each. Answer
+   "not needed" to a finding the request does not need.
 
 4. Request approval only once the person has agreed to every point; a new point gets its own ask block first.
    `--include-verification` covers `spec` and `criteria` in one request:
