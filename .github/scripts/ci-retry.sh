@@ -176,16 +176,30 @@ fi
 #
 # THE DEFAULT PATTERN matches only a tool's own line for such an answer, anchored on that tool's
 # own prefix, so that no text a 5xx's body or a gateway's page carries by accident ends a ladder.
-# Each alternative, and the stderr it rests on (captured on this issue's pod on 2026-12-05 unless
-# it names another source, each command in .github/scripts/testdata/permanent-answers/README.md;
-# .github/scripts/ci-retry.test.sh drives every one):
+# Each alternative, and the stderr it rests on (captured on this issue's pod on 2026-12-05, or on
+# 2026-12-06 where its row says so, unless it names another source, each command in
+# .github/scripts/testdata/permanent-answers/README.md; .github/scripts/ci-retry.test.sh drives
+# every one):
 #   curl -f        `curl: (22) The requested URL returned error: 404`, and 401, 403, 410 (curl
 #                  8.14.1). curl writes no body under -f. 403 is in it: no caller here curls a
 #                  GitHub API that answers a rate limit with a 403 but
 #                  .github/scripts/dispatch-browser-fetch-artifact.sh, which sets its own.
-#   go             `go: <module>@<version>: reading <url>: 404 Not Found` and `410 Gone`;
+#   go             under CI's GOPROXY, `https://proxy.golang.org|direct`, which every Go job and
+#                  Dockerfile sets: after any error of the proxy go asks `direct`, the module's own
+#                  source, and prints direct's error (go 1.27.3, 2026-12-06). For a version that
+#                  does not exist, `go: <module>@<version>: reading <path>/go.mod at revision
+#                  <version>: unknown revision <version>` (`go mod download` in a module),
+#                  `go: <module>@<version>: invalid version: unknown revision <version>` (`go mod
+#                  download <module>@<version>`, and packages/envoy/scripts/forced-order.sh
+#                  -download, which copies go's JSON error to standard error in that form), and
+#                  that line with `<module>@<version>: ` twice (`go install <package>@<version>`).
+#                  Not `invalid version:` alone: git that cannot reach the host is
+#                  `invalid version: git ls-remote … exit status 128:` too. For a path its host
+#                  does not serve, direct's read of it, `go: <module>@<version>: unrecognized import
+#                  path "<path>": reading <url>: 404 Not Found`, and `410 Gone`. And
 #                  `verifying <module>@<version>/go.mod: checksum mismatch` and the `SECURITY
-#                  ERROR` line after it (go 1.27.3; go indents a server's body with a tab).
+#                  ERROR` line after it (go 1.27.3, the same lines under CI's GOPROXY on
+#                  2026-12-06). go indents a server's body and git's lines with a tab.
 #   Bun            `error: GET <url> - 404`, and 401, 403, 410 (Bun 1.4.4, one request each;
 #                  .github/scripts/testdata/setup-fetch/README.md of cybermonklabs/legion#7157 for
 #                  the 404); `error: Integrity check failed for tarball: <name>`; and `error:
@@ -223,10 +237,19 @@ fi
 #                  and 401, 403, 410 (corepack 0.36.0, Node 24.22.1).
 #   Playwright     `Error: Download failed: server returned code 404 body '<body>`, and 401, 403,
 #                  410 (Playwright 1.64.1; `bunx playwright install` runs the same installer).
+#   elan           `error: no such release: '<version>'` (elan 4.2.4, 2026-12-06), for a Lean
+#                  release that does not exist.
+#   mise           `mise ERROR Failed to install <tool>@<version>: HTTP status client error (404 Not
+#                  Found) for url (<url>)`, and 401 (mise 2026.8.12, 2026-12-06), an answer of the
+#                  GitHub API its github backend reads. 403 is not in it: api.github.com answers a
+#                  rate limit with a 403.
 # gh is not in it: gh writes a server's message in front of its own `(HTTP 404)`, and a message
 # holding a newline puts a whole `gh: Not Found (HTTP 404)` line in a 504's error, which
 # .github/scripts/check-private-names-keys.test.sh drives and requires five reads of. gh's answer
 # is read through CI_RETRY_PERMANENT_ANSWER instead, off the status line of its request trace.
+# Nor is the Google Cloud SDK's install.sh: it prints the same `Failed to fetch component listing
+# from server. Check your network settings and try again.` for a 404 of its component listing as
+# for a 504 (packages/daemon/docker/worker.Dockerfile's gcloud RUN gives the measurement).
 # A STATED LIMIT: a step cut at its limit while an attempt runs shows none of that attempt's
 # standard error, which is still in its file.
 #
@@ -296,7 +319,7 @@ retry_fetch() {
   # curl -f
   permanent_default='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'
   # go
-  permanent_default=$permanent_default'|^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'
+  permanent_default=$permanent_default'|^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'
   # Bun
   permanent_default=$permanent_default'|^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'
   # npm
@@ -317,6 +340,10 @@ retry_fetch() {
   permanent_default=$permanent_default'|^Error: Server answered with HTTP (401|403|404|410) when performing the request to '
   # Playwright
   permanent_default=$permanent_default'|^Error: Download failed: server returned code (401|403|404|410) body '
+  # elan
+  permanent_default=$permanent_default'|^error: no such release: '
+  # mise
+  permanent_default=$permanent_default'|^mise ERROR Failed to install [^ ]+: HTTP status client error \((401|404) [^)]*\) for url \('
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2

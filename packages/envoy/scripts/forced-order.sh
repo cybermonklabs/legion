@@ -195,12 +195,20 @@ done
 # directory and fetches nothing. `go mod download` is the fallback, for a version no cache holds
 # (-server 2.15.3 or -server 2.10.29, which no build links): it fetches the module's zip whenever
 # the cache holds none (cmd/go/internal/modcmd/download.go calls DownloadZip). Both run from the
-# work directory, where no go.mod is, so the module's own go.sum is not touched.
+# work directory, where no go.mod is, so the module's own go.sum is not touched. `go mod download
+# -json` writes go's error into its answer on standard output, as the `.Error` of each module it
+# could not fetch, and nothing on standard error, so a failed download copies each `.Error` to
+# standard error as `go: <.Error>`, the line `go mod download` without -json prints for it
+# (`go: <module>@<version>: invalid version: unknown revision <version>`, go 1.27.3): a CI step
+# runs -download under .github/scripts/ci-retry.sh's retry_fetch, which reads standard error for
+# an answer no retry changes.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-  (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
+  if ! (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json"; then
+    jq -r 'select((.Error // "") != "") | "go: \(.Error)"' "$work/download.json" >&2 || true
     die "go mod download could not fetch $nats_server@v$server"
+  fi
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
 fi
 [ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"

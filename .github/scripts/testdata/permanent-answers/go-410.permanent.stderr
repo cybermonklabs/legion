@@ -1,1 +1,1 @@
-go: example.com/x@v1.0.0: reading http://127.0.0.1:47077/example.com/x/@v/v1.0.0.info: 410 Gone
+go: httpbin.org/status/410@v1.0.0: unrecognized import path "httpbin.org/status/410": reading https://httpbin.org/status/410?go-get=1: 410 Gone

@@ -1,1 +1,2 @@
-go: example.com/x@v1.0.0: reading http://127.0.0.1:47077/example.com/x/@v/v1.0.0.info: 404 Not Found
+go: golang.org/x/no-such-module@v1.0.0: unrecognized import path "golang.org/x/no-such-module": reading https://golang.org/x/no-such-module?go-get=1: 404 Not Found
+	server response: 404 page not found

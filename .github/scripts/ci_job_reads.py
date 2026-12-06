@@ -1033,7 +1033,7 @@ DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal
 # retry, for every nats-server version those steps hook.
 DAEMON_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
 ENVOY_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
-# The harness runs thirteen cases before envoy-go-race's forced-order steps: five refusals, four
+# The harness runs fourteen cases before envoy-go-race's forced-order steps: five refusals, five
 # -download cases, a summary case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
 # The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.

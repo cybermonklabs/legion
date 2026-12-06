@@ -1,0 +1,18 @@
+mise WARN  Failed to resolve tool version list for github:sjawhar/jj: [--runtime] github:sjawhar/jj@0.46.0-sami.20261128-120945: HTTP status client error (401 Unauthorized) for url (https://api.github.com/repos/sjawhar/jj/releases?per_page=100)
+github auth: yes (token from MISE_GITHUB_TOKEN)
+github response: {
+  "message": "Bad credentials",
+  "documentation_url": "https://docs.github.com/rest",
+  "status": "401"
+}
+hint: the token in `MISE_GITHUB_TOKEN` was rejected by GitHub (401 Unauthorized). Verify it is a valid, non-expired token for this host with the required scopes — see https://mise.jdx.dev/dev-tools/github-tokens.html
+mise ERROR Failed to install github:sjawhar/jj@0.46.0-sami.20261128-120945: HTTP status client error (401 Unauthorized) for url (https://api.github.com/repos/sjawhar/jj/releases?per_page=100)
+github auth: yes (token from MISE_GITHUB_TOKEN)
+github response: {
+  "message": "Bad credentials",
+  "documentation_url": "https://docs.github.com/rest",
+  "status": "401"
+}
+hint: the token in `MISE_GITHUB_TOKEN` was rejected by GitHub (401 Unauthorized). Verify it is a valid, non-expired token for this host with the required scopes — see https://mise.jdx.dev/dev-tools/github-tokens.html
+mise ERROR Version: 2026.8.12 linux-x64 (2026-08-24)
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information

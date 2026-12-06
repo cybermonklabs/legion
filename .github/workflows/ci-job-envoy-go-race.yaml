@@ -185,12 +185,13 @@ jobs:
       # The forced-order tests (packages/envoy/scripts/forced-order.sh): every TestForcedOrder
       # test of the packages named, built with -tags odatrace and -race against a nats-server whose
       # own code carries the hold points internal/testnats/hooks.go drives. The harness runs first.
-      # It runs thirteen cases, including five refusals: a package whose every forced-order test
+      # It runs fourteen cases, including five refusals: a package whose every forced-order test
       # skips, an unknown -drop point, an empty -server, an empty -C, and a module whose go.mod
-      # replaces nats-server. Four run -download through a stand-in go that refuses go test: it
+      # replaces nats-server. Five run -download through a stand-in go that refuses go test: it
       # must exit 0 having read the tree, then replaced nats-server with the hooked copy, then
       # downloaded that build, which a -download that stops after the read fails, and a failed
-      # read or a failed download of that build must fail it. The summary case runs go test
+      # read or a failed download of that build must fail it. Go's JSON error must reach stderr
+      # in go's own form, before the script's failure line. The summary case runs go test
       # -race in a temporary module against hooked nats-server v2.15.1 and checks that the log
       # has no gotestsum summary. The three interleaved cases use a stand-in go for test -list
       # and test -json, so none compiles tests. The first forced-order step names no version, so

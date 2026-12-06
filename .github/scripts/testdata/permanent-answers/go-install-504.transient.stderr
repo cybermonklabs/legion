@@ -1,0 +1,1 @@
+go: golang.org/x/tools/gopls@v0.21.1: unrecognized import path "golang.org/x/tools/gopls": https fetch: Get "https://golang.org/x/tools/gopls?go-get=1": Gateway Timeout

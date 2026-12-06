@@ -365,11 +365,15 @@ WORKDIR /repo
 # in the default pattern of .github/scripts/ci-retry.sh's retry_fetch, whose header names the
 # stderr each rests on: apt-get's `E: Failed to fetch <url>  404  Not Found`, Bun's `error: GET
 # <url> - 404` and its integrity and frozen-lockfile lines, curl -f's `curl: (22) The requested
-# URL returned error: 404`, go's `404 Not Found`, `410 Gone` and checksum mismatch, npm's
+# URL returned error: 404`, go's `404 Not Found`, `410 Gone`, `unknown revision <version>` after
+# `invalid version:` or `reading <path>/go.mod at revision <version>:` (a version that does not
+# exist, which go names after the proxy's 404 sends it to `direct`) and checksum mismatch, npm's
 # `code E404` and `code EINTEGRITY`, apk's `HTTP 404: Not Found` after `WARNING: fetching <url>`
 # or `ERROR: <package>-<version>`, uv's `HTTP status client error (404 Not Found)` and its
 # `Because <package> was not found in the package registry`, Playwright's
 # `Download failed: server returned code 404` and corepack's `Server answered with HTTP 404`.
+# The Google Cloud SDK's install.sh has no piece: it prints the same line for a 404 as for a 504
+# (the gcloud RUN of the toolchain stage gives the measurement), so its RUN holds curl's alone.
 # hadolint ignore=DL3008
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
@@ -592,8 +596,11 @@ RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
 # at 120 s for a release archive of a few tens of megabytes. No -f: curl repeats a drop, a
 # timeout, a 408, a 429 and a 500, 502, 503 or 504, and a 404 or a 403 is one request
 # (cybermonklabs/legion#7157's shape, dispatch://INFRA-1545 R1); `-w '%{http_code}'` prints the
-# status, and any status but a 2xx, a 504 that outlasted the ladder among them, removes what curl
-# wrote, names the status and fails the build, so no error body reaches the file the checksum then
+# status. Any other 5xx (501, 505, ...), which curl does not repeat once it holds the answer, is
+# asked again after 10, 20, 40 and 80 s, retry_fetch's waits, up to five requests in all, as
+# .github/scripts/ci-tools.sh's ci_tools_curl asks it. Any other status, or a 5xx, 408 or 429
+# still answered when curl's ladder or those five requests are spent, removes what curl wrote,
+# names the status and fails the build, so no error body reaches the file the checksum then
 # reads. The checksum, the
 # unpack and the install are local and stay bare. `mise --version` asks https://mise.jdx.dev/VERSION
 # for a newer release unless its environment names CI: mise's show_latest (src/cli/version.rs at
@@ -603,8 +610,9 @@ RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
     u="https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
-    code=$(curl -sSL --retry 7 --retry-all-errors --max-time 120 -w '%{http_code}' -o "$t/mise.tar.gz" "$u"); \
-    case "$code" in 2??) ;; *) rm -f "$t/mise.tar.gz"; echo "mise: $u answered HTTP $code" >&2; exit 22 ;; esac; \
+    n=1; while :; do code=$(curl -sSL --retry 7 --retry-all-errors --max-time 120 -w '%{http_code}' -o "$t/mise.tar.gz" "$u"); \
+      case "$code" in 2??) break ;; 408|429|500|502|503|504) ;; 5??) if [ "$n" -lt 5 ]; then sleep "$((10 << (n - 1)))"; n=$((n + 1)); continue; fi ;; esac; \
+      rm -f "$t/mise.tar.gz"; echo "mise: $u answered HTTP $code" >&2; exit 22; done; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
@@ -740,7 +748,7 @@ COPY scripts/go-third-party-notices.sh /usr/local/bin/
 # go-licenses comes down and is built in one act (`go install …@v2.0.1`, inside the script), with no
 # download to separate out, so the retry wraps the script: 600 s an attempt, one module tree
 # fetched from the proxy and compiled.
-RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -756,7 +764,7 @@ FROM go-base AS gopls
 ARG GOPLS_VERSION
 # gopls downloads and builds in one act too, so the retry wraps it on the same 600 s bound; `env`
 # carries the two variables, since the retry runs its argument list as a command. `mkdir` is local.
-RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -804,7 +812,7 @@ COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # The download is this image's whole module cache, 380 MiB of zips from the proxy, so an attempt
 # gets 900 s — the longest bound in the file. The `find` and the `rm` that trim the cache are local
 # and bare, and so is every build below, which reads this cache and fetches nothing.
-RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1059,6 +1067,16 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
 # `gcloud config set --installation` calls write the installation's properties and read nothing
 # from the network: through that proxy, with a fresh configuration directory, each exited 0 having
 # asked it for nothing. They stay bare, as do the checksum, the unpack and the compile.
+# The RUN's `permanent` holds curl's piece alone, for the archive: install.sh gets no answer no
+# retry changes that its standard error tells apart from a fault a retry outlasts, so the retry
+# goes on through each. Measured on 2026-12-06 with this ARG's 594.0.0 (its archive checked against
+# GCLOUD_SHA256) and the flags below, the component list read from a stand-in on 127.0.0.1 through
+# CLOUDSDK_COMPONENT_MANAGER_SNAPSHOT_URL: answered 404, install.sh asked four times (its own read
+# repeats a 404 three times), and answered 504, 401, 403 or 410, once, and each run exited 1 with
+# the one line `ERROR: (gcloud.components.list) Failed to fetch component listing from server.
+# Check your network settings and try again.` (.github/scripts/testdata/permanent-answers/
+# gcloud-install-*): the SDK's lib/googlecloudsdk/core/updater/snapshots.py reads every HTTP error
+# status of that read as that one error.
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
@@ -1639,9 +1657,12 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # the first, each transfer bounded at 60 s — a LICENSE file is a few kilobytes and a HEAD check is
 # a set of headers. No -f: curl repeats a drop, a timeout, a 408, a 429 and a 500, 502, 503 or
 # 504, and a 404 or a 403 is one request (cybermonklabs/legion#7157's shape, dispatch://INFRA-1545
-# R1); `-w '%{http_code}'` prints the status, and any status but a 2xx, a 504 that outlasted the
-# ladder among them, removes what curl wrote, names the status and fails the build, so no error
-# body reaches a notices file.
+# R1); `-w '%{http_code}'` prints the status, which `ask` reads for both. Any other 5xx (501, 505,
+# ...), which curl does not repeat once it holds the answer, is asked again after 10, 20, 40 and
+# 80 s, retry_fetch's waits, up to five requests in all, as .github/scripts/ci-tools.sh's
+# ci_tools_curl asks it. Any other status, or a 5xx, 408 or 429 still answered when curl's ladder
+# or those five requests are spent, names the status and fails the build, and a fetch removes what
+# curl wrote, so no error body reaches a notices file.
 RUN set -eu; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
@@ -1657,10 +1678,11 @@ RUN set -eu; \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    fetch() { u="$(gh_raw_url "$1" "$2" "$3")"; c=$(curl -sSL --retry 7 --retry-all-errors --max-time 60 -w '%{http_code}' -o "/in/$4" "$u") || return; \
-      case "$c" in 2??) ;; *) rm -f "/in/$4"; echo "notices: $u answered HTTP $c" >&2; return 22 ;; esac; }; \
-    head_check() { u="$(gh_raw_url "$1" "$2" "$3")"; c=$(curl -sSI --retry 7 --retry-all-errors --max-time 60 -w '%{http_code}' -o /dev/null "$u") || return; \
-      case "$c" in 2??) ;; *) echo "notices: $u answered HTTP $c" >&2; return 22 ;; esac; }; \
+    ask() { n=1; while :; do c=$(curl -sS --retry 7 --retry-all-errors --max-time 60 -w '%{http_code}' "$@" "$u") || return; \
+      case "$c" in 2??) return 0 ;; 408|429|500|502|503|504) ;; 5??) if [ "$n" -lt 5 ]; then sleep "$((10 << (n - 1)))"; n=$((n + 1)); continue; fi ;; esac; \
+      echo "notices: $u answered HTTP $c" >&2; return 22; done; }; \
+    fetch() { u="$(gh_raw_url "$1" "$2" "$3")"; ask -L -o "/in/$4" || { s=$?; rm -f "/in/$4"; return "$s"; }; }; \
+    head_check() { u="$(gh_raw_url "$1" "$2" "$3")"; ask -I -o /dev/null; }; \
     fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
     fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
     fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \

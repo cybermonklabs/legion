@@ -919,12 +919,17 @@ pinned_omp() {
 # 502, 503 or 504, eight attempts the last 127 s after the first, and with `--retry-max-time 300`
 # five attempts of a host that holds each one to its 60 s bound (.github/scripts/ci-tools.sh,
 # above ci_tools_curl, derives both); a 404 or a 403 is one request. `-w '%{http_code}'` prints
-# the status, and any status but a 2xx, a 503 that outlasted the ladder among them, removes what
+# the status. Any other 5xx (501, 505, ...), which curl does not repeat once it holds the answer,
+# is asked again after 10, 20, 40 and 80 s, up to five requests, none starting past the 300 s that
+# every request's `--retry-max-time` shares: ci_tools_curl's own answer to it. Any other status,
+# or a 5xx, 408 or 429 still answered when curl's ladder or those requests are spent, removes what
 # curl wrote and fails naming it. A file:// base, which the harness writes, answers no HTTP
 # status: 000 with curl's exit 0 is its file read whole. 60 s an attempt is install-omp's bound
 # for the same archive.
 pinned_omp_sha256() {
   local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary code
+  local window=300 left=300 elapsed=0 request=0 before
+  local -a waits=(10 20 40 80)
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
     fail "the label's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named"
   fi
@@ -939,8 +944,24 @@ pinned_omp_sha256() {
   mkdir -p -- "$dir" && fetch=$(mktemp -d "$dir/.fetch.XXXXXX") ||
     fail "cannot make a directory under $dir to fetch the archive of $pin in"
   archive=$fetch/omp-v$version-linux-x64.tar.gz
-  code=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time 300 --max-time 60 -w '%{http_code}' -o "$archive" "$url") ||
-    code="curl exit $?"
+  while :; do
+    before=$SECONDS
+    code=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$left" --max-time 60 -w '%{http_code}' -o "$archive" "$url") ||
+      code="curl exit $?"
+    elapsed=$((elapsed + SECONDS - before))
+    request=$((request + 1))
+    case $code in
+      500 | 502 | 503 | 504) break ;;
+      5??) ;;
+      *) break ;;
+    esac
+    if [ "$request" -ge 5 ] || [ $((elapsed + waits[request - 1])) -ge "$window" ]; then
+      break
+    fi
+    sleep "${waits[request - 1]}"
+    elapsed=$((elapsed + waits[request - 1]))
+    left=$((window - elapsed))
+  done
   case $code in
     2?? | 000) ;;
     curl*)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: thirteen cases for refusals, -download, events and
+# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, -download, events and
 # verdicts. Each refusal case requires a non-zero exit and its own message, with nothing printed
 # past the refusal. A stand-in that fails earlier must fail each refusal case, and a -download
 # that stops after the read of nats-server's tree must fail download-build. The summary and
@@ -92,7 +92,9 @@ GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./f
 # it. A stand-in go first on PATH writes the first three words of each go command it is asked for
 # to a log and runs the real go, except in three cases: `go test`, which no -download run may
 # reach, is refused; the tree's two reads, `go list -m -json` and `go mod download -json`, fail
-# when the case asks (tree), as a proxy answering 504 makes them for a module no cache holds; and
+# when the case asks (tree), as a proxy answering 504 makes them for a module no cache holds, or
+# fail as go 1.27.3 does for a version no source has (json): `go mod download -json` then writes
+# its error into the JSON on standard output and nothing on standard error; and
 # so does the build's download, `go mod download` of `all`, when the case asks (build). Before the
 # build's download it logs whether the build that download reads replaces nats-server with a
 # hooked copy, a directory that holds the hooks' zz_measure.go: a download of the build without
@@ -122,6 +124,14 @@ elif [ "\${args[*]:0:2}" = 'mod download' ] && [ "\${args[-1]}" = all ]; then
 fi
 if [ -n "\$kind" ] && [ "\${GO_STAND_IN_FAIL:-}" = "\$kind" ]; then
   echo "go: the module proxy answered 504 Gateway Timeout (the go stand-in)" >&2
+  exit 1
+fi
+if [ "\$kind" = tree ] && [ "\${GO_STAND_IN_FAIL:-}" = json ]; then
+  if [ "\${args[*]:0:3}" = 'mod download -json' ]; then
+    module="\${args[-1]}"
+    printf '{\n\t"Path": "%s",\n\t"Version": "%s",\n\t"Error": "%s: invalid version: unknown revision %s"\n}\n' \\
+      "\${module%@*}" "\${module#*@}" "\$module" "\${module#*@}"
+  fi
   exit 1
 fi
 if [ "\$kind" = build ]; then
@@ -247,6 +257,43 @@ if [ -z "$why" ]; then
   echo "PASS download-failed: exit $code: $(grep -F 'could not fetch' "$out/download-failed")"
 else
   echo "FAIL download-failed: $why"
+  failed=$((failed + 1))
+fi
+
+# A read go answers with an error copies that error to standard error in go's own form,
+# `go: <module>@<version>: <error>`, before the script's own line, and exits 1 with nothing on
+# standard output: `go mod download -json` writes the error into its JSON on standard output alone,
+# and retry_fetch, which a CI step runs -download under, reads standard error for an answer no
+# retry changes (go's `invalid version: unknown revision <version>`). A run that prints the
+# script's own line alone, the early stand-in, must fail the case.
+download_error() {
+  local name=$1 script=$2 code=0 copied own
+  : >"$out/$name.go"
+  (cd "$envoy" && PATH="$out/go-stand-in:$PATH" GO_STAND_IN_LOG="$out/$name.go" GO_STAND_IN_FAIL=json \
+    "$script" -download ./internal/testnats/hooktest/) >"$out/$name.stdout" 2>"$out/$name.stderr" || code=$?
+  copied="$(grep -nE '^go: github\.com/nats-io/nats-server/v2@v[0-9.]+: invalid version: unknown revision v[0-9.]+$' "$out/$name.stderr" | head -n 1 | cut -d: -f1)"
+  own="$(grep -nF 'forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v' "$out/$name.stderr" | head -n 1 | cut -d: -f1)"
+  if [ "$code" -ne 1 ]; then
+    echo "exit $code, want 1; its last line: $(tail -n 1 "$out/$name.stderr")"
+  elif [ -z "$copied" ]; then
+    echo "exit 1 without go's error on standard error, which reads: $(paste -sd '|' "$out/$name.stderr")"
+  elif [ -z "$own" ] || [ "$own" -le "$copied" ]; then
+    echo "exit 1 with go's error at line $copied of standard error, but not before the script's own line"
+  elif [ -s "$out/$name.stdout" ]; then
+    echo "exit 1, but standard output holds $(wc -c <"$out/$name.stdout") bytes"
+  fi
+}
+if why="$(download_error download-error.control "$early")" && [ -z "$why" ]; then
+  echo "FAIL download-error: the case passes a run that prints the script's own line alone"
+  failed=$((failed + 1))
+else
+  echo "control download-error: a run that prints the script's own line alone fails the case ($why)"
+fi
+why="$(download_error download-error scripts/forced-order.sh)"
+if [ -z "$why" ]; then
+  echo "PASS download-error: exit 1: $(grep -E '^go: ' "$out/download-error.stderr")"
+else
+  echo "FAIL download-error: $why"
   failed=$((failed + 1))
 fi
 
@@ -420,5 +467,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 13"
+echo "forced-order.test.sh: $failed failed of 14"
 [ "$failed" -eq 0 ]

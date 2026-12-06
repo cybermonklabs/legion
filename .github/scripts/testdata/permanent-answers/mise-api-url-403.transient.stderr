@@ -1,0 +1,4 @@
+mise WARN  Failed to resolve tool version list for github:sjawhar/jj: [--runtime] github:sjawhar/jj@0.46.0-sami.20261128-120945: HTTP status client error (403 Forbidden) for url (http://127.0.0.1:52435/repos/sjawhar/jj/releases?per_page=100)
+mise ERROR Failed to install github:sjawhar/jj@0.46.0-sami.20261128-120945: HTTP status client error (403 Forbidden) for url (http://127.0.0.1:52435/repos/sjawhar/jj/releases?per_page=100)
+mise ERROR Version: 2026.8.12 linux-x64 (2026-08-24)
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information

@@ -1,0 +1,1 @@
+go: httpbin.org/status/504@v1.0.0: unrecognized import path "httpbin.org/status/504": reading https://httpbin.org/status/504?go-get=1: 504 Gateway Timeout

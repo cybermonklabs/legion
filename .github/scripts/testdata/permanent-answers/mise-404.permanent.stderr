@@ -1,0 +1,4 @@
+mise github:sjawhar/jj@0.0.0-no-such-release [1/3] install
+mise ERROR Failed to install github:sjawhar/jj@0.0.0-no-such-release: HTTP status client error (404 Not Found) for url (https://api.github.com/repos/sjawhar/jj/releases/tags/sjawhar/jj@0.0.0-no-such-release)
+mise ERROR Version: 2026.8.12 linux-x64 (2026-08-24)
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information

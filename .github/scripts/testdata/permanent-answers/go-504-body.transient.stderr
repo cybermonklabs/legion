@@ -1,5 +1,0 @@
-go: example.com/x@v1.0.0: reading http://127.0.0.1:47077/example.com/x/@v/v1.0.0.info: 504 Gateway Timeout
-	server response:
-	upstream timed out
-	go: example.com/x@v1.0.0: reading http://h/x.info: 404 Not Found
-	SECURITY ERROR
