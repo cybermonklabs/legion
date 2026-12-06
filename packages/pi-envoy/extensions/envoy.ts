@@ -276,7 +276,7 @@ import {
   type EnvoyCardMarker,
   STARTUP_TURN_CAP_MS,
 } from "../src/card-wake";
-import { type ControllerInbound, controllerInbound } from "../src/controller-inbound";
+import { type ControllerInbound, controllerInbound, readBackTold } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
@@ -2794,8 +2794,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // notice is one delivery, and the claim and the ledger below read that identity. A hint the
     // daemon answers no notice of this project's controller for is dropped, and so is a hint
     // while the daemon serves no read-back, since such a daemon marks no notice; one whose read
-    // failed goes back to the listener to be sent again. Either way nothing is claimed or
-    // recorded, and the line says which. An unmarked notice on a controller lane is shown as it
+    // failed goes back to the listener to be sent again. A notice the daemon answers as an alert
+    // is dropped too (`readBackTold`): the controller hears no alert. Either way nothing is claimed
+    // or recorded, and the line says which. An unmarked notice on a controller lane is shown as it
     // came while the daemon serves no read-back, as it was before the read-back, and dropped once
     // it does, since that daemon marks every notice it publishes.
     const controller = publishedInterface?.roleClaim.controllerProcess === true;
@@ -2824,6 +2825,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         );
         if (reading.kind === "failed") relayed.nak();
         else relayed.done();
+        return;
+      }
+      if (hint.kind === "daemon" && reading.kind === "notice" && !readBackTold(reading.notice)) {
+        logger.info(
+          "envoy: a Legion controller is not told an alert its daemon answers on read-back",
+          {
+            key: hint.key,
+            event_id: rendered.envelope?.event_id ?? "unknown",
+            kind: String(reading.notice.kind),
+          }
+        );
+        relayed.done();
         return;
       }
       if (hint.kind === "daemon" && reading.kind === "notice") {
@@ -2898,19 +2911,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // no redelivery shows it. A targeted Dispatch message is refused to its sender, so the
       // attempt does not wait for an acceptance that never comes. A person's targeted request must
       // match a stored Dispatch delivery before Dispatch's accept spends its attempt
-      // (`checkControllerRequest`).
-      //
-      // A daemon names watched workflows in its controller registration while its alert route has
-      // no topic, as a daemon of an earlier release always did. Only a subscription on the held
-      // role for one of those default-branch topics carries such a run. A daemon that publishes
-      // its own workflow alerts names no workflow topics to the controller. Match the subject that
-      // delivered the run, not the topic named inside the envelope.
-      const watchedRun =
-        controller &&
-        rendered.envelope?.source === "github" &&
-        isGithubDefaultBranchWorkflowSubject(subject) &&
-        registrationState.isRoleBound(subject);
-      const inbound = held !== undefined && !repeat && !watchedRun ? hint : undefined;
+      // (`checkControllerRequest`). A run of a watched workflow is a GitHub event like any other,
+      // whatever subject carried it: the daemon alerts on those runs itself.
+      const inbound = held !== undefined && !repeat ? hint : undefined;
       const controllerDrop = inbound?.kind === "drop";
       if (controllerDrop) {
         logger.info("envoy: a Legion controller is not told this event", {

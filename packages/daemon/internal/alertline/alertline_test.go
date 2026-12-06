@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -184,23 +185,46 @@ func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	}
 }
 
-// A route with no topic, a deployment that names none, writes the alert line alone and answers no
-// error; the line is then the whole of the alert.
-func TestARouteWithNoTopicWritesTheAlertLineAlone(t *testing.T) {
+// A route with no topic, a deployment that names none, writes the alert line and publishes
+// nothing, so the alert reaches no person: Deliver answers ErrNoTopic, never success, and writes a
+// line at ERROR after the alert line that names the alert and TopicVariable. A nil route answers
+// the same. The control is the route with a topic
+// (TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification), which answers nil.
+func TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
 	route, err := NewRoute(context.Background(), slog.New(slog.NewJSONHandler(&logged, nil)), "LEGION", "")
 	if err != nil {
 		t.Fatalf("NewRoute with no topic: %v", err)
 	}
-	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "worker-stalled", Issue: "LEGION-3", Key: "outbox/3", Text: "stalled"}); err != nil {
-		t.Fatalf("Deliver with no topic = %v, want nil", err)
-	}
-	if !strings.Contains(logged.String(), `"msg":"`+Message+`"`) {
-		t.Errorf("a route with no topic wrote no alert line: %s", logged.String())
-	}
 	if route.Topic() != "" {
 		t.Errorf("a route with no topic names topic %q", route.Topic())
+	}
+	alert := Alert{Project: "LEGION", Kind: "worker-stalled", Issue: "LEGION-3", Key: "outbox/3", Text: "stalled"}
+	if err := route.Deliver(context.Background(), alert); !errors.Is(err, ErrNoTopic) {
+		t.Fatalf("Deliver with no topic = %v, want ErrNoTopic", err)
+	}
+	var entries []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("the route wrote %q, want JSON entries: %v", logged.String(), err)
+		}
+		entries = append(entries, entry)
+	}
+	if len(entries) != 2 || entries[0]["msg"] != Message || entries[0]["level"] != "WARN" {
+		t.Fatalf("the route wrote %v, want the alert line and then one more line", entries)
+	}
+	want := map[string]any{"level": "ERROR", "msg": NoRecipientMessage, "project": "LEGION", "kind": "worker-stalled",
+		"issue": "LEGION-3", "key": "outbox/3", "variable": TopicVariable}
+	for key, value := range want {
+		if entries[1][key] != value {
+			t.Errorf("the line after the alert line has %s %v, want %v", key, entries[1][key], value)
+		}
+	}
+	var none *Route
+	if err := none.Deliver(context.Background(), alert); !errors.Is(err, ErrNoTopic) {
+		t.Fatalf("Deliver on a nil route = %v, want ErrNoTopic", err)
 	}
 }
 

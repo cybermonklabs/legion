@@ -39,7 +39,9 @@ Both tmux and Kubernetes launches carry the resolved selection as `LEGION_ROLE_P
 Set the value back to `legacy` to reverse the selection.
 The two catalogs use separate prompt snapshots and skill collections.
 Deployment-defined roles remain under the top-level `roles` setting and keep their own prompt in either profile.
-This setting does not control the independent `LEGION_ALERT_TOPIC` route.
+The setting also decides where the daemon's alerts and its watched workflows' failed runs go when `LEGION_ALERT_TOPIC` is unset.
+Under `legacy`, the controller hears them while the variable is unset, and the daemon publishes them to the topic once it names one.
+Under `rebuilt`, the controller never hears an alert or a watched run: the daemon publishes each to the topic, and with the variable unset it logs each as undelivered, so set the variable before a project switches.
 
 Under `rebuilt`, each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, after Legion's own role text, where that file exists.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.

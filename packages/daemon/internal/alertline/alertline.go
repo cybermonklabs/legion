@@ -1,6 +1,9 @@
 // Package alertline sends operational alerts to the people who run the deployment.
-// Alerts reach the deployment's topic where one is configured; otherwise controller notices of
-// an alert kind reach the controller, marked alert.
+// Alerts reach the deployment's topic where one is configured. Where none is, a project of the
+// legacy role profile tells its controller each controller notice of an alert kind, marked alert,
+// and never reaches this package for it; a project of the rebuilt profile never tells its
+// controller an alert, so its alert reaches no person, and Deliver answers that failure
+// (ErrNoTopic) with a line at ERROR beside the alert line.
 //
 // An alert is always written to the daemon's log as one alert line. Where the deployment names an
 // alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as a program's
@@ -13,6 +16,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -25,6 +29,15 @@ import (
 
 // Message is the message of every alert line.
 const Message = "legion alert"
+
+// NoRecipientMessage is the message of the line at ERROR that Deliver writes beside the alert line
+// of a route with no topic: the alert reached no person.
+const NoRecipientMessage = "legion alert has no recipient: no alert topic is set"
+
+// ErrNoTopic is Deliver's failure on a route with no topic: the alert line is written and no
+// person receives the alert. A retry meets the same route: only a daemon started again with
+// TopicVariable set has a topic, so a caller ends the alert's work on it rather than retry.
+var ErrNoTopic = errors.New("no alert topic is set (" + TopicVariable + ")")
 
 // TopicVariable is the daemon's environment variable that names the deployment's alert topic, a
 // Pub/Sub topic's full name (projects/<project>/topics/<topic>). Unset, the alert line is the whole
@@ -102,11 +115,19 @@ func (r *Route) Topic() string {
 
 // Deliver writes alert's line and, where the route has a topic, publishes alert to it once
 // (programNotification). It answers the publish's failure, naming the topic: the alert line alone
-// reaches no person, so the caller tries the alert again.
+// reaches no person, so the caller tries the alert again. A route with no topic, or none at all
+// (nil), publishes nothing: it writes a line at ERROR (NoRecipientMessage) after the alert line,
+// naming the alert and TopicVariable, and answers ErrNoTopic, never success.
 func (r *Route) Deliver(ctx context.Context, alert Alert) error {
+	if r == nil {
+		r = &Route{logger: slog.Default()}
+	}
 	Log(ctx, r.logger, alert)
 	if r.topics == nil {
-		return nil
+		r.logger.LogAttrs(ctx, slog.LevelError, NoRecipientMessage, slog.String("project", alert.Project),
+			slog.String("kind", alert.Kind), slog.String("issue", alert.Issue), slog.String("key", alert.Key),
+			slog.String("variable", TopicVariable))
+		return fmt.Errorf("the alert %s has no recipient: %w", alert.Key, ErrNoTopic)
 	}
 	data, err := json.Marshal(r.programNotification(alert))
 	if err != nil {

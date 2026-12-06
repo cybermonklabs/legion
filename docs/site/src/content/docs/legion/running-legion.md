@@ -191,8 +191,9 @@ out of the merge queue.
 For an issue in `merging`, or held from it but not for its children, a push to its base and the
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-With `LEGION_ALERT_TOPIC` set, a cancelled run of a [watched workflow](#legionyaml) also triggers
-one read of the workflow's newest runs on its branch.
+For a project under `role_profile: rebuilt`, and for a legacy project with `LEGION_ALERT_TOPIC`
+set, a cancelled run of a [watched workflow](#legionyaml) also triggers one read of the
+workflow's newest runs on its branch.
 Nothing else runs on a timer but the rate reading below.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -813,8 +814,10 @@ What each part is for:
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
 - **`projects.<KEY>.watched_workflows`** (optional) names workflows to watch on their
-  repository's default branch. With `LEGION_ALERT_TOPIC` set, the daemon sends failed runs
-  to its [alert route](#alerts). Otherwise, the controller watches the listed workflows.
+  repository's default branch. For a project under `role_profile: rebuilt`, and for a legacy
+  project with `LEGION_ALERT_TOPIC` set, the daemon sends failed runs to its
+  [alert route](#alerts), and the controller hears none. For a legacy project with the variable
+  unset, the controller watches the listed workflows.
 
   ```yaml
   projects:
@@ -843,17 +846,19 @@ What each part is for:
   on the repository's own default branch — `pull_request`, `pull_request_target`,
   `pull_request_review`, `pull_request_review_comment`, `merge_group` and `workflow_call`, and
   `release` and `create` for a tag — hears nothing.
-  With the alert topic set, the daemon's GitHub intake hears completed runs even on a repository no issue
-  names. A run fails when it ends `failure`, `timed_out`, `startup_failure` or `cancelled`, and
-  each failed run is one alert keyed `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that
-  fails again alerts again.
+  Wherever the daemon sends failed runs to its alert route, its GitHub intake hears completed runs
+  even on a repository no issue names. A run fails when it ends `failure`, `timed_out`,
+  `startup_failure` or `cancelled`, and each failed run is one alert keyed
+  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again alerts again.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
   the entry names, started before it ended: that newer run's own end decides. The daemon reads the
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
   alerts anyway, naming the read it did not make.
-  An alert the daemon could not publish is not lost: the intake takes the run again on its backoff,
-  and once it gives the run up the controller is told, as for any message it gives up
+  An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
+  it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+  A rebuilt project's failed run with the variable unset is logged as undelivered and taken no
+  more, since no retry reaches a person.
   The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
   takes effect at the daemon's next start.
   The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
@@ -2170,8 +2175,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 ### Alerts
 
-With `LEGION_ALERT_TOPIC` set, the daemon sends alerts to the people who run the deployment,
-not to the project's controller. Each failed watched run has the key
+For a project under `role_profile: rebuilt`, and for a legacy project with `LEGION_ALERT_TOPIC`
+set, the daemon sends alerts to the people who run the deployment, not to the project's
+controller. Each failed watched run has the key
 `run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
 `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
 
@@ -2198,8 +2204,13 @@ that is not a topic's full name stops the daemon at boot, naming the variable;
 to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
 until the intake gives it up and tells the controller
 ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, the daemon sends these notices to the controller. The controller
-receives the watched workflow list and handles those runs as well.
+With the variable unset, the daemon of a legacy project sends these notices to the controller,
+and that controller receives the watched workflow list and handles those runs as well.
+With the variable unset, a rebuilt project's alerts reach no one and never the controller: each
+alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
+naming the alert and the variable, and the notice's outbox row ends, or the watched run's message
+is acknowledged, rather than tried again. Set the variable before a project switches to
+`rebuilt`.
 
 ## Take a tree out
 

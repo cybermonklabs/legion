@@ -35,6 +35,7 @@ restoreEnvironment([
   "LEGION_SLACK_CHANNELS",
   "LEGION_DAEMON_URL",
   "LEGION_CONTROLLER_START_MESSAGE",
+  "LEGION_ROLE_PROFILE",
   "LEGION_CONTROLLER_SECRET",
   "LEGION_CONTROLLER_SECRET_FILE",
 ]);
@@ -603,6 +604,35 @@ test("watched workflows: a registration that names none subscribes no watched to
       "post /legion/v1/claims/ready",
     ]);
     expect(run.told).toEqual([]);
+    expect(run.exits).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
+// A controller of `role_profile: rebuilt` hears no GitHub event: whatever list its registration
+// names, as a daemon of an earlier release or one mid-switch names one, it asks Envoy for no
+// watched topic and tells its session nothing of one, and the rest of its claim is the claim of
+// every row. The control is the first row above, a legacy controller whose registration names the
+// same two entries and that subscribes their three topics.
+test("watched workflows: a rebuilt controller whose registration names two entries subscribes no watched topic", async () => {
+  process.env.LEGION_ROLE_PROFILE = "rebuilt";
+  const run = watchingController({ register: registeredWith([NIGHTLY, RELEASE]) });
+  try {
+    await run.controller.handleSessionStart(run.context);
+    await until("the claim's ready", () => run.order.includes("post /legion/v1/claims/ready"));
+    for (let spare = 0; spare < 20; spare++) await settled();
+
+    expect(run.subscriptions).toEqual([NOTICE_TOPIC, SLACK_TOPIC]);
+    expect(run.order).toEqual([
+      "post /healthz",
+      "post /legion/v1/claims/register",
+      "claim legion-legion-controller",
+      `subscribe ${NOTICE_TOPIC}`,
+      `subscribe ${SLACK_TOPIC}`,
+      "post /legion/v1/claims/ready",
+    ]);
+    expect(toldWatched(run)).toEqual([]);
     expect(run.exits).toEqual([]);
   } finally {
     run.stopSink();

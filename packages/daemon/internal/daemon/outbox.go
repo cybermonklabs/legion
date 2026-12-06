@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -128,11 +129,14 @@ type outbox struct {
 	// a test builds by hand that reaches a hand-over sets it too; a hand-over with none fails.
 	engine *workflow.Engine
 	log    *slog.Logger
-	// alerts is the daemon's alert route (alertline.Route), set by attach from the workflow's
-	// route. A controller notice of an alert kind goes to it instead of the controller once it has
-	// a topic (controllerNotice). A test that builds the runner by hand and leaves it nil runs as a
-	// route with no topic, which tells the controller each alert.
-	alerts *alertline.Route
+	// alerts is the daemon's alert route (alertline.Route), and roleProfile the project's
+	// role_profile, both set by attach from the workflow's. A controller notice of an alert kind
+	// goes to the route instead of the controller for a rebuilt project, and for a legacy project
+	// once the route has a topic (controllerNotice, alertsLeaveController). A test that builds the
+	// runner by hand and leaves both zero runs as a legacy project's route with no topic, which
+	// tells the controller each alert.
+	alerts      *alertline.Route
+	roleProfile config.RoleProfile
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -649,7 +653,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // GitHub refused for good records the refusal as its issue's refusal of its generation
 // (record.Store.RefuseBranch), which the state names, and tells the owning architect
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
-// one run again after a restart, tell nobody.
+// one run again after a restart, tell nobody. A controller notice of an alert kind that a rebuilt
+// project's alert route with no topic could deliver to no person (alertline.ErrNoTopic) tells
+// nobody and writes a line at ERROR, since the controller hears no alert.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. Only the hand-over's finish takes
@@ -812,6 +818,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = func() {
 			r.log.Error("outbox issue branch refused for good and dropped, and its architect is told once a generation",
 				"row", row.ID, "issue", row.Issue, "write", refusal.Write, "refusal", refusal.Kind, "told", first, "error", kept)
+		}
+	case record.ControllerNotice:
+		// Nobody is told: the one failure that ends this row is an alert of a rebuilt project whose
+		// alert route has no topic (permanentRefusal, alertline.ErrNoTopic), which reaches no
+		// person and never the controller. The route wrote the alert line, with the whole text,
+		// and its own line at ERROR; this line says the row ended undelivered.
+		told = func() {
+			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and a rebuilt project's controller is told no alert",
+				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
 		}
 	}
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
@@ -1063,7 +1078,8 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
 // coded 404 it says. An issue's branch row ends on GitHub's refusal of its create or its move that
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
-// and tell nobody, while every start of its issue's roles waits behind it.
+// and tell nobody, while every start of its issue's roles waits behind it. A controller notice
+// ends on an alert its route has no topic for (alertline.ErrNoTopic), which no retry delivers.
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
@@ -1113,6 +1129,12 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets the same answer, and the finish posts the message on the issue that says so.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
+	case record.OutboxKindControllerNotice:
+		// An alert of a rebuilt project whose alert route has no topic (alertline.ErrNoTopic): a
+		// retry meets the same route, which only a daemon started again with a topic changes, and
+		// the row on its issue's board lane would hold every later status write and notice of the
+		// issue, the controller's wakes among them, behind it for ever.
+		return errors.Is(err, alertline.ErrNoTopic)
 	default:
 		return false
 	}
@@ -3177,19 +3199,23 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // for the daemon's project (store.RetainControllerNotice), since the row is gone once the publish
 // finishes it; a record that fails leaves the row to its retry, publishing nothing.
 //
-// A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route once that route
-// has a topic (alertsLeaveController): published there, keyed by its row, so the deployment's
-// alert sink posts it once, and never to the controller, nor recorded for its read-back. A publish
-// the topic refuses is the row's failure, and the row is tried again on its backoff rather than
-// finished with the alert lost. While the route has no topic the alert line alone would reach no
-// person, so the notice goes to the controller like any other, marked `alert`.
+// A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route for a project of
+// the rebuilt role profile, and for one of the legacy profile once that route has a topic
+// (alertsLeaveController): published there, keyed by its row, so the deployment's alert sink posts
+// it once, and never to the controller, nor recorded for its read-back. A publish the topic
+// refuses is the row's failure, and the row is tried again on its backoff rather than finished
+// with the alert lost. A rebuilt project's route with no topic reaches no person: the route writes
+// the alert line and a line at ERROR, and answers alertline.ErrNoTopic, which finishes the row
+// refused (permanentRefusal, finishRefused), logged at ERROR, never told to the controller. For a
+// legacy project whose route has no topic the alert line alone would reach no person, so the
+// notice goes to the controller like any other, marked `alert`.
 //
 // The topic the daemon published controller notices to before dispatch://INFRA-1585,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert && alertsLeaveController(r.alerts.Topic()) {
+	if class == record.ClassAlert && alertsLeaveController(r.roleProfile, r.alerts.Topic()) {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
 			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {

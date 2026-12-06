@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { controllerInbound } from "./controller-inbound";
+import { controllerInbound, readBackTold } from "./controller-inbound";
 
 const SESSION = "ses_controller";
 const AT = Date.parse("2026-11-29T16:00:00.000Z");
@@ -258,6 +258,29 @@ describe("the daemon's own notice texts", () => {
       "controller-architect-escalation",
     ]) {
       expect(classify(fixture(name))).toEqual({ kind: "daemon", key: "legion-outbox:1" });
+    }
+  });
+
+  // What the daemon answers on read-back decides whether the controller is told the notice: a
+  // wake and both escalations are told, and the daemon's alert, which a legacy project's daemon
+  // with no alert topic publishes to its controller, is not.
+  test("a read-back of the daemon's alert is not told; one of a wake or either escalation is", () => {
+    const published = (name: string): Record<string, unknown> => {
+      const text: unknown = JSON.parse(
+        readFileSync(
+          new URL(`../../contracts/fixtures/daemon-notice/${name}.json`, import.meta.url),
+          "utf8"
+        )
+      );
+      return (typeof text === "string" ? JSON.parse(text) : text) as Record<string, unknown>;
+    };
+    expect(readBackTold(published("controller-alert"))).toBe(false);
+    for (const name of [
+      "controller-wake",
+      "controller-escalation",
+      "controller-architect-escalation",
+    ]) {
+      expect(readBackTold(published(name))).toBe(true);
     }
   });
 });

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -74,8 +75,8 @@ func TestAlertLinesMatchOnlyTheAlertMessage(t *testing.T) {
 
 // A controller notice is published with `"origin": "daemon"` and its class at the payload's top
 // level, so the controller can distinguish a wake from an architect's escalation, and from an
-// alert, which the daemon publishes to the controller only while its alert route has no topic.
-// The listener stamps every delivery `agent` because none names a source session.
+// alert, which the daemon publishes to the controller only for a legacy project whose alert route
+// has no topic. The listener stamps every delivery `agent` because none names a source session.
 // The mark is added at the publish, so the stored row carries neither key and a row an earlier
 // release queued is marked too. The published texts are the goldens pi-envoy's tests read.
 //
@@ -141,14 +142,16 @@ var alertKinds = []record.ControllerNotice{
 	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect of LEGION-208 has a `bash` call that its stall watch cannot recover from on its own"},
 }
 
-// While the daemon's alert route has no topic, a controller notice of an alert kind goes to the
-// controller, as a daemon of an earlier release sent it: the alert line alone would reach no
-// person. It is published on the controller's role topic with the daemon's mark and class
-// `alert`, and recorded for the controller's read-back, which is what the controller's plugin
-// shows. A publish the listener does not take (a holder that lapsed between the role's read and
-// the publish) finishes no row, so the next attempt publishes it; that first run is the control
-// that a failed publish is not counted as delivered. No alert line is written.
-func TestAnAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic(t *testing.T) {
+// While the daemon's alert route has no topic, a legacy project's controller notice of an alert
+// kind goes to the controller, as a daemon of an earlier release sent it: the alert line alone
+// would reach no person. It is published on the controller's role topic with the daemon's mark and
+// class `alert`, and recorded for the controller's read-back, which is what the controller's
+// plugin shows. A publish the listener does not take (a holder that lapsed between the role's read
+// and the publish) finishes no row, so the next attempt publishes it; that first run is the
+// control that a failed publish is not counted as delivered. No alert line is written. A rebuilt
+// project's same row reaches no controller
+// (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo).
+func TestALegacyProjectsAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {
 		t.Run(string(notice.Kind), func(t *testing.T) {
@@ -156,6 +159,7 @@ func TestAnAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic(t *testing.T) {
 			clock := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 			var logged bytes.Buffer
 			runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
+			runner.roleProfile = config.RoleProfileLegacy
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, clock))
 			id := noticeRowID(t, runner.pool)
 
@@ -204,71 +208,209 @@ func TestAnAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic(t *testing.T) {
 }
 
 // Once the daemon's alert route has a topic, a controller notice of an alert kind goes to that
-// topic and never to the controller: nothing is published on any listener topic, and nothing is
-// recorded for the controller's read-back, so a hint naming the row's key, which any session can
-// write, reads back no notice and the controller's plugin shows none. The alert line names the
-// project, the kind, the issue and the role, and carries the reason whole; the row finishes. The
-// control is the same row with no topic (TestAnAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic),
-// which is published and recorded.
+// topic and never to the controller, for a project of either role profile: nothing is published
+// on any listener topic, and nothing is recorded for the controller's read-back, so a hint naming
+// the row's key, which any session can write, reads back no notice and the controller's plugin
+// shows none. The alert line names the project, the kind, the issue and the role, and carries the
+// reason whole; the row finishes. The control is the same legacy row with no topic
+// (TestALegacyProjectsAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic), which is published
+// and recorded.
 func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
+	t.Parallel()
+	for _, profile := range []config.RoleProfile{config.RoleProfileLegacy, config.RoleProfileRebuilt} {
+		for _, notice := range alertKinds {
+			t.Run(profile.Word()+"/"+string(notice.Kind), func(t *testing.T) {
+				t.Parallel()
+				var logged bytes.Buffer
+				runner, listener := routedOutbox(t, &logged, time.Now)
+				runner.roleProfile = profile
+				topic := &pubsubStandin{}
+				runner.alerts = alertRouteTo(t, &logged, topic)
+				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
+				id := noticeRowID(t, runner.pool)
+				if err := runner.RunOnce(context.Background()); err != nil {
+					t.Fatalf("run the outbox: %v", err)
+				}
+				if got := listener.attemptedTopics(); len(got) != 0 {
+					t.Fatalf("published to %v, want an alert to reach no controller", got)
+				}
+				if _, messages := topic.state(); len(messages) != 1 || messages[0]["summary"] == "" {
+					t.Fatalf("the alert topic took %v, want the alert once", messages)
+				}
+				if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
+					t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
+				}
+				lines := alertLines(t, &logged)
+				if len(lines) != 1 {
+					t.Fatalf("logged the alert lines %v, want one", lines)
+				}
+				want := map[string]any{"level": "WARN", "project": "LEGION", "kind": string(notice.Kind), "issue": "LEGION-208"}
+				for key, value := range want {
+					if lines[0][key] != value {
+						t.Errorf("the alert line's %s is %v, want %v", key, lines[0][key], value)
+					}
+				}
+				if text, _ := lines[0]["text"].(string); !strings.Contains(text, notice.Reason) {
+					t.Errorf("the alert line's text is %q, want it to carry the reason %q whole", text, notice.Reason)
+				}
+				if notice.Role != "" && lines[0]["role"] != string(notice.Role) {
+					t.Errorf("the alert line's role is %v, want %s", lines[0]["role"], notice.Role)
+				}
+				if rows := outboxRows(t, runner.pool); rows != 0 {
+					t.Fatalf("%d outbox rows once the alert was published, want none", rows)
+				}
+				if failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage); len(failed) != 0 {
+					t.Fatalf("logged %v, want no line that the alert reached no one: the topic took it", failed)
+				}
+			})
+		}
+	}
+}
+
+// A rebuilt project's controller notice of an alert kind never reaches its controller, even while
+// the daemon's alert route has no topic (dispatch://INFRA-6331 R12): nothing is published on any
+// listener topic and nothing is recorded for the controller's read-back, so the controller's
+// plugin has no notice to show. The alert reaches no person either, and that is no success and no
+// silent loss: the route writes the alert line with the reason whole and a line at ERROR, and the
+// row ends refused at its first run rather than retry on its issue's board lane, where it would
+// hold the issue's later writes and the controller's wakes behind it for ever. The control is the
+// same row of a legacy project
+// (TestALegacyProjectsAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic), which the controller
+// is told.
+func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {
 		t.Run(string(notice.Kind), func(t *testing.T) {
 			t.Parallel()
 			var logged bytes.Buffer
 			runner, listener := routedOutbox(t, &logged, time.Now)
-			topic := &pubsubStandin{}
-			runner.alerts = alertRouteTo(t, &logged, topic)
+			runner.roleProfile = config.RoleProfileRebuilt
+			route, err := alertline.NewRoute(context.Background(), runner.log, "LEGION", "")
+			if err != nil {
+				t.Fatalf("NewRoute with no topic: %v", err)
+			}
+			runner.alerts = route
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
 			id := noticeRowID(t, runner.pool)
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run the outbox: %v", err)
 			}
 			if got := listener.attemptedTopics(); len(got) != 0 {
-				t.Fatalf("published to %v, want an alert to reach no controller", got)
-			}
-			if _, messages := topic.state(); len(messages) != 1 || messages[0]["summary"] == "" {
-				t.Fatalf("the alert topic took %v, want the alert once", messages)
+				t.Fatalf("published to %v, want a rebuilt project's alert to reach no controller", got)
 			}
 			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
 				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
 			}
 			lines := alertLines(t, &logged)
-			if len(lines) != 1 {
-				t.Fatalf("logged the alert lines %v, want one", lines)
-			}
-			want := map[string]any{"level": "WARN", "project": "LEGION", "kind": string(notice.Kind), "issue": "LEGION-208"}
-			for key, value := range want {
-				if lines[0][key] != value {
-					t.Errorf("the alert line's %s is %v, want %v", key, lines[0][key], value)
-				}
+			if len(lines) != 1 || lines[0]["kind"] != string(notice.Kind) {
+				t.Fatalf("logged the alert lines %v, want the alert's one", lines)
 			}
 			if text, _ := lines[0]["text"].(string); !strings.Contains(text, notice.Reason) {
 				t.Errorf("the alert line's text is %q, want it to carry the reason %q whole", text, notice.Reason)
 			}
-			if notice.Role != "" && lines[0]["role"] != string(notice.Role) {
-				t.Errorf("the alert line's role is %v, want %s", lines[0]["role"], notice.Role)
+			failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage)
+			if len(failed) != 1 || failed[0]["level"] != "ERROR" || failed[0]["kind"] != string(notice.Kind) {
+				t.Fatalf("logged %v, want one line at ERROR that the alert reached no one", failed)
 			}
 			if rows := outboxRows(t, runner.pool); rows != 0 {
-				t.Fatalf("%d outbox rows once the alert was published, want none", rows)
+				t.Fatalf("%d outbox rows after the alert reached no one, want the row ended, not held for a retry no topic answers", rows)
 			}
 		})
 	}
 }
 
-// The project's watched workflows go to one side by the alert route's topic: to the controller
-// while the route has none, and to the daemon's GitHub intake once it has one, never to both and,
-// for a project that names some, never to neither.
-func TestWatchedWorkflowsGoToTheControllerOrTheAlertTopic(t *testing.T) {
+// A rebuilt project's controller is still told what reaches it: a daemon wake and an escalation,
+// an architect's included, are published on its role topic, marked and recorded for its
+// read-back, with no topic on the alert route as with one, and no alert line is written. The
+// control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
+// which is published nowhere.
+func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 	t.Parallel()
-	watched := []config.WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule"}}}
-	controller, alerted := watchedWorkflowsFor(watched, "")
-	if !reflect.DeepEqual(controller, watched) || alerted != nil {
-		t.Fatalf("with no alert topic the controller follows %v and the intake alerts on %v, want the controller to follow all of them", controller, alerted)
+	for _, tc := range []struct {
+		issue  string
+		notice record.ControllerNotice
+		class  record.NoticeClass
+	}{
+		{"LEGION", record.ControllerNotice{Kind: record.TickNotice}, record.ClassWake},
+		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
+			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
+		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
+			Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, record.ClassEscalation},
+	} {
+		for _, withTopic := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, alert topic %t", tc.notice.Kind, withTopic), func(t *testing.T) {
+				t.Parallel()
+				var logged bytes.Buffer
+				runner, listener := routedOutbox(t, &logged, time.Now)
+				runner.roleProfile = config.RoleProfileRebuilt
+				if withTopic {
+					runner.alerts = alertRouteTo(t, &logged, &pubsubStandin{})
+				} else {
+					route, err := alertline.NewRoute(context.Background(), runner.log, "LEGION", "")
+					if err != nil {
+						t.Fatalf("NewRoute with no topic: %v", err)
+					}
+					runner.alerts = route
+				}
+				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue, tc.notice, time.Now()))
+				id := noticeRowID(t, runner.pool)
+				if err := runner.RunOnce(context.Background()); err != nil {
+					t.Fatalf("run the outbox: %v", err)
+				}
+				published := listener.publishes()
+				if len(published) != 1 || published[0].Topic != controllerRoleTopic || published[0].Payload == nil {
+					t.Fatalf("published %+v, want the %s notice once on %s", published, tc.notice.Kind, controllerRoleTopic)
+				}
+				var payload map[string]any
+				if err := json.Unmarshal([]byte(*published[0].Payload), &payload); err != nil {
+					t.Fatalf("decode the published payload: %v", err)
+				}
+				if payload["origin"] != "daemon" || payload["class"] != string(tc.class) || payload["kind"] != string(tc.notice.Kind) {
+					t.Fatalf("published the payload %v, want the %s notice marked by the daemon with class %s", payload, tc.notice.Kind, tc.class)
+				}
+				if _, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || !found {
+					t.Fatalf("the read-back of row %d is found %t, %v; want the published notice recorded", id, found, err)
+				}
+				if lines := alertLines(t, &logged); len(lines) != 0 {
+					t.Fatalf("logged the alert lines %v for a %s, want none", lines, tc.class)
+				}
+				if rows := outboxRows(t, runner.pool); rows != 0 {
+					t.Fatalf("%d outbox rows once the controller was told, want none", rows)
+				}
+			})
+		}
 	}
-	controller, alerted = watchedWorkflowsFor(watched, "projects/scratch-project/topics/alerts-to-slack")
-	if controller != nil || !reflect.DeepEqual(alerted, watched) {
-		t.Fatalf("with an alert topic the controller follows %v and the intake alerts on %v, want the intake to alert on all of them", controller, alerted)
+}
+
+// The project's watched workflows go to one side by the project's role_profile and the alert
+// route's topic: to the controller only for a legacy project (the omitted setting among them)
+// whose route has none, and to the daemon's GitHub intake for a rebuilt project, topic or none,
+// and for a legacy one whose route has a topic; never to both and, for a project that names some,
+// never to neither.
+func TestWatchedWorkflowsGoToTheControllerOrTheAlertRouteByProfileAndTopic(t *testing.T) {
+	t.Parallel()
+	const topic = "projects/scratch-project/topics/alerts-to-slack"
+	watched := []config.WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule"}}}
+	for _, tc := range []struct {
+		profile      config.RoleProfile
+		topic        string
+		toController bool
+	}{
+		{"", "", true},
+		{config.RoleProfileLegacy, "", true},
+		{config.RoleProfileLegacy, topic, false},
+		{config.RoleProfileRebuilt, "", false},
+		{config.RoleProfileRebuilt, topic, false},
+	} {
+		controller, alerted := watchedWorkflowsFor(watched, tc.profile, tc.topic)
+		wantController, wantAlerted := []config.WatchedWorkflow(nil), watched
+		if tc.toController {
+			wantController, wantAlerted = watched, nil
+		}
+		if !reflect.DeepEqual(controller, wantController) || !reflect.DeepEqual(alerted, wantAlerted) {
+			t.Errorf("profile %q with topic %q: the controller follows %v and the intake alerts on %v, want %v and %v",
+				tc.profile, tc.topic, controller, alerted, wantController, wantAlerted)
+		}
 	}
 }
 

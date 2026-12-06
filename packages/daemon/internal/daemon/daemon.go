@@ -1426,8 +1426,9 @@ func whoamiValue(value *string) string {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	// alertTopic is the workflow's alert route topic, empty without one. It decides which
-	// watched workflows the controller follows (watchedWorkflowsFor).
+	// alertTopic is the workflow's alert route topic, empty without one. With the project's
+	// role_profile it decides which watched workflows the controller follows
+	// (watchedWorkflowsFor).
 	alertTopic string
 	// identity is the role's App bot identity for the owner whose installation holds the
 	// repository it works, from the workflow's token source (workflowRuntime.identity, which maps
@@ -2710,7 +2711,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // (launchVariants).
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, p.alertTopic)
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, cfg.Projects[cfg.Project].RoleProfile, p.alertTopic)
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 		roleOf:      cfg.RoleOf,
@@ -3698,10 +3699,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
-	// Both controller answers name the project's watched workflows while the daemon's alert route
-	// has no topic, so the controller follows their runs itself; once it has one, the daemon sends
-	// each failed run there, and the answers name none (watchedWorkflowsFor).
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, p.alertTopic)
+	// Both controller answers name the project's watched workflows only for a project of the legacy
+	// role profile whose alert route has no topic, so the controller follows their runs itself;
+	// for a rebuilt project, or once the route has a topic, the daemon sends each failed run to the
+	// route, and the answers name none (watchedWorkflowsFor).
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, cfg.Projects[cfg.Project].RoleProfile, p.alertTopic)
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:        consumerLag,

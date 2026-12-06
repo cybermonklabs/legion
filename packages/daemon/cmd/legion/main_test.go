@@ -1069,7 +1069,8 @@ func watchedWorkflowsCheckLine(key string, entries ...string) string {
 		quoted[i] = fmt.Sprintf("%q", entry)
 	}
 	return "projects." + key + ".watched_workflows: [" + strings.Join(quoted, ", ") + "] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: " +
-		"the daemon alerts on each failed one where its LEGION_ALERT_TOPIC names a topic, and the project's controller hears each completed one where it names none\n"
+		"the daemon alerts on each failed one for a rebuilt project, and for a legacy one where its LEGION_ALERT_TOPIC names a topic, and a rebuilt project's alert reaches no one while it names none; " +
+		"the controller of a legacy project hears each completed one where it names none\n"
 }
 
 // demoProjectLines are the two lines of the one DEMO project workflowConfig and

@@ -435,18 +435,20 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// The controller receives watched workflow identities only while alerts have no topic.
-func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyWhileAlertsHaveNoTopic(t *testing.T) {
+// The controller receives watched workflow identities only for a legacy project whose alerts
+// have no topic: a rebuilt project's controller is told none, topic or none, as a legacy one is
+// once alerts have a topic.
+func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyForALegacyProjectWhileAlertsHaveNoTopic(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	launch := func(channels []string, watched []config.WatchedWorkflow, alertTopic string) runtime.SpawnSpec {
+	launch := func(profile config.RoleProfile, channels []string, watched []config.WatchedWorkflow, alertTopic string) runtime.SpawnSpec {
 		t.Helper()
-		watched, _ = watchedWorkflowsFor(watched, alertTopic)
+		composer, err := prompts.New(t.TempDir(), profile)
+		if err != nil {
+			t.Fatalf("compose the shipped prompts: %v", err)
+		}
+		watched, _ = watchedWorkflowsFor(watched, profile, alertTopic)
 		s := specs{
-			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
+			stateDir: t.TempDir(), project: "s1", prompts: composer, roleProfile: profile, designSteps: config.DesignGateOff.Steps(),
 			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,
 		}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
@@ -462,18 +464,22 @@ func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyWhileAlertsHaveNoTopic(
 	}
 	for _, tc := range []struct {
 		name       string
+		profile    config.RoleProfile
 		channels   []string
 		watched    []config.WatchedWorkflow
 		alertTopic string
 		want       bool
 	}{
-		{"two workflows with Slack channels", []string{"C00000000"}, watched, "", true},
-		{"two workflows without Slack channels", nil, watched, "", true},
-		{"no workflows", nil, nil, "", false},
-		{"two workflows routed to the alert topic", nil, watched, topic, false},
+		{"two workflows with Slack channels", "", []string{"C00000000"}, watched, "", true},
+		{"two workflows without Slack channels", "", nil, watched, "", true},
+		{"two workflows of a project set legacy", config.RoleProfileLegacy, nil, watched, "", true},
+		{"no workflows", "", nil, nil, "", false},
+		{"two workflows routed to the alert topic", "", nil, watched, topic, false},
+		{"two workflows of a rebuilt project with no alert topic", config.RoleProfileRebuilt, []string{"C00000000"}, watched, "", false},
+		{"two workflows of a rebuilt project routed to the alert topic", config.RoleProfileRebuilt, nil, watched, topic, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			spec := launch(tc.channels, tc.watched, tc.alertTopic)
+			spec := launch(tc.profile, tc.channels, tc.watched, tc.alertTopic)
 			for _, identity := range []string{"acme/widgets/x.yaml", "Acme/Gadgets/nightly.yml"} {
 				if strings.Contains(spec.Prompt.Addressing, identity) != tc.want {
 					t.Errorf("unexpected presence of %s in %q", identity, spec.Prompt.Addressing)

@@ -9647,25 +9647,132 @@ console.log(JSON.stringify(args));
     );
   }
 
-  // A daemon whose alert route has no topic publishes an alert to its controller as it publishes a
-  // wake, marked `class: "alert"` (the daemon's own published text,
-  // contracts/fixtures/daemon-notice/controller-alert.json), and records it for the read-back: the
-  // controller is shown the notice its daemon answers, as it was shown every alert before the
-  // alert route. A daemon whose route has a topic publishes no alert to the controller and records
-  // none, so the same hint, which any session can write, reads back no notice and is dropped; the
-  // person's message pushed after it is the first card. The class decides nothing in the plugin:
-  // the daemon's read-back does.
-  for (const recorded of [true, false]) {
+  // A daemon publishes an alert to its controller, marked `class: "alert"` (the daemon's own
+  // published text, contracts/fixtures/daemon-notice/controller-alert.json), only for a legacy
+  // project whose alert route has no topic, and records it for the read-back. A controller process
+  // of `role_profile: rebuilt` hears no alert: it reads the hint's key back and drops the notice the
+  // daemon answers as an alert, as it drops a hint the daemon answers no notice for, so the
+  // person's message pushed after it is the first card. The class it reads is the daemon's answer,
+  // never the hint's. An escalation the daemon answers is shown. The control is a legacy controller
+  // (a process that is no rebuilt controller), which is shown the alert as it came and reads
+  // nothing back.
+  for (const row of [
+    {
+      name: "a rebuilt controller drops an alert its daemon answers on read-back",
+      controller: true,
+      fixture: "controller-alert",
+      recorded: true,
+      first: "evt-person",
+    },
+    {
+      name: "a rebuilt controller drops an alert hint its daemon answers no notice for",
+      controller: true,
+      fixture: "controller-alert",
+      recorded: false,
+      first: "evt-person",
+    },
+    {
+      name: "a rebuilt controller is shown an escalation its daemon answers on read-back",
+      controller: true,
+      fixture: "controller-escalation",
+      recorded: true,
+      first: "legion-outbox:1",
+    },
+    {
+      name: "control: a legacy controller is shown its daemon's alert as it came",
+      controller: false,
+      fixture: "controller-alert",
+      recorded: true,
+      first: "evt-alert",
+    },
+  ]) {
+    test(row.name, async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(
+        `./envoy.ts?controller-alert-${row.controller}-${row.fixture}-${row.recorded}`
+      );
+      const fixture = createPi();
+      const shown = Promise.withResolvers<void>();
+      await envoyExtension({
+        ...fixture.pi,
+        sendMessage: (message, options) => {
+          fixture.pi.sendMessage(message, options);
+          shown.resolve();
+        },
+      });
+      envoyPluginInterface().roleClaim.controllerProcess = row.controller;
+      const published = readFileSync(
+        new URL(`../../contracts/fixtures/daemon-notice/${row.fixture}.json`, import.meta.url),
+        "utf8"
+      ).trim();
+      const notice = JSON.parse(published) as Record<string, unknown>;
+      const asked: (string | undefined)[] = [];
+      envoyPluginInterface().roleClaim.readControllerNotice = async (key) => {
+        asked.push(key);
+        return row.recorded && key === "legion-outbox:1"
+          ? { kind: "notice", notice, issue: "LEGION-208" }
+          : { kind: "none" };
+      };
+      await fixture.handlers.get("session_start")?.({}, sessionContext("ses_controller"));
+      const agent = natsState.controls.get("notifications.agent.ses_controller");
+      if (agent === undefined) throw new Error("agent subject was not subscribed");
+      agent.push(
+        JSON.stringify({
+          event_id: "evt-alert",
+          source: "agent",
+          source_event_id: "publish.43",
+          topic: "notifications.role.legion-acme-controller",
+          dedupe_key: "envoy.role.forward.legion-outbox:1",
+          issued_at: 1,
+          payload_summary: `${String(notice.kind)} on LEGION-208`,
+          payload: published,
+          trace_id: "trace-alert",
+        })
+      );
+      agent.push(controllerFrames.person);
+      await shown.promise;
+      expect(asked).toEqual(row.controller ? ["legion-outbox:1"] : []);
+      const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
+      expect(first.envoy?.id).toBe(row.first);
+      if (row.first !== "evt-person") expect(fixture.messages[0]).toContain(String(notice.reason));
+    });
+  }
+
+  // pi-legion's rebuilt controller session follows no watched workflow, but a daemon of an earlier
+  // release, or a session's own subscription, can still put a watched workflow's default-branch
+  // subject on the held role. A run on that subject is a GitHub event like any other to a rebuilt
+  // controller process: it is dropped, and the person's message pushed after it on the same subject
+  // is the first card. The control is a legacy controller (a process that is no rebuilt
+  // controller), which is shown the run first.
+  for (const controller of [true, false]) {
     test(
-      recorded
-        ? "a controller is shown an alert its daemon published and answers on read-back"
-        : "a controller drops an alert hint its daemon answers no notice for",
+      controller
+        ? "a rebuilt controller process drops a watched run on the subject followed for its role"
+        : "control: a legacy controller process is shown a watched run on the subject followed for its role",
       async () => {
-        globalThis.fetch = standInFetch(async (input, init) =>
-          responseWithRegistration(input, init, {})
+        const role = "legion-acme-controller";
+        const watched = githubDefaultBranchWorkflowSubject(
+          "acme",
+          "widgets",
+          "nightly.yaml",
+          "completed",
+          "schedule"
         );
+        globalThis.fetch = standInFetch(async (input, init) => {
+          if (new URL(input.toString()).pathname === "/v1/roles/set") {
+            return response({
+              session_id: "ses_controller",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          return responseWithRegistration(input, init, {});
+        });
         const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?controller-alert-${recorded}`
+          `./envoy.ts?controller-watched-run-${controller}`
         );
         const fixture = createPi();
         const shown = Promise.withResolvers<void>();
@@ -9676,134 +9783,43 @@ console.log(JSON.stringify(args));
             shown.resolve();
           },
         });
-        envoyPluginInterface().roleClaim.controllerProcess = true;
-        const published = readFileSync(
-          new URL("../../contracts/fixtures/daemon-notice/controller-alert.json", import.meta.url),
-          "utf8"
-        ).trim();
-        const asked: (string | undefined)[] = [];
-        envoyPluginInterface().roleClaim.readControllerNotice = async (key) => {
-          asked.push(key);
-          return recorded && key === "legion-outbox:1"
-            ? { kind: "notice", notice: JSON.parse(published), issue: "LEGION-208" }
-            : { kind: "none" };
-        };
-        await fixture.handlers.get("session_start")?.({}, sessionContext("ses_controller"));
-        const agent = natsState.controls.get("notifications.agent.ses_controller");
-        if (agent === undefined) throw new Error("agent subject was not subscribed");
-        agent.push(
+        envoyPluginInterface().roleClaim.controllerProcess = controller;
+        const context = sessionContext("ses_controller");
+        await fixture.handlers.get("session_start")?.({}, context);
+        await claimEnvoyRole("ses_controller", role, context);
+        await subscribeLegionNotice("ses_controller", watched, context, role);
+        const relayed = natsState.controls.get(watched);
+        if (relayed === undefined) {
+          throw new Error("the watched subject is in no registration, so nothing relays it");
+        }
+        relayed.push(
           JSON.stringify({
-            event_id: "evt-alert",
-            source: "agent",
-            source_event_id: "publish.43",
-            topic: "notifications.role.legion-acme-controller",
-            dedupe_key: "envoy.role.forward.legion-outbox:1",
+            event_id: "evt-run-watched",
+            source: "github",
+            source_event_id: "github.evt-run-watched",
+            topic: watched,
+            dedupe_key: "github.evt-run-watched",
             issued_at: 1,
-            payload_summary: "claim-write-refused on LEGION-208",
-            payload: published,
-            trace_id: "trace-alert",
+            payload_summary: "workflow Nightly main run 7 completed/failure",
+            payload: JSON.stringify({
+              kind: "workflow",
+              action: "completed",
+              conclusion: "failure",
+              repo: "acme/widgets",
+              path: ".github/workflows/nightly.yaml",
+              event: "schedule",
+              run_id: "7",
+            }),
+            trace_id: "trace-evt-run-watched",
           })
         );
-        agent.push(controllerFrames.person);
+        relayed.push(controllerFrames.person);
         await shown.promise;
-        expect(asked).toEqual(["legion-outbox:1"]);
         const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
-        if (!recorded) {
-          expect(first.envoy?.id).toBe("evt-person");
-          return;
-        }
-        expect(first.envoy?.id).toBe("legion-outbox:1");
-        expect(fixture.messages[0]).toContain(
-          "the store refused the write of the implementer's claim"
-        );
+        expect(first.envoy?.id).toBe(controller ? "evt-person" : "evt-run-watched");
       }
     );
   }
-
-  // pi-legion's controller session follows, for its role, the default-branch subject of each
-  // watched workflow its daemon's registration names (`subscribeWatchedTopics`), which a daemon
-  // whose alert route has no topic names, as a daemon of an earlier release did: a run on that
-  // subject is told to the session, as it was before the controller's inbound was cut. The control
-  // is the same run pushed on a subject no plugin follows for the role, the session's own agent
-  // subject: it is dropped as every other GitHub event is, and the person's message pushed after it
-  // is the first card.
-  test("a controller process tells its session a watched run on the subject its plugin follows for the role, and drops the same run on any other subject", async () => {
-    const role = "legion-acme-controller";
-    const watched = githubDefaultBranchWorkflowSubject(
-      "acme",
-      "widgets",
-      "nightly.yaml",
-      "completed",
-      "schedule"
-    );
-    globalThis.fetch = standInFetch(async (input, init) => {
-      if (new URL(input.toString()).pathname === "/v1/roles/set") {
-        return response({
-          session_id: "ses_controller",
-          machine_id: "test",
-          dir: "/tmp/envoy-omp-test",
-          topics: [`notifications.role.${role}`],
-        });
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?controller-watched-run"
-    );
-    const fixture = createPi();
-    let shown = Promise.withResolvers<void>();
-    await envoyExtension({
-      ...fixture.pi,
-      sendMessage: (message, options) => {
-        fixture.pi.sendMessage(message, options);
-        shown.resolve();
-      },
-    });
-    envoyPluginInterface().roleClaim.controllerProcess = true;
-    const context = sessionContext("ses_controller");
-    await fixture.handlers.get("session_start")?.({}, context);
-    await claimEnvoyRole("ses_controller", role, context);
-    await subscribeLegionNotice("ses_controller", watched, context, role);
-    const run = (id: string): string =>
-      JSON.stringify({
-        event_id: id,
-        source: "github",
-        source_event_id: `github.${id}`,
-        topic: watched,
-        dedupe_key: `github.${id}`,
-        issued_at: 1,
-        payload_summary: "workflow Nightly main run 7 completed/failure",
-        payload: JSON.stringify({
-          kind: "workflow",
-          action: "completed",
-          conclusion: "failure",
-          repo: "acme/widgets",
-          path: ".github/workflows/nightly.yaml",
-          event: "schedule",
-          run_id: "7",
-        }),
-        trace_id: `trace-${id}`,
-      });
-
-    const agent = natsState.controls.get("notifications.agent.ses_controller");
-    if (agent === undefined) throw new Error("agent subject was not subscribed");
-    agent.push(run("evt-run-elsewhere"));
-    agent.push(controllerFrames.person);
-    await shown.promise;
-    const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
-    expect(first.envoy?.id).toBe("evt-person");
-
-    shown = Promise.withResolvers<void>();
-    const relayed = natsState.controls.get(watched);
-    if (relayed === undefined) {
-      throw new Error("the watched subject is in no registration, so nothing relays it");
-    }
-    relayed.push(run("evt-run-watched"));
-    await shown.promise;
-    expect(fixture.messages).toHaveLength(2);
-    const second = decode(fixture.messages[1] ?? "") as { envoy?: { id?: string } };
-    expect(second.envoy?.id).toBe("evt-run-watched");
-  });
 
   test("a session that holds no controller role registers no controller notice lane", async () => {
     const lane = "notifications.legion.acme.controller";

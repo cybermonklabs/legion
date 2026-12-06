@@ -175,12 +175,13 @@ export function createControllerSession(
    * (`claimWith`), in a task the claim does not wait for (`subscribeWatchedTopics`). The list is
    * the one the daemon's registration names: a daemon that delivers each failed run of a watched
    * workflow to its own alert route names none, so the controller follows no GitHub topic, and a
-   * daemon of an earlier release names its project's list. Each claim subscribes the same list for
-   * its own session, as each claim subscribes the Slack channels. A later registration, a session
-   * change or the session's stop ends the task. `liveSession` reads the session the claim's context
-   * is on now: a claim that finds it moved off `sessionID` (a `/new` or `/resume` while the claim
-   * ran, past its role claim) starts no task, since the session change's re-claim found no task of
-   * this claim to end, and makes its own.
+   * daemon of an earlier release names its project's list. A controller of `role_profile:
+   * rebuilt` is handed no list (`claimWith`), whatever the registration names. Each claim
+   * subscribes the same list for its own session, as each claim subscribes the Slack channels. A
+   * later registration, a session change or the session's stop ends the task. `liveSession` reads
+   * the session the claim's context is on now: a claim that finds it moved off `sessionID` (a
+   * `/new` or `/resume` while the claim ran, past its role claim) starts no task, since the session
+   * change's re-claim found no task of this claim to end, and makes its own.
    */
   const subscribeWatchedWorkflows = (
     sessionID: string,
@@ -305,7 +306,8 @@ export function createControllerSession(
    * role: one default-branch topic for each event of each entry, the completed runs of that
    * workflow on its repository's default branch. A daemon that delivers each failed run of a
    * watched workflow to its own alert route names none, so its controller hears no GitHub event; a
-   * daemon of an earlier release names its project's list. The list is the one the process's first
+   * daemon of an earlier release names its project's list. A controller of `role_profile: rebuilt`
+   * follows none, whatever its registration names. The list is the one the process's first
    * registration names. The process keeps that list for its whole life, as it keeps its Slack
    * channels. Each later claim subscribes it for its own session, a claim after `/new`, `/resume`,
    * `/fork` or `/branch` and a claim of the same session again included. A later registration that
@@ -480,10 +482,12 @@ export function createControllerSession(
     progress.registered = true;
     // The registration replaces the one the watched subscriptions running now were made for. The
     // abort ends their asking, and this claim makes its own once it is done. The list stays the
-    // one the process's first registration named (`watchedWorkflowsKept`).
+    // one the process's first registration named (`watchedWorkflowsKept`). A controller of
+    // `role_profile: rebuilt` follows none, whatever the registration names: it hears no GitHub
+    // event, and its daemon alerts on those runs itself.
     watchedSubscriptions?.abort();
     watchedSubscriptions = undefined;
-    const watched = watchedWorkflowsKept(watchedWorkflows, registration);
+    const watched = rebuiltRoles() ? [] : watchedWorkflowsKept(watchedWorkflows, registration);
     watchedWorkflows = watched;
     const envoyContext = "setInterval" in context ? context : undefined;
     // Once per process, ever, and before the role claim and the subscription below, so no card on

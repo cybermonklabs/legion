@@ -268,6 +268,55 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	}
 }
 
+// A failed run whose alert has no topic to go to (a rebuilt project's daemon started with no
+// alert topic, alertline.ErrNoTopic) is acknowledged at its first delivery: no redelivery reaches a
+// person while the daemon runs with no topic, and a give-up would queue an intake-gave-up notice,
+// which is a wake the controller is told. The route writes the run's alert line and its line at
+// ERROR; no failure is recorded and nothing is given up, though the bound here gives a message up
+// at its second failed delivery and the project's controller is registered, so a nak would show
+// as a give-up notice. The control is TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain, whose
+// refused publish is naked and delivered again.
+func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	registerCaptureController(t, pool)
+	js, stream := testJetStream(t)
+	var logs lockedBuffer
+	spec := consumerSpec(&logs)
+	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, time.Nanosecond
+	route, err := alertline.NewRoute(context.Background(), spec.Logger, "CAPTURE", "")
+	if err != nil {
+		t.Fatalf("NewRoute with no topic: %v", err)
+	}
+	spec.Alerts = route
+	spec.WatchedWorkflows = []config.WatchedWorkflow{
+		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
+	}
+	stop := startConsume(t, js, spec, pool)
+	defer stop()
+	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
+	last := publish(t, js, nightly, watchedRunEnvelope(t, "watched-run-no-topic", map[string]any{
+		"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule", "conclusion": "failure", "run_id": "61"}))
+	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+	if alerts := alertLines(t, logs.String()); len(alerts) == 0 || alerts[0]["key"] != "run/acme/gadgets/61/1" {
+		t.Fatalf("the run wrote the alert lines %v, want the run's alert line", alerts)
+	}
+	if !strings.Contains(logs.String(), `"msg":"`+alertline.NoRecipientMessage+`"`) {
+		t.Fatalf("the run wrote no line that its alert reached no one: %s", logs.String())
+	}
+	var failures int
+	if err := pool.QueryRow(context.Background(), `select count(*) from intake_failures`).Scan(&failures); err != nil {
+		t.Fatalf("read the intake failures: %v", err)
+	}
+	if failures != 0 {
+		t.Fatalf("the run left %d intake failures, want none: an alert with no topic is no failed delivery", failures)
+	}
+	if notices, _ := giveUpNotices(t, pool); notices != 0 {
+		t.Fatalf("the run queued %d intake-gave-up notices, want none: the controller is told no watched run", notices)
+	}
+}
+
 // The GitHub consumer filters each watched subject exactly where it hears no other subject of
 // that subject's repository, each subject once, whatever repositories it hears: JetStream refuses
 // a consumer whose filters overlap, so each SetRepositories below would fail if a watched subject

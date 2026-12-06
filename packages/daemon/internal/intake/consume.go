@@ -103,8 +103,9 @@ type ConsumerSpec struct {
 	// without case does, while the deployment configures none.
 	Renames ghrepo.Renames
 	// WatchedWorkflows are the watched workflows whose failed runs alert: the project's
-	// `watched_workflows` (config.Project.WatchedWorkflows) where the daemon's alert route has a
-	// topic, and none where the project's controller follows them itself (the daemon's
+	// `watched_workflows` (config.Project.WatchedWorkflows) for a project of the rebuilt role
+	// profile and for one whose daemon's alert route has a topic, and none where the project's
+	// controller follows them itself, a legacy project whose route has none (the daemon's
 	// watchedWorkflowsFor). The GitHub consumer hears the default-branch subject of each event of
 	// each entry, also for a repository it hears nothing else of (watchedRuns.filters), and each
 	// completed run there that failed goes to Alerts (watchedRunAlert): never a fact, and never a
@@ -114,8 +115,10 @@ type ConsumerSpec struct {
 	watched watchedRuns
 	// Alerts is the daemon's alert route (alertline.Route), which each failed run of a watched
 	// workflow is delivered to before its message is acknowledged; a delivery that fails naks the
-	// message, so the run is delivered again rather than lost. None, as in a test, is a route that
-	// writes the alert line alone (normalizedSpec).
+	// message, so the run is delivered again rather than lost, but for a route with no topic
+	// (alertline.ErrNoTopic), whose alert no retry delivers: that run is acknowledged, its alert
+	// line and the route's line at ERROR all that is left of it. None, as in a test, is a route
+	// with no topic (normalizedSpec).
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
@@ -1107,7 +1110,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// takes below, since a run decodes to no fact, with the message kept in progress while the
 	// delivery and its read run; a delivery that fails is a failed delivery of the message, naked
 	// and delivered again, and given up, with the controller told as for any message, once the
-	// bound is reached (consumerRun.failed).
+	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
+	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
+	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
+	// alert line and its line at ERROR saying it reached no one.
 	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
@@ -1117,7 +1123,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 		stop()
 		cancel()
-		if err != nil {
+		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
 			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
 				"nak the failed watched run whose alert was not delivered", err))
 		}

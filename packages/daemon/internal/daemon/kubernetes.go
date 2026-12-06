@@ -409,9 +409,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		}
 	}
 	// lookup names the alert topic the daemon's alert route reads too (alertRouteFromEnvironment):
-	// the controller follows the project's watched workflows only while it names none.
+	// the controller follows the project's watched workflows only for a project of the legacy role
+	// profile while it names none (watchedWorkflowsFor).
 	alertTopic, _ := lookup(alertline.TopicVariable)
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, alertTopic)
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, cfg.Projects[cfg.Project].RoleProfile, alertTopic)
 	var watchedWorkflows []sandbox.WatchedWorkflow
 	for _, entry := range controllerWatched {
 		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
@@ -426,8 +427,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		NATSURLs: cfg.NatsURLs,
 		// The controller this runtime launches reads the watched workflows it follows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
-		// its new registration answers the new list: the project's list while the daemon's alert
-		// route has no topic, and none once it has one (watchedWorkflowsFor).
+		// its new registration answers the new list: the project's list for a legacy project whose
+		// daemon's alert route has no topic, and none for a rebuilt project or once the route has
+		// one (watchedWorkflowsFor).
 		ControllerWatchedWorkflows: watchedWorkflows,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).

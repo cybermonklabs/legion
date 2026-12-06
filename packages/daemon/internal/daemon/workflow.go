@@ -70,8 +70,9 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
-	// alerts is the route shared by the outbox and watched-workflow intake.
-	// Its topic decides whether daemon alerts go to the controller or the Pub/Sub alert sink.
+	// alerts is the route shared by the outbox and watched-workflow intake. With the project's
+	// role_profile, its topic decides whether daemon alerts go to the controller or to the route
+	// (alertsLeaveController).
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
@@ -94,7 +95,8 @@ type workflowRuntime struct {
 	gatedSteps []record.DesignStep
 	// roleProfile is the project's role_profile, which the resume task's send writes the root
 	// architect's task for (resumeTaskNow, workflow.ResumeAwaitedRootTask), as the engine writes
-	// that task at the resume's raise (workflow.Config.RoleProfile).
+	// that task at the resume's raise (workflow.Config.RoleProfile), and which attach hands the
+	// outbox, whose controller notices of an alert kind it routes by (alertsLeaveController).
 	roleProfile config.RoleProfile
 	// bootRecord is this boot's daemon_boot row, which openWorkflow writes in bootStore before any
 	// fact, in the transaction of the reset after an earlier release's boot (recordBoot). While it
@@ -1769,12 +1771,14 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// records again, says nothing.
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
-	// notice wakes its outbox lane through the records' own lane wake once it commits. Once the
-	// daemon's alert route has a topic, the GitHub consumer hears the project's watched workflows
-	// too, and delivers each failed run of one to that topic, a cancelled run only where no newer
-	// run replaced it (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced); while it has none,
-	// the controller follows them itself and the consumer hears none (watchedWorkflowsFor).
-	_, alerted := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, w.alertTopic())
+	// notice wakes its outbox lane through the records' own lane wake once it commits. For a
+	// project of the rebuilt role profile, and for one whose daemon's alert route has a topic, the
+	// GitHub consumer hears the project's watched workflows too, and delivers each failed run of
+	// one to the route, a cancelled run only where no newer run replaced it
+	// (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced); for a legacy project whose route
+	// has none, the controller follows them itself and the consumer hears none
+	// (watchedWorkflowsFor).
+	_, alerted := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, cfg.Projects[cfg.Project].RoleProfile, w.alertTopic())
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: alerted, Alerts: w.alerts,
@@ -2789,7 +2793,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
-	w.outbox.alerts = w.alerts
+	w.outbox.alerts, w.outbox.roleProfile = w.alerts, w.roleProfile
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep

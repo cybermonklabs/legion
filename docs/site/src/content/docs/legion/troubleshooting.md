@@ -774,7 +774,8 @@ again from the store after a refused write`, in [A pod does not come up](#a-pod-
 A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
 of a child's own architect's claim to the architect above that child. Each refusal of an issue's
 claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
-The daemon [sends it to the alert topic or the controller](/legion/legion/running-legion/#alerts).
+The daemon [sends it to the alert topic, or to a legacy project's controller while the topic is
+unset](/legion/legion/running-legion/#alerts); a rebuilt project's controller never hears it.
 A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more

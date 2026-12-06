@@ -76,9 +76,10 @@ type specs struct {
 	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
 	slackChannels []string
 	// watchedWorkflows is the controller's half of the project's watched_workflows
-	// (watchedWorkflowsFor): none once the daemon's alert route has a topic. The controller is
-	// told the list after its Slack channels (WatchedWorkflowsFragment). Its plugin reads it
-	// from its registration's answer, and no variable carries it.
+	// (watchedWorkflowsFor): none for a rebuilt project, and none for a legacy one once the
+	// daemon's alert route has a topic. The controller is told the list after its Slack channels
+	// (WatchedWorkflowsFragment). Its plugin reads it from its registration's answer, and no
+	// variable carries it.
 	watchedWorkflows []config.WatchedWorkflow
 	// commitIssueTrailerRepos is the project's commit_issue_trailer_repos, the repositories whose
 	// commits a pane stamps with its issue key (runtime.SpawnSpec.IssueTrailer); nil for a
@@ -647,10 +648,11 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // the headless part; as its addressing the design-gate steps the project gates, then the reach
 // its GitHub App gives it as a sentence of its own (RepositoriesSentence, which also says when
 // its App is installed on no owner, so that it has no GitHub owner) and, when it names any, its
-// Slack channels and then, while the daemon's alert route has no topic, its watched workflows
-// (watchedWorkflowsFor); then the deployment instructions and the launch secrets. Once the route
-// has a topic it names no watched workflow: the daemon sends each failed run of one to that topic
-// itself, so the controller hears none. The operator's controller (`legion controller start`) is
+// Slack channels and then, for a legacy project while the daemon's alert route has no topic, its
+// watched workflows (watchedWorkflowsFor); then the deployment instructions and the launch secrets.
+// For a rebuilt project, and for a legacy one once the route has a topic, it names no watched
+// workflow: the daemon sends each failed run of one to the route itself, so the controller hears
+// none. The operator's controller (`legion controller start`) is
 // told the steps, the reach and the watched workflows the daemon answers the same way
 // (WatchedWorkflowsFragment), never channels, since only the daemon's may have channels
 // (config.checkSlackChannels). The channels reach its environment as LEGION_SLACK_CHANNELS from
@@ -972,8 +974,9 @@ func SlackChannelsFragment(channels []string) string {
 // WatchedWorkflowsFragment names the project's watched workflows, each as `<owner>/<repo>/<file>`
 // with the events whose runs count, in the file's order, and which of their runs failed, by the
 // rule the GitHub intake alerts by (intake's failedConclusions and watchedRunAlert): a controller
-// is told the list only while the daemon's alert route has no topic (watchedWorkflowsFor), so each
-// failed run is an alert that the controller routes itself, as its role prompt says. Its
+// is told the list only for a legacy project while the daemon's alert route has no topic
+// (watchedWorkflowsFor), so each failed run is an alert that the controller routes itself, as its
+// role prompt says. Its
 // plugin subscribes each entry's default-branch topic for each event itself, while the session
 // holds the controller role, so the model subscribes to nothing. It is the controller's system
 // prompt that names them, the one text a turn an Envoy card starts still reads after a compaction.

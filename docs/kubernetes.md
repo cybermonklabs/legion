@@ -13172,7 +13172,8 @@ each issue's pod (every role of it alike) and the image probe's.
 - **The daemon's alert topic.**
   `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
   The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
-  With this variable unset, the daemon sends alert notices to the controller and supplies its watched workflow list.
+  With this variable unset, the daemon of a project under the `legacy` role profile sends alert notices to the controller and supplies its watched workflow list.
+  The daemon of a project under `rebuilt` never tells the controller an alert or a watched workflow's run: with the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before a project switches.
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
   Queued architect escalations and stall reports wait for a daemon that understands those notices.
@@ -14699,8 +14700,8 @@ In order, and keeping nothing until the daemon has answered, the command:
    Otherwise it mints a fresh controller capability, which replaces the previous one and its registration and ends every controller grant: the last start wins.
    The answer also carries the daemon's `gates.design` as the list of steps it gates (`designGateSteps`, empty for a deployment that gates none), and an answer that names no list, or one naming a step that is not `decisions`, `criteria` or `spec`, is refused with a request to upgrade the daemon.
    It carries `watchedWorkflows`, each `{owner, repo, workflow, events}`.
-   With `LEGION_ALERT_TOPIC` set, the daemon returns `[]` because it handles the runs itself.
-   Otherwise this list appears in the controller's prompt.
+   For a project under the `rebuilt` role profile, and for a `legacy` project with `LEGION_ALERT_TOPIC` set, the daemon returns `[]` because it handles the runs itself.
+   For a `legacy` project with the variable unset, this list appears in the controller's prompt.
    If the daemon omits the field, the command asks for a daemon upgrade.
 
 4. writes the secret 0600 under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions;

@@ -120,8 +120,9 @@ export type LegionRoleClaimBridge = {
    * `task` subagent registers no Envoy session, so every delivery of such a process is the
    * controller session's. While it is true, the Envoy entry:
    *
-   * - delivers daemon wakes, escalations and input from a person. For older daemons only,
-   *   it also delivers runs on the watched topics named by the controller's registration.
+   * - delivers daemon wakes, escalations and input from a person, and nothing else: no notice
+   *   the daemon answers on read-back as an alert, and no GitHub event, a watched workflow's run
+   *   included.
    * - checks a person's targeted Dispatch message or comment against the copy that Dispatch
    *   stored, before delivery, including side turns.
    * - restores a resumed session's registered interests after unregistering every GitHub topic

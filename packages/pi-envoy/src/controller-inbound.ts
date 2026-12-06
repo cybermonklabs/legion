@@ -2,21 +2,21 @@ import { LEGION_NOTICE_TOPIC_PREFIX, ROLE_TOPIC_PREFIX } from "@legion/contracts
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 
 /**
- * Classify an inbound event delivered to a Legion controller. The
- * controller is told daemon wakes, escalations and a person's input, and nothing else. An alert
- * reaches it only as a daemon notice the daemon answers on read-back, which a daemon publishes
- * only while its alert route has no topic; with one, the deployment posts the alert to Slack.
- * Other agents' messages, other controllers' messages and GitHub events stop here, before the
- * event is recorded in the inbox, before any card, turn or side turn, so no path of delivery
- * shows the model what this drops. A run of a watched workflow its registration names is the
- * Envoy entry's to let through (`watchedRun`), never this classifier's.
+ * Classify an inbound event delivered to a Legion controller of `role_profile: rebuilt`. The
+ * controller is told daemon wakes, escalations and a person's input, and nothing else. A daemon
+ * notice reaches it only as the notice the daemon answers on read-back, and never one the daemon
+ * answers as an alert (`readBackTold`): alerts go to the deployment's alert route. Other agents'
+ * messages, other controllers' messages and GitHub events, a watched workflow's runs among them,
+ * stop here, before the event is recorded in the inbox, before any card, turn or side turn, so no
+ * path of delivery shows the model what this drops.
  *
  * - `daemon`: a hint that the daemon published a notice to the controller under `key`, the outbox
  *   key its payload names (`origin: "daemon"`, `key: "legion-outbox:<id>"`, written by the
  *   daemon's outbox at publish), on a message that names no source session. The hint proves
  *   nothing: the listener stamps every publish that names no source `agent`, the daemon's too, and
  *   a session can write the same shape. The Envoy entry reads the notice under `key` back from the
- *   daemon with the controller's grant and shows the session that notice alone, never the hint.
+ *   daemon with the controller's grant and shows the session that notice alone, never the hint,
+ *   and none the daemon answers as an alert (`readBackTold`).
  * - `unmarked`: a message that names no source session, on a lane a daemon publishes controller
  *   notices on (`controllerNoticeLane`), without the daemon's mark: the shape of every controller
  *   notice a daemon publishes that serves no read-back of its notices. The Envoy entry asks the
@@ -132,4 +132,15 @@ export function controllerInbound(rendered: RenderInboundResult): ControllerInbo
       return { kind: "drop", why: "another agent's message, or a daemon notice that names no key" };
     }
   }
+}
+
+/**
+ * Whether `notice`, the notice the daemon answered on read-back for a daemon hint's key
+ * (`readControllerNotice`), is one a Legion controller is told: a wake or an escalation, never an
+ * alert (`class: "alert"`), which a daemon publishes to the controller only for a legacy project
+ * whose alert route has no topic. The class read is the daemon's own answer for the key, never the
+ * hint's, which any session can write.
+ */
+export function readBackTold(notice: Readonly<Record<string, unknown>>): boolean {
+  return notice.class !== "alert";
 }

@@ -138,9 +138,9 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	}
 }
 
-// The daemon's alert route takes its topic from LEGION_ALERT_TOPIC: unset is a route that writes
-// the alert line alone, a topic's full name is the route's topic, and any other value stops the
-// boot naming the variable, so a wrong value loses no alert to a publish that cannot succeed.
+// The daemon's alert route takes its topic from LEGION_ALERT_TOPIC: unset is a route with no topic,
+// a topic's full name is the route's topic, and any other value stops the boot naming the variable,
+// so a wrong value loses no alert to a publish that cannot succeed.
 func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
 	// Not parallel: it sets an environment variable of the whole process.
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
