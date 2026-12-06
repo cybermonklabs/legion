@@ -1,5 +1,5 @@
 import type { Actor, ActorOrigin } from "../web/src/api/types";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAgentMessage,
@@ -24,92 +24,27 @@ import {
   type SeededInboxRow,
 } from "./local-instance-support";
 import { sessionIds } from "./session-ids";
+import {
+  BLOCKING_ASK_TMUX,
+  BROADCAST,
+  BROADCAST_REPLY,
+  DIRECT_MESSAGE,
+  DIRECT_MESSAGE_REPLY,
+  RETRACTION,
+  RUNBOOK,
+  reviewSessions,
+  WORKSPACE_ASKS,
+  WORKSPACE_COMMENTS,
+  WORKSPACE_PROJECTS,
+  WORKSPACE_TITLES,
+  workflowSpec,
+  workspaceSessions,
+} from "./workspace-texts";
 
 // One realistic workspace, built through the public API, that fills every surface only a human
 // acts on: the Inbox (open, snoozed and document asks), the Agents page (open rows and both
 // folds), a direct message, a broadcast and an issue's Conversation. `e2e/workspace.e2e.ts`
 // proves each surface renders non-empty.
-
-// Four sessions carry no `last_seen`, which the fake Envoy answers as "live now" on every read,
-// so they never fall under `Quiet` however long an instance runs. The Archivist is the one that
-// must: twenty minutes stale already, it only grows staler after this module is evaluated.
-export const workspaceSessions: FakeSession[] = [
-  {
-    capabilities: ["aside", "btw", "steer"],
-    dir: "/workspaces/planner",
-    machine_id: "build-host",
-    roles: ["planner"],
-    session_id: sessionIds.planner,
-    title: "Planner",
-  },
-  {
-    capabilities: ["aside", "btw", "steer"],
-    dir: "/workspaces/tester",
-    machine_id: "build-host",
-    roles: ["tester"],
-    session_id: sessionIds.tester,
-    title: "Tester",
-  },
-  {
-    capabilities: ["aside"],
-    dir: "/workspaces/reviewer",
-    machine_id: "review-host",
-    roles: ["reviewer"],
-    session_id: sessionIds.reviewer,
-    title: "Reviewer",
-  },
-  {
-    capabilities: ["btw", "steer"],
-    dir: "/workspaces/observer",
-    machine_id: "build-host",
-    roles: [],
-    session_id: sessionIds.observer,
-    title: "Observer",
-  },
-  // Twenty minutes stale: the Agents page lists it under `Quiet` (`agent-groups.ts`'s
-  // `QUIET_AFTER_MS`, ten minutes).
-  {
-    capabilities: ["aside", "btw"],
-    dir: "/workspaces/archivist",
-    last_seen: Date.now() - 20 * 60_000,
-    machine_id: "review-host",
-    roles: ["archivist"],
-    session_id: sessionIds.archivist,
-    title: "Archivist",
-  },
-];
-export const workspaceSessionIds = workspaceSessions.map((session) => session.session_id);
-
-/** Two sessions beside the workspace's, named as many of production's claim holders are: one by
- *  a title of 56 characters led by an emoji, as a person titles a session, and one by nothing but
- *  its id, a session-id-shaped string, which is what a session whose title is its id reads as.
- *  Each holds work in the review corpus (`e2e/review-seed.ts`), which alone registers them
- *  (`reviewSessions`): the Agents page of every other spec lists the five sessions above, and
- *  the review corpus's lists these two under Active beside them. Neither carries a `last_seen`,
- *  so both stay live however long a run takes. The titles are invented and name no one. */
-const claimHolderSessions: FakeSession[] = [
-  {
-    capabilities: ["aside"],
-    dir: "/workspaces/cache",
-    machine_id: "build-host",
-    roles: [],
-    session_id: sessionIds.cacheWarm,
-    title: "🛠️ FIX: Keep the build cache warm when a runner restarts",
-  },
-  {
-    capabilities: ["aside"],
-    dir: "/workspaces/untitled",
-    machine_id: "review-host",
-    roles: [],
-    session_id: sessionIds.untitled,
-    title: sessionIds.untitled,
-  },
-];
-
-/** The registry the review corpus writes, which the visual review puts back after Playwright's
- *  own setup cleared it (`e2e/visual.e2e.ts`): the workspace's sessions and the claim holders
- *  beside them. */
-export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
 
 /** `id`'s session of `reviewSessions` as a write names it, its title stamped in `origin`
  *  beside whatever else `origin` says (`seedWorkspace`). */
@@ -123,12 +58,6 @@ const actor = (id: string, origin: Omit<ActorOrigin, "session_title"> = {}): Act
 const as = (id: string) => ({ actor: actor(id), as: "agent" as const });
 
 export { as as asWorkspaceSession };
-
-const workflowSpec =
-  "# Local testing workflow\n\nOne command, a seeded corpus, a signed-in browser.\n\n" +
-  ':::ask{urgency="high" multiple="false"}\nWhich sign-in path?\n\n' +
-  "- Cookie: the production identity, issued by the sign-in pool\n" +
-  "- Header: a test/local harness identity\n:::\n";
 
 export interface SeededWorkspace {
   readonly issues: Record<
@@ -167,10 +96,7 @@ export async function seedWorkspace({
   const alice = { login: "alice" };
 
   await setLiveSessions(workspaceSessions);
-  await Promise.all([
-    createProject({ key: "CORE", name: "Core" }),
-    createProject({ key: "OPS", name: "Ops" }),
-  ]);
+  await Promise.all(WORKSPACE_PROJECTS.map((project) => createProject(project)));
 
   // A human's issue is assigned to its creator, so every issue here is alice's.
   //
@@ -184,28 +110,22 @@ export async function seedWorkspace({
   const workflow = await createIssue({
     project: "CORE",
     spec: workflowSpec,
-    title: "Local testing workflow for Dispatch",
+    title: WORKSPACE_TITLES.workflow,
   });
   const child = await createIssue({
     parent: workflow.key,
     project: "CORE",
-    title: "Seed the local corpus",
+    title: WORKSPACE_TITLES.child,
   });
   const broadcastOrder = await createIssue({
     project: "CORE",
-    title: "Broadcast recipients keep their send order",
+    title: WORKSPACE_TITLES.broadcastOrder,
   });
-  const snooze = await createIssue({
-    project: "CORE",
-    title: "Snooze an Inbox row until tomorrow",
-  });
-  const folds = await createIssue({ project: "CORE", title: "Agents page freshness folds" });
-  const phone = await createIssue({ project: "CORE", title: "Phone layout of the review sheet" });
-  const retracted = await createIssue({
-    project: "CORE",
-    title: "A retracted ask stays in history",
-  });
-  const rotate = await createIssue({ project: "OPS", title: "Rotate the agent token" });
+  const snooze = await createIssue({ project: "CORE", title: WORKSPACE_TITLES.snooze });
+  const folds = await createIssue({ project: "CORE", title: WORKSPACE_TITLES.folds });
+  const phone = await createIssue({ project: "CORE", title: WORKSPACE_TITLES.phone });
+  const retracted = await createIssue({ project: "CORE", title: WORKSPACE_TITLES.retracted });
+  const rotate = await createIssue({ project: "OPS", title: WORKSPACE_TITLES.rotate });
   // Before the patch below, not after the whole seed: the ask the workflow issue's spec
   // declares is written by the document service on its own, some time after `createIssue`
   // answered, and the patch writes an event of its own against the same issue. Each lands with
@@ -230,93 +150,62 @@ export async function seedWorkspace({
   // is ordered by its ask's own creation, so a round of six ties and two rows of equal urgency
   // swap places between runs. The visual review's baseline of the Inbox is what reads that
   // order, and the first two container runs differed by exactly those two rows.
-  const blocking = await createAsk(
-    folds.key,
-    { question: "Fold a session unseen for ten minutes under Inactive?", urgency: "blocking" },
-    { actor: actor(sessionIds.planner, { tmux: "legion:1.2" }), as: "agent" }
-  );
-  const snoozed = await createAsk(
-    snooze.key,
-    { question: "Snooze until tomorrow morning, or for a full day?", urgency: "high" },
-    as(sessionIds.tester)
-  );
+  const blocking = await createAsk(folds.key, WORKSPACE_ASKS.blocking, {
+    actor: actor(sessionIds.planner, { tmux: BLOCKING_ASK_TMUX }),
+    as: "agent",
+  });
+  const snoozed = await createAsk(snooze.key, WORKSPACE_ASKS.snoozed, as(sessionIds.tester));
   const answered = await createAsk(
     broadcastOrder.key,
-    {
-      options: [{ label: "Ship" }, { label: "Hold" }],
-      question: "Ship the recipient-order fix?",
-    },
+    WORKSPACE_ASKS.answered,
     as(sessionIds.reviewer)
   );
   const withdrawn = await createAsk(
     retracted.key,
-    { question: "Keep the retracted ask out of the Inbox?" },
+    WORKSPACE_ASKS.withdrawn,
     as(sessionIds.planner)
   );
-  const rotation = await createAsk(
-    rotate.key,
-    { question: "Rotate the token before or after the deploy?", urgency: "med" },
-    as(sessionIds.reviewer)
-  );
-  const runbook = await createProjectDocument("CORE", {
-    content: "# Runbook\n\nRestart, reseed, reopen the signed-in URL.\n",
-    name: "Runbook",
-  });
+  const rotation = await createAsk(rotate.key, WORKSPACE_ASKS.rotation, as(sessionIds.reviewer));
+  const runbook = await createProjectDocument("CORE", RUNBOOK);
   const [documentAsk] = await Promise.all([
-    createArtifactAsk(
-      runbook.artifact.id,
-      { question: "Keep the runbook in the repository?" },
-      as(sessionIds.tester)
-    ),
+    createArtifactAsk(runbook.artifact.id, WORKSPACE_ASKS.document, as(sessionIds.tester)),
     snoozeAsk(snoozed.id, new Date(Date.now() + 24 * 3_600_000).toISOString(), alice),
-    answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"] }, alice),
-    resolveAsk(
-      withdrawn.id,
-      { kind: "retracted", reason: "Answered live." },
-      as(sessionIds.planner)
+    answerAsk(
+      answered.id,
+      { expected_edited_at: null, selected: [WORKSPACE_ASKS.answered.options[0]?.label ?? ""] },
+      alice
     ),
+    resolveAsk(withdrawn.id, RETRACTION, as(sessionIds.planner)),
   ]);
 
   const review = await createComment(
     broadcastOrder.key,
-    { body: "Reviewing the diff." },
+    { body: WORKSPACE_COMMENTS.review },
     as(sessionIds.reviewer)
   );
   await createComment(broadcastOrder.key, {
-    body: "Thanks - the order the sender ticked is the whole point.",
+    body: WORKSPACE_COMMENTS.thanks,
     reply_to: review.id,
   });
   const mention = await createComment(broadcastOrder.key, {
-    body: "@Tester please re-run the broadcast spec",
+    body: WORKSPACE_COMMENTS.mention,
     delivery: "btw",
     mentions: [{ target: `session:${sessionIds.tester}` }],
   });
   await replyToCommentDelivery(
     mention.id,
-    { attempt: 1, body: "Re-ran: 2 passed." },
+    { attempt: 1, body: WORKSPACE_COMMENTS.mentionReply },
     actor(sessionIds.tester)
   );
 
-  const directMessage = await createAgentMessage(
-    sessionIds.planner,
-    { body: "How far is the plan?", delivery: "aside" },
-    alice
-  );
+  const directMessage = await createAgentMessage(sessionIds.planner, DIRECT_MESSAGE, alice);
   await replyToMessageDelivery(
     directMessage.id,
-    { attempt: 1, body: "Half-way; the seed is next." },
+    { attempt: 1, body: DIRECT_MESSAGE_REPLY },
     actor(sessionIds.planner)
   );
 
-  // Not alphabetical on purpose: the broadcast page must list its recipients in the order sent.
-  const broadcast = await createBroadcast(
-    {
-      body: "Stand down and report status.",
-      delivery: "steer",
-      session_ids: [sessionIds.tester, sessionIds.observer, sessionIds.planner],
-    },
-    alice
-  );
+  const broadcast = await createBroadcast(BROADCAST, alice);
   if ((broadcast.excluded ?? []).length > 0) {
     throw new Error(`seedWorkspace: the broadcast excluded ${JSON.stringify(broadcast.excluded)}`);
   }
@@ -326,7 +215,7 @@ export async function seedWorkspace({
   if (plannerCopy === undefined) throw new Error("seedWorkspace: the planner received no copy");
   await replyToMessageDelivery(
     plannerCopy.message.id,
-    { attempt: 1, body: "Standing down; build is green." },
+    { attempt: 1, body: BROADCAST_REPLY },
     actor(sessionIds.planner)
   );
 

@@ -50,6 +50,7 @@ import {
 } from "./states/keyboard-palette";
 import { layoutState } from "./states/layout";
 import { layoutMeasureState } from "./states/layout-measure";
+import { layoutStressState } from "./states/layout-stress";
 import { leafMarksState } from "./states/leaf-marks";
 import { machinesOneState, machinesState } from "./states/machines";
 import { navBadgeState, navState } from "./states/nav";
@@ -170,6 +171,7 @@ export const states: readonly RegisteredState[] = [
   tableControlsPhoneListState,
   tableControlsPhoneOptionsState,
   layoutMeasureState,
+  layoutStressState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

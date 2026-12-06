@@ -19,6 +19,7 @@ import { keyboardIssueInventory } from "./inventory/keyboard-issue";
 import { keyboardPaletteInventory } from "./inventory/keyboard-palette";
 import { layoutInventory } from "./inventory/layout";
 import { layoutMeasureInventory } from "./inventory/layout-measure";
+import { layoutStressInventory } from "./inventory/layout-stress";
 import { leafMarksInventory } from "./inventory/leaf-marks";
 import { machinesInventory } from "./inventory/machines";
 import { navInventory } from "./inventory/nav";
@@ -76,6 +77,7 @@ export const inventory: readonly InventoryEntry[] = [
   ...keyboardInboxInventory,
   ...tableControlsInventory,
   ...layoutMeasureInventory,
+  ...layoutStressInventory,
 ];
 
 function buildInventoryIndex(

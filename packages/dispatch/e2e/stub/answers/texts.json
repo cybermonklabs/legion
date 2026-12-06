@@ -1050,5 +1050,125 @@
     "name": "table-controls-phone-thread-reply",
     "markdown": "The ledger mirror.",
     "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-stress-approval-spec-version",
+    "markdown": "The layout rule holds on every page a reader opens at a phone's width - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pi\n\nEvery row either wraps its groups whole or shortens the one title it holds - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 19\n\nNothing moves for a state the reader cannot see or set - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a r\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "layout-stress-sign-in-question",
+    "markdown": "Which sign-in path?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-sign-in-cookie",
+    "markdown": "Cookie",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-sign-in-cookie-description",
+    "markdown": "the production identity, issued by the sign-in pool",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-sign-in-header",
+    "markdown": "Header",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-sign-in-header-description",
+    "markdown": "a test/local harness identity",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-approval-question",
+    "markdown": "Approve spec.md (version 1) and verification.md (version 1)?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-question-1",
+    "markdown": "Question 1: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-question-2",
+    "markdown": "Question 2: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-question-3",
+    "markdown": "Question 3: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-question-4",
+    "markdown": "Question 4: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-question-5",
+    "markdown": "Question 5: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-question-6",
+    "markdown": "Question 6: should the header fold its labels after ten entries - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width fr",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-option-1",
+    "markdown": "Move the claim chip into Details and keep its warning in the header - measured on production at every width from 360 to 1920 pixels, where a row of el",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-option-2",
+    "markdown": "Keep the claim chip in the header and fold the route beside it - measured on production at every width from 360 to 1920 pixels, where a row of element",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-inbox-reply",
+    "markdown": "The header still scrolls sideways at 400 pixels on production - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the wid",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-stress-runbook-question",
+    "markdown": "Keep the runbook in the repository?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-rotate-question",
+    "markdown": "Rotate the token before or after the deploy?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-snooze-question",
+    "markdown": "Snooze until tomorrow morning, or for a full day?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-folds-question",
+    "markdown": "Fold a session unseen for ten minutes under Inactive?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-mention-subject",
+    "markdown": "@Legion architect · INFRA-5206 · Dispatch layout rule and its stress seed please re-run the layout test at 360 pixels",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-stress-broadcast-subject",
+    "markdown": "Stand down and report status.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-stress-direct-message-subject",
+    "markdown": "How far is the plan?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-stress-tester-mention-subject",
+    "markdown": "@Tester please re-run the broadcast spec",
+    "reading": "DisplayBody"
   }
 ]

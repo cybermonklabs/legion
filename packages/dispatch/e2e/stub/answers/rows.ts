@@ -6,6 +6,7 @@ import { blockReferencesRows } from "./rows/block-references";
 import { emphasisBesideATildeRows } from "./rows/emphasis-beside-a-tilde";
 import { externalLinksRows } from "./rows/external-links";
 import { hoverPreviewRows } from "./rows/hover-preview";
+import { inboxApprovalLayoutRows } from "./rows/inbox-approval-layout";
 import { inboxDrawerRows } from "./rows/inbox-drawer";
 import { inboxGroupingRows } from "./rows/inbox-grouping";
 import { inboxReadingPaneRows } from "./rows/inbox-reading-pane";
@@ -74,6 +75,7 @@ export const rows: readonly RowSpec[] = [
   ...keyboardInboxRows,
   ...tableControlsRows,
   ...layoutMeasureRows,
+  ...inboxApprovalLayoutRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

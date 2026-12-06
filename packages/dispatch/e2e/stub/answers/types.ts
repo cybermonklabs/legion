@@ -11,6 +11,7 @@ import type * as FakeBrokerHelpers from "../../fake-broker-helpers";
 import type * as FakeEmbedderHelpers from "../../fake-embedder-helpers";
 import type * as FakeGithubHelpers from "../../fake-github-helpers";
 import type * as InboxThreadHelpers from "../../inbox-threads";
+import type * as LayoutSeedHelpers from "../../layout-seed";
 import type * as ReviewSeedHelpers from "../../review-seed";
 import type * as SeedHelpers from "../../seed";
 import type { StubDocAnswer, StubHttpAnswer, StubLiveAnswer } from "./answer";
@@ -23,6 +24,7 @@ export interface StateHarness {
   readonly agents: typeof AgentsHelpers;
   readonly decisionBodies: typeof DecisionBodyHelpers;
   readonly reviewSeed: typeof ReviewSeedHelpers;
+  readonly layoutSeed: typeof LayoutSeedHelpers;
   readonly inboxThreads: typeof InboxThreadHelpers;
   readonly fakeGithub: typeof FakeGithubHelpers;
   readonly fakeBroker: typeof FakeBrokerHelpers;

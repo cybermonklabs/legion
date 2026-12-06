@@ -38,7 +38,8 @@ import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
 import type { ReviewSeed, SeededReadMarks } from "./review-routes";
 import { sessionIds } from "./session-ids";
-import { asWorkspaceSession, reviewSessions, seedWorkspace, workspaceSessions } from "./workspace";
+import { asWorkspaceSession, seedWorkspace } from "./workspace";
+import { reviewSessions, workspaceSessions } from "./workspace-texts";
 
 /** The decision `decisions.md` records, which the Decisions tab lists under the reader's review
  *  and the Spec tab draws beside the block it shaped. */

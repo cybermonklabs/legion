@@ -161,6 +161,22 @@ export const issueReferenceSummary = defineBuilder(
   }
 );
 
+/** The refusal of `GET /api/v1/issues/{key}/summary` for a key no issue has: a reference chip the
+ *  page draws for a key it read in a text, such as a session title naming another deployment's
+ *  issue. */
+export const issueSummaryNotFound = defineBuilder(
+  {
+    name: "issueSummaryNotFound",
+    route: "/api/v1/issues/{key}/summary",
+    method: "GET",
+    status: 404,
+  },
+  {
+    code: "NOT_FOUND",
+    error: "not found",
+  }
+);
+
 export const issueCoverage = defineBuilder(
   {
     name: "issueCoverage",

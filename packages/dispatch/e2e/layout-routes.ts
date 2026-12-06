@@ -18,6 +18,13 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
+import {
+  AGENT_PICTURE,
+  AGENT_REPLY_OPENING,
+  ARCHITECTURE_REPO,
+  STRESS_LABELS,
+  STRESS_TITLE,
+} from "./layout-seed-texts";
 import { hasReadingPane } from "./reading-pane";
 import {
   inboxApprovalDrawn,
@@ -41,34 +48,6 @@ export interface LayoutSeed extends ReviewSeed {
    *  run, and a replay of an old recording does not widen it to "3 weeks ago". */
   readonly seededAt: string;
 }
-
-/** The name of that picture, which its page draws as its heading. */
-export const AGENT_PICTURE = "layout-stress-screenshot-of-the-issue-header-at-1280.png";
-/** The first words of the live session's reply, which its live view draws once the replay lands. */
-export const AGENT_REPLY_OPENING = "The audit is read.";
-/** The repository CORE's architecture source is read from. */
-export const ARCHITECTURE_REPO = "acme/layout-architecture";
-/** The stress issue's title and labels, as `e2e/layout-seed.ts` writes them (its `prose(…, 170)`
- *  title, and these labels): the new issue page's ready locators name them, so a page that drew
- *  another issue, or this one without its stress data, never settles. */
-export const STRESS_TITLE =
-  "Local testing workflow for Dispatch, with every header property production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements";
-export const STRESS_LABELS = [
-  "dispatch",
-  "layout",
-  "issue-header",
-  "inbox",
-  "accessibility",
-  "regression",
-  "phone-width",
-  "needs-design-review",
-  "customer-visible",
-  "performance-budget",
-  "browser-test",
-  "priority-escalation",
-  // A label of 40 wide characters with no break, the most the server takes (`maxIssueLabel16`).
-  "mw".repeat(20),
-];
 
 /** Opens every closed `CappedGroup` in `scope`, one "+N" press at a time, until none is closed,
  *  and answers how many presses that took. It reads the component's own contract: a closed group
