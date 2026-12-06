@@ -1248,12 +1248,16 @@ echo "Case: release.yaml's worker_image_release names a version only once the im
 release_job=$(workflow_job worker_image_release)
 check "that job needs worker_image_attest" \
   "$(contains "$release_job" '^    needs: \[\([A-Za-z_][A-Za-z0-9_-]*, \)*worker_image_attest\(, [A-Za-z_][A-Za-z0-9_-]*\)*]$')"
-# job_if <job>: that job's if: in $workflow, as YAML reads it.
+# job_if <job>: sets cond to that job's if: in $workflow as YAML reads it, byte for byte. The `.`
+# printed after it keeps a block scalar's trailing newline through the command substitution:
+# that newline is the condition's own text, and GitHub reads a `${{ }}` with one after it as a
+# string, true whatever the expression says.
 job_if() {
-  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+  cond=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import sys, yaml
-print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""))
-' "$workflow" "$1"
+print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""), end=".")
+' "$workflow" "$1")
+  cond=${cond%.}
 }
 # attest_gate <condition>: "held" where the condition has no || at its top level and
 # needs.worker_image_attest.result == 'success' is one of its top-level conjuncts, so it is false
@@ -1277,7 +1281,8 @@ else:
     print("held")
 ' "$1" "needs.worker_image_attest.result == 'success'"
 }
-release_if=$(job_if worker_image_release)
+job_if worker_image_release
+release_if=$cond
 check "its if: runs it only when worker_image_attest succeeded" "$(is "$(attest_gate "$release_if")" held)"
 check "  and an || after its last term, admitting a dispatch whatever that call's result, would not" \
   "$(is "$(attest_gate "$release_if || github.event_name == 'workflow_dispatch'")" "an || at its top level")"
@@ -1308,6 +1313,39 @@ for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
   check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
     "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
 done
+for literal in '||' '&&' '(' ')' ') && (' '}}'; do
+  check "  quoted $literal is literal text in a condition written whole too" \
+    "$(is "$(attest_gate "always() && '$literal' != '' && needs.worker_image_attest.result == 'success'")" held)"
+done
+# GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
+# condition written whole, and the whole becomes a string, true whatever it says, or no
+# expression at all.
+for template in "\${{" "\${{ true }}"; do
+  check "  but a quoted $template in a condition written whole is refused with the template diagnostic" \
+    "$(is "$(attest_gate "always() && '$template' != '' && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+done
+# One ${{ }} is the expression only where it is the whole raw text: GitHub formats the expression
+# into a space or a newline outside it, and the string it makes is true whatever it says.
+wrapped_if="\${{ $release_if }}"
+check "  one \${{ }} around the whole condition leaves it held" "$(is "$(attest_gate "$wrapped_if")" held)"
+check "  a space before that \${{ is refused with the template diagnostic" \
+  "$(is "$(attest_gate " $wrapped_if")" "invalid condition: template delimiters outside a single-quoted literal")"
+check "  and so is a space after its }}" \
+  "$(is "$(attest_gate "$wrapped_if ")" "invalid condition: template delimiters outside a single-quoted literal")"
+# block_if <indicator>: job_if of worker_image_release in a workflow whose if: is that one ${{ }},
+# written as a block scalar with <indicator>.
+block_if() {
+  local workflow="$work/block-if.yaml"
+  printf 'jobs:\n  worker_image_release:\n    if: %s\n      %s\n' "$1" "$wrapped_if" > "$workflow"
+  job_if worker_image_release
+}
+for indicator in '|' '>'; do
+  block_if "$indicator"
+  check "  that \${{ }} in a block scalar ($indicator) that keeps its trailing newline is refused with the template diagnostic" \
+    "$(is "$(attest_gate "$cond")" "invalid condition: template delimiters outside a single-quoted literal")"
+done
+block_if '|-'
+check "  while the block scalar that strips its trailing newline (|-) leaves it held" "$(is "$(attest_gate "$cond")" held)"
 # step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
 step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
 verify_at=$(step_at "Verify the image's attestation")

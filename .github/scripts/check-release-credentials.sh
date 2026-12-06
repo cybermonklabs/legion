@@ -91,8 +91,12 @@
 #    group's or a push's run is no candidate). The terms are compared as
 #    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
 #    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
-#    Unquoted template delimiters left after wrapper removal are refused. The split into
-#    top-level terms is workflow_conditions.py's, beside this script.
+#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
+#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
+#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
+#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
+#    single-quoted literal is refused too. The split into top-level terms is
+#    workflow_conditions.py's, beside this script.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
