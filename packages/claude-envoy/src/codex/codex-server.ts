@@ -488,7 +488,7 @@ export async function runCodexEnvoyStandby(
     bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
     warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
   }
-  if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+  if (!appServerRuns(codexPid, appServerStart)) {
     // A stop can overtake a standby's start: the app server unloaded every thread, and the owner
     // may not have lived to deregister them.
     await deregisterAfterAppServerExit(options, appServerStart)
@@ -498,7 +498,7 @@ export async function runCodexEnvoyStandby(
     // SessionStart can run while Codex is still starting its normal MCP server.
     await delay(RECORD_POLL_MS)
     if ((await acceptingCodexOwner(serversDirectory)) !== undefined) return
-    if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+    if (!appServerRuns(codexPid, appServerStart)) {
       await deregisterAfterAppServerExit(options, appServerStart)
       return
     }
@@ -512,8 +512,7 @@ export async function runCodexEnvoyStandby(
   let checking = false
   let emptySince: number | undefined
   const checkLifetime = async (): Promise<void> => {
-    // A dead, unreaped Linux process can still report its old start time. Its command is gone.
-    if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+    if (!appServerRuns(codexPid, appServerStart)) {
       stop()
       return
     }
@@ -570,6 +569,11 @@ export async function runCodexEnvoyStandby(
   }
 }
 
+/** A dead, unreaped Linux process can still report its old start time. Its command is gone. */
+function appServerRuns(codexPid: number, started: string): boolean {
+  return processStarted(codexPid) === started && sharedAppServer(codexPid)
+}
+
 /** A stopped app server unloaded every thread. An owner that stopped while it still ran kept its
  *  loaded threads' registrations for the standby, and the standby is the only process that
  *  outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends. A standby
@@ -579,26 +583,25 @@ async function deregisterAfterAppServerExit(
   options: CodexRuntimeOptions,
   appServerStart: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid } = options
+  const { stateDirectory, codexPid, warn } = options
   const appServer = sharedAppServerExit(codexPid, appServerStart)
   if (appServer === "unknown")
-    options.warn(
+    warn(
       `could not read whether Codex app server ${codexPid} exited; its threads' registrations stay`,
     )
-  if (appServer === "exited") {
-    const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart).catch(
-      (error: unknown) => {
-        options.warn(`could not read Codex thread records: ${messageFor(error)}`)
-        return undefined
-      },
+  if (appServer !== "exited") return
+  const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart).catch(
+    (error: unknown) => {
+      warn(`could not read Codex thread records: ${messageFor(error)}`)
+      return undefined
+    },
+  )
+  if (state !== undefined)
+    await cleanEndedSharedRegistrations(
+      [...state.liveRegistrations, ...state.endedRegistrations],
+      options,
+      new ThreadStartBackoff(),
     )
-    if (state !== undefined)
-      await cleanEndedSharedRegistrations(
-        [...state.liveRegistrations, ...state.endedRegistrations],
-        options,
-        new ThreadStartBackoff(),
-      )
-  }
 }
 
 interface CodexRuntimeOptions {
@@ -699,10 +702,8 @@ async function runSharedCodexOwner(
   }
   let shutdownStandby: Promise<boolean> | undefined
   const findShutdownStandby = async (): Promise<boolean> => {
-    const appServerRuns = (): boolean =>
-      processStarted(codexPid) === started && sharedAppServer(codexPid)
     await markCodexServerStopping(serversDirectory, owner)
-    if ((!signal.aborted && !idleExit) || !appServerRuns()) return false
+    if ((!signal.aborted && !idleExit) || !appServerRuns(codexPid, started)) return false
     if (standbyFor !== undefined && !idleExit)
       return await hasStandbyServer(serversDirectory, owner)
     // A sibling plugin server stops with the app server; only a separate standby outlives it to
@@ -724,7 +725,7 @@ async function runSharedCodexOwner(
         if (standby !== undefined) standby.published = true
         return true
       }
-      if (standby === undefined || !appServerRuns()) return false
+      if (standby === undefined || !appServerRuns(codexPid, started)) return false
       const current = await readSharedCodexState(stateDirectory, codexPid, started)
       if (current.live.size === 0) return false
       await delay(Math.min(RECORD_POLL_MS, Math.max(0, deadline - Date.now())))
@@ -733,7 +734,7 @@ async function runSharedCodexOwner(
       `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
     )
     // A sibling is trusted only once the app server outlives the deadline.
-    return appServerRuns() && (await hasStandbyServer(serversDirectory, owner))
+    return appServerRuns(codexPid, started) && (await hasStandbyServer(serversDirectory, owner))
   }
   const stopThreads = (): void => {
     shutdownStandby ??= findShutdownStandby().catch((error: unknown) => {
@@ -860,8 +861,9 @@ async function runSharedCodexOwner(
 }
 
 /** A successor cleans registrations the previous owner left when a thread was still loaded, and
- *  a standby that saw the app server exit cleans every thread's (`runCodexEnvoyStandby`).
- *  Each DELETE names the recorded instance, so a late cleanup cannot remove a resumed thread. */
+ *  a standby that reads that its app server exited, including one that starts after the exit,
+ *  cleans every thread's (`deregisterAfterAppServerExit`). Each DELETE names the recorded
+ *  instance, so a late cleanup cannot remove a resumed thread. */
 export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],
   { configFile, warn }: Pick<CodexRuntimeOptions, "configFile" | "warn">,

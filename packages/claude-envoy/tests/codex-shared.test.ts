@@ -15,7 +15,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmdirSync,
   writeFileSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
@@ -719,8 +718,7 @@ describe("under Codex's shared app server", () => {
     const [owner] = run.serversInOrder()
     if (owner === undefined) throw new Error("the owner has no entry")
     // A directory where the standby's log goes fails the owner's own standby starts.
-    const log = codexStandbyLogFile(run.serversDirectory)
-    mkdirSync(log)
+    mkdirSync(codexStandbyLogFile(run.serversDirectory))
     await run.record(A, "alpha")
     await until(run, () => run.live(A), "thread A registered, with its relay subject")
     const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
@@ -730,7 +728,6 @@ describe("under Codex's shared app server", () => {
     await until(run, () => run.app.exitCode !== null, "the app server's exit")
     expect(run.deregistrations).toEqual([])
     // The stop overtook the standby's start: the standby starts only now.
-    rmdirSync(log)
     const standby = run.spawnStandby()
     await until(run, () => standby.exitCode !== null, "the standby's exit")
     expect(standby.exitCode).toBe(0)
