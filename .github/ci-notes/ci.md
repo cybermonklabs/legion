@@ -140,6 +140,15 @@ In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
+Every shard entry enables unprivileged user namespaces before its configuration groups run.
+The machine watch needs its own user, mount and PID namespaces and a private tmpfs mount.
+The launcher's role-namespace tests need these namespaces too.
+
+Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so the step sets `kernel.apparmor_restrict_unprivileged_userns=0` on its disposable GitHub runner.
+The `sysctl` command keeps `|| true` because a runner image without that key has no such restriction.
+The following `unshare --user --map-root-user --mount --pid --fork --mount-proc true` is the verdict: a failure fails the step.
+The tests still fail rather than skip when their namespace prerequisites are refused under `GITHUB_ACTIONS=true`.
+
 Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
 Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
