@@ -12,7 +12,7 @@ import {
   listIssues,
   patchIssue,
   putProjectDefaultAssignee,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import { PERSON } from "./seed-dispatch";
 

@@ -244,6 +244,8 @@ var storedTextRegistry = []storedTextField{
 	{model.ArchitectureTreeNone{}, "Reason", treeSibling, nil, "the architecture reads", nil},
 	{model.RequirementCoverage{}, "Text", treeSibling, nil, "the coverage reads", nil},
 	{model.Decision{}, "Text", treeSibling, nil, "the decisions reads", nil},
+	{decisionEntry{}, "Text", treeSibling, nil, "the decisions read", nil},
+	{decisionEntry{}, "Answer", treeSibling, nil, "the decisions read", nil},
 	{model.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
 	{model.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
 	// The reference graph: a node's text, the text a reference pinned, an edge's excerpt and a

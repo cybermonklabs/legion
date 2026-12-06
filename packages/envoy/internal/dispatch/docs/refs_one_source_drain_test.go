@@ -45,8 +45,9 @@ func TestTheRefsDrainsPassWalksTheSeedAndDrainsWhatItOwed(t *testing.T) {
 		t.Fatalf("store the comment as a build before this release left it: %v", err)
 	}
 
-	forms, oneSource := newRefsDrains()
-	if wait := service.refsDrainsPass(ctx, forms, oneSource); wait != blockIndexStep {
+	forms, oneSource := newFormsDrain(refs.RefsFormsOwed), newOneSourceDrain()
+	drains := []*formsDrain{forms, oneSource}
+	if wait := service.refsDrainsPass(ctx, drains); wait != blockIndexStep {
 		t.Errorf("a pass that ran a batch of the walk waits %s, want the loop's short step %s", wait, blockIndexStep)
 	}
 
@@ -67,12 +68,12 @@ func TestTheRefsDrainsPassWalksTheSeedAndDrainsWhatItOwed(t *testing.T) {
 	// The passes after it walk the kinds left; the one that finds the walk done reads the
 	// cursor's one row, and no source table, and asks for the loop's interval.
 	for pass := 0; pass < 12 && !oneSource.seed.done; pass++ {
-		service.refsDrainsPass(ctx, forms, oneSource)
+		service.refsDrainsPass(ctx, drains)
 	}
 	if !oneSource.seed.done {
 		t.Fatal("twelve passes over one comment left the walk unfinished")
 	}
-	if wait := service.refsDrainsPass(ctx, forms, oneSource); wait != BlockIndexReconcileInterval {
+	if wait := service.refsDrainsPass(ctx, drains); wait != BlockIndexReconcileInterval {
 		t.Errorf("a pass that found the walk done waits %s, want the loop's interval %s", wait, BlockIndexReconcileInterval)
 	}
 	if lines := linesHolding(logs.String(), "refs one-source index"); !strings.Contains(lines, "seed_done=true") {
@@ -88,7 +89,7 @@ func TestTheOneSourceDrainDoesNotLogCountsOnFailure(t *testing.T) {
 	service := newTestServiceOnTo(t, database, logger)
 	comment := createRawComment(t, database, "Blocked on CORE-2.\n")
 
-	_, drain := newRefsDrains()
+	drain := newOneSourceDrain()
 	drain.seed.done = true
 	drain.cursor = refs.Owed{Queue: drain.queue, Kind: "comment", ID: comment, EnqueuedAt: refsGrammarWritten}
 	cursor, logged, loggedSeed := drain.cursor, drain.logged, drain.loggedSeed

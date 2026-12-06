@@ -103,10 +103,10 @@ export const issueQuery = (key: string | undefined) =>
   });
 
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
- *  the Spec tab draws beside the requirement. It hangs under the issue's own key for the
- *  reader's sake, not for its invalidation: every issue target in `event-refresh` is `exact`,
- *  so the events that move it — a document version, a recorded result — name this key
- *  themselves. */
+ *  the Spec tab draws on each requirement's own block of the live spec
+ *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
+ *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
+ *  events that move it — a document version, a recorded result — name this key themselves. */
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],

@@ -45,7 +45,7 @@ func TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases(t *testing.T) {
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"),
 			Question: "Which transport?", State: "answered", Answer: &answer,
 		}
-		logged, err := json.Marshal(model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{})})
+		logged, err := json.Marshal(model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, "")})
 		if err != nil {
 			t.Fatalf("%s: encode the payload: %v", c.Name, err)
 		}

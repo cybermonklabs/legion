@@ -120,7 +120,7 @@ func TestAWriteLeavesNothingOwedInTheOneSourceQueue(t *testing.T) {
 		t.Fatalf("the forms queue holds %v after that version, want the document owed", owed)
 	}
 
-	if _, _, _, err := IndexBlocks(ctx, tx, document, 2, versionAt, markdown, blocks, located, nil, testOrigins); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, document, 2, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version 2 as the block index does: %v", err)
 	}
 	replaceDocumentVersion(t, tx, document, 2, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)

@@ -304,7 +304,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
 	appendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
-		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}))
+		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 	if restored, _, err := documentService.RestoreDecidedWordings(context.Background()); err != nil || restored != 1 {
 		t.Fatalf("the restoration restored %d asks (%v), want the one ask", restored, err)
 	}

@@ -664,11 +664,15 @@ func blockLinkReads(links []model.BlockLink, reader *displayTreeReader) []blockL
 // with the block it reaches carrying the tree of its text. It declares model.DecisionLink's
 // fields in the link's own order, as blockLinkRead declares the block link's.
 type decisionLinkRead struct {
-	FromBlock      string        `json:"from_block"`
-	To             graphNodeRead `json:"to"`
-	CreatedVersion int           `json:"created_version"`
-	CreatedAt      time.Time     `json:"created_at"`
-	Stale          bool          `json:"stale"`
+	FromBlock        string        `json:"from_block"`
+	To               graphNodeRead `json:"to"`
+	CreatedVersion   int           `json:"created_version"`
+	CreatedAt        time.Time     `json:"created_at"`
+	Stale            bool          `json:"stale"`
+	ChangedSinceTie  bool          `json:"changed_since_tie"`
+	Event            *int64        `json:"event,omitempty"`
+	TextChangedEvent *int64        `json:"text_changed_event,omitempty"`
+	TextChangedAt    *time.Time    `json:"text_changed_at,omitempty"`
 }
 
 // decisionRead is one decision as the dashboard reads it: the decision, which carries the tree
@@ -678,6 +682,25 @@ type decisionLinkRead struct {
 type decisionRead struct {
 	model.Decision
 	Links []decisionLinkRead `json:"links"`
+}
+
+// decisionLinkReads copies links into the dashboard's read shape, an absent list staying absent,
+// ready for the caller to register each link's target node with a display-tree reader.
+func decisionLinkReads(links []model.DecisionLink) []decisionLinkRead {
+	if links == nil {
+		return nil
+	}
+	reads := make([]decisionLinkRead, len(links))
+	for index := range links {
+		link := &links[index]
+		reads[index] = decisionLinkRead{
+			FromBlock: link.FromBlock, To: graphNodeRead{GraphNode: link.To},
+			CreatedVersion: link.CreatedVersion, CreatedAt: link.CreatedAt, Stale: link.Stale,
+			ChangedSinceTie: link.ChangedSinceTie, Event: link.Event,
+			TextChangedEvent: link.TextChangedEvent, TextChangedAt: link.TextChangedAt,
+		}
+	}
+	return reads
 }
 
 // decisionReads is a read's decisions shaped for the dashboard, an absent list staying absent.
@@ -691,18 +714,7 @@ func decisionReads(decisions []model.Decision, trees bool) []decisionRead {
 	}
 	reads := make([]decisionRead, len(decisions))
 	for index := range decisions {
-		reads[index] = decisionRead{Decision: decisions[index]}
-		if decisions[index].Links == nil {
-			continue
-		}
-		reads[index].Links = make([]decisionLinkRead, len(decisions[index].Links))
-		for at := range decisions[index].Links {
-			link := &decisions[index].Links[at]
-			reads[index].Links[at] = decisionLinkRead{
-				FromBlock:      link.FromBlock,
-				CreatedVersion: link.CreatedVersion, CreatedAt: link.CreatedAt, Stale: link.Stale,
-			}
-		}
+		reads[index] = decisionRead{Decision: decisions[index], Links: decisionLinkReads(decisions[index].Links)}
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range reads {

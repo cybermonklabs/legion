@@ -46,10 +46,16 @@ type repo struct {
 	main string
 }
 
-// newRepo is a repository whose main is the base every move here starts from.
+// newRepo is a repository whose main is the base every Go move here starts from.
 func newRepo(t *testing.T) repo {
 	t.Helper()
-	dir := testrepo.Init(t, baseFiles())
+	return newRepoOf(t, baseFiles())
+}
+
+// newRepoOf is a repository whose main holds files.
+func newRepoOf(t *testing.T, files map[string]string) repo {
+	t.Helper()
+	dir := testrepo.Init(t, files)
 	r, err := gitx.Open(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +145,56 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 				t.Fatalf("CheckRegenerates failed with %q, which names no %s", err, tc.says)
 			}
 		})
+	}
+}
+
+// A TypeScript move's map test holds the moved files and the importers its map rewrites at once:
+// the move of web/src/features/shell to web/src/lib/shell made by its own map passes, with the
+// specifier of web/src/main.ts rewritten and other/app.ts, which the map does not read, left as
+// it is. The same move whose map also reads other/**, and so rewrites other/app.ts, which its
+// writes do not hold, fails, naming that importer.
+func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	const (
+		importer = "web/src/main.ts"
+		outside  = "other/app.ts"
+	)
+	x := newRepoOf(t, map[string]string{
+		"web/src/features/shell/roving.ts": "export const roving = () => \"roving ok\";\n",
+		importer:                           "import { roving } from \"./features/shell/roving\";\nconsole.log(roving());\n",
+		outside:                            "import { roving } from \"../web/src/features/shell/roving\";\nconsole.log(roving());\n",
+	})
+	shellMap := func(reads ...string) manifest.Manifest {
+		return manifest.Manifest{
+			ID: moveID, Kind: manifest.FileRename,
+			Sources: []string{"web/src/features/shell"}, Destinations: []string{"web/src/lib/shell"},
+			Reads: reads, Writes: []string{"web/src"},
+		}
+	}
+
+	good := testrepo.MoveCommit(t, x.r, x.main, shellMap("web/src/**"))
+	if err := check.CheckRegenerates(ctx, x.r, good, x.main, loaded(t, x, good)); err != nil {
+		t.Fatalf("a TypeScript move made by its own map fails its map test: %v", err)
+	}
+	if got := testrepo.Show(t, x.dir, good, importer); !strings.Contains(got, `"./lib/shell/roving"`) {
+		t.Fatalf("the move left %s as %q, with no specifier rewritten to ./lib/shell/roving", importer, got)
+	}
+	if got := testrepo.Show(t, x.dir, good, outside); !strings.Contains(got, `"../web/src/features/shell/roving"`) {
+		t.Fatalf("the move rewrote %s, which its map does not read, to %q", outside, got)
+	}
+
+	wide := testrepo.MoveCommit(t, x.r, x.main, shellMap("web/src/**", "other/**"))
+	err := check.CheckRegenerates(ctx, x.r, wide, x.main, loaded(t, x, wide))
+	if err == nil {
+		t.Fatalf("a move whose map rewrites %s outside its writes passes its map test", outside)
+	}
+	var mismatch *check.RegenerationMismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("CheckRegenerates returned %T, want a regeneration mismatch: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), outside) {
+		t.Fatalf("CheckRegenerates failed with %q, which names no %s", err, outside)
 	}
 }
 

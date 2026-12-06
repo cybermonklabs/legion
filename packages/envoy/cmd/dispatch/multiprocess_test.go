@@ -1505,7 +1505,7 @@ func (p *dispatchPair) requireRunning(t *testing.T) {
 // readBracket is when one read of /healthz was issued and when it was answered. The field
 // outbox_publisher describes an instant somewhere in there and nowhere narrower: healthzHandler
 // evaluates Publishing() in the response's encode, after a probe of the database bounded at
-// store.healthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
+// store.HealthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
 // compared with the publishing periods as a span, and one that straddles an edge of them decides
 // nothing. A fixed tolerance in its place would be twenty times too small under the load this row
 // is soaked at, and would fail at random, which is the kind of assertion this row was rid of.
@@ -4161,9 +4161,10 @@ const (
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
 // pretending: refs-drains is a timer loop whose passes, on a database owing nothing and whose
-// one-source seed is done, are one read and one count of refs_forms_owed, the same two of
-// refs_one_source_owed and one read of the seed's cursor row, so whether the two processes'
-// passes meet is luck;
+// one-source seed is done, are a read and a count of each of its three live queues
+// (refs_forms_owed, refs_decisions_forms_owed and refs_one_source_owed), one read of the seed's
+// cursor row, and one pass of its bootstrap queue, which it then stops reading, so whether the
+// two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
@@ -4277,7 +4278,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-drains", "a timer loop whose passes, on a database owing nothing and whose one-source seed is done, are one read and one count of refs_forms_owed, the same two of refs_one_source_owed and one read of the seed's cursor row, so whether the two processes' passes meet is luck"},
+		{"refs-drains", "a timer loop whose passes, on a database owing nothing and whose one-source seed is done, are one read and one count of each of refs_forms_owed, refs_decisions_forms_owed and refs_one_source_owed and one read of the seed's cursor row, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the loop then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},

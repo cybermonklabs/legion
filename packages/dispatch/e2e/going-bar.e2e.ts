@@ -1,3 +1,5 @@
+/** @stack real every row types into the bar and reads what the index and the recent-items list
+ *  answer, and one writes in the live document editor */
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
 import { modKey } from "./keyboard-palette";

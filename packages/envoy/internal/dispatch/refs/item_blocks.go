@@ -696,9 +696,10 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 
 // SettlingDrainedQueues is the index settling what each drained queue holds for the item
 // (DrainedQueues, RefsFormsOwed, RefsOneSourceOwed) in the statement that records it indexed
-// (queueRecordIndexed), so the settle costs the write no statement of its own. A writer asks for
-// it where this index is the last of the writes that index the item's whole text, queued after
-// the reconciliation of the item's own references: an ask's parts after its question's
+// (queueRecordIndexed), and what the Decisions page's queues hold for it in the statement after
+// it, so the settle costs the write one statement beyond its own. A writer asks for it where
+// this index is the last of the writes that index the item's whole text, queued after the
+// reconciliation of the item's own references: an ask's parts after its question's
 // (Replacement.SettlingDrainedQueues is the other order). That statement is the index's last, so
 // the settle follows every write of its block edges and the references' own before it, each of
 // which owes one of those queues the item (migrations 20261117025906-20261117025910 and
@@ -726,7 +727,10 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // revisions, clears the block index's marker and leaves the window arm's standing. With
 // settleDrained it also deletes the item's row of each drained queue, in the same statement
 // (SettlingDrainedQueues, settleQueues): the statement is the index's last, so the
-// delete follows every write of its block edges.
+// delete follows every write of its block edges. The item's row of refs_decisions_forms_owed,
+// which the delete from refs_forms_owed relays (migration 20261126040100) at the end of its
+// statement, and its row of the bootstrap queue beside it are deleted by a statement after it
+// (settleDecisionsFormsStatement), never by the one that relays it.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -780,6 +784,11 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		statement = settleQueues(DrainedQueues, fmt.Sprintf("kind = $%d and id = $1::uuid", len(args))) + statement
 	}
 	b.Queue(what, statement, args...)
+	// kept for one release: decisions-ref-repair
+	if i.settleDrained {
+		b.Queue(fmt.Sprintf("settle the decisions index owed by %s %s", i.kind, i.itemID),
+			settleDecisionsFormsStatement, string(i.kind), i.itemID)
+	}
 }
 
 // itemWindowBlocks is the item's blocks as the windows that embed them hold them: each block's

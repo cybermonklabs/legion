@@ -172,15 +172,16 @@ func (r Replacement) Held() []Target {
 
 // SettlingDrainedQueues is the replacement settling the source's row of each drained queue too
 // (DrainedQueues, RefsFormsOwed, RefsOneSourceOwed), in the statement that settles the whole
-// grammar's (queueSettleSourceOwed), so the settle costs the write no statement of its own. A
-// writer asks for it only where the replacement is the last of the writes that index the
-// source's whole text - the blocks it holds, an ask's parts - queued after every delete and
-// every insert that index makes, each of which owes one of those queues the source
-// (migrations 20261117025906-20261117025910 and 20261203001001-20261203001009): a comment's or
-// a message's references after its blocks, a document's after its block index, the question of
-// an ask after its parts. A write that leaves the blocks for later, or queues them after the
-// replacement, settles them there instead (ItemIndexing.SettlingDrainedQueues) or leaves the
-// source owed.
+// grammar's (queueSettleSourceOwed), and its rows of the Decisions page's queues
+// (RefsDecisionsFormsOwed, RefsDecisionsFormsSeedOwed) in the statement after it, so the settle
+// costs the write no more than that statement. A writer asks for it only where the replacement
+// is the last of the writes that index the source's whole text - the blocks it holds, an ask's
+// parts - queued after every delete and every insert that index makes, each of which owes one of
+// those queues the source (migrations 20261117025906-20261117025910 and
+// 20261203001001-20261203001009): a comment's or a message's references after its blocks, a
+// document's after its block index, the question of an ask after its parts. A write that leaves
+// the blocks for later, or queues them after the replacement, settles them there instead
+// (ItemIndexing.SettlingDrainedQueues) or leaves the source owed.
 func (r Replacement) SettlingDrainedQueues() Replacement {
 	return r.SettlingQueues(DrainedQueues...)
 }
@@ -221,21 +222,28 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 
 // queueSettleSourceOwed queues the delete of the row one source owes the whole grammar's
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
-// with the whole grammar, and of the row it owes each queue of settle, in the same statement: a
-// write names a queue there only once it has indexed the source's whole text, its blocks too,
-// after every delete and every insert that index made, which is the statement order of its
-// write phase. It runs in the write's own transaction, which holds that source's owner: every
-// write of the text was committed before this transaction read it, so whatever enqueued_at a
-// row holds, the text this write indexed is the text the row is owed for. It is the queues'
-// four source kinds that are settled this way - artifact, ask, comment and message, which are
-// the from_kind of every refs row too, so one statement serves them all. The fifth kind of the
-// whole grammar's queue, `scope`, names a document whose sources are owed a re-index, not a
-// source whose refs this writes, and only the scope drain settles it. A from_id that is no uuid
-// (a test's synthetic source) owes nothing, since the queues key their id as one, and queues
-// nothing.
+// with the whole grammar, and of the row it owes each queue of settle, in the same statement,
+// and, where settle holds the forms queue (RefsFormsOwed), of the rows it owes the Decisions
+// page's queues (RefsDecisionsFormsOwed and its bootstrap half RefsDecisionsFormsSeedOwed) in a
+// statement after that one: a write names a queue there only once it has indexed the source's
+// whole text, its blocks too, after every delete and every insert that index made, which is the
+// statement order of its write phase. The delete from RefsFormsOwed relays each row it removes
+// into RefsDecisionsFormsOwed (migration 20261126040100), whoever sends it, at the end of its
+// statement, so the row it relays is cleared by a statement that comes after it, never by one
+// beside it in a common table expression, which would run before the relay and leave the row for
+// good. It runs in the write's own transaction, which holds that source's owner: every write of
+// the text was committed before this transaction read it, so whatever enqueued_at a row holds,
+// the text this write indexed is the text the row is owed for. It is the queues' four source
+// kinds that are settled this way - artifact, ask, comment and message, which are the from_kind
+// of every refs row too, so one statement serves them all. The fifth kind of the whole grammar's
+// queue, `scope`, names a document whose sources are owed a re-index, not a source whose refs
+// this writes, and only the scope drain settles it. A from_id that is no uuid (a test's synthetic
+// source) owes nothing, since the queues key their id as one, and queues nothing.
 //
 // A build older than a queue's table settles nothing of it, so a text it indexes stays owed in
-// that table until a build that reads its grammar indexes it (RefsFormsOwed).
+// that table until a build that reads its grammar indexes it (RefsFormsOwed); a build that settles
+// RefsFormsOwed and knows nothing of RefsDecisionsFormsOwed leaves what the relay wrote there
+// owed, which is what the queue is for.
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, settle []OwedQueue) {
 	id, ok := canonicalUUID(fromID)
 	if !ok {
@@ -249,6 +257,11 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, settle 
 		statement = settleQueues(settle, sourceOwedKey) + settleGrammarOwedStatement
 	}
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
+	// kept for one release: decisions-ref-repair
+	if slices.Contains(settle, RefsFormsOwed) {
+		b.Queue(fmt.Sprintf("settle the decisions index owed by %s %s", fromKind, fromID),
+			settleDecisionsFormsStatement, fromKind, id)
+	}
 }
 
 // sourceOwedKey is how the statements above bind one source's kind and id, the key every

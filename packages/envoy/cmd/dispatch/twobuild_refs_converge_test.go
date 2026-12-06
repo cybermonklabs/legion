@@ -77,7 +77,7 @@ func writeConvergeSources(t *testing.T, builds *twoBuilds, p *dispatchProcess, n
 	issue, document := createDocument(t, p, convergeProject, name+": a decision and a key in code",
 		convergeDocument(askKey, optionKey, documentCode))
 	waitForSettled(t, builds, document)
-	ask := awaitBlockAsk(t, builds, document)
+	ask := awaitConvergeBlockAsk(t, builds, document)
 	comment := createConvergeComment(t, p, issue, convergeComment(bareKey, commentCode))
 	return convergeSources{
 		name: name, issue: issue, document: document, ask: ask, comment: comment,
@@ -114,10 +114,10 @@ func createConvergeComment(t *testing.T, p *dispatchProcess, issueKey, body stri
 	return comment.ID
 }
 
-// awaitBlockAsk waits for the ask settlement opened for the document's one ask block and
+// awaitConvergeBlockAsk waits for the ask settlement opened for the document's one ask block and
 // answers its id. The settlement runs in the writing build's own process, so the wait is on the
 // row rather than on a clock.
-func awaitBlockAsk(t *testing.T, builds *twoBuilds, artifactID string) string {
+func awaitConvergeBlockAsk(t *testing.T, builds *twoBuilds, artifactID string) string {
 	t.Helper()
 	var found string
 	testwait.Until(t, "the settlement to open the ask of the document's ask block", func() (string, bool) {

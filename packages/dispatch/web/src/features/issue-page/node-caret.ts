@@ -1,8 +1,4 @@
-import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type * as ProseMirrorState from "@milkdown/kit/prose/state";
-import type { EditorState, Plugin, Transaction } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
-import type * as YProseMirror from "y-prosemirror";
+import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
 
 import type { DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -359,159 +355,54 @@ function couldEdit(event: KeyboardEvent): boolean {
   return event.altKey || EDITING_CHORDS[event.key.toLowerCase()] === true;
 }
 
-/** What the hold on a row's editor is built of: ProseMirror's plugins, and the key y-prosemirror
- *  marks each transaction the collaboration brings with. Both are the editor library's own,
- *  which sits behind its own `import()` (`doc/editor.ts`), so they are imported here only once a
- *  row is edited, and kept from then on. */
-export type HoldParts = readonly [state: typeof ProseMirrorState, sync: typeof YProseMirror];
-let loadingHoldParts: Promise<HoldParts> | undefined;
+/** What the hold on a row's editor is built of: the editor library's `holdEditsToBlock`, whose
+ *  ProseMirror plugin keeps the editor's own edits to the row's block. The library sits behind
+ *  its own `import()` (`doc/editor.ts`), so it is imported here only once a row is edited, and
+ *  kept from then on. */
+export type EditsHold = typeof holdEditsInEditor;
+let loadingEditsHold: Promise<EditsHold> | undefined;
 
 /** Loads what `holdEditsToBlock` is built of, once. A row asks for it as it starts editing, so
  *  it has loaded by the time the page hands the row its editor, and the row gives the hold what
  *  this answers. A load that failed is the caller's to answer for, and the next call loads
  *  again. */
-export function loadEditsHold(): Promise<HoldParts> {
-  loadingHoldParts ??= importWhenOnline(() =>
-    Promise.all([import("@milkdown/kit/prose/state"), import("y-prosemirror")])
-  ).catch((error: unknown) => {
-    loadingHoldParts = undefined;
-    throw error;
-  });
-  return loadingHoldParts;
+export function loadEditsHold(): Promise<EditsHold> {
+  loadingEditsHold ??= importWhenOnline(() => import("@legion/proof-editor"))
+    .then((editor) => editor.holdEditsToBlock)
+    .catch((error: unknown) => {
+      loadingEditsHold = undefined;
+      throw error;
+    });
+  return loadingEditsHold;
 }
-
-/** The attribute a block of the editor's document holds its id in (`@legion/proof-editor`'s
- *  `BLOCK_ID_ATTR`), which it draws as `BLOCK_ID_ATTRIBUTE`. */
-const BLOCK_ID_PROPERTY = "blockId";
 
 /**
  * Holds every edit the editor `view` makes of its own to the block `heldBlock` names, while the
- * row holds the editor: a ProseMirror plugin whose `filterTransaction` refuses a transaction of
- * the editor's own that changes anything outside that block - a join with the block beside it, a
- * split into two, a block made around it or beside it - or changes the block's own type or
- * attributes - a heading lowered a level, a paragraph made a heading, a quote, a list or a code
- * block - or puts a line break in a heading of it, or leaves the selection outside it. The
- * editor's keymap, its input rules, a paste, a drop and every change the browser makes to the page
- * that the editor reads back reach the document as such a transaction, so none of them needs a
- * guard of its own: a refused one changes nothing, and the editor draws the page again from its
- * document.
+ * row holds the editor (`@legion/proof-editor`'s `holdEditsToBlock` says which edits it keeps
+ * out, and how a change of the document an edit of the reader's makes reaches `onOwnEdit`).
  *
- * A heading stores as one line of markdown, and measured in Chromium, two lines pasted at the
- * start of a decision's `## ` heading stored it as a heading of two lines, `Two\`, `lines...` and
- * `---` under them. A heading's `id` is no attribute the reader edits: Milkdown derives it from the
- * heading's words (`syncHeadingIdPlugin`), and writes it in a transaction of its own after every
- * change of them, to each heading whose name that change moves.
- *
- * Every transaction the collaboration brings applies, wherever it lands, each marked with
- * y-prosemirror's `ySyncPluginKey`: what y-prosemirror draws from the room - a collaborator's
- * edit, the span of a mark set there - and the editor's projection of the room's `marks` map
- * (`doc/editor.ts`'s `bindRemoteMarks`, through `proof-sdk-upstream`'s `applyRemoteMarks`, which
- * marks its transaction as y-prosemirror marks its own), which carries the marks' records and
- * takes the spans of the suggestions the room has accepted or rejected out of the text. The
- * block's place is mapped through each transaction, and found again by its id where one moved it
- * elsewhere. Mod-z is answered first by Milkdown's own history, as a local transaction this
- * filter checks like any other: two rows of one document share one editor, so an undo that would
- * take back an earlier row's edit, outside this row's block, is refused. A transaction that
- * changes neither the document nor the selection - a decoration drawn, a mark stored for the next
- * letter - leaves the document as it was, and applies.
- *
- * The plugin goes on once `parts` have loaded - what it is built of, which the row asks for as it
+ * The hold goes on once `hold` has loaded - what it is built of, which the row asks for as it
  * starts editing (`loadEditsHold`) - and `onHeld` is called as it goes on: the row puts no caret
- * in the editor before that (`useNodeEditing.ts`). Where they had loaded before the page handed
+ * in the editor before that (`useNodeEditing.ts`). Where it had loaded before the page handed
  * the editor over, that is in the task it was handed over in, before a key or a press can reach
- * the editor; the editor may have drawn the document by then. A load that failed puts no plugin
+ * the editor; the editor may have drawn the document by then. A load that failed puts no hold
  * on, and is the row's to answer for, which asked for it. A change of the editor's plugins makes
- * ProseMirror make each plugin's view again (`useNodeEditing.ts`). The collaborators' cursors go
- * on later in the same way, keeping every plugin the editor holds (`@legion/proof-editor`'s
- * `installCollabCursorsWhenReady`). While `heldBlock` names no block, or the document holds no
- * block of its id, no edit of the editor's own goes in. Answers what lets the hold go, or keeps
- * it from going on.
- *
- * A hold let go leaves its plugin on the editor, refusing nothing and looking for no block, as no
- * plugin did. Taking it off would change the editor's plugins again: ProseMirror then makes every
- * plugin's view again (`prosemirror-view`'s `updatePluginViews`), and y-prosemirror's view, made
- * with no mapping, draws the whole document again from the room in one transaction
- * (`sync-plugin.js`'s `_forceRerender`), as read in both libraries' sources. The tree lets go of
- * its hold as it goes (`useNodeEditing.ts`), on an editor the page is about to destroy, where
- * taking the plugin off drew the whole document - a spec of some 160 rows - again for nothing.
- *
- * A change of the document an edit of the reader's makes is reported once the editor has taken
- * it (`onOwnEdit`), with the held block as the edit left it, as `Node.toJSON` writes it. An edit
- * of the reader's is their typing, a paste, an undo, what the editor appends to one of them
- * (ProseMirror's `appendedTransaction`), such as a block id stamped on a block the edit made, and
- * a transaction kept out of the undo history (`addToHistory: false`) that starts from a document
- * such an edit made. Milkdown writes a heading's `id` that way, in a transaction of its own after
- * a change of the heading's words that moves its `id` (`syncHeadingIdPlugin`), dispatched from its
- * plugin's view before this plugin's view hears of the change, so the document the editor has
- * taken by then is the one with the `id`: such an edit of a heading, a decision's `## ` heading
- * among them, is reported through it. An edit that leaves the `id` as it was - of the words' case
- * alone, or of the spaces at their ends - writes none, and is reported itself. A transaction
- * the collaboration brings is not the reader's, nor one appended to it, nor the `id` Milkdown
- * writes after it, which starts from the collaboration's document. The hold notes each document
- * such an edit makes, and its plugin's view reports the document the editor takes where it is
- * one of them: a plugin's state may be worked out for a state the editor never takes, which
- * leaves a note nobody reads. The report goes through this plugin, as a plugin of its own would
- * change the editor's plugins (above). A hold let go reports nothing.
+ * ProseMirror make each plugin's view again (`useNodeEditing.ts`). Answers what lets the hold
+ * go, or keeps it from going on.
  */
 export function holdEditsToBlock(
   view: EditorView,
   heldBlock: () => string | undefined,
-  parts: Promise<HoldParts>,
+  hold: Promise<EditsHold>,
   onHeld: () => void,
   onOwnEdit?: (block: DisplayTree) => void
 ): () => void {
   let letGo = false;
-  void parts.then(
-    ([state, sync]) => {
+  let release: (() => void) | undefined;
+  void hold.then(
+    (loaded) => {
       if (letGo || view.isDestroyed) return;
-      // Each document an edit of the reader's made (above).
-      const edited = new WeakSet<ProseMirrorNode>();
-      // The last document reported: Milkdown's dispatch of a heading's `id` from its plugin's
-      // view runs the plugins' views again inside the update that brought the edit, so both
-      // updates find the editor holding the same document.
-      let reported: ProseMirrorNode | undefined;
-      const plugin: Plugin<number | undefined> = new state.Plugin<number | undefined>({
-        filterTransaction: (transaction, editorState) =>
-          letGo ||
-          transaction.getMeta(sync.ySyncPluginKey) !== undefined ||
-          (!transaction.docChanged && !transaction.selectionSet) ||
-          keepsToBlock(transaction, editorState, heldBlock(), plugin.getState(editorState)),
-        // The block's start, as last found: the guess a transaction checks before it searches.
-        state: {
-          apply: (transaction, start, _, { doc }) => {
-            if (letGo) return undefined;
-            // A transaction appended to another is read as that one.
-            const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
-            if (
-              root.docChanged &&
-              root.getMeta(sync.ySyncPluginKey) === undefined &&
-              (root.getMeta("addToHistory") !== false || edited.has(root.before))
-            ) {
-              edited.add(doc);
-            }
-            if (!transaction.docChanged) return start;
-            return blockStart(
-              doc,
-              heldBlock(),
-              start === undefined ? undefined : transaction.mapping.map(start, 1)
-            );
-          },
-          init: (_, { doc }) => blockStart(doc, heldBlock(), undefined),
-        },
-        view: () => ({
-          update: (editor, before) => {
-            const { doc } = editor.state;
-            if (letGo || doc === before.doc || doc === reported || !edited.has(doc)) return;
-            // The held block, where the plugin's state last found it.
-            const start = plugin.getState(editor.state);
-            const block = start === undefined ? null : doc.nodeAt(start);
-            if (block === null) return;
-            reported = doc;
-            onOwnEdit?.(block.toJSON());
-          },
-        }),
-      });
-      view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, plugin] }));
+      release = loaded(view, heldBlock, onOwnEdit);
       onHeld();
     },
     // The row answers for a load that failed, which asked for it.
@@ -519,98 +410,8 @@ export function holdEditsToBlock(
   );
   return () => {
     letGo = true;
+    release?.();
   };
-}
-
-/** Where `blockId`'s block starts in `doc`: at `guess` where that block still stands there, else
- *  wherever the document holds it, and undefined where it holds no such block. */
-function blockStart(
-  doc: ProseMirrorNode,
-  blockId: string | undefined,
-  guess: number | undefined
-): number | undefined {
-  if (blockId === undefined) return undefined;
-  if (guess !== undefined && doc.nodeAt(guess)?.attrs[BLOCK_ID_PROPERTY] === blockId) return guess;
-  let found: number | undefined;
-  doc.descendants((node, position) => {
-    if (found !== undefined) return false;
-    if (node.attrs[BLOCK_ID_PROPERTY] !== blockId) return !node.isTextblock;
-    found = position;
-    return false;
-  });
-  return found;
-}
-
-/** Whether `transaction`, one of the editor's own in `state`, keeps to `blockId`'s block, found
- *  from `guess`: the block stands after it where the mapping puts it, one node of the type and
- *  attributes it had, with no more line breaks in its headings; what stands before it and after
- *  it reads as it did; and the selection is inside it. */
-function keepsToBlock(
-  transaction: Transaction,
-  state: EditorState,
-  blockId: string | undefined,
-  guess: number | undefined
-): boolean {
-  const from = blockStart(state.doc, blockId, guess);
-  const block = from === undefined ? null : state.doc.nodeAt(from);
-  if (from === undefined || block === null) return false;
-  const to = from + block.nodeSize;
-  // Content put right before the block, or right after it, is outside it.
-  const start = transaction.mapping.map(from, 1);
-  const end = transaction.mapping.map(to, -1);
-  const kept = transaction.doc.nodeAt(start);
-  const { selection } = transaction;
-  // A transaction of no step on this very document - a selection moved, which most of them are -
-  // leaves the block's lines and all that stands around it as they were, so they are not read.
-  const unchanged = !transaction.docChanged && transaction.doc === state.doc;
-  return (
-    kept !== null &&
-    start + kept.nodeSize === end &&
-    kept.hasMarkup(block.type, attributesAsRead(block, kept), block.marks) &&
-    (unchanged ||
-      (headingBreaks(kept) <= headingBreaks(block) &&
-        sameReading(state.doc.content.cut(0, from), transaction.doc.content.cut(0, start)) &&
-        sameReading(state.doc.content.cut(to), transaction.doc.content.cut(end)))) &&
-    selection.from > start &&
-    selection.to < end
-  );
-}
-
-/** `node`'s attributes, but for a heading's `id`, which reads as `other`'s: Milkdown derives it
- *  from the heading's words (`holdEditsToBlock`). */
-function attributesAsRead(node: ProseMirrorNode, other: ProseMirrorNode): ProseMirrorNode["attrs"] {
-  return node.type.name === "heading" ? { ...node.attrs, id: other.attrs.id } : node.attrs;
-}
-
-/** Whether `before` and `after` hold the same nodes, by type, attributes, marks and text, a
- *  heading's `id` aside (`attributesAsRead`). */
-function sameReading(before: Fragment, after: Fragment): boolean {
-  if (before.eq(after)) return true;
-  if (before.childCount !== after.childCount) return false;
-  for (let index = 0; index < before.childCount; index += 1) {
-    const was = before.child(index);
-    const is = after.child(index);
-    if (
-      !is.hasMarkup(was.type, attributesAsRead(was, is), was.marks) ||
-      (was.isText ? was.text !== is.text : !sameReading(was.content, is.content))
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** The line breaks the headings of `node` hold: a hard break reads as one
- *  (`@milkdown/preset-commonmark`'s `leafText`), as a line of text does. */
-function headingBreaks(node: ProseMirrorNode): number {
-  let breaks = 0;
-  const count = (each: ProseMirrorNode): boolean => {
-    if (each.type.name !== "heading") return !each.isTextblock;
-    breaks += each.textContent.split("\n").length - 1;
-    return false;
-  };
-  if (count(node)) node.descendants(count);
-  return breaks;
 }
 
 /**

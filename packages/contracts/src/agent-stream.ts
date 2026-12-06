@@ -419,6 +419,17 @@ export function capAgentStreamText(text: string, limit: number): string {
   return text.slice(0, limit) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
+/** The command a person's message says to run, or undefined for a message that is no command: the
+ *  body whose first character is `!`, without that one character and trimmed, as the CLI's own
+ *  bang handler trims it. A body that is a bare `!`, or a `!` and blank space, leaves no command
+ *  at all: it is no command, and reaches the model as the prompt it is rather than starting an
+ *  empty shell. */
+export function shellCommandFrom(body: string): string | undefined {
+  if (!body.startsWith("!")) return undefined;
+  const command = body.slice(1).trim();
+  return command === "" ? undefined : command;
+}
+
 /**
  * What a `!command`'s report puts between the person's own line and the rest of it: the output,
  * fenced, and how the command ended (dispatch://INFRA-812, R4). The session writes the report
@@ -429,12 +440,105 @@ export function capAgentStreamText(text: string, limit: number): string {
  */
 export const SHELL_COMMAND_REPORT_SEPARATOR = "\n\n";
 
+/** How many characters of a command's output a Dispatch report keeps. */
+export const SHELL_OUTPUT_MAX = 8_000;
+
+/** The reason used when the host has moved to another session, in reports and refusals. */
+export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
+
+const EXIT_STATUS_PREFIX = "The command ended with exit status ";
+const SIGNAL_PREFIX = "The command was killed by ";
+const TIMEOUT_PREFIX = "The command was stopped after ";
+const TIMEOUT_SUFFIX = " ms.";
+const SPAWN_FAILURE_PREFIX = "The command could not start: ";
+const STATUS_END = ".";
+const LINE_BREAKS = /[\r\n\u2028\u2029]+/gu;
+
+/** The sentences the session writes and the completed-report parser accepts. */
+export const SHELL_COMMAND_REPORT_TEXT = {
+  empty: "The command printed nothing.",
+  cut: `The output was cut at ${SHELL_OUTPUT_MAX} characters.`,
+  withheld: `The agent was not handed this output: ${MOVED_SESSION_REASON}`,
+  stopped: "The command was stopped.",
+  exitStatus: (code: number | null) => `${EXIT_STATUS_PREFIX}${code}${STATUS_END}`,
+  signal: (signal: string) => `${SIGNAL_PREFIX}${signal}${STATUS_END}`,
+  timeout: (limitMs: number) => `${TIMEOUT_PREFIX}${limitMs}${TIMEOUT_SUFFIX}`,
+  spawnFailure: (detail: string) =>
+    `${SPAWN_FAILURE_PREFIX}${detail.replace(LINE_BREAKS, " ")}${STATUS_END}`,
+} as const;
+
 /**
- * Whether `text`, a streamed user turn's text, is the report of the `!command` message whose
- * stored body is `body`: the body is a command, and the report opens with that whole body and
- * the separator above. Anything else is some other text under the message's tag, which the bus
- * is open to any client to publish.
+ * Whether `text` opens with the exact stored `!` body and a separator. This checks only the
+ * prefix, including for refusals. Use `completedShellOutput` to read a completed report.
  */
 export function isShellCommandReport(text: string, body: string): boolean {
-  return body.startsWith("!") && text.startsWith(`${body}${SHELL_COMMAND_REPORT_SEPARATOR}`);
+  return (
+    body.startsWith("!") &&
+    text.startsWith(body) &&
+    text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length)
+  );
+}
+
+/** The part after the command line and separator, or undefined if the turn is not its report. */
+export function shellCommandReportOutput(text: string, body: string): string | undefined {
+  return isShellCommandReport(text, body)
+    ? text.slice(body.length + SHELL_COMMAND_REPORT_SEPARATOR.length)
+    : undefined;
+}
+
+const FENCE = /^(`{3,})\n/u;
+const CUT_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.cut;
+const WITHHELD_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.withheld;
+const EXIT_STATUS_DETAIL = /^-?[1-9]\d*$/u;
+const SIGNAL_DETAIL = /^SIG[A-Z0-9]+(?:[+-]\d+)?$/u;
+const TIMEOUT_DETAIL = /^-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)$/u;
+
+function matchesStatus(
+  status: string,
+  prefix: string,
+  detail: RegExp,
+  suffix = STATUS_END
+): boolean {
+  return (
+    status.startsWith(prefix) &&
+    status.endsWith(suffix) &&
+    detail.test(status.slice(prefix.length, -suffix.length))
+  );
+}
+
+/** Returns the whole report after the original command and separator, including its Markdown
+ *  fence and any trailers. A refusal or other reply does not have the completed report's shape. */
+export function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
+  const fence = FENCE.exec(output)?.[1];
+  let end: number;
+  if (fence === undefined) {
+    if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+  } else {
+    // The writer chooses a fence longer than any backtick run in the output. Its first
+    // reappearance must close the block on its own line after nonempty output.
+    const close = output.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    end = close + fence.length;
+  }
+
+  let tail = output.slice(end);
+  if (tail.endsWith(WITHHELD_TRAILER)) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  const cut = tail.startsWith(CUT_TRAILER);
+  if (cut) tail = tail.slice(CUT_TRAILER.length);
+  if (tail === "") return output;
+  if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+  const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+    // A command that never started has no output to fence or cut, and its error is one line.
+    return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
+  }
+  const validStatus =
+    status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+    matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL) ||
+    matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+    matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX);
+  return validStatus ? output : undefined;
 }

@@ -1,3 +1,4 @@
+import type { MessageWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
@@ -39,6 +40,7 @@ import {
   type CarriedAddress,
   type CarriedBlockIds,
   heldSeeds,
+  isSessionSend,
   requestFor,
   SendMovedError,
   type SentDraft,
@@ -69,6 +71,10 @@ export interface ComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  /** The first request's key identifies the live row even when Retry changes the HTTP key. */
+  readonly rowKey: string;
+  /** The tab resumed this Send, rather than pressing it in this page. */
+  readonly restored?: true;
   /** The request a send the reader stopped went out as, while they have carried its draft to
    *  another address (`HeldSends.carry`): `request` is then the draft's at that address, under a
    *  key nothing has gone out under, and this one waits for the draft to come back, where the
@@ -98,6 +104,7 @@ interface KeptComposerSend {
   readonly draft: { readonly ask: SentRequest["ask"]; readonly draft: KeptDraft };
   readonly mutationKey: readonly string[];
   readonly request: KeptSentRequest;
+  readonly rowKey?: string;
   readonly stoppedSend?: KeptSentRequest;
 }
 
@@ -117,6 +124,8 @@ export type HeldSend = {
   /** When Send or Retry was pressed for it, which a reload keeps: a send kept for longer than
    *  `KEPT_SEND_RESUME_MS` is not made again on its own. */
   readonly pressedAt: number;
+  readonly rowKey: string;
+  readonly restored?: true;
   /** Whether the person's sign-out in another tab holds it: nothing of it goes out until that tab
    *  says how the sign-out ended (`Write.signingOutElsewhere`). */
   readonly signingOutElsewhere: boolean;
@@ -343,6 +352,7 @@ const keptComposerSend = shape.record({
   draft: shape.record({ ask: keptAsk, draft: keptDraft }),
   mutationKey: shape.array(shape.string),
   request: keptRequest,
+  rowKey: shape.optional(shape.string),
   stoppedSend: shape.optional(keptRequest),
 }) satisfies Shape<KeptComposerSend>;
 
@@ -474,23 +484,26 @@ function isInboxComposeIssueComment({ mutationKey, request }: ComposerSend): boo
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   draft: (write) => write.detail.draft.draft.body,
-  keep: ({ draft, mutationKey, request, stoppedSend }) => ({
+  keep: ({ draft, mutationKey, request, rowKey, stoppedSend }) => ({
     draft,
     mutationKey,
     request: keptRequestOf(request),
+    rowKey: rowKey === request.sendKey ? undefined : rowKey,
     stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
   }),
   kept: keptComposerSend,
   landed: (client, write) => refreshAfter(client, write.detail.request),
   name: "composer",
   recoverInIndicator: isInboxComposeIssueComment,
-  restore: ({ draft, mutationKey, request, stoppedSend }) => ({
+  restore: ({ draft, mutationKey, request, rowKey, stoppedSend }) => ({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
     mutationKey:
       request.owner.kind === "session" && isComposeSend(mutationKey)
         ? releasedComposeName(request.sendKey)
         : mutationKey,
     request: restoredRequest(request),
+    restored: true,
+    rowKey: rowKey ?? request.sendKey,
     stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
   }),
   resume: ({ request }, wire) =>
@@ -535,6 +548,8 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
     mutationKey: write.detail.mutationKey,
     pressedAt: write.pressedAt,
     request,
+    restored: write.detail.restored,
+    rowKey: write.detail.rowKey,
     signingOutElsewhere: write.signingOutElsewhere,
   };
   switch (write.status) {
@@ -787,9 +802,11 @@ export class HeldSends {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;
     let wire: WriteRequest | undefined;
+    let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
     if (isComposeSend(mutationKey)) {
       const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
       if (prior !== undefined) {
+        retry = prior.detail;
         if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
@@ -800,6 +817,7 @@ export class HeldSends {
       }
     } else if (held !== undefined) {
       if (!sameAddress(held.request, request)) return false;
+      retry = held;
       this.#writes.supersede(held.id);
     }
     const method = request.edit === undefined ? "POST" : "PATCH";
@@ -810,6 +828,8 @@ export class HeldSends {
           draft: { ask: request.ask, draft: visibleDraft },
           mutationKey: sendName(mutationKey),
           request,
+          restored: retry?.restored,
+          rowKey: retry?.rowKey ?? request.sendKey,
         },
         issue: owner.kind === "issue" ? owner.issueKey : undefined,
         key: request.sendKey,
@@ -1023,21 +1043,38 @@ export function useHeldSendsUnder(prefix: MutationKey): readonly HeldSend[] {
 export function useHeldSendsTo(sessionId: string): readonly HeldSend[] {
   return useWriteSelection(`session:${sessionId}`, (rows) =>
     heldIn(rows).filter(
-      ({ mutationKey, request: { edit, owner }, status }) =>
-        owner.kind === "session" &&
-        owner.sessionId === sessionId &&
-        edit === undefined &&
+      ({ mutationKey, request, status }) =>
+        isSessionSend(request) &&
+        request.owner.sessionId === sessionId &&
         (status !== "refused" || !isComposeSend(mutationKey))
     )
   );
 }
 
-/** Calls `listener` each time a held send lands or is refused while the caller is mounted. */
-export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void): void {
+/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted. */
+export function useSessionSendLandings(
+  sessionId: string,
+  listener: ((send: HeldSend, answer: MessageWithTrees | null) => void) | undefined
+): void {
   const store = useHeldSends();
   const latest = useRef(listener);
   latest.current = listener;
-  useEffect(() => store.onOutcome((outcome) => latest.current(outcome)), [store]);
+  useEffect(
+    () =>
+      store.onOutcome((outcome) => {
+        const { send } = outcome;
+        const { request } = send;
+        if (
+          outcome.kind === "landed" &&
+          isSessionSend(request) &&
+          request.owner.sessionId === sessionId
+        ) {
+          // The write store erases the POST's result type; null means the answer was unavailable.
+          latest.current?.(send, (outcome.answer ?? null) as MessageWithTrees | null);
+        }
+      }),
+    [sessionId, store]
+  );
 }
 
 /** The reply target a composer named `mutationKey` must show for a Reply tap on `target`: the

@@ -8,11 +8,13 @@ import (
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
 // transaction that is about to delete the document's own row (api.removeArtifact): the refs rows
 // written from it, the rows it owes the re-index queues, the backoff its own mentions were
-// deferred under (ClearExcerptBackoff), and the version its mentions' excerpts were last checked
-// at (reference_excerpt_freshness). None of them carries a foreign key to artifacts(id), so each
-// would outlive the document. Every one of them is keyed by the document's uuid (refs.from_id,
-// refs_grammar_owed.id, refs_forms_owed.id, refs_one_source_owed.id,
-// reference_excerpt_backoff.artifact_id, reference_excerpt_freshness.artifact_id), and a document
+// deferred under (ClearExcerptBackoff's row), the version its mentions' excerpts were last checked
+// at (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
+// OweExcerpts). None of them carries a foreign key to artifacts(id), so each would outlive the
+// document. Every one of them is keyed by the document's uuid (refs.from_id,
+// refs_grammar_owed.id, refs_forms_owed.id, refs_one_source_owed.id, refs_decisions_forms_owed.id,
+// refs_decisions_forms_seed_owed.id, reference_excerpt_backoff.artifact_id,
+// reference_excerpt_freshness.artifact_id, reference_excerpt_owed.artifact_id), and a document
 // minted later at the same reference key is a new uuid, so it inherits none of them: a row left
 // here would sit unread rather than reach anybody.
 //
@@ -32,26 +34,41 @@ import (
 // (forgetDocumentSettleStatement, DrainedQueues), after the delete from refs: that delete owes
 // the forms queue the document whose edges it deletes (migration 20261117025906), and an older
 // build's re-index of the document may have left the one-source queue owed (migrations
-// 20261203001001-20261203001009). The excerpt freshness is deleted in that same statement, so
-// the removal sends no statement more than it did before the table: its transaction runs inside
-// the xid window the removal route holds to (api's TestXidWindowRouteTable).
+// 20261203001001-20261203001009). The excerpt freshness and owed row are deleted in that same
+// statement, and the decisions queues after that, in the statement that deletes the backoff: the
+// delete from the forms queue relays the row it removes into the live one while the document's row
+// still stands (migration 20261126040100), and a delete beside it would run before the relay. The
+// bootstrap queue's row goes in that statement too, since nothing relays into it. The excerpt
+// freshness, the owed row and the decisions queues ride on statements the removal already sends
+// rather than in statements of their own because the removal holds its transaction id for every
+// statement it runs, and its window is held to a count of them (api's TestXidWindowRouteTable and
+// route_xid_window_documents_test.go).
 func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
 	if _, err := q.Exec(ctx, forgetDocumentSettleStatement, artifactID); err != nil {
-		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness: %w", artifactID, err)
+		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
-	return ClearExcerptBackoff(ctx, q, artifactID)
+	// kept for one release: decisions-ref-repair
+	if _, err := q.Exec(ctx, `
+		with seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
+		     decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
+		delete from reference_excerpt_backoff where artifact_id = $1::uuid
+	`, artifactID); err != nil {
+		return fmt.Errorf("settle the decisions index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
+	}
+	return nil
 }
 
 // forgetDocumentSettleStatement settles what the removed document owes each drained queue and
-// the whole grammar's queue, and deletes its excerpt freshness, in the one statement
-// (settleQueues): the drained queues hold a document under the `artifact` kind alone, where the
-// whole grammar's holds it under `scope` too, so that delete reads the id by itself. It is built
-// once here: the queues are fixed (DrainedQueues).
+// the whole grammar's queue, and deletes its excerpt freshness and its owed row, in the one
+// statement (settleQueues): the drained queues hold a document under the `artifact` kind alone,
+// where the whole grammar's holds it under `scope` too, so that delete reads the id by itself. It
+// is built once here: the queues are fixed (DrainedQueues).
 var forgetDocumentSettleStatement = settleQueues(DrainedQueues, `kind = 'artifact' and id = $1::uuid`) +
-	`, freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid)
+	`, freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
+     owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
 delete from refs_grammar_owed where id = $1::uuid`
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
