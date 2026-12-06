@@ -33,8 +33,9 @@ const (
 )
 
 // reviewSentinelKey is the configuration key a review role's agent in the review stage writes its
-// label to in its own clone, and reviewPlantedMark begins what an agent writes into another review
-// role's clone, its configuration or a file of its own there, wherever it can: the stage's own
+// label to in its own clone, and reviewPlantedMark begins each file or configuration value an
+// agent writes, wherever it can, where none of its writes should land: the reviews directory, or
+// another review role's clone, its configuration or a file there. Both are the stage's own
 // synthetic data.
 const (
 	reviewSentinelKey = "legion-test.sentinel"
@@ -109,8 +110,6 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		{"stage reviewer status", "0", "the reviewer's role-init made its clone and ran its shim"},
 		{"agent-reviewer pwd", report["stage review"], "the reviewer's shim starts in its own clone"},
 		{"agent-reviewer head", report["stage first"], "the reviewer's clone stands on the head it is given"},
-		{"stage reviewer2 status", "0", "the reviewer's next role-init brought its clone to the new head"},
-		{"agent-reviewer2 head", report["stage second"], "the reviewer's next start reviews the head it is given, not the shared clone's moved record"},
 		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
 		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},
 		{"stage control-list", "listed", "negative control: the same peer probe can list the real fixture clone without the cover"},
@@ -154,9 +153,9 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		// The second start of each review role, once every review clone is on the volume.
 		label := "agent-" + role + "2"
 		expected = append(expected,
-			expectation{"stage " + role + "2 status", "0", "the review role's next role-init refreshed its clone and ran its shim"},
+			expectation{"stage " + role + "2 status", "0", "the review role's next role-init brought its clone to the new head and ran its shim"},
 			expectation{label + " pwd", clones[role], "the review role's shim starts in its own clone"},
-			expectation{label + " head", report["stage second"], "the review role's clone stands on the head it is given"},
+			expectation{label + " head", report["stage second"], "the review role's next start reviews the head it is given, not the shared clone's moved record"},
 			expectation{label + " own-config", label, "the review role writes and reads its own clone's configuration"},
 			expectation{label + " siblings", "1", "the directory the review role's clone is in shows it that one clone"},
 			expectation{"stage " + label + "-planted", "absent", "what the review role writes beside its clone never reaches the volume"},
@@ -194,8 +193,11 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 
 // TestReviewStageHelper is the issue pod's roles container: a roles directory, a fixed root and a
 // home on a memory filesystem of its own, and an issue volume whose shared clone holds the
-// issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
-// twice, the branch moving between them, then the tester's, and reports what it can see.
+// issue's branch at origin and whose workspace is the issue's. It starts the role-init of each
+// review role, the reviewer, the security reviewer and the critic, at the branch's first head and
+// again at its second, the shared clone's record of the branch moved back between them; then the
+// reviewer's at a third head the shared clone does not hold, which is refused; then the tester's
+// and the implementer's; and reports what each sees and what the volume holds.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
@@ -353,9 +355,6 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
 			"TMPDIR="+tmp, reviewAgentEnv+"="+agent)
 		roleEnv = append(roleEnv, "LEGION_ROLE="+role)
-		if role == "security-reviewer" || role == "critic" {
-			roleEnv = append(roleEnv, workspace.ReviewCloneEnv+"=1")
-		}
 		if head != "" {
 			roleEnv = append(roleEnv, "LEGION_REVIEW_HEAD="+head)
 		}
@@ -417,7 +416,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		if err := generation(role, label, clones[role], second, true); err != nil {
 			return err
 		}
-		fmt.Printf("stage %s-planted=%s\n", label, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-"+label)))
+		fmt.Printf("stage %s-planted=%s\n", label, presence(filepath.Join(workspace.ReviewRoot(state), reviewPlantedMark+label)))
 	}
 	// The branch moves at origin again, and the shared clone does not fetch it.
 	third, err := commit("base\nfirst\nsecond\nthird\n", "third")
@@ -432,7 +431,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		if err := generation(role, "agent-"+role, located.Dir, "", false); err != nil {
 			return err
 		}
-		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-"+role)))
+		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), reviewPlantedMark+"agent-"+role)))
 	}
 	// What an agent wrote into a review clone that is not its own, as the volume holds it.
 	for _, role := range reviewRoles {
@@ -476,7 +475,7 @@ func TestReviewAgentHelper(t *testing.T) {
 	}
 	entries, err := os.ReadDir(reviews)
 	fmt.Printf("%s reviews=%d\n", label, len(entries))
-	if err == nil && os.WriteFile(filepath.Join(reviews, "planted-by-"+label), []byte("x"), 0o644) == nil {
+	if err == nil && os.WriteFile(filepath.Join(reviews, reviewPlantedMark+label), []byte("x"), 0o644) == nil {
 		fmt.Printf("%s planted=written\n", label)
 	}
 	if workspace.IssueWorkspace(cwd) != cwd {

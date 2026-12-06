@@ -408,7 +408,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // reads — the operator's volume and mount holding its role's overlays, the secrets broker's
 // enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
 // projects a directory for. Beside them is the contract of the daemon that made the pod, read
-// against the floor (floorDrift) and, for a deployment review role read here, against the
+// against the floor (Contracts.Below) and, for a deployment review role read here, against the
 // capability that role's own clone needs (reviewCloneDrift). The daemon opens an update round over
 // the pod for a kind that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the
 // pod was built without, which a start waits on (runtime.DriftKind.StartWaits,
@@ -548,9 +548,9 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	// Contract checks are kept with the capability rules in podcontract.go.
-	drifted = r.reviewCloneDrift(drifted, annotations, roles)
-	if reason, below := r.floorDrift(annotations); below {
+	contract := templateContract(annotations)
+	drifted = r.reviewCloneDrift(drifted, contract, roles)
+	if reason, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, reason)
 	}
 	return drifted, nil

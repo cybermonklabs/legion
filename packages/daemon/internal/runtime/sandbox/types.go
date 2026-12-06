@@ -519,7 +519,7 @@ type Options struct {
 	LeakCheckSetting leakguard.Setting
 	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
 	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
-	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// carries the floor kind (Contracts.Below). checkSupervision refuses a runtime without
 	// them.
 	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it

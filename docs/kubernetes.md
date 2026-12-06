@@ -6492,8 +6492,10 @@ An older live pod receives no such delivery: the role waits for its normal updat
 This does not raise the project's general API floor or delay tester, implementer, architect or controller starts for this capability.
 A head the shared clone does not hold, such as the last head of a pull request whose branch was deleted when it merged, is fetched from GitHub with the reviewer's own credential helper into a new clone, which replaces a clone already there once it stands on the head (`fetchFromOrigin`, `internal/workspace/reviewclone.go`).
 GitHub can send that head as a pack thin against the commits the clone holds, whose delta bases the partial clone lacks, so git reads each such base from the shared clone over its `file://` URL; a head GitHub does not hold either refuses the start, naming it.
-Write roles' role-init covers `/legion/reviews` with an empty filesystem, so they see no review clone.
-Each review role sees only its own clone under the covered reviews directory; its peers' clones and Git configuration are inaccessible.
+Every role's role-init covers `/legion/reviews` with an empty filesystem in its mount namespace, and a write role's cover stays empty, so it sees no review clone.
+A review role's role-init binds back under that cover only the role's own persistent clone: the role can use and write that clone but cannot list, read or modify a peer's clone or `.git/config`, including a clone made after its start.
+Provisioning gives each git and jj command its own covered mount view before it executes, which shows only the clone or staging directories that command uses.
+Role-init keeps the real parent for staging and rename operations, and binds back only the finished clone before it starts the shim; no temporary alias of the real parent is left visible.
 The image's git wrapper applies the same safety rule to `LEGION_REVIEW_CLONE=1` and, for old daemons, `LEGION_ROLE=reviewer`: every command but a commit and push disables fsmonitor and hooks, diff-reading commands disable external diff and text conversion, and unsafe overrides, `range-diff` and `format-patch --range-diff` are refused (`packages/daemon/docker/git`).
 Every isolated review role can outlive its round, and nothing moves its clone while its process runs.
 Before a task or held merge-forward message is delivered, the daemon reads that role's current task PR head again.
@@ -9499,11 +9501,7 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue's workspace at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`, `internal/workspace/provision.go`);
 the reviewer's clone is at `/legion/reviews/<owner>/<repo>/<issue key lowercased>` and each deployment review role's at its `<issue key lowercased>_<role>` sibling (`workspace.ReviewLocation`).
-Every role covers the reviews directory in its mount namespace.
-A review role binds back only its own persistent clone: it can use and write that clone but cannot list, read or modify a peer's clone or `.git/config`, including clones created after its start.
-Non-review roles keep an empty cover.
-Provisioning gives each git and jj command its own covered mount view before it executes, exposing only the clone or staging directories that command uses.
-Role-init keeps the real parent for staging and rename operations, and binds back only the finished own clone before starting the shim; no temporary alias of the real parent is left visible.
+In its own mount namespace each review role sees only its own clone, and every other role sees no review clone.
 No other issue's workspace is on this volume.
 Write roles use the shared clone and workspace, while review roles use their own clones.
 The launcher's workspace read covers every review clone.
