@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -28,10 +29,10 @@ import (
 // A person's re-admission of an issue, a
 // move of it back to todo, is a person's retry: it resets the count of the hour of its claims'
 // failed launches, and the start runs without waiting out the hour. Each test here walks the real
-// path from Dispatch's todo to the claim — the facts admission and the workflow apply, the start
-// rows they queue, and the outbox's run of those rows — against a claim whose launches failed
-// launch_failure_limit times within the hour (newOutboxSupervisor's limit is 2), and reads the
-// runtime's spawns:
+// path from Dispatch's todo to the claim — the facts admission and the workflow apply, the reads of
+// the delivery rank admission asks for, the start rows they queue, and the outbox's run of those
+// rows — against a claim whose launches failed launch_failure_limit times within the hour
+// (newOutboxSupervisor's limit is 2), and reads the runtime's spawns:
 //
 //   - the start the re-admission queued, attempted three times by the outbox as it attempts a row
 //     its launch's refusal failed, launches the claim once and not once an attempt, and a later
@@ -115,6 +116,20 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	return token, machine
 }
 
+// apply applies fact through handlers as the daemon applies one, then answers each read of the
+// delivery rank admission asked for, from the rig's records, as the daemon's rank reader answers
+// it once the fact commits (testrank.Drain): admission promotes nothing from its waiting line — the
+// re-admitted root's promotion and the starts it queues among it — until a current decision
+// orders that line.
+func (r *todoMoveRig) apply(source, eventID string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
+	r.t.Helper()
+	result, err := intake.ApplyFact(r.ctx, r.pool, source, eventID, fact, handlers...)
+	if err == nil {
+		testrank.Drain(r.t, r.pool, handlers...)
+	}
+	return result, err
+}
+
 // moved applies Dispatch's move of key to status, as a person's move in the dashboard reaches the
 // daemon, through the workflow and admission.
 func (r *todoMoveRig) moved(key, parent, status string) {
@@ -122,13 +137,14 @@ func (r *todoMoveRig) moved(key, parent, status string) {
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
 		Rank: "U", Parent: parent, HandedOver: status == "todo"}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
+	if _, err := r.apply("dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
 		r.t.Fatalf("%s %s: %v", key, status, err)
 	}
 }
 
 // readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
-// next generation and its promotion queues its architect's start.
+// next generation, and its promotion, once the delivery rank read the todo asked for orders the line
+// (apply), queues its architect's start.
 func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
 	r.moved(r.root.Key, "", "backlog")
@@ -162,7 +178,7 @@ func (r *todoMoveRig) mirrored(key, parent, status string) {
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: key,
 		Rank: "W", Parent: parent}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
+	if _, err := r.apply("dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
 		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission); err != nil {
 		r.t.Fatalf("%s %s: %v", key, status, err)
 	}
@@ -185,7 +201,7 @@ func (r *todoMoveRig) plannedAndStopped() {
 	}); err != nil {
 		r.t.Fatalf("give %s its plan: %v", key, err)
 	}
-	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "stop-"+key, intake.TaskStopped{Issue: key, Task: "a", By: architect, Generation: generation},
+	result, err := r.apply("api", "stop-"+key, intake.TaskStopped{Issue: key, Task: "a", By: architect, Generation: generation},
 		r.engine, r.admission)
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("stop task a of %s = %+v, %v", key, result.Refusal, err)
@@ -201,7 +217,7 @@ func (r *todoMoveRig) plannedAndStopped() {
 func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	r.t.Helper()
 	c := machine.Claim()
-	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, terminalEventID(c, supervise.StateFailed),
+	if _, err := r.apply(terminalSource, terminalEventID(c, supervise.StateFailed),
 		intake.ClaimFailedOf(c, r.sup.deps.Limits), r.engine, r.admission); err != nil {
 		r.t.Fatalf("the failure of %s: %v", c.Token, err)
 	}
@@ -214,7 +230,7 @@ func (r *todoMoveRig) shown(key, status string) {
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
 		Rank: "U", HandedOver: true, DaemonActor: true}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
+	if _, err := r.apply("dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
 		r.t.Fatalf("%s shown %s: %v", key, status, err)
 	}
 }
