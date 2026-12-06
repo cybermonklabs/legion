@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import {
   StripText,
   StripTitle,
@@ -13,7 +14,6 @@ import {
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { StatusIcon } from "../issue/StatusIcon";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
@@ -177,7 +177,7 @@ function withStatus(link: ReactNode, status: string | undefined, threadRow = fal
       className="flex min-w-0 grow items-center gap-2"
       data-thread-owner-status={threadRow ? "" : undefined}
     >
-      <StatusIcon status={status} />
+      <StatusGlyph set="chosen" status={status} />
       {link}
     </span>
   );

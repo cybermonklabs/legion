@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { Actor, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
+import { UrgencyWord } from "../../components/UrgencyWord";
 import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -18,7 +19,6 @@ import { isUrgent } from "./ask-urgency";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
 import { type AnsweredAsk, rowId, rowLastActivityAt, rowUrgency, threadOwner } from "./list-row";
 import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { RowUrgencyMark } from "./RowMarks";
 import { threadWordsTone } from "./ThreadTitle";
 
 /** Where a phone row's item is, as the row's key names it: an issue's key, which is never cut,
@@ -123,7 +123,10 @@ function PhoneRowFrame({
               16 px column drew the "High" pill 14 px past its own box at 390 px, which the
               audit of boxes reads. The name beside it is what gives way. */}
           <span className="flex w-20 shrink-0 justify-center" data-inbox-row-urgency="">
-            <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
+            <UrgencyWord
+              place="row"
+              urgency={urgency !== null && isUrgent(urgency) ? urgency : null}
+            />
           </span>
         </div>
         <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">

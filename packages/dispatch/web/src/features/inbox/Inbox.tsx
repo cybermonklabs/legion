@@ -60,6 +60,7 @@ import {
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
+import { UrgencyWord } from "../../components/UrgencyWord";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
@@ -191,7 +192,7 @@ import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
-import { InboxGroupedByContext, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { InboxGroupedByContext, RowKindIcon, RowPriorityTag } from "./RowMarks";
 import {
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
@@ -469,7 +470,7 @@ function ShortRowFrame({
                 </span>
               )}
               <span className="flex w-20 shrink-0 items-baseline">
-                <RowUrgencyMark urgency={rowUrgency(row)} />
+                <UrgencyWord place="row" urgency={rowUrgency(row)} />
               </span>
               {owner}
             </div>

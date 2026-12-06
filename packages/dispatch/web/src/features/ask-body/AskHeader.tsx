@@ -4,9 +4,9 @@ import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { UrgencyWord } from "../../components/UrgencyWord";
 import { badgeLow, pageLabelChip } from "../../theme/classes";
 import { badgeBlocking, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { UrgencyWord } from "../inbox/AskFrameHead";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -189,24 +189,24 @@ function askHeaderFacts(
   if (asker !== undefined) attributes["data-ask-asker"] = asker.label;
   if (reference !== undefined) attributes["data-ask-copy"] = buildDispatchReference(reference);
 
-  // The urgency as the word the card's head draws (`inbox/AskFrameHead.tsx`'s `UrgencyWord`):
-  // 12 px, weight 600, in its own tone, with no fill behind it. A filled, 10 px, upper-case
-  // pill said the kind by colour and drew a type size off the design language's scale (the
-  // design's Part 2, 9.4; Part 5, 21.2 rules 7 and 8; step 9's review, fix 26).
+  // The urgency as the word the card's head draws (`components/UrgencyWord.tsx`, its `card`
+  // place): 12 px, weight 600, in its own tone, with no fill behind it. A filled, 10 px,
+  // upper-case pill said the kind by colour and drew a type size off the design language's scale
+  // (the design's Part 2, 9.4; Part 5, 21.2 rules 7 and 8; step 9's review, fix 26).
   const urgencyPill =
     block === undefined ? null : block.malformed ? (
       <span className={`${PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
         {ASK_LINE_WORDS.malformed}
       </span>
     ) : (
-      // The urgency word in the ink the card's head gives it (`inbox/AskFrameHead.tsx`'s
-      // `UrgencyWord`): red for Blocking, the ink for High, and the quiet grey for Medium and
+      // The urgency word in the ink the card's head gives it (`components/UrgencyWord.tsx`, its
+      // `card` place): red for Blocking, the ink for High, and the quiet grey for Medium and
       // Low. Drawn in the Medium badge's blue it said a kind by colour, which is blue's own
       // job nowhere but links, focus, the selected item and the unread dot
       // (`doc-block-ask-linux1622-1440x900.png`; the design's Part 5, 21.2 rule 7). The span
       // keeps the handle the rows read the block's urgency by.
       <span className="inline-flex" data-dispatch-ask-pill={block.urgency}>
-        <UrgencyWord urgency={block.urgency} />
+        <UrgencyWord place="card" urgency={block.urgency} />
       </span>
     );
   // A block reads its own attributes alone, so a later withdrawal never shows on a saved version;

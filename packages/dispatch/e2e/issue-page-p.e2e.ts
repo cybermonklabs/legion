@@ -394,7 +394,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         `the status reads otherwise at ${width} px`
       ).toHaveAttribute("data-header-status", "in_progress");
       // The status draws its shape as one compact icon, an svg that names the status it draws
-      // (R2, `StatusIcon`); it stood beside its word before.
+      // (R2, `StatusGlyph`'s `set`); it stood beside its word before.
       await expect(
         header.locator("[data-header-status] svg[data-status-icon]"),
         `the status draws another shape, or none, at ${width} px`

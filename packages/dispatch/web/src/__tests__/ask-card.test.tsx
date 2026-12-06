@@ -392,7 +392,7 @@ test("AskCard exposes medium urgency to screen readers without an inline label",
 
   try {
     expect(view.getByRole("article", { name: "Urgency: Medium" })).toBeTruthy();
-    // The head names the urgency in one word (`AskFrameHead`'s `UrgencyWord`; the design's
+    // The head names the urgency in one word (`UrgencyWord`'s `card` place; the design's
     // Part 2, 9.2 row 1), and the body says it nowhere.
     expect(view.getByTestId("ask-ask-1").querySelector("[data-ask-urgency]")?.textContent).toBe(
       "Medium"

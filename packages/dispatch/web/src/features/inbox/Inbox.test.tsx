@@ -11494,7 +11494,7 @@ test("on a phone, a field of Inbox options opens in place: a press in it keeps t
 // #6908 read the urgency as the notch the card hung over its own top edge, which a phone's
 // reading view moved into the strip. This part's card has no notch at all: its frame head draws
 // the urgency as one word over the question, in the one place the card names it
-// (`AskFrameHead`'s `UrgencyWord`; `AskCard`'s doc), and the strip carries Back and the issue.
+// (`UrgencyWord`'s `card` place; `AskCard`'s doc), and the strip carries Back and the issue.
 test("on a phone the open item draws the question's urgency over it, beside the strip's Back", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();

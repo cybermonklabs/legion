@@ -3,25 +3,18 @@ import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
+import type { Ask, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import {
-  dsCardHead,
-  dsOrangeText,
-  dsRedText,
-  pageHairBorder,
-  pageMenu,
-  pagePaperBg,
-} from "../../theme/classes";
+import { UrgencyWord } from "../../components/UrgencyWord";
+import { dsCardHead, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS, ASK_KIND_WORDS, ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
-import { StatusIcon } from "../issue/StatusIcon";
-import { usePrototypeChoice } from "../prototype/prototype-choices";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
@@ -31,7 +24,7 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency, URGENCY_LABELS } from "./ask-urgency";
+import { askUrgency } from "./ask-urgency";
 import { TYPE_GLYPHS } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
@@ -140,32 +133,6 @@ export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
   );
 }
 
-/** The urgency as one word, 12 px weight 600: Blocking in red; High in the text colour, or in
- *  orange where the reader chose the coloured proposal; Medium and Low quiet. */
-export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
-  const [colour] = usePrototypeChoice("colour");
-  const page = usePageWords();
-  const tone =
-    urgency === "blocking"
-      ? dsRedText
-      : urgency === "high"
-        ? colour === "coloured"
-          ? dsOrangeText
-          : pageInkText
-        : pageMutedText;
-  return (
-    <span
-      aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${tone}`}
-      data-ask-urgency={urgency}
-      role="img"
-      {...page?.pageChrome}
-    >
-      {URGENCY_LABELS[urgency]}
-    </span>
-  );
-}
-
 /** The state a settled ask's head names, or `undefined` while the ask is open: "Answered", or
  *  how it closed ("Declined", "Retracted", "Resolved", "Withdrawn"). An open ask's state is its
  *  turn line's ("Waiting on you"), which the body draws, so the head names none
@@ -250,10 +217,10 @@ export function IssueUnit({
         // with it, is what shrinks (`shrink-[999]`), so the key keeps its own floor and the
         // status is drawn wherever the line has room for it.
         <span className="flex min-w-0 shrink-[999] overflow-hidden">
-          <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
+          <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="chosen" status={status} />
         </span>
       ) : (
-        <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
+        <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="chosen" status={status} />
       )}
       {/* The key is drawn whole wherever the unit stands, the strip's 44 px line included: the
           strip holds the room for it (`StripTitle`'s floor is the key), and what gives way
@@ -590,7 +557,7 @@ export function AskFrameHead({
         {/* The urgency of an open question, or the state of a settled one, in the one place the
             card names either (CR-1, CR-5). */}
         {state === undefined ? (
-          <UrgencyWord urgency={askUrgency(ask.urgency)} />
+          <UrgencyWord place="card" urgency={askUrgency(ask.urgency)} />
         ) : (
           <StateWord state={ask.state} word={state} />
         )}

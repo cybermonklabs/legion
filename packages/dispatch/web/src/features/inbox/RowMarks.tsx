@@ -1,23 +1,17 @@
 /**
- * The three marks every Inbox row wears, drawn the same way in the short row beside the reading
- * pane and in the card below its width: what kind of row it is, how its issue is prioritised,
- * and how urgent the question is. Each one is `shrink-0` and never wraps, so none of them can
- * grow over the title or over the issue key beside it - the row's own text is what shortens.
+ * The marks every Inbox row wears, drawn the same way in the short row beside the reading pane
+ * and in the card below its width: what kind of row it is and how its issue is prioritised; the
+ * question's urgency is the shared urgency word in its `row` place (`components/UrgencyWord.tsx`).
+ * Each one is `shrink-0` and never wraps, so none of them can grow over the title or over the
+ * issue key beside it - the row's own text is what shortens.
  */
 
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { AskUrgency } from "../../api/types";
-import {
-  dsRedText,
-  pageHairBorder,
-  priorityBadge,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import { pageMutedText, textMutedOnSurface } from "../../theme/shell-classes";
+import { pageHairBorder, priorityBadge } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import type { InboxGroupBy } from "../refs/routes";
-import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
 
@@ -35,15 +29,6 @@ export const TYPE_GLYPHS: Record<InboxRowType, string> = {
   decision: "◆",
   question: "?",
   reply: "↩",
-};
-
-/** The colour of each urgency's word, as the ask card's head draws it (`AskFrameHead`'s
- *  `UrgencyWord`): Blocking in red, High in the ink, Medium and Low quiet. */
-const URGENCY_TONES: Record<AskUrgency, string> = {
-  blocking: dsRedText,
-  high: textPrimaryOnSurface,
-  low: textMutedOnSurface,
-  med: textMutedOnSurface,
 };
 
 /** What the row is, at the left edge of its first line, in the card's own neutral square
@@ -101,22 +86,6 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
       {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
     >
       P{level}
-    </span>
-  );
-}
-
-/** The ask's urgency, as a word in its own colour, with no chip around it: the coloured pills
- *  ("Medium" on blue, "High" on yellow) were a second filled badge on every row, beside the one
- *  the page allows (the design's Part 5, 21.2 rule 7; the Inbox list's item 1). A thread has no
- *  urgency, so its row wears no mark at all. */
-export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): ReactNode {
-  if (urgency === null) return null;
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center text-xs font-semibold whitespace-nowrap ${URGENCY_TONES[urgency]}`}
-      data-inbox-urgency={urgency}
-    >
-      {URGENCY_LABELS[urgency]}
     </span>
   );
 }

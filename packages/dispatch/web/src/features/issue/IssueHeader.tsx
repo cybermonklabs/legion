@@ -33,6 +33,7 @@ import { heldPress } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -81,7 +82,6 @@ import {
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "./RouteReach";
-import { StatusIcon } from "./StatusIcon";
 import { SubscribedAgents } from "./SubscribedAgents";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
@@ -669,7 +669,7 @@ export function IssueHeader({
             // design's Part 5, 21.2 rule 3; the triage's item 28). The pick is the shared list
             // (`MultiSelect`, #3729), whose trigger carries the status it shows
             // (`STATUS_TRIGGER_ATTRIBUTE`), which the page's `s` and Escape find it by. The
-            // mark speaks the word itself (`StatusIcon`'s `aria-label`), so the trigger's name
+            // mark speaks the word itself (`StatusGlyph`'s `aria-label`), so the trigger's name
             // reads "Status In progress" and a screen reader says the status once.
             className="inline-flex shrink-0"
             data-header-status={shownStatus}
@@ -697,7 +697,7 @@ export function IssueHeader({
                   of its own, which lays them out inline, so a squeezed head wrapped the mark
                   and the chevron onto lines of their own. */}
               <span className="inline-flex items-center gap-1">
-                <StatusIcon status={shownStatus} />
+                <StatusGlyph set="chosen" status={shownStatus} />
                 {isClosed ? null : <ChevronDownIcon />}
               </span>
             </MultiSelect>

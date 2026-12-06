@@ -88,8 +88,8 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // column, which draws the row it is given.
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
-    // The card's accent is the urgency as one word, 12 px weight 600 (`AskFrameHead`'s
-    // `UrgencyWord`; the design's Part 2, 9.2), where the card's old head shouted it.
+    // The card's accent is the urgency as one word, 12 px weight 600 (`UrgencyWord`'s `card`
+    // place; the design's Part 2, 9.2), where the card's old head shouted it.
     await expect(blockingAccent).toContainText("Blocking");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
@@ -97,9 +97,9 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
     // The card names a medium question's urgency in the same word, in the quiet grey rather
-    // than in red or the ink (`AskFrameHead`'s `UrgencyWord`), and the row it belongs to wears
-    // the urgency mark the list gained, which is the word itself (`RowUrgencyMark`, outside
-    // the card).
+    // than in red or the ink (`UrgencyWord`'s `card` place), and the row it belongs to wears
+    // the urgency mark the list gained, which is the word itself (`UrgencyWord`'s `row` place,
+    // outside the card).
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(1);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 

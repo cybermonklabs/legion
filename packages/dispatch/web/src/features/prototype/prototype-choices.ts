@@ -10,7 +10,7 @@ import { useCallback, useSyncExternalStore } from "react";
  *   Blocking in red, every other level in the text colour or the quiet grey, P0 by its mark's
  *   shape. `coloured` gives P0 and Blocking the red and P1 and High the orange.
  * - `statusIcons`: which set of status icons stands for an issue's status, one icon for each of
- *   the nine statuses and no word beside it (`features/issue/StatusIcon.tsx`).
+ *   the nine statuses and no word beside it (`components/StatusGlyph.tsx`'s `set`).
  */
 export const PROTOTYPE_CHOICES = {
   colour: ["grey", "coloured"],

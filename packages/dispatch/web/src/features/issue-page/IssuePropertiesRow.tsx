@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 import type { IssueDetails } from "../../api/types";
 import { ChevronDownIcon, dsGhostTrigger } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { dsOrangeText, pageWaitingBg } from "../../theme/classes";
 import {
   focusVisibleRing,
@@ -14,7 +15,6 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { HeaderPullRequest } from "../issue/HeaderPullRequest";
 import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
-import { StatusIcon } from "../issue/StatusIcon";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { type IssueStatus, openIssueStatuses, statusLabel } from "../project/board-model";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -118,13 +118,13 @@ export function IssuePropertiesRow({
               design's Part 5, 21.2 rule 3; the triage's item 28). The open issue's status is
               the shared list's single pick (`MultiSelect`), whose trigger draws the mark and
               the chevron and whose own panel lists each status by its word. The mark carries
-              the word itself (`StatusIcon`'s `aria-label`), so the trigger's name reads
+              the word itself (`StatusGlyph`'s `aria-label`), so the trigger's name reads
               "Status In progress" with no word of its own beside it: a second copy there had a
               screen reader say the status twice. */}
           <span data-header-status={status}>
             {isClosed ? (
               <span className={dsGhostTrigger}>
-                <StatusIcon status={status} />
+                <StatusGlyph set="chosen" status={status} />
                 <span className="sr-only">
                   {`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
                 </span>
@@ -148,7 +148,7 @@ export function IssuePropertiesRow({
                     its own, which lays it out inline, so a squeezed line wrapped the mark and
                     the chevron onto lines of their own. */}
                 <span className="inline-flex items-center gap-1">
-                  <StatusIcon status={status} />
+                  <StatusGlyph set="chosen" status={status} />
                   <ChevronDownIcon />
                 </span>
               </MultiSelect>
