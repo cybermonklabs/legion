@@ -403,6 +403,44 @@ func TestAJoinALeaveAndAStateChangeReachTheViewsThatHoldTheSession(t *testing.T)
 	}
 }
 
+// After the last view closes, a missing or older stored row must not make the next view reuse
+// the answer built before its read. The cases model the browser reset's deletion and an older
+// in-flight fetch storing after that deletion. Reopening must include the session that joined
+// in between.
+func TestTheNextAgentsViewReadsTheListenerOnceTheStoredAnswerIsGoneOrOlder(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		move func(t *testing.T, rig *rosterViewRig)
+	}{
+		{"missing row", func(t *testing.T, rig *rosterViewRig) {
+			seedExec(t, rig.database, "the stored listener answer's delete", `delete from route_roster`)
+		}},
+		{"older row", func(t *testing.T, rig *rosterViewRig) {
+			ageStoredRoster(t, rig.database, time.Minute)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := []string{"ses-reopen-a", "ses-reopen-b", "ses-reopen-c"}
+			rig := newRosterViewRig(t, statesSession(want[0], statesSeen), statesSession(want[1], statesSeen))
+			rig.served.rosters.ttl = routeRosterTTL
+			conn := newFakeLiveConn()
+			if ids := rosterBodyOf(t, rig.subscribe(t, conn, aliceCookie, "a", rosterAll(false)).Body).ids(); !slices.Equal(ids, want[:2]) {
+				t.Fatalf("UNKNOWN: the first view holds %v, want %v", ids, want[:2])
+			}
+			rig.settled(t)
+			rig.served.listHub.Close(conn)
+			rig.change(sessionsWith(statesSession(want[2], statesSeen)))
+			test.move(t, rig)
+
+			if ids := rosterBodyOf(t, rig.subscribe(t, newFakeLiveConn(), aliceCookie, "b", rosterAll(false)).Body).ids(); !slices.Equal(ids, want) {
+				t.Errorf("the view opened after the last one closed holds %v, want the listener's new list %v", ids, want)
+			}
+		})
+	}
+}
+
 // A scoped view that names a role holds its holder: when the listener moves the role from one
 // session to another, neither named by id, the view gets the new holder's row and the old
 // holder's id as removed.
