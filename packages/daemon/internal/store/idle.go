@@ -274,8 +274,8 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // snapshot of ReleaseIdleIssue, and a candidate whose decision writes rows also one transaction
 // under the daemon's global fact serializer (treelifecycle.Serialize,
 // pg_advisory_xact_lock(hashtext('legion.apply_fact'))) — the same lock the intake takes for
-// every fact. The reading behind the filter: on one deployment at 2026-11-10 19:39Z, 1,136 issues
-// held claims while 5 stood in the workflow under a live tree.
+// every fact. The reading behind the filter: on one deployment, 1,136 issues held claims while 5
+// stood in the workflow under a live tree.
 //
 // It adds no index of its own, and the answer is read once a minute. The statement is the union
 // of two parts, so that each keeps the index that serves it. The partial index issues_live
@@ -286,11 +286,9 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // is held to retroHoldsPod, the gate's own predicate. An ended retro's row stays, so the part reads
 // every retro after a close the table holds, one for each closed run that owed one, where an open
 // one stands a day at most; the predicate's read of a tree's retros has no index for the ended
-// ones and reads that table, which is small beside the claims the subqueries read. Nothing serves
-// the two subqueries over claims (unownedClaims), which carries the token primary key and
-// claims_boot_token_hash and no index on issue or project at all (migrations/0002_claims.up.sql),
-// so each of them reads the whole of claims, once a minute — the same relation, at the same rate,
-// that IdlePods already scans whole for its own answer.
+// ones and reads that table. Each of the two subqueries over claims (unownedClaims) probes
+// claims_issue, on (issue, project), for its candidate issue, and IdlePods reads the live claims
+// through claims_live.
 func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " no claim owns"
 	var issues []string

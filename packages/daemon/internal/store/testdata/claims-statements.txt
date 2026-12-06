@@ -1,6 +1,7 @@
 # Every statement in packages/daemon that reads claims, one a line:
-# package, function, its order among that function's statements, whether this change wrote its
-# text (changed, or same as at main), and the read it is (its kind). The kinds and their indexes
+# package, function, its order among that function's statements, whether the change under
+# measure wrote its text (changed, or same as in claims-statements-at-main.txt, the texts at its
+# merge base), and the read it is (its kind). The kinds and their indexes
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,

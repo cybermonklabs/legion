@@ -404,8 +404,7 @@ type storedClaim struct {
 // past this read. With the state events on (state), a claim the store holds no row of is read for
 // whether the write lists c's issue first (storedClaim.unlisted): whether the issue has a record of
 // state's project, and, only for an issue that has none, whether any claim of c's project names it.
-// That second read is rare, since almost every claim write is of a claim the store already holds,
-// and the claims table has no index on the issue.
+// That second read is rare, since almost every claim write is of a claim the store already holds.
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, by, session *string

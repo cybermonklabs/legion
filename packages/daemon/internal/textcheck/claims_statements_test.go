@@ -161,7 +161,7 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 	for _, declaration := range result.Declarations {
 		if (declaration.Package == "internal/store" && declaration.Receiver == "Store" && (declaration.Name == "Claims" || declaration.Name == "ClaimsTx")) ||
 			(declaration.Package == "internal/daemon" && declaration.Receiver == "supervisor" && declaration.Name == "Claims") {
-			failures = append(failures, fmt.Sprintf("%s declares %s.%s, the read of every claim R1 deletes", declaration.Package, declaration.Receiver, declaration.Name))
+			failures = append(failures, fmt.Sprintf("%s declares %s.%s, the read of every claim, which no package may declare", declaration.Package, declaration.Receiver, declaration.Name))
 		}
 	}
 	for _, call := range result.Calls {
