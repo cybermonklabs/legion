@@ -2895,7 +2895,7 @@ What the operator does:
   A production database meets this refusal only on a rollback by hand to a release it never ran, one older than the release that first applied a migration it holds; roll back only to a release the database ran, as the auto-deployer does, which rolls back to the image that was running, and only when the deploy applied no version.
 
 - A file renamed, or edited on purpose in a way that changes no schema (a comment, say), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
-  A replaces line accepts the database as it is. It repairs no schema.
+  A replaces line accepts the database as it is and repairs no schema.
   A schema-changing edit therefore takes no such line by itself.
   A database that ran the earlier text would lack the edit's tables or columns and needs the reset above.
   A separate forward migration can make the edit safe.
