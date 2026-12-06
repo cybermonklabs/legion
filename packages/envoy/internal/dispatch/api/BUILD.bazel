@@ -1580,11 +1580,6 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1770,11 +1765,7 @@ go_test_part(
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
@@ -1832,11 +1823,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and

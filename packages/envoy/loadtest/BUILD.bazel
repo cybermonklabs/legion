@@ -225,11 +225,6 @@ go_test(
         ":commands_go_srcs",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -271,11 +266,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # The command oidcmint_test.go builds with the host go (cmd/listener, through

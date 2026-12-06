@@ -99,6 +99,7 @@ jobs:
         with:
           job: dispatch-memory
           export-go-env: 'true'
+          go-modules: packages/envoy
       # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch and
       # internal/cistore, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the memory-tagged tests to run

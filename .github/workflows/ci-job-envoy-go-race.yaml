@@ -120,6 +120,7 @@ jobs:
         with:
           job: envoy-go-race
           export-go-env: 'true'
+          go-modules: packages/envoy
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
         with:
@@ -237,6 +238,7 @@ jobs:
         with:
           job: envoy-go-race
           export-go-env: 'true'
+          go-modules: packages/envoy
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
@@ -424,7 +426,7 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
+          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m --sandbox_writable_path=${{ env.GOMODCACHE }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

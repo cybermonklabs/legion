@@ -5,8 +5,9 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
 # bun_test_worker_tar). Eight
 # workers. held-port.test.ts builds the listener with the host go, which reads the job's module
-# and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
-# GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the worker
+# and build caches (--config=ci passes GOCACHE and GOMODCACHE) and fetches what they lack through
+# the job's GOPROXY (env_inherit), so the target runs outside the sandbox. tar-pin-verdict.test.ts
+# parses the worker
 # image's Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
 bun_test(
     name = "bun_test",
@@ -43,6 +44,7 @@ bun_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    env_inherit = ["GOPROXY"],
     script = "test:e2e-lib",
     tags = [
         "cpu:8",

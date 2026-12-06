@@ -223,6 +223,7 @@ jobs:
         with:
           job: dispatch-two-builds
           export-go-env: 'true'
+          go-modules: packages/envoy
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
       # packages/envoy/cmd/dispatch/twobuild_harness_test.go, which holds the same commit). The
@@ -478,6 +479,7 @@ jobs:
         with:
           job: dispatch-two-builds
           export-go-env: 'true'
+          go-modules: packages/envoy
       # No cache: the head is a new commit in every run. The target's data are the script alone, as
       # for the earlier releases it builds above; what this build reads of this tree is in the
       # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.

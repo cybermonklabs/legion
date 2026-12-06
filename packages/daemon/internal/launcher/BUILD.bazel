@@ -135,22 +135,21 @@ go_test(
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
-    # The pinned PostgreSQL 18, with pgvector, that its TestPGDisk tests serve their clusters from
-    # through PGBIN (testpg_disk_test.go, newPGDiskRig).
+    # LAUNCHER_TEST_POSTGRES: the pinned PostgreSQL 18, with pgvector, that its TestPGDisk tests
+    # serve their clusters from through PGBIN (testpg_disk_test.go, newPGDiskRig).
+    # LAUNCHER_TEST_LAYOUT_BASE: the role layouts of namespaceScratch (rolenamespace_test.go) sit
+    # outside /tmp and every other directory a role's namespace covers with its own, with a unix
+    # socket under them that holds at most 107 bytes, which the test's TEST_TMPDIR passes: they go
+    # under LAUNCHER_TEST_LAYOUT_BASE, where .bazelrc's ci configuration has linux-sandbox mount an
+    # empty memory filesystem for each test (--sandbox_tmpfs_path=/run/legion-test) and
+    # .github/actions/setup-bazel makes the mount point. A run without that configuration needs a
+    # writable /run/legion-test of its own, or its role-namespace tests fail at their start.
+    # It takes no block-network yet: its tests read the job's Postgres (testdb) on the runner's
+    # loopback, which a network namespace of its own would hide.
     env = {
+        "LAUNCHER_TEST_LAYOUT_BASE": "/run/legion-test",
         "LAUNCHER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-    },
-    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
-    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
-    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
-    # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
-    # runs without, it is writable).
-    env_inherit = ["HOME"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    },  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",

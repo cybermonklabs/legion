@@ -871,7 +871,7 @@ harness_test(
 
 # Job test: the testcontainers link check. The check runs go list over fixture modules with
 # the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE): the
-# sandbox mounts that read-only, so no-sandbox.
+# sandbox keeps that one writable (.github/actions/bazel-test).
 harness_test(
     name = "testcontainers_links_test",
     src = "testcontainers_links.test.sh",
@@ -880,7 +880,6 @@ harness_test(
         "test-lib.sh",
         "testcontainers_links.py",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go,
@@ -972,7 +971,7 @@ harness_test(
 
 # Job test: the legion release path check and the legion build it asks. It runs the host
 # go's go list and go build over scratch modules of its own, which write the job's build cache
-# (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
+# (GOCACHE): the sandbox keeps that one writable (.github/actions/bazel-test).
 harness_test(
     name = "check_legion_release_paths_test",
     src = "check-legion-release-paths.test.sh",
@@ -984,13 +983,12 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the legion release path check and the legion build it asks, its second harness.
 # Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch module
-# of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that read-only, so
-# no-sandbox, as check_legion_release_paths_test above.
+# of its own, which writes the job's build cache (GOCACHE), as check_legion_release_paths_test
+# above.
 harness_test(
     name = "release_build_legion_test",
     src = "release-build-legion.test.sh",
@@ -999,7 +997,6 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the

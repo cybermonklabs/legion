@@ -96,6 +96,7 @@ jobs:
         with:
           job: dispatch-multiprocess
           export-go-env: 'true'
+          go-modules: packages/envoy
       # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so the
       # filter comes from go-tagged-tests.sh at run time
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).

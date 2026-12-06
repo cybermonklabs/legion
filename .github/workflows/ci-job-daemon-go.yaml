@@ -112,9 +112,9 @@ jobs:
     # on 2026-11-24), and its 1-minute -timeout. That is under 45 minutes. Each of the two
     # forced-order steps adds its compile of a hooked nats-server under the detector, up to 5
     # minutes, and forced-order.sh's 10-minute -timeout, so 75. The session client's left-setting
-    # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
-    # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
-    # step, so no leg needs more.
+    # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), and its
+    # 10-minute -timeout, so 88; it pulls no image, since its PostgreSQL 16 and PgBouncer come from
+    # the target's runfiles. A leg runs a share of the plain step, so no leg needs more.
     timeout-minutes: 88
     services:
       postgres:
@@ -242,6 +242,7 @@ jobs:
         with:
           job: daemon-go
           export-go-env: 'true'
+          go-modules: packages/daemon packages/envoy
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
@@ -253,7 +254,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-          flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
+          flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN --sandbox_writable_path=${{ env.GOMODCACHE }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -399,6 +400,7 @@ jobs:
         with:
           job: daemon-go
           export-go-env: 'true'
+          go-modules: packages/daemon packages/envoy
 
       # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
       - name: Test internal/daemon under the race detector
@@ -435,14 +437,14 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The other four race-tested packages (intake, launcher, sessionproxy, shimwire) — with
-  # PostgreSQL 18 + pgvector for launcher's TestPGDisk — followed by internal/api's stamped
-  # merge-order shape gate (daemon-go/merge-order, BAZEL_UNIT_2).
+  # The other four race-tested packages (intake, launcher, sessionproxy, shimwire), launcher's
+  # TestPGDisk on the pinned PostgreSQL 18 with pgvector in its runfiles, followed by internal/api's
+  # stamped merge-order shape gate (daemon-go/merge-order, BAZEL_UNIT_2).
   # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout: the
-  # setup, 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in
-  # place of its 9 s; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6 times
-  # launcher's 195.9 s under the detector; the connections report's minute; the fetch's 3 and the
-  # merge-order gate's 8, its cold build and its 60 s: 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3,
+  # setup, 100 s cold (no Bazel cache) less the 9 s of the PostgreSQL 18 install it held then,
+  # which no step runs now; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6
+  # times launcher's 195.9 s under the detector; the connections report's minute; the fetch's 3
+  # and the merge-order gate's 8, its cold build and its 60 s: 1.5 + 7.8 + 15 + 1 + 3 + 8 = 36.3,
   # under 45, the most a new job may hold.
   daemon-go-race-rest:
     name: daemon-go-race (rest and merge-order)
@@ -513,11 +515,6 @@ jobs:
         uses: ./.github/actions/install-jj
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-omp
-      - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          unshare --user --map-root-user true
       - name: Sample the service's connections while the race tests run
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         run: |
@@ -528,6 +525,12 @@ jobs:
         with:
           job: daemon-go
           export-go-env: 'true'
+          go-modules: packages/daemon packages/envoy
+      # The launcher's role-namespace tests make unprivileged user namespaces, which setup-bazel
+      # above allows for linux-sandbox (it fails where it cannot); this unshare is the verdict.
+      - name: Check unprivileged user namespaces are allowed (the launcher's role-namespace tests)
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
+        run: unshare --user --map-root-user true
       - name: Test intake, launcher, sessionproxy and shimwire under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test

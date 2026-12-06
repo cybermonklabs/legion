@@ -118,6 +118,7 @@ jobs:
         with:
           job: text-checks
           export-go-env: 'true'
+          go-modules: packages/daemon packages/envoy packages/envoy/infra tools
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
       # so jj is installed first; .bazelrc passes the runner's PATH to every test

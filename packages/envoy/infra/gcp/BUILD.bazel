@@ -159,11 +159,6 @@ go_test(
         "GCP_TEST_NATS_SERVER": "$(rlocationpath @com_github_nats_io_nats_server_v2//:v2)",
         "GCP_TEST_RELOADER": "$(rlocationpath @com_github_nats_io_nack//cmd/nats-server-config-reloader)",
     },
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/gcp/internal/liveprogram",

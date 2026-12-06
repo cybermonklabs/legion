@@ -79,13 +79,22 @@ func skipOutsideCI(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
+// layoutBaseEnv names the directory a role's layout goes under when the test's temporary directory
+// is under /tmp: one no role covers with its own (RoleCover.replaced), and short enough for the
+// unix sockets a layout holds. The target's BUILD.bazel sets it to the path where .bazelrc's ci
+// configuration has linux-sandbox mount an empty memory filesystem for each test
+// (--sandbox_tmpfs_path), whose mount point .github/actions/setup-bazel makes on the runner.
+const layoutBaseEnv = "LAUNCHER_TEST_LAYOUT_BASE"
+
 // namespaceScratch is a directory for a test whose role mounts its own /tmp over the container's:
 // a layout kept under /tmp would be hidden from role-init the moment it binds the role's own
 // temporary directory there, so the scratch sits outside it. A non-empty socket is the path,
 // relative to the directory, of a socket a generation binds or a role connects to under it. The
-// directory then comes from testtmp.Dir, with room for that path, and one made under HOME instead
-// takes testtmp's two-byte prefix and is held to the length a unix socket path holds
-// (testtmp.MaxSocketPath).
+// directory then comes from testtmp.Dir, with room for that path. Where that directory is under
+// /tmp, as under Bazel, the scratch is made under layoutBaseEnv's directory instead, with
+// testtmp's two-byte prefix, and held to the length a unix socket path holds
+// (testtmp.MaxSocketPath); a base that is unset, missing or not writable fails the test at once,
+// naming it.
 func namespaceScratch(t *testing.T, socket string) string {
 	t.Helper()
 	dir, prefix := "", "legion-launcher-"
@@ -97,13 +106,13 @@ func namespaceScratch(t *testing.T, socket string) string {
 	if !strings.HasPrefix(dir, "/tmp/") {
 		return dir
 	}
-	home := os.Getenv("HOME")
-	if home == "" {
-		skipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
+	base := os.Getenv(layoutBaseEnv)
+	if base == "" {
+		t.Fatalf("a role's layout needs a directory outside /tmp, and %s names none (its target's BUILD.bazel sets it)", layoutBaseEnv)
 	}
-	dir, err := os.MkdirTemp(home, prefix)
+	dir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("a role's layout needs a directory outside /tmp, and %s=%s takes none: %v", layoutBaseEnv, base, err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	if path := filepath.Join(dir, socket); socket != "" && len(path) > testtmp.MaxSocketPath {

@@ -141,6 +141,15 @@ runs:
         read -r -a flags <<<"$FLAGS"
         extra=()
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
+        # The host go of a test that runs it (a go_test through testcheckout or cmdtest, a harness)
+        # writes its build cache, the GOCACHE setup-bazel's export-go-env exported and .bazelrc's
+        # ci configuration passes, and linux-sandbox mounts every path outside the test's own
+        # read-only: this one stays writable. The module cache stays read-only, and full
+        # (setup-bazel's go-modules).
+        if [ "$COMMAND" = test ] && [ -n "${GOCACHE:-}" ]; then
+          mkdir -p "$GOCACHE"
+          extra+=("--sandbox_writable_path=$GOCACHE")
+        fi
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
           mkdir -p "$cpu"
