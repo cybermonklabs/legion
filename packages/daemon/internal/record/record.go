@@ -4138,8 +4138,12 @@ type Store interface {
 	// its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
 	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
-	// place as taken, with the step a failed report named to return to, or takes it back.
-	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int, reported bool) error
+	// place as taken, with the step a failed report named to return to where it is earlier than the
+	// one the join kept.
+	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
+	// RetractJoinedReport takes back the report of the step at a place of the join at a running
+	// task's place, and writes the step the join returns to in place of the one it kept.
+	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
 	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
 	// longest first (by the moment its wait began, then by task id).
 	AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error)

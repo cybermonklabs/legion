@@ -1007,14 +1007,11 @@ func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) err
 	if !l.reviewClone {
 		return nil
 	}
-	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
-	if !below && l.spec.Role != claim.RoleReviewer {
-		raw, present := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
-		below = r.contracts.BelowReviewRoles(PodContract{Recorded: raw, Present: present})
-		if below {
-			reason = runtime.DriftReason{Kind: runtime.DriftRoles,
-				Text: fmt.Sprintf("contract %s lacks review-role clone capability %d", raw, r.contracts.ReviewRoles)}
-		}
+	annotations := s.Spec.PodTemplate.Metadata.Annotations
+	reason, below := r.floorDrift(annotations)
+	if made := templateContract(annotations); !below && r.needsReviewRolesCapability(l.spec.Role) && r.contracts.BelowReviewRoles(made) {
+		below, reason = true, runtime.DriftReason{Kind: runtime.DriftRoles,
+			Text: fmt.Sprintf("contract %s lacks review-role clone capability %d", made.Recorded, r.contracts.ReviewRoles)}
 	}
 	if !below {
 		return nil

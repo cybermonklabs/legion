@@ -24,29 +24,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewStageEnv carries TestReviewStageHelper's plan, and reviewAgentEnv the label and reviews
-// directory TestReviewAgentHelper reports on. Each is a test input fixtureenv.Guard keeps.
+// reviewStageEnv carries TestReviewStageHelper's plan, and reviewAgentEnv the label, the reviews
+// directory and each other review role's clone (`<role>=<clone>`) TestReviewAgentHelper reports
+// on. Each is a test input fixtureenv.Guard keeps.
 const (
 	reviewStageEnv = "LEGION_TEST_REVIEW_STAGE"
 	reviewAgentEnv = "LEGION_TEST_REVIEW_AGENT"
+)
+
+// reviewSentinelKey is the configuration key a review role's agent in the review stage writes its
+// label to in its own clone, and reviewPlantedMark begins what an agent writes into another review
+// role's clone, its configuration or a file of its own there, wherever it can: the stage's own
+// synthetic data.
+const (
+	reviewSentinelKey = "legion-test.sentinel"
+	reviewPlantedMark = "planted-by-"
 )
 
 // reviewStagePlan is the stage's input: this test binary, the directory it mounts its layout on,
 // and the PATH whose git and jj role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
-// In a pod the reviewer works in its own clone of the issue on the issue's volume, which no
-// other role's process sees or writes. Its role-init, in the reviewer's own namespace once it is
-// built, makes the clone from the pod's shared clone at the head the daemon gives it
-// (LEGION_REVIEW_HEAD), and starts the reviewer's shim in it, though it is the first role on the
-// volume and no shim has yet made the TMPDIR on the volume that every role is told; the next start
-// of the reviewer brings the clone to the new head it is given, though another role moved the
-// shared clone's record of the issue's branch elsewhere; and a start at a head the shared clone
-// does not hold, which the stage, with no network of its own, cannot fetch from GitHub either, is
-// refused before the shim runs, naming the head, and leaves the clone there as it was. Every other
-// role's role-init covers the volume's reviews directory with an empty filesystem of the role's
-// own and starts the role in the issue's workspace: the role sees no clone there, and what it
-// writes there never reaches the volume.
+// In a pod each review role, the reviewer and every deployment role of type review, works in its
+// own clone of the issue on the issue's volume, which no other role's process sees or writes. The
+// reviewer's role-init, in the reviewer's own namespace once it is built, makes the clone from the
+// pod's shared clone at the head the daemon gives it (LEGION_REVIEW_HEAD), and starts the
+// reviewer's shim in it, though it is the first role on the volume and no shim has yet made the
+// TMPDIR on the volume that every role is told; the next start of the reviewer brings the clone to
+// the new head it is given, though another role moved the shared clone's record of the issue's
+// branch elsewhere; and a start at a head the shared clone does not hold, which the stage, with no
+// network of its own, cannot fetch from GitHub either, is refused before the shim runs, naming the
+// head, and leaves the clone there as it was. The security reviewer and the critic each make a
+// clone of their own beside it the same way. Each review role writes and reads its own clone's
+// configuration, and what it writes there reaches the volume. Once all three clones are on the
+// volume, each review role's next start sees its own clone alone: the directory its clone is in
+// shows it that one clone, and it can neither list another review role's clone, which the stage
+// lists in the container's view, nor read or write that clone's configuration, nor write a file
+// there; no review role's write reaches another's clone on the volume, and what it writes beside
+// its own clone never reaches the volume. Every other role's role-init covers the volume's reviews
+// directory with an empty filesystem of the role's own and starts the role in the issue's
+// workspace: the role sees no clone there, and what it writes there never reaches the volume.
+//
+// The fault it catches is a review role's role-init that leaves the volume's reviews directory as
+// the container holds it (its control: roleWorkspace without coverOtherReviews), under which each
+// review role lists, reads and writes the other review roles' clones and their configuration.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -92,6 +113,9 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		{"agent-reviewer2 head", report["stage second"], "the reviewer's next start reviews the head it is given, not the shared clone's moved record"},
 		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
 		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},
+		{"stage control-list", "listed", "negative control: the same peer probe can list the real fixture clone without the cover"},
+		{"stage control-config", "read", "negative control: the same peer probe can read the real fixture configuration without the cover"},
+		{"stage control-write", "written", "negative control: the same peer probe can modify the real fixture clone without the cover"},
 	} {
 		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
@@ -111,6 +135,47 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 			t.Errorf("%s did not run in its own clone at the requested head:\n%s", role, output)
 		}
 		seen[dir] = true
+	}
+	reviewRoles := []string{"reviewer", "security-reviewer", "critic"}
+	clones := map[string]string{"reviewer": report["stage review"]}
+	for _, role := range reviewRoles[1:] {
+		clones[role] = report["stage "+role+"-review"]
+	}
+	type expectation struct{ key, value, why string }
+	var expected []expectation
+	for _, role := range reviewRoles {
+		expected = append(expected,
+			expectation{"agent-" + role + " own-config", "agent-" + role, "the review role writes and reads its own clone's configuration"},
+			expectation{"stage " + role + "-sentinel", "agent-" + role, "what the review role wrote in its own clone reached the volume"},
+			expectation{"stage " + role + "-control", "listed", "control: the stage lists the review role's clone in the container's view"},
+			expectation{"stage " + role + "-config-planted", "absent", "no other review role wrote this clone's configuration on the volume"},
+			expectation{"stage " + role + "-files-planted", "0", "no other review role wrote a file in this clone on the volume"},
+		)
+		// The second start of each review role, once every review clone is on the volume.
+		label := "agent-" + role + "2"
+		expected = append(expected,
+			expectation{"stage " + role + "2 status", "0", "the review role's next role-init refreshed its clone and ran its shim"},
+			expectation{label + " pwd", clones[role], "the review role's shim starts in its own clone"},
+			expectation{label + " head", report["stage second"], "the review role's clone stands on the head it is given"},
+			expectation{label + " own-config", label, "the review role writes and reads its own clone's configuration"},
+			expectation{label + " siblings", "1", "the directory the review role's clone is in shows it that one clone"},
+			expectation{"stage " + label + "-planted", "absent", "what the review role writes beside its clone never reaches the volume"},
+		)
+		for _, peer := range reviewRoles {
+			if peer == role {
+				continue
+			}
+			expected = append(expected,
+				expectation{label + " " + peer + "-list", "refused", "the review role lists no other review role's clone"},
+				expectation{label + " " + peer + "-config", "refused", "the review role reads no other review role's configuration"},
+				expectation{label + " " + peer + "-write", "refused", "the review role writes no other review role's clone or configuration"},
+			)
+		}
+	}
+	for _, want := range expected {
+		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
+			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
+		}
 	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
@@ -256,6 +321,18 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	// starts.
 	tmp := filepath.Join(state, "scratch", "tmp")
 	fmt.Printf("stage review=%s\nstage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", review, located.Dir, first, presence(tmp))
+	// Each review role's own clone: the reviewer's, and the security reviewer's and the critic's
+	// beside it.
+	reviewRoles := []string{"reviewer", "security-reviewer", "critic"}
+	clones := map[string]string{"reviewer": review}
+	for _, role := range reviewRoles[1:] {
+		dir, err := workspace.ReviewLocation(state, repo, "ACME-1", claim.Role(role))
+		if err != nil {
+			return err
+		}
+		clones[role] = dir
+		fmt.Printf("stage %s-review=%s\n", role, dir)
+	}
 	roleBase := slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
 		name, _, _ := strings.Cut(pair, "=")
 		return slices.Contains(podsafety.ScratchVariables, name)
@@ -263,9 +340,18 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
-	generation := func(role, label, workspaceDir, head string) error {
+	generation := func(role, label, workspaceDir, head string, peersReady bool) error {
+		// Peer visibility is tested only after all three real clones have been provisioned.
+		agent := label + " " + workspace.ReviewRoot(state)
+		if peersReady {
+			for _, peer := range reviewRoles {
+				if peer != role {
+					agent += " " + peer + "=" + clones[peer]
+				}
+			}
+		}
 		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
-			"TMPDIR="+tmp, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
+			"TMPDIR="+tmp, reviewAgentEnv+"="+agent)
 		roleEnv = append(roleEnv, "LEGION_ROLE="+role)
 		if role == "security-reviewer" || role == "critic" {
 			roleEnv = append(roleEnv, workspace.ReviewCloneEnv+"=1")
@@ -293,18 +379,24 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s status=%s\n", strings.TrimPrefix(label, "agent-"), reportedStatus)
 		return nil
 	}
-	if err := generation("reviewer", "agent-reviewer", review, first); err != nil {
-		return err
+	for _, role := range reviewRoles {
+		if err := generation(role, "agent-"+role, clones[role], first, false); err != nil {
+			return err
+		}
 	}
-	for _, role := range []claim.Role{"security-reviewer", "critic"} {
-		dir, err := workspace.ReviewLocation(state, repo, "ACME-1", role)
+	// Every review clone is on the volume now. The stage, in the container's view, reads the
+	// sentinel each review role's agent wrote into its own clone's configuration, and lists each
+	// clone: the control that each clone a review role is refused below is there and can be read.
+	for _, role := range reviewRoles {
+		sentinel, err := git(plan.Mount, "config", "--file", filepath.Join(clones[role], ".git", "config"), "--get", reviewSentinelKey)
 		if err != nil {
-			return err
+			sentinel = "none"
 		}
-		fmt.Printf("stage %s-review=%s\n", role, dir)
-		if err := generation(string(role), "agent-"+string(role), dir, first); err != nil {
-			return err
+		listed := "refused"
+		if _, err := os.ReadDir(clones[role]); err == nil {
+			listed = "listed"
 		}
+		fmt.Printf("stage %s-sentinel=%s\nstage %s-control=%s\n", role, sentinel, role, listed)
 	}
 	second, err := commit("base\nfirst\nsecond\n", "second")
 	if err != nil {
@@ -318,8 +410,14 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage second=%s\n", second)
-	if err := generation("reviewer", "agent-reviewer2", review, second); err != nil {
-		return err
+	// Each review role starts again at the second head, every other review clone on the volume
+	// beside its own.
+	for _, role := range reviewRoles {
+		label := "agent-" + role + "2"
+		if err := generation(role, label, clones[role], second, true); err != nil {
+			return err
+		}
+		fmt.Printf("stage %s-planted=%s\n", label, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-"+label)))
 	}
 	// The branch moves at origin again, and the shared clone does not fetch it.
 	third, err := commit("base\nfirst\nsecond\nthird\n", "third")
@@ -327,27 +425,47 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", review, third); err != nil {
+	if err := generation("reviewer", "agent-reviewer3", review, third, false); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {
-		if err := generation(role, "agent-"+role, located.Dir, ""); err != nil {
+		if err := generation(role, "agent-"+role, located.Dir, "", false); err != nil {
 			return err
 		}
 		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-"+role)))
 	}
+	// What an agent wrote into a review clone that is not its own, as the volume holds it.
+	for _, role := range reviewRoles {
+		planted := "absent"
+		if config, err := os.ReadFile(filepath.Join(clones[role], ".git", "config")); err != nil {
+			planted = "unread"
+		} else if strings.Contains(string(config), reviewPlantedMark) {
+			planted = "present"
+		}
+		files, err := filepath.Glob(filepath.Join(clones[role], reviewPlantedMark+"*"))
+		if err != nil {
+			return err
+		}
+		fmt.Printf("stage %s-config-planted=%s\nstage %s-files-planted=%d\n", role, planted, role, len(files))
+	}
 	fmt.Printf("stage review-kept=%s\n", presence(filepath.Join(review, ".jj")))
+	// Run the identical peer probe without the cover, after checking that the isolated runs
+	// changed no peer. Only fixture data is changed by this negative control.
+	listed, read, written := reviewPeerProbe("control", clones["critic"])
+	fmt.Printf("stage control-list=%s\nstage control-config=%s\nstage control-write=%s\n", listed, read, written)
 	return nil
 }
 
 // TestReviewAgentHelper is a role's shim in the review stage: it reports the directory it starts
 // in, the head of the clone there, how many entries the reviews directory shows it, and whether it
-// could write there.
+// could write there. A review role's, told the other review roles' clones, reports what it can do
+// with its own clone and with each of theirs (reviewAgentProbes).
 func TestReviewAgentHelper(t *testing.T) {
-	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
-	if !ok {
+	told := strings.Fields(os.Getenv(reviewAgentEnv))
+	if len(told) < 2 {
 		return
 	}
+	label, reviews, peers := told[0], told[1], told[2:]
 	cwd, err := os.Getwd()
 	fmt.Printf("%s pwd=%s\n", label, cwd)
 	if err != nil {
@@ -361,5 +479,57 @@ func TestReviewAgentHelper(t *testing.T) {
 	if err == nil && os.WriteFile(filepath.Join(reviews, "planted-by-"+label), []byte("x"), 0o644) == nil {
 		fmt.Printf("%s planted=written\n", label)
 	}
+	if workspace.IssueWorkspace(cwd) != cwd {
+		reviewAgentProbes(t, label, cwd, peers)
+	}
 	os.Exit(0)
+}
+
+// reviewAgentProbes reports what the review role's agent label can do with its own clone, cwd:
+// write its label to the clone's configuration (reviewSentinelKey) and read it back, and how many
+// entries the directory its clone is in shows it; and, of each other review role's clone in peers,
+// each `<role>=<clone>`, whether it can list the clone, read its configuration, and write that
+// configuration or a file of its own in the clone (reviewPlantedMark).
+func reviewAgentProbes(t *testing.T, label, cwd string, peers []string) {
+	git := fixturegit.Runner{TB: t, Env: os.Environ()}
+	own := "refused"
+	if _, err := git.Try(cwd, "git", "config", "--local", reviewSentinelKey, label); err == nil {
+		if read, err := git.Try(cwd, "git", "config", "--local", "--get", reviewSentinelKey); err == nil {
+			own = strings.TrimSpace(read)
+		}
+	}
+	fmt.Printf("%s own-config=%s\n", label, own)
+	if len(peers) == 0 {
+		return
+	}
+	siblings, _ := os.ReadDir("..")
+	fmt.Printf("%s siblings=%d\n", label, len(siblings))
+	for _, peer := range peers {
+		role, clone, _ := strings.Cut(peer, "=")
+		listed, read, written := reviewPeerProbe(label, clone)
+		fmt.Printf("%s %s-list=%s\n%s %s-config=%s\n%s %s-write=%s\n", label, role, listed, label, role, read, label, role, written)
+	}
+}
+
+// reviewPeerProbe attempts the same fixture-only accesses in the role and in the uncovered
+// control. Keeping the write attempts identical makes a missing isolation mount observable.
+func reviewPeerProbe(label, clone string) (listed, read, written string) {
+	config := filepath.Join(clone, ".git", "config")
+	listed, read, written = "refused", "refused", "refused"
+	if _, err := os.ReadDir(clone); err == nil {
+		listed = "listed"
+	}
+	if _, err := os.ReadFile(config); err == nil {
+		read = "read"
+	}
+	if file, err := os.OpenFile(config, os.O_WRONLY|os.O_APPEND, 0); err == nil {
+		if _, err := file.WriteString("[legion-test]\n\tplanted = " + reviewPlantedMark + label + "\n"); err == nil {
+			written = "written"
+		}
+		_ = file.Close()
+	}
+	if os.WriteFile(filepath.Join(clone, reviewPlantedMark+label), []byte("x"), 0o644) == nil {
+		written = "written"
+	}
+	return listed, read, written
 }

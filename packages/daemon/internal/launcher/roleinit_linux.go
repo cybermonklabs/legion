@@ -102,73 +102,54 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
-	if err := roleWorkspace(stop, cfg); err != nil {
+	if err := roleWorkspace(stop); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
 	return runRoleShim(stop, cfg, exits)
 }
 
 // roleWorkspace readies the workspace the role is told it works in (LEGION_WORKSPACE), in the
-// role's own namespace once it is built, and makes it the directory the shim starts in. A
-// reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
-// issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
-// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
-// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
-// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
-// commands starts in the role's own unprivileged user namespace, as the role's shim does
-// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
-// and the reviewer's home are the reviewer's to write, and a command either names runs with no
-// power over the mounts that hide every other role's credentials. This runs as the reviewer's
-// role-init, after the launcher has answered the start, so the wait counts against the
-// registration deadline a launching role is given, which holds the pod's provisioning bound.
-// The provisioning makes its jj home in TMPDIR, which in a pod is on the issue's volume, and the
-// reviewer can be the first role a new pod starts, before any shim has made that directory, so
-// the reviewer's role-init first makes the scratch directories its environment names, as the
-// shim makes them (podsafety.EnsureScratch): the environment is the one role-init hands the shim,
-// and role-init's uid 0 is the uid outside its namespaces that the shim runs as, so the shim's
-// own call finds them made, the role's unprivileged user owns them, and the shim changes nothing.
-// Every other role covers the volume's reviews directory with an empty filesystem of its own, as
-// the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
-// role told no workspace, the controller, has none to ready.
-func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
+// role's own namespace once it is built, and makes it the directory the shim starts in.
+//
+// Review clones are identified by their workspace layout (workspace.IssueWorkspace). Their role
+// comes from LEGION_ROLE, which the runtime also uses to select the clone path. RoleInitConfig.Role
+// is instead the pod slot: an agent such as reviewer-2, or one running another role's step, need
+// not have the step's role as its name (manager.command, claim.Token.Slot).
+//
+// Provisioning needs the real parent directory to create staging siblings and rename a completed
+// clone into place. Its filesystem operations stay in role-init's namespace, but each git and jj
+// starts with an isolated mount view of the clone or staging directory it uses (roleSetupStarter),
+// in the unprivileged user namespace enterRoleUserNamespace gives it. A configured program can
+// neither reach peer clones nor undo the covers, including during re-provisioning. Once the clone
+// is ready, coverOtherReviews gives the shim that same own-clone-only view. The cover hides peers
+// created later too, without changing their directories on the volume.
+//
+// The first compiled git and jj on PATH provision the clone (workspace.ProvisionReviewClone);
+// wrappers are not used. The clone must stand on the head the daemon gives it, or the start is
+// refused. Provisioning makes a jj home in TMPDIR before any shim runs, so role-init first makes
+// the scratch directories its environment names (podsafety.EnsureScratch). A review role can thus
+// be the first role on a new volume. Setup runs after the launcher answers the start and counts
+// against the role's registration deadline.
+//
+// Every other role covers the volume's reviews directory whole with an empty filesystem of its
+// own, as the roles directory is covered, so it sees and writes no review clone. A role told no
+// workspace, the controller, has none to ready.
+func roleWorkspace(ctx context.Context) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
 	}
 	issue := workspace.IssueWorkspace(dir)
-	reviews := os.Getenv(workspace.ReviewCloneEnv) == "1" || cfg.Role == string(claim.RoleReviewer)
-	role := claim.Role(os.Getenv("LEGION_ROLE"))
-	if os.Getenv(workspace.ReviewCloneEnv) != "1" && cfg.Role == string(claim.RoleReviewer) {
-		role = claim.RoleReviewer
-	}
-	switch {
-	case reviews && issue != dir:
-		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), role, os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
-		if err != nil {
-			return err
-		}
-		request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: the reviewer's own clone: "+line) }
-		tools := map[string]string{}
-		for _, name := range []string{"git", "jj"} {
-			if tools[name] = compiledOnPath(name); tools[name] == "" {
-				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
-			}
-		}
-		if err := podsafety.EnsureScratch(os.Environ()); err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
-		}
-		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
-		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
-		}
-	case !reviews:
+	if issue == dir {
 		// A workspace outside a state directory's layout has no reviews directory beside it, and
-		// no reviewer's clone the layout could name.
+		// no review clone the layout could name.
 		if root, err := workspace.ReviewRootOf(issue); err == nil {
 			if err := coverReviews(root); err != nil {
 				return err
 			}
 		}
+	} else if err := ownReviewClone(ctx, dir, issue); err != nil {
+		return err
 	}
 	if err := os.Chdir(dir); err != nil {
 		return fmt.Errorf("start the role in its workspace: %w", err)
@@ -176,14 +157,97 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 	return nil
 }
 
-// roleSetupStarter is only for roleWorkspace: role-init's first reap is in
-// runRoleShim, after workspace setup has waited for every command it started.
+// ownReviewClone makes or refreshes the review clone dir of the issue whose workspace is issue,
+// for the role LEGION_ROLE names, and then leaves the role's namespace that clone alone of the
+// volume's reviews directory (coverOtherReviews), as roleWorkspace says.
+func ownReviewClone(ctx context.Context, dir, issue string) error {
+	role := claim.Role(os.Getenv("LEGION_ROLE"))
+	own := fmt.Sprintf("%s's own clone", role)
+	request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), role, os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
+	if err != nil {
+		return err
+	}
+	request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+own+": "+line) }
+	tools := map[string]string{}
+	for _, name := range []string{"git", "jj"} {
+		if tools[name] = compiledOnPath(name); tools[name] == "" {
+			return fmt.Errorf("%s: no compiled %s on PATH (%s)", own, name, os.Getenv("PATH"))
+		}
+	}
+	if err := podsafety.EnsureScratch(os.Environ()); err != nil {
+		return fmt.Errorf("%s: %w", own, err)
+	}
+	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+	if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
+		return fmt.Errorf("%s: %w", own, err)
+	}
+	root, err := workspace.ReviewRootOf(issue)
+	if err != nil {
+		return fmt.Errorf("%s: %w", own, err)
+	}
+	if err := coverOtherReviews(root, dir); err != nil {
+		return fmt.Errorf("%s: %w", own, err)
+	}
+	return nil
+}
+
+// roleSetupStarter starts a provisioning command with its own mount namespace containing only the
+// review clone or staging directories the command names. role-init must retain its real view for
+// ProvisionReviewClone's mkdir, cleanup and rename operations. The child's copied mount namespace
+// keeps its cover even after role-init removes its own copy, including for a configured program
+// that outlives the command. enterRoleUserNamespace has already set the child's unprivileged uid.
+// role-init's first reap is in runRoleShim, after setup has waited for every command it started.
 func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
-	return func() {}, cmd.Start()
+	own := os.Getenv("LEGION_WORKSPACE")
+	root, err := workspace.ReviewRootOf(workspace.IssueWorkspace(own))
+	if err != nil {
+		return nil, err
+	}
+	parent := filepath.Dir(own)
+	var dirs []string
+	add := func(path string) {
+		// Dir and argv are provisioning's trusted paths, not configuration from the clone.
+		// Bind only their outermost directory below the clone's parent, never that parent:
+		// git clone and jj init run in it while targeting a freshly created staging sibling.
+		if !filepath.IsAbs(path) {
+			return
+		}
+		rel, err := filepath.Rel(parent, path)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+			return
+		}
+		name, _, _ := strings.Cut(rel, string(filepath.Separator))
+		dir := filepath.Join(parent, name)
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	add(cmd.Dir)
+	for _, arg := range cmd.Args {
+		add(arg)
+	}
+	if err := coverReviewDirs(root, dirs); err != nil {
+		return nil, err
+	}
+	// The parent directory is a place to start commands, not a bind of the real parent.
+	if err := mountPointBeneath(root, parent, true, func(string) {}); err != nil {
+		return nil, errors.Join(err, unix.Unmount(root, unix.MNT_DETACH))
+	}
+	cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWNS
+	startErr := cmd.Start()
+	if err := unix.Unmount(root, unix.MNT_DETACH); err != nil {
+		// A failed restore must not leave a started command without its caller's wait.
+		if startErr == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		return nil, errors.Join(startErr, fmt.Errorf("restore the provisioning view of %s: %w", root, err))
+	}
+	return func() {}, startErr
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
-// directory, making root first where no reviewer has yet. A link there is refused rather than
+// directory, making root first where no review role has yet. A link there is refused rather than
 // followed: the cover would land on what it names and leave root itself uncovered.
 func coverReviews(root string) error {
 	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
@@ -198,6 +262,97 @@ func coverReviews(root string) error {
 		return fmt.Errorf("cover %s: %w", root, err)
 	}
 	return nil
+}
+
+// coverOtherReviews is a review role's cover of root, the volume's reviews directory: the empty
+// filesystem every other role's namespace puts over it (coverReviews), with own, the one clone the
+// role works in, bound back under it at its own path, so the role sees and writes that clone, on
+// the volume as before, and no other clone under root, neither one there now nor one a role makes
+// there later. own is opened before the cover goes on, from root down, following no link and
+// taking nothing but a directory at each step (openDirBeneath), so a link in the layout is refused
+// rather than followed, and it is bound through that descriptor's own /proc/self/fd entry, as
+// bindRegularFileReadOnly binds a file: the bind is of the directory the walk opened, and no other
+// name of it, of root's own directory or of another clone stands anywhere in the namespace. The
+// descriptor is close-on-exec and closed once bound. The directories down to own under the cover
+// are the cover's own (mountPointBeneath), so what the role writes beside its clone lands on the
+// cover and never reaches the volume. It changes nothing on the volume: no other clone is touched.
+func coverOtherReviews(root, own string) error {
+	return coverReviewDirs(root, []string{own})
+}
+
+// coverReviewDirs covers root and binds back only dirs, using descriptors opened before the cover
+// hides their original paths. No named alias of the real parent is created. On a setup error the
+// cover remains: the caller refuses the start rather than running an uncovered command.
+func coverReviewDirs(root string, dirs []string) error {
+	fds := make([]int, 0, len(dirs))
+	defer func() {
+		for _, fd := range fds {
+			_ = unix.Close(fd)
+		}
+	}()
+	for _, dir := range dirs {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("the review directory %s is not under %s", dir, root)
+		}
+		fd, err := openDirBeneath(root, rel)
+		if err != nil {
+			return err
+		}
+		fds = append(fds, fd)
+	}
+	if err := coverReviews(root); err != nil {
+		return err
+	}
+	for i, dir := range dirs {
+		if err := mountPointBeneath(root, dir, true, func(string) {}); err != nil {
+			return fmt.Errorf("make the mount point of %s under the cover of %s: %w", dir, root, err)
+		}
+		if err := bindMount("/proc/self/fd/"+strconv.Itoa(fds[i]), dir); err != nil {
+			return fmt.Errorf("bind %s back under the cover of %s: %w", dir, root, err)
+		}
+	}
+	return nil
+}
+
+// openDirBeneath is an O_PATH descriptor of the directory rel names under root, opened one
+// component at a time from root itself, each without following a link and refused unless fstat of
+// the handle reads a directory: a link at root or anywhere below it is refused, never followed.
+func openDirBeneath(root, rel string) (int, error) {
+	// directory refuses the handle fd of path, and closes it, unless it is a directory.
+	directory := func(fd int, path string) error {
+		var stat unix.Stat_t
+		err := unix.Fstat(fd, &stat)
+		if err == nil && stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+			err = fmt.Errorf("it is no directory (kind %#o), and a link there is not followed", stat.Mode&unix.S_IFMT)
+		}
+		if err != nil {
+			_ = unix.Close(fd)
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		return nil
+	}
+	dir, err := unix.Open(root, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, fmt.Errorf("open %s: %w", root, err)
+	}
+	if err := directory(dir, root); err != nil {
+		return -1, err
+	}
+	path := root
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		path = filepath.Join(path, name)
+		next, err := unix.Openat(dir, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(dir)
+		if err != nil {
+			return -1, fmt.Errorf("open %s: %w", path, err)
+		}
+		if err := directory(next, path); err != nil {
+			return -1, err
+		}
+		dir = next
+	}
+	return dir, nil
 }
 
 // compiledOnPath is the first executable named name on PATH that is a compiled program
@@ -714,9 +869,10 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 // namespace, nested in role-init's: the image's unprivileged user (roleUID) mapped to host, the
 // uid the child's parent runs as (0, role-init's own, in a role's namespaces), and setgroups off.
 // The child holds no capability outside that namespace, so every mount role-init made — the covers
-// over the roles directory, the home mounts and each other role's reviews directory — is locked to
-// it: it can neither unmount nor remount one. The role's shim starts in it (runRoleShim), and so
-// does every git and jj of the reviewer's own clone's provisioning (roleWorkspace).
+// over the roles directory, the home mounts and the reviews directory, with a review role's own
+// clone bound back under the last — is locked to it: it can neither unmount nor remount one. The
+// role's shim starts in it (runRoleShim), and so does every git and jj of a review role's own
+// clone's provisioning (roleWorkspace).
 func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	return func(attr *syscall.SysProcAttr) {
 		attr.Cloneflags |= syscall.CLONE_NEWUSER
@@ -1268,12 +1424,12 @@ func containCovered(cover RoleCover, proc procCover) error {
 // a procfs of its own, and each jj's nested user namespace is mapped through /proc. What jj opens
 // there of the launcher's processes, a role's or the read's own is what its user namespace lets it
 // open, as for a microVM role (roleNamespaceAttr). Then the volume's reviews directory beside dir,
-// which every role's namespace but the reviewer's covers apart (coverReviews), since the read needs
-// the workspace alone and a program jj runs must not write the reviewer's clone; and then a home of
-// the read's own on an empty filesystem of its own (workspaceReadHome), which it answers. /legion
-// is otherwise left as the container mounted it, since the workspace is there. Every jj of the read
-// then starts in the role's own unprivileged user namespace (nestedReadStarter), where these
-// covers are locked.
+// covered whole as every role's namespace but a review role's covers it (coverReviews; a review
+// role's binds its own clone back under the cover, coverOtherReviews), since the read needs the
+// workspace alone and a program jj runs must write no review clone; and then a home of the read's
+// own on an empty filesystem of its own (workspaceReadHome), which it answers. /legion is otherwise
+// left as the container mounted it, since the workspace is there. Every jj of the read then starts
+// in the role's own unprivileged user namespace (nestedReadStarter), where these covers are locked.
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (string, error) {
 	proc := procOwn
 	if microVM {

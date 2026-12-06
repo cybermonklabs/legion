@@ -64,7 +64,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	}
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.ReportJoinedStep(ctx, tx, key, 2, planwords.DefaultTask, 2, 0, true)
+		return records.ReportJoinedStep(ctx, tx, key, 2, planwords.DefaultTask, 2, 0)
 	}); err != nil {
 		t.Fatalf("take the tester's report: %v", err)
 	}

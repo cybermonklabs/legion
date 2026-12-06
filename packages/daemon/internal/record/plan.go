@@ -249,7 +249,7 @@ type ReturnCounts struct {
 // its wait. WaitedStart is what the start that found that step waiting for its agent kept for the
 // start after the wait (KeepWaitedStart), the zero WaitedStart where no start kept one and after
 // any later move or stop. JoinReported and JoinReturnTo are what the task keeps of the reports of
-// the steps that run together at its place (ReportJoinedStep, store migration
+// the steps that run together at its place (ReportJoinedStep, RetractJoinedReport, store migration
 // 20261203095600_join_reports): the place of each step of that join whose report the join has taken,
 // nil for none, and the earliest step a failed report of it named as the one the task returns to,
 // 0 for none; a move and a stop of the task clear both.

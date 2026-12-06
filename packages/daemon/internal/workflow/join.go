@@ -242,7 +242,7 @@ func (w Walk) workFrom(from phase.Phase) (record.PlanStep, bool) {
 // (settleReview).
 func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place, returnTo int, pr *record.PullRequest) error {
 	issue, w := s.issue, s.walk
-	if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, place, returnTo, true); err != nil {
+	if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, place, returnTo); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a step of a join reported", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
@@ -378,8 +378,9 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 
 // startJoinedAgain starts again each step of stale, steps of the join s's task stands at whose
 // reports are of another head than pr's, steps being every step of the join. Their reports are
-// taken back (record.Store.ReportJoinedStep), and the tester's stale return target is cleared.
-// Their handoffs are cleared (clearHandoff), and each starts on pr's head, told why.
+// taken back (record.Store.RetractJoinedReport) with kept, the return target a failed tester's
+// report named, kept where the tester's report is of the current head and cleared where it is
+// stale. Their handoffs are cleared (clearHandoff), and each starts on pr's head, told why.
 func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, steps, stale []joinedStep, kept int, pr *record.PullRequest) error {
 	issue, w := s.issue, s.walk
 	said := make([]string, len(steps))
@@ -392,7 +393,7 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 		}
 	}
 	for _, step := range stale {
-		if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, kept, false); err != nil {
+		if err := e.store.RetractJoinedReport(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, kept); err != nil {
 			return err
 		}
 		if _, err := e.clearHandoff(ctx, tx, issue, w, step.role); err != nil {

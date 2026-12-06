@@ -33,12 +33,12 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 // A task that stands at a join runs each step of it: an issue in testing at `tester+reviewer`
 // reads two running steps, the tester's and the reviewer's, each at the join's place and phase
 // with its own role and agent. ReportJoinedStep takes the report of one of them, so that step runs
-// no longer and the other still does, keeps a place taken twice once, keeps the earliest step a
-// failed report named as the one the task returns to, and takes a report back, after which that
-// step runs again with the caller's retained return target. A carry that carries its run copies what the
-// task kept, and one that does not copies none of it. A move and a stop of the task each clear it.
-// A place below 1, a step to return to below 0, a task that does not run and a task the plan does
-// not hold are refused.
+// no longer and the other still does, keeps a place taken twice once, and keeps the earliest step a
+// failed report named as the one the task returns to. RetractJoinedReport takes a report back,
+// after which that step runs again with the caller's retained return target. A carry that carries
+// its run copies what the task kept, and one that does not copies none of it. A move and a stop of
+// the task each clear it. A place below 1, a step to return to below 0, a task that does not run
+// and a task the plan does not hold are refused by each writer.
 //
 // The fault it catches is a read of an issue's running steps that gives a task one step whatever
 // its plan joins, under which the reviewer of the default steps is no running step in testing, and
@@ -72,9 +72,13 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 			t.Fatalf("%s, the task keeps the reports of %v and returns to %d, want %v and %d", when, task.JoinReported, task.JoinReturnTo, reported, returnTo)
 		}
 	}
-	report := func(tx pgx.Tx, place, returnTo int, reported bool) {
+	report := func(tx pgx.Tx, place, returnTo int) {
 		t.Helper()
-		must(t, records.ReportJoinedStep(ctx, tx, planIssue, 1, plan.DefaultTask, place, returnTo, reported))
+		must(t, records.ReportJoinedStep(ctx, tx, planIssue, 1, plan.DefaultTask, place, returnTo))
+	}
+	retract := func(tx pgx.Tx, place, returnTo int) {
+		t.Helper()
+		must(t, records.RetractJoinedReport(ctx, tx, planIssue, 1, plan.DefaultTask, place, returnTo))
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -82,15 +86,15 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		if read, _ := records.Issue(ctx, tx, planIssue); !read.RunsAt(phase.Testing, claim.RoleReviewer) || !read.ReviewOpen() || read.RunsAt(phase.Reviewing, claim.RoleReviewer) {
 			t.Fatalf("%s at the join reads %+v, want its reviewer's step running at testing with its round open", planIssue, read.Running)
 		}
-		report(tx, 2, 0, true)
+		report(tx, 2, 0)
 		stands(tx, "after the tester's pass", []RunningStep{reviewer}, []int{2}, 0)
-		report(tx, 2, 2, true)
+		report(tx, 2, 2)
 		stands(tx, "after the tester's fail naming step 2", []RunningStep{reviewer}, []int{2}, 2)
-		report(tx, 3, 1, true)
+		report(tx, 3, 1)
 		stands(tx, "after the reviewer's report naming step 1", nil, []int{2, 3}, 1)
-		report(tx, 3, 3, true)
+		report(tx, 3, 3)
 		stands(tx, "after a report naming the later step 3", nil, []int{2, 3}, 1)
-		report(tx, 2, 1, false)
+		retract(tx, 2, 1)
 		stands(tx, "after the tester's report is taken back", []RunningStep{tester}, []int{3}, 1)
 
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -101,7 +105,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		if fresh := readPlan(t, tx, planIssue, 3).Tasks[0]; fresh.JoinReported != nil || fresh.JoinReturnTo != 0 {
 			t.Fatalf("the task a carry copied with no run keeps %v and %d, want none", fresh.JoinReported, fresh.JoinReturnTo)
 		}
-		report(tx, 3, 0, false)
+		retract(tx, 3, 0)
 		stands(tx, "after the stale return target is discarded", []RunningStep{tester, reviewer}, nil, 0)
 
 		must(t, records.MoveTask(ctx, tx, planIssue, 1, plan.DefaultTask, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
@@ -109,24 +113,37 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 			t.Fatalf("the task after its move keeps %v and %d, want none: a move ends the join's reports", moved.JoinReported, moved.JoinReturnTo)
 		}
 		must(t, records.MoveTask(ctx, tx, planIssue, 1, plan.DefaultTask, at, TaskRunning))
-		report(tx, 3, 1, true)
+		report(tx, 3, 1)
 		must(t, records.StopTask(ctx, tx, planIssue, 1, plan.DefaultTask, "its owner stopped it"))
 		if stopped := readPlan(t, tx, planIssue, 1).Tasks[0]; stopped.JoinReported != nil || stopped.JoinReturnTo != 0 {
 			t.Fatalf("the task after its stop keeps %v and %d, want none: a stop ends the join's reports", stopped.JoinReported, stopped.JoinReturnTo)
 		}
 
-		for _, refused := range []struct {
-			task            string
-			place, returnTo int
-			want            string
+		writers := []struct {
+			name  string
+			write func(task string, place, returnTo int) error
 		}{
-			{plan.DefaultTask, 0, 0, "names no step of a task"},
-			{plan.DefaultTask, 2, -1, "names no step of a task"},
-			{plan.DefaultTask, 2, 0, "the plan holds no such task that is running"},
-			{"b", 2, 0, "the plan holds no such task that is running"},
-		} {
-			if err := records.ReportJoinedStep(ctx, tx, planIssue, 1, refused.task, refused.place, refused.returnTo, true); err == nil || !strings.Contains(err.Error(), refused.want) {
-				t.Fatalf("ReportJoinedStep(%s, step %d, returning to %d) = %v, want a refusal saying %q", refused.task, refused.place, refused.returnTo, err, refused.want)
+			{"ReportJoinedStep", func(task string, place, returnTo int) error {
+				return records.ReportJoinedStep(ctx, tx, planIssue, 1, task, place, returnTo)
+			}},
+			{"RetractJoinedReport", func(task string, place, returnTo int) error {
+				return records.RetractJoinedReport(ctx, tx, planIssue, 1, task, place, returnTo)
+			}},
+		}
+		for _, writer := range writers {
+			for _, refused := range []struct {
+				task            string
+				place, returnTo int
+				want            string
+			}{
+				{plan.DefaultTask, 0, 0, "names no step of a task"},
+				{plan.DefaultTask, 2, -1, "names no step of a task"},
+				{plan.DefaultTask, 2, 0, "the plan holds no such task that is running"},
+				{"b", 2, 0, "the plan holds no such task that is running"},
+			} {
+				if err := writer.write(refused.task, refused.place, refused.returnTo); err == nil || !strings.Contains(err.Error(), refused.want) {
+					t.Fatalf("%s(%s, step %d, returning to %d) = %v, want a refusal saying %q", writer.name, refused.task, refused.place, refused.returnTo, err, refused.want)
+				}
 			}
 		}
 	})
