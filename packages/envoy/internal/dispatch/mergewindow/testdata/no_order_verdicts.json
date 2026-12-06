@@ -1,6 +1,6 @@
 {
   "about": "Each head's merge-window verdict (conclusion, title and summary, the parts of the check run the window posts) that mergewindow.Evaluate gives for the 1,000 snapshots TestMergeOrderNoOrderLeavesVerdicts (packages/envoy/internal/dispatch/mergewindow/merge_order_corpus_test.go) generates from seed, one list per snapshot in the order Evaluate answers, judged with no merge order at the commit named in base. The test compares every verdict with this file. It was written at that commit, before the window read any merge order, by: MERGE_ORDER_CORPUS_BASE=<base> go -C packages/envoy test ./internal/dispatch/mergewindow -run '^TestMergeOrderNoOrderLeavesVerdicts$' -update. A verdict that differs is one a change judges differently where no merge order applies: fix the change, and never rewrite this file to match it.",
-  "base": "79aa3a3b30d11154041e185e9b493bde102153a9",
+  "base": "af72a9aa3b253279f07121ff620f8f3a2fbf7a70",
   "seed": [20261205, 1],
   "verdicts": [
     [
@@ -138,7 +138,7 @@
         "head": "82fc32a4a1",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #9",
-        "summary": "#9 (P1, OTHER-292; approved at 547a636): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#9 (P1, OTHER-292; approved at 547a636, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "86cd6ee513",
@@ -176,7 +176,7 @@
         "head": "f73873e2bc",
         "conclusion": "failure",
         "title": "Held by #51",
-        "summary": "#41 (no Dispatch issue; approved at 518ca70): #41 would add a conflict to #51 (P0, OTHER-261; approved at 01e66d3) in `go.mod`, `web/src/page.tsx`. #51 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#41 (no Dispatch issue; approved at 518ca70, carried across merges of main): #41 would add a conflict to #51 (P0, OTHER-261; approved at 01e66d3) in `go.mod`, `web/src/page.tsx`. #51 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -210,7 +210,7 @@
         "head": "d820258844",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #11",
-        "summary": "#11 (P1, ACME-174; approved at bff635c): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#11 (P1, ACME-174; approved at bff635c, carried across merges of b21): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "fd769bb4ab",
@@ -341,7 +341,7 @@
         "head": "e9dcb31365",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #12 with #16",
-        "summary": "#12 (P0, ACME-197; approved at 8323739) is not judged. Not read: the conflict of #12 with #16; the Dispatch issue of #57."
+        "summary": "#12 (P0, ACME-197; approved at 8323739, carried across merges of main) is not judged. Not read: the conflict of #12 with #16; the Dispatch issue of #57."
       }
     ],
     [
@@ -511,7 +511,7 @@
         "head": "be26277030",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #2",
-        "summary": "#2 (P0, ACME-333; approved at 09209ce): no ready pull request of higher delivery rank conflicts with it.\n\n#59 (P1, ACME-105; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #2, so the head is judged at that rank."
+        "summary": "#2 (P0, ACME-333; approved at 09209ce, carried across merges of main): no ready pull request of higher delivery rank conflicts with it.\n\n#59 (P1, ACME-105; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #2, so the head is judged at that rank."
       }
     ],
     [
@@ -597,7 +597,7 @@
         "head": "f5d4c99bc7",
         "conclusion": "failure",
         "title": "Held by #8, #58",
-        "summary": "#54 (no priority, OTHER-167; approved at 4047e94): #54 would add a conflict to #8 (P0, ACME-203; approved at b04173a) in ``a`b.txt``, `docs/guide.md`. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #54 would add a conflict to #58 (P3, OTHER-306; approved at c6a72f4) in files git does not name. #58 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#54 (no priority, OTHER-167; approved at 4047e94, carried across merges of main): #54 would add a conflict to #8 (P0, ACME-203; approved at b04173a) in ``a`b.txt``, `docs/guide.md`. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #54 would add a conflict to #58 (P3, OTHER-306; approved at c6a72f4) in files git does not name. #58 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -614,7 +614,7 @@
         "head": "24353f8f01",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #18",
-        "summary": "#18 (P4, ACME-390; approved at cbf2983): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#18 (P4, ACME-390; approved at cbf2983, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "64b7949d30",
@@ -642,7 +642,7 @@
         "head": "275dadeabe",
         "conclusion": "failure",
         "title": "Not judged: the stack of #15",
-        "summary": "#15 (no Dispatch issue; approved at 95ef0d1) is not judged. Not read: the stack of #15."
+        "summary": "#15 (no Dispatch issue; approved at 95ef0d1, carried across merges of b12) is not judged. Not read: the stack of #15."
       },
       {
         "head": "34f77280aa",
@@ -668,7 +668,7 @@
         "head": "f8b37b8e1a",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #22",
-        "summary": "#22 (P4, OTHER-394; approved at 531cae3): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#22 (P4, OTHER-394; approved at 531cae3, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -704,7 +704,7 @@
         "head": "2694ce6483",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #50 with #56",
-        "summary": "#50 (P4, ACME-143; approved at 6337a67) is not judged. Not read: the conflict of #50 with #56."
+        "summary": "#50 (P4, ACME-143; approved at 6337a67, carried across merges of main) is not judged. Not read: the conflict of #50 with #56."
       },
       {
         "head": "60e479887e",
@@ -803,7 +803,7 @@
         "head": "52363e6fd9",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #58",
-        "summary": "#58 (no priority, ACME-356; approved at 93884a8): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#58 (no priority, ACME-356; approved at 93884a8, carried across merges of b42): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "881a654297",
@@ -1067,7 +1067,7 @@
         "head": "c419ee7de2",
         "conclusion": "failure",
         "title": "Held by #44, #53",
-        "summary": "#41 (no priority, OTHER-203; approved at c419ee7): #41 would add a conflict to #44 (P4, OTHER-122; approved at 0b3c5f6) in `internal/app/app.go`. #44 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #41 would add a conflict to #53 (P2, ACME-279; approved at 1cd1e2a) in `go.mod`. #53 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#41 (no priority, OTHER-203; approved at c419ee7): #41 would add a conflict to #44 (P4, OTHER-122; approved at 0b3c5f6) in `internal/app/app.go`. #44 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #41 would add a conflict to #53 (P2, ACME-279; approved at 1cd1e2a, carried across merges of main) in `go.mod`. #53 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "d18c891a7f",
@@ -1085,7 +1085,7 @@
         "head": "f1d030acd9",
         "conclusion": "failure",
         "title": "Held by #41, #44",
-        "summary": "#53 (P2, ACME-279; approved at 1cd1e2a) is not judged. Not read: the state of #45.\n\n#56 (no priority, OTHER-344; the state of #56 at f1d030a not read): #56 would add a conflict to #41 (no priority, OTHER-203; approved at c419ee7) in ``a`b.txt``, `notes and plans.md`. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #56 would add a conflict to #44 (P4, OTHER-122; approved at 0b3c5f6) in ``a`b.txt``. #44 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #53, so the head is judged at that rank."
+        "summary": "#53 (P2, ACME-279; approved at 1cd1e2a, carried across merges of main) is not judged. Not read: the state of #45.\n\n#56 (no priority, OTHER-344; the state of #56 at f1d030a not read): #56 would add a conflict to #41 (no priority, OTHER-203; approved at c419ee7) in ``a`b.txt``, `notes and plans.md`. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #56 would add a conflict to #44 (P4, OTHER-122; approved at 0b3c5f6) in ``a`b.txt``. #44 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #53, so the head is judged at that rank."
       }
     ],
     [
@@ -1442,7 +1442,7 @@
         "head": "07ab244828",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #2",
-        "summary": "#2 (the Dispatch issue of #2 not read; approved at f0b65cb) is not judged. Not read: the Dispatch issue of #2; the state of #15; the state of #49."
+        "summary": "#2 (the Dispatch issue of #2 not read; approved at f0b65cb, carried across merges of main) is not judged. Not read: the Dispatch issue of #2; the state of #15; the state of #49."
       },
       {
         "head": "37fb78c89a",
@@ -1534,7 +1534,7 @@
         "head": "19b0b5ec3d",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #26",
-        "summary": "#26 (P0, ACME-381; approved at 8d59c98): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#26 (P0, ACME-381; approved at 8d59c98, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "b4647e0e57",
@@ -1546,7 +1546,7 @@
         "head": "d62d4e1646",
         "conclusion": "failure",
         "title": "Held by #26",
-        "summary": "#43 (P2, ACME-116; not ready): #43 would add a conflict to #26 (P0, ACME-381; approved at 8d59c98) in files git does not name. #26 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#43 (P2, ACME-116; not ready): #43 would add a conflict to #26 (P0, ACME-381; approved at 8d59c98, carried across merges of main) in files git does not name. #26 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -1600,7 +1600,7 @@
         "head": "b3ad24b029",
         "conclusion": "failure",
         "title": "Not judged: GitHub not read yet",
-        "summary": "#5 (no priority, ACME-378; approved at ab8c3ed) is not judged. Not read: GitHub not read yet."
+        "summary": "#5 (no priority, ACME-378; approved at ab8c3ed, carried across merges of main) is not judged. Not read: GitHub not read yet."
       }
     ],
     [
@@ -1608,7 +1608,7 @@
         "head": "306a15fa59",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #45",
-        "summary": "#45 (P0, OTHER-218; approved at 5acd1d3): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#45 (P0, OTHER-218; approved at 5acd1d3, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "8fa92df42b",
@@ -1793,7 +1793,7 @@
         "head": "c0a806fede",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #1",
-        "summary": "#1 (no priority, ACME-288; approved at 2486152): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#1 (no priority, ACME-288; approved at 2486152, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "fc08535960",
@@ -1815,13 +1815,13 @@
         "head": "aae04396d8",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #30",
-        "summary": "#51 (P2, OTHER-293; approved at c195b95) is not judged. Not read: the Dispatch issue of #30."
+        "summary": "#51 (P2, OTHER-293; approved at c195b95, carried across merges of main) is not judged. Not read: the Dispatch issue of #30."
       },
       {
         "head": "d1162be970",
         "conclusion": "failure",
         "title": "Held by #51",
-        "summary": "#34 (no priority, ACME-320; not ready): #34 would add a conflict to #51 (P2, OTHER-293; approved at c195b95) in `go.mod`. #51 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#34 (no priority, ACME-320; not ready): #34 would add a conflict to #51 (P2, OTHER-293; approved at c195b95, carried across merges of main) in `go.mod`. #51 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "d4974720ef",
@@ -1957,7 +1957,7 @@
         "head": "b39376cfc9",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #31",
-        "summary": "#31 (no priority, ACME-272; approved at 4cfd2d7): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#31 (no priority, ACME-272; approved at 4cfd2d7, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [],
@@ -2000,7 +2000,7 @@
         "head": "4ba5241d16",
         "conclusion": "failure",
         "title": "Held by #56",
-        "summary": "#54 (no priority, ACME-184; approved at fd08e04): #54 would add a conflict to #56 (P3, ACME-255; approved at f9b1023) in `notes and plans.md`. #56 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#54 (no priority, ACME-184; approved at fd08e04, carried across merges of main): #54 would add a conflict to #56 (P3, ACME-255; approved at f9b1023, carried across merges of main) in `notes and plans.md`. #56 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "7ae92570a3",
@@ -2012,7 +2012,7 @@
         "head": "ce5a715596",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #56",
-        "summary": "#56 (P3, ACME-255; approved at f9b1023): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#56 (P3, ACME-255; approved at f9b1023, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -2087,31 +2087,31 @@
         "head": "0996fc4fb9",
         "conclusion": "failure",
         "title": "Held by #6",
-        "summary": "#12 (P3, ACME-147; approved at 0996fc4): #12 would add a conflict to #6 (P0, ACME-265; approved at bdd09e9) in ``a`b.txt``, `web/src/page.tsx`. #6 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#12 (P3, ACME-147; approved at 0996fc4): #12 would add a conflict to #6 (P0, ACME-265; approved at bdd09e9, carried across merges of main) in ``a`b.txt``, `web/src/page.tsx`. #6 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "0ff205caec",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #20",
-        "summary": "#6 (P0, ACME-265; approved at bdd09e9) is not judged. Not read: the Dispatch issue of #20."
+        "summary": "#6 (P0, ACME-265; approved at bdd09e9, carried across merges of main) is not judged. Not read: the Dispatch issue of #20."
       },
       {
         "head": "303be0243e",
         "conclusion": "failure",
         "title": "Held by #6, #51",
-        "summary": "#29 (P3, ACME-162; approved at 303be02): #29 would add a conflict to #6 (P0, ACME-265; approved at bdd09e9) in `docs/guide.md`. #6 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #29 would add a conflict to #51 (P1, ACME-384; approved at 86fb073) in files git does not name. #51 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#29 (P3, ACME-162; approved at 303be02): #29 would add a conflict to #6 (P0, ACME-265; approved at bdd09e9, carried across merges of main) in `docs/guide.md`. #6 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #29 would add a conflict to #51 (P1, ACME-384; approved at 86fb073, carried across merges of main) in files git does not name. #51 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "9972becec7",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #51 with #6",
-        "summary": "#51 (P1, ACME-384; approved at 86fb073) is not judged. Not read: the conflict of #51 with #6."
+        "summary": "#51 (P1, ACME-384; approved at 86fb073, carried across merges of main) is not judged. Not read: the conflict of #51 with #6."
       },
       {
         "head": "c658cf4663",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #20",
-        "summary": "#20 (the Dispatch issue of #20 not read; approved at 836abfa) is not judged. Not read: the Dispatch issue of #20; the state of #60."
+        "summary": "#20 (the Dispatch issue of #20 not read; approved at 836abfa, carried across merges of main) is not judged. Not read: the Dispatch issue of #20; the state of #60."
       },
       {
         "head": "eb42a6b7f1",
@@ -2125,7 +2125,7 @@
         "head": "6f5a04e51a",
         "conclusion": "success",
         "title": "In the merge queue: #31 lands",
-        "summary": "#31 (P1, ACME-143; queued) is in the merge queue and lands.\n\n#48 (P1, OTHER-126; approved at 7229b17): no ready pull request of higher delivery rank conflicts with it.\n\n#49 (P1, OTHER-40; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #31 and #48, so the head is judged at that rank."
+        "summary": "#31 (P1, ACME-143; queued) is in the merge queue and lands.\n\n#48 (P1, OTHER-126; approved at 7229b17, carried across merges of main): no ready pull request of higher delivery rank conflicts with it.\n\n#49 (P1, OTHER-40; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #31 and #48, so the head is judged at that rank."
       }
     ],
     [
@@ -2151,13 +2151,13 @@
         "head": "73d4a4cd8e",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #39",
-        "summary": "#39 (P2, ACME-165; approved at 0e56e28): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#39 (P2, ACME-165; approved at 0e56e28, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "bb99d4e8fe",
         "conclusion": "failure",
         "title": "Held by #39",
-        "summary": "#5 (no priority, ACME-293; approved at bb99d4e): #5 would add a conflict to #39 (P2, ACME-165; approved at 0e56e28) in `docs/guide.md`. #39 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#5 (no priority, ACME-293; approved at bb99d4e): #5 would add a conflict to #39 (P2, ACME-165; approved at 0e56e28, carried across merges of main) in `docs/guide.md`. #39 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -2499,7 +2499,7 @@
         "head": "eb8b89cce0",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #60",
-        "summary": "#60 (P3, OTHER-215, at the rank of #32 above it; approved at 134c3d9): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#60 (P3, OTHER-215, at the rank of #32 above it; approved at 134c3d9, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -2553,13 +2553,13 @@
         "head": "bdab4b4f78",
         "conclusion": "failure",
         "title": "Held by #41",
-        "summary": "#9 (P4, OTHER-393; approved at bdab4b4): #9 would add a conflict to #41 (P0, OTHER-101; approved at 008a6b9) in `web/src/page.tsx`. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#9 (P4, OTHER-393; approved at bdab4b4): #9 would add a conflict to #41 (P0, OTHER-101; approved at 008a6b9, carried across merges of main) in `web/src/page.tsx`. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "e1cf43abb3",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #41",
-        "summary": "#41 (P0, OTHER-101; approved at 008a6b9): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#41 (P0, OTHER-101; approved at 008a6b9, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "e9d17edfd6",
@@ -2585,13 +2585,13 @@
         "head": "2e4c7150ca",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #13 with #8",
-        "summary": "#13 (P2, OTHER-43; approved at fbf46e6) is not judged. Not read: the conflict of #13 with #8."
+        "summary": "#13 (P2, OTHER-43; approved at fbf46e6, carried across merges of main) is not judged. Not read: the conflict of #13 with #8."
       },
       {
         "head": "698ab21e4c",
         "conclusion": "failure",
         "title": "Held by #8, #13, #55",
-        "summary": "#29 (P4, OTHER-306; approved at 698ab21): #29 would add a conflict to #8 (P1, ACME-25; approved at 2dab36a) in files git does not name. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #29 would add a conflict to #13 (P2, OTHER-43; approved at fbf46e6) in `docs/guide.md`. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #29 would add a conflict to #55 (P3, ACME-395; approved at ca9a95d) in files git does not name. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#29 (P4, OTHER-306; approved at 698ab21): #29 would add a conflict to #8 (P1, ACME-25; approved at 2dab36a) in files git does not name. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #29 would add a conflict to #13 (P2, OTHER-43; approved at fbf46e6, carried across merges of main) in `docs/guide.md`. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #29 would add a conflict to #55 (P3, ACME-395; approved at ca9a95d) in files git does not name. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "ca9a95d015",
@@ -2603,7 +2603,7 @@
         "head": "cf8f17cfbe",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #48 with #13",
-        "summary": "#48 (P3, ACME-395; approved at dfb3b42) is not judged. Not read: the conflict of #48 with #13."
+        "summary": "#48 (P3, ACME-395; approved at dfb3b42, carried across merges of main) is not judged. Not read: the conflict of #48 with #13."
       }
     ],
     [
@@ -2673,7 +2673,7 @@
         "head": "83d0792283",
         "conclusion": "failure",
         "title": "Held by #18, #59",
-        "summary": "#1 (P4, OTHER-146; approved at 83d0792): #1 would add a conflict to #18 (P3, OTHER-323, at the rank of #2 and #45 above it; approved at ec0a7cd) in files git does not name. #18 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #1 would add a conflict to #59 (P2, ACME-89, at the rank of #2 and #18 and #45 above it; approved at 2ad5b7a) in `docs/guide.md`, `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#1 (P4, OTHER-146; approved at 83d0792): #1 would add a conflict to #18 (P3, OTHER-323, at the rank of #2 and #45 above it; approved at ec0a7cd) in files git does not name. #18 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #1 would add a conflict to #59 (P2, ACME-89, at the rank of #2 and #18 and #45 above it; approved at 2ad5b7a, carried across merges of main) in `docs/guide.md`, `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "8d980306cf",
@@ -2685,7 +2685,7 @@
         "head": "e77f263cb3",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #59",
-        "summary": "#59 (P2, ACME-89, at the rank of #2 and #18 and #45 above it; approved at 2ad5b7a): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#59 (P2, ACME-89, at the rank of #2 and #18 and #45 above it; approved at 2ad5b7a, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "ec0a7cd6d8",
@@ -2829,7 +2829,7 @@
         "head": "59f3775706",
         "conclusion": "failure",
         "title": "Held by #35",
-        "summary": "#7 (the Dispatch issue of #7 not read; approved at 3d251d9): #7 would add a conflict to #35 (P0, ACME-363; queued) in `notes and plans.md`, `web/src/page.tsx`. #35 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#7 (the Dispatch issue of #7 not read; approved at 3d251d9, carried across merges of main): #7 would add a conflict to #35 (P0, ACME-363; queued) in `notes and plans.md`, `web/src/page.tsx`. #35 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "82e705bd06",
@@ -2895,7 +2895,7 @@
         "head": "a126dfd464",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #1",
-        "summary": "#1 (the Dispatch issue of #1 not read; approved at 8c25105) is not judged. Not read: the Dispatch issue of #1."
+        "summary": "#1 (the Dispatch issue of #1 not read; approved at 8c25105, carried across merges of b58) is not judged. Not read: the Dispatch issue of #1."
       },
       {
         "head": "e694759800",
@@ -3016,7 +3016,7 @@
         "head": "4b45dc9d31",
         "conclusion": "failure",
         "title": "Held by #4",
-        "summary": "#17 (no Dispatch issue; approved at 7ca7e96): #17 would add a conflict to #4 (P1, ACME-93; approved at 0b750b7) in files git does not name. #4 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#17 (no Dispatch issue; approved at 7ca7e96, carried across merges of main): #17 would add a conflict to #4 (P1, ACME-93; approved at 0b750b7) in files git does not name. #4 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "8d2cf3790f",
@@ -3056,7 +3056,7 @@
         "head": "2cfea751e3",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #24",
-        "summary": "#24 (no Dispatch issue, at the rank of #53 above it; approved at f83946c): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#24 (no Dispatch issue, at the rank of #53 above it; approved at f83946c, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -3498,7 +3498,7 @@
         "head": "0fcf20703e",
         "conclusion": "failure",
         "title": "Held by #21, #59",
-        "summary": "#47 (no Dispatch issue; approved at ecd5287): #47 would add a conflict to #21 (P4, ACME-368; approved at 71e4bd0) in files git does not name. #21 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #47 would add a conflict to #59 (P0, OTHER-81; approved at 71e4bd0) in files git does not name. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#47 (no Dispatch issue; approved at ecd5287, carried across merges of main): #47 would add a conflict to #21 (P4, ACME-368; approved at 71e4bd0) in files git does not name. #21 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #47 would add a conflict to #59 (P0, OTHER-81; approved at 71e4bd0) in files git does not name. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "71e4bd0b03",
@@ -3510,7 +3510,7 @@
         "head": "7bcd917b9f",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #25 with #59",
-        "summary": "#32 (P1, OTHER-20; approved at 0057dfb) is not judged. Not read: the conflict of #25 with #59."
+        "summary": "#32 (P1, OTHER-20; approved at 0057dfb, carried across merges of b25) is not judged. Not read: the conflict of #25 with #59."
       },
       {
         "head": "9e072dc55e",
@@ -3698,7 +3698,7 @@
         "head": "8511064b64",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #20",
-        "summary": "#20 (P4, ACME-54; approved at d5a2ea9): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#20 (P4, ACME-54; approved at d5a2ea9, carried across merges of b53): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "dc73a8cf89",
@@ -3712,7 +3712,7 @@
         "head": "5020ba3bc9",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #1 with #57",
-        "summary": "#1 (P1, ACME-129; approved at 4a72935) is not judged. Not read: the conflict of #1 with #57; the state of #59."
+        "summary": "#1 (P1, ACME-129; approved at 4a72935, carried across merges of main) is not judged. Not read: the conflict of #1 with #57; the state of #59."
       },
       {
         "head": "96ca36af21",
@@ -3738,7 +3738,7 @@
         "head": "148b283e08",
         "conclusion": "failure",
         "title": "Held by #7, #13",
-        "summary": "#28 (P2, ACME-145; approved at 463d6f5): #28 would add a conflict to #7 (the Dispatch issue of #7 not read; queued) in `go.mod`, `web/src/page.tsx`. #7 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #28 would add a conflict to #13 (no Dispatch issue; queued) in files git does not name. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#28 (P2, ACME-145; approved at 463d6f5, carried across merges of main): #28 would add a conflict to #7 (the Dispatch issue of #7 not read; queued) in `go.mod`, `web/src/page.tsx`. #7 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #28 would add a conflict to #13 (no Dispatch issue; queued) in files git does not name. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "1c26fe6b26",
@@ -3776,7 +3776,7 @@
         "head": "6e0c9bde8f",
         "conclusion": "failure",
         "title": "Not judged: the state of #29",
-        "summary": "#2 (P0, ACME-213; approved at 6f6bf1e) is not judged. Not read: the state of #29."
+        "summary": "#2 (P0, ACME-213; approved at 6f6bf1e, carried across merges of main) is not judged. Not read: the state of #29."
       },
       {
         "head": "d92b348704",
@@ -4018,7 +4018,7 @@
         "head": "422a60d48f",
         "conclusion": "failure",
         "title": "Not judged: the state of #39",
-        "summary": "#8 (P4, OTHER-129; approved at 4b0f89a) is not judged. Not read: the state of #39."
+        "summary": "#8 (P4, OTHER-129; approved at 4b0f89a, carried across merges of main) is not judged. Not read: the state of #39."
       },
       {
         "head": "6178ddd683",
@@ -4078,13 +4078,13 @@
         "head": "c38c4d4b7b",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #8",
-        "summary": "#8 (P0, ACME-283, at the rank of #6 and #14 above it; approved at 497636c): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#8 (P0, ACME-283, at the rank of #6 and #14 above it; approved at 497636c, carried across merges of b15): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "df10ee67a5",
         "conclusion": "success",
         "title": "In the merge queue: #6 lands",
-        "summary": "#6 (P3, ACME-287, at the rank of #14 above it; queued) is in the merge queue and lands.\n\n#14 (P1, ACME-322; approved at c1cccd6): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#6 (P3, ACME-287, at the rank of #14 above it; queued) is in the merge queue and lands.\n\n#14 (P1, ACME-322; approved at c1cccd6, carried across merges of b6): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -4158,7 +4158,7 @@
         "head": "94d342e070",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #13",
-        "summary": "#13 (no priority, ACME-235; approved at 08b5998): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#13 (no priority, ACME-235; approved at 08b5998, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "a037e7cc3b",
@@ -4256,19 +4256,19 @@
         "head": "788b59f271",
         "conclusion": "failure",
         "title": "Held by #12, #59",
-        "summary": "#11 (no priority, OTHER-7; approved at 788b59f): its merge lands #53, whose change would add a conflict to #12 (P0, OTHER-121; approved at fe9f5c0) in files git does not name. #12 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. its merge lands #53, whose change would add a conflict to #59 (P0, ACME-37; approved at 59fc7db) in `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #11 would add a conflict to #12 (P0, OTHER-121; approved at fe9f5c0) in `docs/guide.md`, `go.mod`. #12 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #11 would add a conflict to #59 (P0, ACME-37; approved at 59fc7db) in files git does not name. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#11 (no priority, OTHER-7; approved at 788b59f): its merge lands #53, whose change would add a conflict to #12 (P0, OTHER-121; approved at fe9f5c0) in files git does not name. #12 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. its merge lands #53, whose change would add a conflict to #59 (P0, ACME-37; approved at 59fc7db, carried across merges of main) in `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #11 would add a conflict to #12 (P0, OTHER-121; approved at fe9f5c0) in `docs/guide.md`, `go.mod`. #12 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #11 would add a conflict to #59 (P0, ACME-37; approved at 59fc7db, carried across merges of main) in files git does not name. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "a7f72564ee",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #59",
-        "summary": "#59 (P0, ACME-37; approved at 59fc7db): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#59 (P0, ACME-37; approved at 59fc7db, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "f0b4bd067b",
         "conclusion": "failure",
         "title": "Held by #12, #59",
-        "summary": "#53 (P3, ACME-213, at the rank of #11 above it; approved at f0b4bd0): #53 would add a conflict to #12 (P0, OTHER-121; approved at fe9f5c0) in files git does not name. #12 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #53 would add a conflict to #59 (P0, ACME-37; approved at 59fc7db) in `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#53 (P3, ACME-213, at the rank of #11 above it; approved at f0b4bd0): #53 would add a conflict to #12 (P0, OTHER-121; approved at fe9f5c0) in files git does not name. #12 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #53 would add a conflict to #59 (P0, ACME-37; approved at 59fc7db, carried across merges of main) in `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "f91cbd4b27",
@@ -4314,7 +4314,7 @@
         "head": "00f5c4d2a6",
         "conclusion": "failure",
         "title": "Not judged: the stack of #51",
-        "summary": "#51 (the Dispatch issue of #51 not read; approved at a3284e3) is not judged. Not read: the stack of #51."
+        "summary": "#51 (the Dispatch issue of #51 not read; approved at a3284e3, carried across merges of release) is not judged. Not read: the stack of #51."
       },
       {
         "head": "ebf9787ffb",
@@ -4388,7 +4388,7 @@
         "head": "d1d7efc2d1",
         "conclusion": "failure",
         "title": "Not judged: the state of #43",
-        "summary": "#50 (P4, ACME-294; approved at c01b72a) is not judged. Not read: the state of #43."
+        "summary": "#50 (P4, ACME-294; approved at c01b72a, carried across merges of main) is not judged. Not read: the state of #43."
       }
     ],
     [
@@ -4561,7 +4561,7 @@
         "head": "5b76b1d98c",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #57 with #49",
-        "summary": "#57 (P1, OTHER-379, at the rank of #6 and #13 above it; approved at ddb3a56) is not judged. Not read: the conflict of #57 with #49."
+        "summary": "#57 (P1, OTHER-379, at the rank of #6 and #13 above it; approved at ddb3a56, carried across merges of main) is not judged. Not read: the conflict of #57 with #49."
       },
       {
         "head": "6ef6f93381",
@@ -4573,13 +4573,13 @@
         "head": "752deecdb5",
         "conclusion": "failure",
         "title": "Not judged: the state of #6",
-        "summary": "#49 (P0, ACME-86; approved at 1cc5f77) is not judged. Not read: the state of #6."
+        "summary": "#49 (P0, ACME-86; approved at 1cc5f77, carried across merges of main) is not judged. Not read: the state of #6."
       },
       {
         "head": "ae164d616e",
         "conclusion": "failure",
         "title": "Held by #57",
-        "summary": "#48 (P1, ACME-26; approved at a3a1b5b): #48 would add a conflict to #57 (P1, OTHER-379, at the rank of #6 and #13 above it; approved at ddb3a56) in `go.mod`. #57 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#48 (P1, ACME-26; approved at a3a1b5b, carried across merges of main): #48 would add a conflict to #57 (P1, OTHER-379, at the rank of #6 and #13 above it; approved at ddb3a56, carried across merges of main) in `go.mod`. #57 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -4604,7 +4604,7 @@
         "head": "1d8e0c69da",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #8",
-        "summary": "#8 (no priority, ACME-211; approved at ec5dbdf): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#8 (no priority, ACME-211; approved at ec5dbdf, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "97f7b44125",
@@ -4618,7 +4618,7 @@
         "head": "c016f151ae",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #5 with #25",
-        "summary": "#5 (no priority, OTHER-91; approved at 4fc7c46) is not judged. Not read: the conflict of #5 with #25."
+        "summary": "#5 (no priority, OTHER-91; approved at 4fc7c46, carried across merges of main) is not judged. Not read: the conflict of #5 with #25."
       },
       {
         "head": "da1f2af65c",
@@ -4645,7 +4645,7 @@
         "head": "92f38c9f33",
         "conclusion": "success",
         "title": "In the merge queue: #56 lands",
-        "summary": "#56 (P4, OTHER-343; queued) is in the merge queue and lands.\n\n#59 (the Dispatch issue of #59 not read; approved at 6b80fa6) is not judged. Not read: the Dispatch issue of #59; the state of #23. This shared check cannot hold #59 while #56 is queued."
+        "summary": "#56 (P4, OTHER-343; queued) is in the merge queue and lands.\n\n#59 (the Dispatch issue of #59 not read; approved at 6b80fa6, carried across merges of main) is not judged. Not read: the Dispatch issue of #59; the state of #23. This shared check cannot hold #59 while #56 is queued."
       },
       {
         "head": "b5837f026f",
@@ -4671,7 +4671,7 @@
         "head": "fb9f86b048",
         "conclusion": "failure",
         "title": "Not judged: the stack of #29",
-        "summary": "#20 (P1, ACME-209; approved at 2634580): no ready pull request of higher delivery rank conflicts with it.\n\n#29 (no priority, OTHER-129, at the rank of #20 above it; not ready) is not judged. Not read: the stack of #29. It shares its head with #20, so the head is judged at that rank."
+        "summary": "#20 (P1, ACME-209; approved at 2634580, carried across merges of b29): no ready pull request of higher delivery rank conflicts with it.\n\n#29 (no priority, OTHER-129, at the rank of #20 above it; not ready) is not judged. Not read: the stack of #29. It shares its head with #20, so the head is judged at that rank."
       }
     ],
     [
@@ -4685,7 +4685,7 @@
         "head": "cbe759ed5c",
         "conclusion": "failure",
         "title": "Held by #8",
-        "summary": "#38 (P3, OTHER-399; approved at 9beb378): #38 would add a conflict to #8 (P0, ACME-231; approved at 9431c8c) in `internal/app/app.go`. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#38 (P3, OTHER-399; approved at 9beb378, carried across merges of main): #38 would add a conflict to #8 (P0, ACME-231; approved at 9431c8c) in `internal/app/app.go`. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -4731,7 +4731,7 @@
         "head": "e79c2e65f2",
         "conclusion": "failure",
         "title": "Not judged: the state of #26",
-        "summary": "#32 (P0, ACME-79; approved at 28165be) is not judged. Not read: the state of #26."
+        "summary": "#32 (P0, ACME-79; approved at 28165be, carried across merges of main) is not judged. Not read: the state of #26."
       }
     ],
     [
@@ -4739,7 +4739,7 @@
         "head": "232eb70055",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #53",
-        "summary": "#53 (P3, ACME-78; approved at f894719): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#53 (P3, ACME-78; approved at f894719, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "8c06cb9624",
@@ -4991,7 +4991,7 @@
         "head": "020bd45ee4",
         "conclusion": "success",
         "title": "In the merge queue: #2 lands",
-        "summary": "#2 (P1, OTHER-114; queued) is in the merge queue and lands.\n\n#29 (P4, OTHER-115; approved at a95104e): no ready pull request of higher delivery rank conflicts with it. It shares its head with #2, so the head is judged at that rank."
+        "summary": "#2 (P1, OTHER-114; queued) is in the merge queue and lands.\n\n#29 (P4, OTHER-115; approved at a95104e, carried across merges of main): no ready pull request of higher delivery rank conflicts with it. It shares its head with #2, so the head is judged at that rank."
       },
       {
         "head": "8993c44db0",
@@ -5085,7 +5085,7 @@
         "head": "3e384dd256",
         "conclusion": "failure",
         "title": "Not judged: the stack of #25",
-        "summary": "#25 (P0, ACME-305; approved at d1ef2b4) is not judged. Not read: the stack of #25."
+        "summary": "#25 (P0, ACME-305; approved at d1ef2b4, carried across merges of b34) is not judged. Not read: the stack of #25."
       },
       {
         "head": "ae50af0690",
@@ -5149,7 +5149,7 @@
         "head": "53c571b5fa",
         "conclusion": "failure",
         "title": "Held by #43",
-        "summary": "#11 (P3, ACME-345; approved at e857665): #11 would add a conflict to #43 (P0, ACME-88; approved at 4f35459) in `internal/app/app.go`. #43 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#11 (P3, ACME-345; approved at e857665, carried across merges of main): #11 would add a conflict to #43 (P0, ACME-88; approved at 4f35459) in `internal/app/app.go`. #43 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "5f35e09549",
@@ -5323,7 +5323,7 @@
         "head": "a00de547db",
         "conclusion": "failure",
         "title": "Not judged: the state of #31",
-        "summary": "#33 (no priority, ACME-128, at the rank of #46 above it; approved at 4b1038d) is not judged. Not read: the state of #31."
+        "summary": "#33 (no priority, ACME-128, at the rank of #46 above it; approved at 4b1038d, carried across merges of b29) is not judged. Not read: the state of #31."
       },
       {
         "head": "ae6d3d7f22",
@@ -5335,7 +5335,7 @@
         "head": "c20c31cbfc",
         "conclusion": "failure",
         "title": "Held by #33, #46",
-        "summary": "#31 (no priority, ACME-369; approved at c20c31c): #31 would add a conflict to #33 (no priority, ACME-128, at the rank of #46 above it; approved at 4b1038d) in `web/src/page.tsx`. #33 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #31 would add a conflict to #46 (P3, ACME-29; approved at 4b96ec5) in `go.mod`. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#31 (no priority, ACME-369; approved at c20c31c): #31 would add a conflict to #33 (no priority, ACME-128, at the rank of #46 above it; approved at 4b1038d, carried across merges of b29) in `web/src/page.tsx`. #33 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #31 would add a conflict to #46 (P3, ACME-29; approved at 4b96ec5) in `go.mod`. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -5508,7 +5508,7 @@
         "head": "1dafa391be",
         "conclusion": "failure",
         "title": "Held by #3",
-        "summary": "#36 (P3, ACME-90; approved at 2a2439f): #36 would add a conflict to #3 (P0, ACME-396; approved at a617f37) in `go.mod`. #3 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#36 (P3, ACME-90; approved at 2a2439f, carried across merges of main): #36 would add a conflict to #3 (P0, ACME-396; approved at a617f37) in `go.mod`. #3 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "a617f37d44",
@@ -5560,7 +5560,7 @@
         "head": "0135d7a648",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #32",
-        "summary": "#32 (P3, ACME-270; approved at e463b02): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#32 (P3, ACME-270; approved at e463b02, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "338bc24d16",
@@ -6127,7 +6127,7 @@
         "head": "4ad77d24cb",
         "conclusion": "success",
         "title": "In the merge queue: #11 lands",
-        "summary": "#11 (P0, ACME-326; queued) is in the merge queue and lands.\n\n#59 (no Dispatch issue; approved at 7806c2f): no ready pull request of higher delivery rank conflicts with it. It shares its head with #11, so the head is judged at that rank."
+        "summary": "#11 (P0, ACME-326; queued) is in the merge queue and lands.\n\n#59 (no Dispatch issue; approved at 7806c2f, carried across merges of main): no ready pull request of higher delivery rank conflicts with it. It shares its head with #11, so the head is judged at that rank."
       },
       {
         "head": "71251ce2bb",
@@ -6213,7 +6213,7 @@
         "head": "eb73778694",
         "conclusion": "failure",
         "title": "Held by #13",
-        "summary": "#10 (P3, OTHER-138; not ready): #10 would add a conflict to #13 (P1, ACME-356; queued) in files git does not name. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #49, so the head is judged at that rank.\n\n#49 (P4, ACME-60; approved at ffbf4b2): #49 would add a conflict to #13 (P1, ACME-356; queued) in files git does not name. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#10 (P3, OTHER-138; not ready): #10 would add a conflict to #13 (P1, ACME-356; queued) in files git does not name. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #49, so the head is judged at that rank.\n\n#49 (P4, ACME-60; approved at ffbf4b2, carried across merges of main): #49 would add a conflict to #13 (P1, ACME-356; queued) in files git does not name. #13 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [],
@@ -6332,7 +6332,7 @@
         "head": "bb3adbe8b4",
         "conclusion": "failure",
         "title": "Not judged: GitHub not read yet",
-        "summary": "#28 (P3, OTHER-258; approved at 4f41014) is not judged. Not read: GitHub not read yet."
+        "summary": "#28 (P3, OTHER-258; approved at 4f41014, carried across merges of main) is not judged. Not read: GitHub not read yet."
       },
       {
         "head": "e472f7fffd",
@@ -6386,13 +6386,13 @@
         "head": "400e178a8e",
         "conclusion": "failure",
         "title": "Held by #44",
-        "summary": "#8 (P3, ACME-199; approved at c982389): #8 would add a conflict to #44 (P3, ACME-113; approved at aad0990) in `internal/app/app.go`, `notes and plans.md`. #44 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#8 (P3, ACME-199; approved at c982389, carried across merges of main): #8 would add a conflict to #44 (P3, ACME-113; approved at aad0990) in `internal/app/app.go`, `notes and plans.md`. #44 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "9b5a6da73f",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #60",
-        "summary": "#60 (no priority, OTHER-271; approved at 8ce455b): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#60 (no priority, OTHER-271; approved at 8ce455b, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "aad09905fe",
@@ -6488,7 +6488,7 @@
         "head": "90722c16cd",
         "conclusion": "failure",
         "title": "Not judged: GitHub not read yet",
-        "summary": "#8 (P4, ACME-115; approved at 8d09d8c) is not judged. Not read: GitHub not read yet."
+        "summary": "#8 (P4, ACME-115; approved at 8d09d8c, carried across merges of main) is not judged. Not read: GitHub not read yet."
       },
       {
         "head": "a4927f2ee7",
@@ -6601,7 +6601,7 @@
         "head": "dc68312abd",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T12:13:00Z",
-        "summary": "#28 (P4, OTHER-366; approved at 9912e7a): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T12:13:00Z."
+        "summary": "#28 (P4, OTHER-366; approved at 9912e7a, carried across merges of b48): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T12:13:00Z."
       }
     ],
     [
@@ -6609,7 +6609,7 @@
         "head": "22ee735f06",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #15",
-        "summary": "#15 (P0, OTHER-320; approved at c98f493): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#15 (P0, OTHER-320; approved at c98f493, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "740f8a9cc8",
@@ -6687,7 +6687,7 @@
         "head": "5d562ce410",
         "conclusion": "failure",
         "title": "Held by #5",
-        "summary": "#11 (no Dispatch issue; approved at e586316): #11 would add a conflict to #5 (P1, ACME-345; queued) in ``a`b.txt``, `internal/app/app.go`. #5 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#11 (no Dispatch issue; approved at e586316, carried across merges of main): #11 would add a conflict to #5 (P1, ACME-345; queued) in ``a`b.txt``, `internal/app/app.go`. #5 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -6760,7 +6760,7 @@
         "head": "f6e4889bc7",
         "conclusion": "failure",
         "title": "Held by #41",
-        "summary": "#59 (no priority, ACME-100; approved at 664b2cc): #59 would add a conflict to #41 (no priority, ACME-43; queued) in files git does not name. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#59 (no priority, ACME-100; approved at 664b2cc, carried across merges of main): #59 would add a conflict to #41 (no priority, ACME-43; queued) in files git does not name. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -6768,7 +6768,7 @@
         "head": "389851e57b",
         "conclusion": "failure",
         "title": "Not judged: the state of #25",
-        "summary": "#2 (P3, OTHER-155; approved at 1dbc7b4) is not judged. Not read: the state of #25."
+        "summary": "#2 (P3, OTHER-155; approved at 1dbc7b4, carried across merges of main) is not judged. Not read: the state of #25."
       },
       {
         "head": "5355b43264",
@@ -6940,7 +6940,7 @@
         "head": "0b65e99812",
         "conclusion": "failure",
         "title": "Held by #22",
-        "summary": "#56 (P1, OTHER-154; approved at 62523e9): #56 would add a conflict to #22 (P4, OTHER-114; queued) in ``a`b.txt``, `web/src/page.tsx`. #22 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#56 (P1, OTHER-154; approved at 62523e9, carried across merges of main): #56 would add a conflict to #22 (P4, OTHER-114; queued) in ``a`b.txt``, `web/src/page.tsx`. #22 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "1b2f0d07b2",
@@ -7150,7 +7150,7 @@
         "head": "a16f064c64",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #46",
-        "summary": "#46 (P0, ACME-381; approved at 53e9ae1): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#46 (P0, ACME-381; approved at 53e9ae1, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "db0b4a5bd5",
@@ -7254,7 +7254,7 @@
         "head": "1b0f6191c7",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #1",
-        "summary": "#1 (P2, OTHER-34; approved at 6165a4d): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#1 (P2, OTHER-34; approved at 6165a4d, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "c18b5adbad",
@@ -7282,7 +7282,7 @@
         "head": "41d95d7bc5",
         "conclusion": "failure",
         "title": "Held by #48",
-        "summary": "#43 (P3, ACME-383; approved at 41d95d7): #43 would add a conflict to #48 (P3, ACME-364; approved at 09530cc) in files git does not name. #48 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#43 (P3, ACME-383; approved at 41d95d7): #43 would add a conflict to #48 (P3, ACME-364; approved at 09530cc, carried across merges of main) in files git does not name. #48 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "4d7611ea14",
@@ -7300,7 +7300,7 @@
         "head": "a8ce0fdc30",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #17",
-        "summary": "#48 (P3, ACME-364; approved at 09530cc) is not judged. Not read: the Dispatch issue of #17; the state of #17."
+        "summary": "#48 (P3, ACME-364; approved at 09530cc, carried across merges of main) is not judged. Not read: the Dispatch issue of #17; the state of #17."
       },
       {
         "head": "c293870990",
@@ -7362,7 +7362,7 @@
         "head": "3717c2814a",
         "conclusion": "failure",
         "title": "Held by #40",
-        "summary": "#15 (P3, ACME-182; approved at 1346d56): #15 would add a conflict to #40 (P0, ACME-248; approved at 3db773a) in ``a`b.txt``. #40 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#15 (P3, ACME-182; approved at 1346d56, carried across merges of main): #15 would add a conflict to #40 (P0, ACME-248; approved at 3db773a) in ``a`b.txt``. #40 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "3db773a092",
@@ -7432,13 +7432,13 @@
         "head": "4130b42e69",
         "conclusion": "failure",
         "title": "Held by #21",
-        "summary": "#29 (P2, ACME-228; approved at 4130b42): #29 would add a conflict to #21 (P2, ACME-89; approved at f3c8cb7) in `docs/guide.md`. #21 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#29 (P2, ACME-228; approved at 4130b42): #29 would add a conflict to #21 (P2, ACME-89; approved at f3c8cb7, carried across merges of main) in `docs/guide.md`. #21 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "5bc1519f29",
         "conclusion": "failure",
         "title": "Held by #53",
-        "summary": "#21 (P2, ACME-89; approved at f3c8cb7): #21 would add a conflict to #53 (P0, ACME-43; approved at f9fb10c) in `internal/app/app.go`. #53 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#21 (P2, ACME-89; approved at f3c8cb7, carried across merges of main): #21 would add a conflict to #53 (P0, ACME-43; approved at f9fb10c) in `internal/app/app.go`. #53 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "722e5bde93",
@@ -7556,7 +7556,7 @@
         "head": "8c153d224f",
         "conclusion": "failure",
         "title": "Held by #46",
-        "summary": "#29 (no priority, ACME-212; approved at a091288): #29 would add a conflict to #46 (P4, ACME-292; queued) in `go.mod`, `web/src/page.tsx`. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#29 (no priority, ACME-212; approved at a091288, carried across merges of b51): #29 would add a conflict to #46 (P4, ACME-292; queued) in `go.mod`, `web/src/page.tsx`. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -7754,7 +7754,7 @@
         "head": "5652ad0b47",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #4",
-        "summary": "#4 (the Dispatch issue of #4 not read; approved at 809aa5b) is not judged. Not read: the Dispatch issue of #4."
+        "summary": "#4 (the Dispatch issue of #4 not read; approved at 809aa5b, carried across merges of main) is not judged. Not read: the Dispatch issue of #4."
       },
       {
         "head": "c6fa2ed540",
@@ -7768,7 +7768,7 @@
         "head": "3afff5d01e",
         "conclusion": "failure",
         "title": "Not judged: the state of #40",
-        "summary": "#58 (P0, ACME-146, at the rank of #48 above it; approved at f0f5b84) is not judged. Not read: the state of #40."
+        "summary": "#58 (P0, ACME-146, at the rank of #48 above it; approved at f0f5b84, carried across merges of main) is not judged. Not read: the state of #40."
       },
       {
         "head": "5e1188dc8a",
@@ -7956,7 +7956,7 @@
         "head": "89c2effce5",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #52 with #26",
-        "summary": "#4 (P4, ACME-9; approved at 4091c1f) is not judged. Not read: the conflict of #52 with #26."
+        "summary": "#4 (P4, ACME-9; approved at 4091c1f, carried across merges of b52) is not judged. Not read: the conflict of #52 with #26."
       },
       {
         "head": "9db06d07e0",
@@ -8088,7 +8088,7 @@
         "head": "ed43778afb",
         "conclusion": "success",
         "title": "#33 conflicts with main: GitHub holds it until main is merged in",
-        "summary": "#12 (P4, OTHER-310; approved at 221ff81) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then. It shares its head with #33, so the head is judged at that rank.\n\n#33 (P2, OTHER-293; approved at cd3717f) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
+        "summary": "#12 (P4, OTHER-310; approved at 221ff81, carried across merges of main) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then. It shares its head with #33, so the head is judged at that rank.\n\n#33 (P2, OTHER-293; approved at cd3717f, carried across merges of main) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
       }
     ],
     [
@@ -8213,7 +8213,7 @@
         "head": "edb78805fa",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #39",
-        "summary": "#39 (P0, ACME-56, at the rank of #26 and #29 above it; approved at bc144a1): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#39 (P0, ACME-56, at the rank of #26 and #29 above it; approved at bc144a1, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "f2154f1a35",
@@ -8394,7 +8394,7 @@
         "head": "d2145fa78d",
         "conclusion": "failure",
         "title": "Not judged: the stack of #44, not up to date",
-        "summary": "#44 (P4, OTHER-291; approved at 1154d93) is not judged. Not read: the stack of #44, not up to date."
+        "summary": "#44 (P4, OTHER-291; approved at 1154d93, carried across merges of b31) is not judged. Not read: the stack of #44, not up to date."
       },
       {
         "head": "f52ae60eff",
@@ -8474,7 +8474,7 @@
         "head": "4594fafb13",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #6",
-        "summary": "#6 (P3, OTHER-150; approved at 61f1535): no ready pull request of higher delivery rank conflicts with it.\n\n#52 (P1, ACME-261; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #6, so the head is judged at that rank."
+        "summary": "#6 (P3, OTHER-150; approved at 61f1535, carried across merges of main): no ready pull request of higher delivery rank conflicts with it.\n\n#52 (P1, ACME-261; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #6, so the head is judged at that rank."
       }
     ],
     [
@@ -8482,7 +8482,7 @@
         "head": "41c339b9de",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #32",
-        "summary": "#32 (P0, OTHER-329; approved at 56c8977): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#32 (P0, OTHER-329; approved at 56c8977, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -8578,7 +8578,7 @@
         "head": "d18fe1e531",
         "conclusion": "failure",
         "title": "Not judged: the state of #50",
-        "summary": "#38 (no priority, ACME-200; approved at 17f4281) is not judged. Not read: the state of #50."
+        "summary": "#38 (no priority, ACME-200; approved at 17f4281, carried across merges of main) is not judged. Not read: the state of #50."
       }
     ],
     [
@@ -8606,7 +8606,7 @@
         "head": "91e72f1393",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #15 with #13",
-        "summary": "#15 (P4, OTHER-49; approved at cabf4ca) is not judged. Not read: the conflict of #15 with #13."
+        "summary": "#15 (P4, OTHER-49; approved at cabf4ca, carried across merges of main) is not judged. Not read: the conflict of #15 with #13."
       },
       {
         "head": "d76b65c040",
@@ -8764,7 +8764,7 @@
         "head": "26cf9b0317",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #6",
-        "summary": "#6 (P0, OTHER-354; approved at cc9c232): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#6 (P0, OTHER-354; approved at cc9c232, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "37cd26ffa7",
@@ -8782,7 +8782,7 @@
         "head": "9fc137187a",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #18",
-        "summary": "#18 (the Dispatch issue of #18 not read; approved at 9db018e) is not judged. Not read: the Dispatch issue of #18; the stack of #18, not up to date."
+        "summary": "#18 (the Dispatch issue of #18 not read; approved at 9db018e, carried across merges of b17) is not judged. Not read: the Dispatch issue of #18; the stack of #18, not up to date."
       }
     ],
     [
@@ -9208,13 +9208,13 @@
         "head": "2168bbad8f",
         "conclusion": "failure",
         "title": "Held by #30",
-        "summary": "#4 (P4, OTHER-210; approved at 2168bba): #4 would add a conflict to #30 (P0, ACME-26; approved at d4ac541) in files git does not name. #30 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#4 (P4, OTHER-210; approved at 2168bba): #4 would add a conflict to #30 (P0, ACME-26; approved at d4ac541, carried across merges of main) in files git does not name. #30 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "46600c8b9e",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #30",
-        "summary": "#30 (P0, ACME-26; approved at d4ac541): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#30 (P0, ACME-26; approved at d4ac541, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -9311,7 +9311,7 @@
         "head": "9bcbcd6c99",
         "conclusion": "failure",
         "title": "Not judged: the state of #3",
-        "summary": "#10 (no priority, OTHER-43; approved at f1990d0) is not judged. Not read: the state of #3."
+        "summary": "#10 (no priority, OTHER-43; approved at f1990d0, carried across merges of main) is not judged. Not read: the state of #3."
       },
       {
         "head": "9e437a4fd8",
@@ -9446,7 +9446,7 @@
         "head": "56506350c4",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T08:48:00Z",
-        "summary": "#52 (P0, OTHER-161; approved at bc2be30): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T08:48:00Z."
+        "summary": "#52 (P0, OTHER-161; approved at bc2be30, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T08:48:00Z."
       },
       {
         "head": "62baa9ea2a",
@@ -9496,13 +9496,13 @@
         "head": "9394ce172c",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T13:39:00Z",
-        "summary": "#10 (no Dispatch issue; approved at 78c9405): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:39:00Z."
+        "summary": "#10 (no Dispatch issue; approved at 78c9405, carried across merges of b33): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:39:00Z."
       },
       {
         "head": "ac0efa7ec7",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T13:39:00Z",
-        "summary": "#53 (P1, ACME-139; approved at bceb583): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:39:00Z."
+        "summary": "#53 (P1, ACME-139; approved at bceb583, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:39:00Z."
       },
       {
         "head": "d2947212fc",
@@ -9758,19 +9758,19 @@
         "head": "9740aa77ca",
         "conclusion": "failure",
         "title": "Held by #55, #56",
-        "summary": "#6 (P4, ACME-281; approved at 9740aa7): its merge lands #2, whose change would add a conflict to #55 (P1, OTHER-126; approved at 525e54e) in `notes and plans.md`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. its merge lands #28, whose change would add a conflict to #55 (P1, OTHER-126; approved at 525e54e) in `go.mod`, `web/src/page.tsx`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #6 would add a conflict to #56 (P2, OTHER-315; approved at 3940d2b) in `go.mod`, `internal/app/app.go`. #56 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#6 (P4, ACME-281; approved at 9740aa7): its merge lands #2, whose change would add a conflict to #55 (P1, OTHER-126; approved at 525e54e, carried across merges of main) in `notes and plans.md`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. its merge lands #28, whose change would add a conflict to #55 (P1, OTHER-126; approved at 525e54e, carried across merges of main) in `go.mod`, `web/src/page.tsx`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #6 would add a conflict to #56 (P2, OTHER-315; approved at 3940d2b) in `go.mod`, `internal/app/app.go`. #56 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "cb3e40bab4",
         "conclusion": "failure",
         "title": "Held by #55",
-        "summary": "#28 (P2, ACME-300, at the rank of #6 above it; the state of #28 at cb3e40b not read): #28 would add a conflict to #55 (P1, OTHER-126; approved at 525e54e) in `go.mod`, `web/src/page.tsx`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#28 (P2, ACME-300, at the rank of #6 above it; the state of #28 at cb3e40b not read): #28 would add a conflict to #55 (P1, OTHER-126; approved at 525e54e, carried across merges of main) in `go.mod`, `web/src/page.tsx`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "d69e6fb486",
         "conclusion": "failure",
         "title": "Not judged: the state of #4",
-        "summary": "#55 (P1, OTHER-126; approved at 525e54e) is not judged. Not read: the state of #4."
+        "summary": "#55 (P1, OTHER-126; approved at 525e54e, carried across merges of main) is not judged. Not read: the state of #4."
       }
     ],
     [
@@ -9784,7 +9784,7 @@
         "head": "2ec1cc0091",
         "conclusion": "failure",
         "title": "Not judged: GitHub not read yet",
-        "summary": "#39 (no priority, OTHER-397; approved at 01fe990) is not judged. Not read: GitHub not read yet."
+        "summary": "#39 (no priority, OTHER-397; approved at 01fe990, carried across merges of main) is not judged. Not read: GitHub not read yet."
       },
       {
         "head": "4d52ac4e4c",
@@ -9832,13 +9832,13 @@
         "head": "051a5469a8",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #37",
-        "summary": "#37 (P1, OTHER-110; approved at d51e7f4): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#37 (P1, OTHER-110; approved at d51e7f4, carried across merges of b4): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "40bc1024ce",
         "conclusion": "failure",
         "title": "Held by #37",
-        "summary": "#57 (P4, OTHER-146; approved at 40bc102): #57 would add a conflict to #37 (P1, OTHER-110; approved at d51e7f4) in `go.mod`, `internal/app/app.go`. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#57 (P4, OTHER-146; approved at 40bc102): #57 would add a conflict to #37 (P1, OTHER-110; approved at d51e7f4, carried across merges of b4) in `go.mod`, `internal/app/app.go`. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "6d96a095a9",
@@ -10018,13 +10018,13 @@
         "head": "54a5b0df12",
         "conclusion": "failure",
         "title": "Not judged: the state of #19",
-        "summary": "#50 (P0, OTHER-212; approved at 6cb6c17) is not judged. Not read: the state of #19."
+        "summary": "#50 (P0, OTHER-212; approved at 6cb6c17, carried across merges of main) is not judged. Not read: the state of #19."
       },
       {
         "head": "aec2a0becf",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #54 with #50",
-        "summary": "#54 (P3, ACME-119; approved at 77a27f1) is not judged. Not read: the conflict of #54 with #50."
+        "summary": "#54 (P3, ACME-119; approved at 77a27f1, carried across merges of main) is not judged. Not read: the conflict of #54 with #50."
       }
     ],
     [
@@ -10233,7 +10233,7 @@
         "head": "0c77fe8c61",
         "conclusion": "failure",
         "title": "Held by #5",
-        "summary": "#25 (P4, ACME-25, at the rank of #50 above it; approved at 5dbd59b): its merge lands #27, whose change would add a conflict to #5 (P1, ACME-317; approved at eaa9d98) in files git does not name. #5 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#25 (P4, ACME-25, at the rank of #50 above it; approved at 5dbd59b, carried across merges of b27): its merge lands #27, whose change would add a conflict to #5 (P1, ACME-317; approved at eaa9d98) in files git does not name. #5 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "27e29eb2b6",
@@ -10420,7 +10420,7 @@
         "head": "aa89016e45",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #28",
-        "summary": "#28 (P2, ACME-231; approved at 0aa9a56): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#28 (P2, ACME-231; approved at 0aa9a56, carried across merges of b15): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "ed5da030da",
@@ -10632,13 +10632,13 @@
         "head": "45bbd2a524",
         "conclusion": "failure",
         "title": "Held by #20, #28",
-        "summary": "#60 (P3, OTHER-46, at the rank of #3 above it; approved at 73e46b9): #60 would add a conflict to #20 (P1, ACME-74; approved at 4849eca) in `go.mod`, `web/src/page.tsx`. #20 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #60 would add a conflict to #28 (P4, ACME-35; queued) in `go.mod`, `web/src/page.tsx`. #28 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#60 (P3, OTHER-46, at the rank of #3 above it; approved at 73e46b9, carried across merges of main): #60 would add a conflict to #20 (P1, ACME-74; approved at 4849eca) in `go.mod`, `web/src/page.tsx`. #20 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #60 would add a conflict to #28 (P4, ACME-35; queued) in `go.mod`, `web/src/page.tsx`. #28 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "4849ecad19",
         "conclusion": "success",
         "title": "In the merge queue: #28 lands",
-        "summary": "#20 (P1, ACME-74; approved at 4849eca): no ready pull request of higher delivery rank conflicts with it.\n\n#28 (P4, ACME-35; queued) is in the merge queue and lands.\n\n#51 (P2, OTHER-308; the approval carry of #51 not read): #51 would add a conflict to #60 (P3, OTHER-46, at the rank of #3 above it; approved at 73e46b9) in `notes and plans.md`. #60 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #20, so the head is judged at that rank. This shared check cannot hold #51 while #28 is queued."
+        "summary": "#20 (P1, ACME-74; approved at 4849eca): no ready pull request of higher delivery rank conflicts with it.\n\n#28 (P4, ACME-35; queued) is in the merge queue and lands.\n\n#51 (P2, OTHER-308; the approval carry of #51 not read): #51 would add a conflict to #60 (P3, OTHER-46, at the rank of #3 above it; approved at 73e46b9, carried across merges of main) in `notes and plans.md`. #60 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #20, so the head is judged at that rank. This shared check cannot hold #51 while #28 is queued."
       }
     ],
     [],
@@ -10733,7 +10733,7 @@
         "head": "7302718a31",
         "conclusion": "failure",
         "title": "Held by #10",
-        "summary": "#14 (P2, ACME-80; approved at 2256f72): #14 would add a conflict to #10 (P0, ACME-60; approved at f94d836) in files git does not name. #10 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#14 (P2, ACME-80; approved at 2256f72, carried across merges of main): #14 would add a conflict to #10 (P0, ACME-60; approved at f94d836) in files git does not name. #10 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "8ad409e17a",
@@ -10826,7 +10826,7 @@
         "head": "99aed76f0b",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #56",
-        "summary": "#56 (P0, ACME-160; approved at 4a4f031): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#56 (P0, ACME-160; approved at 4a4f031, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -10842,7 +10842,7 @@
         "head": "28e92ccd14",
         "conclusion": "failure",
         "title": "Held by #46",
-        "summary": "#24 (P3, ACME-301; approved at d7130e8): #24 would add a conflict to #46 (P1, ACME-322; queued) in files git does not name. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#24 (P3, ACME-301; approved at d7130e8, carried across merges of main): #24 would add a conflict to #46 (P1, ACME-322; queued) in files git does not name. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "2a7e8a5c78",
@@ -10926,7 +10926,7 @@
         "head": "42182a08ef",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #4",
-        "summary": "#4 (P2, ACME-104; approved at f92abe9): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#4 (P2, ACME-104; approved at f92abe9, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -10960,7 +10960,7 @@
         "head": "250d459522",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #16",
-        "summary": "#16 (P4, ACME-356; approved at 7dbe7f2): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#16 (P4, ACME-356; approved at 7dbe7f2, carried across merges of b33): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -11040,7 +11040,7 @@
         "head": "f63b7f3920",
         "conclusion": "failure",
         "title": "Not judged: the stack of #11",
-        "summary": "#11 (no Dispatch issue; approved at 25125af) is not judged. Not read: the stack of #11."
+        "summary": "#11 (no Dispatch issue; approved at 25125af, carried across merges of release) is not judged. Not read: the stack of #11."
       }
     ],
     [
@@ -11230,7 +11230,7 @@
         "head": "c669197a09",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #27",
-        "summary": "#27 (P4, OTHER-138; approved at dae4071): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#27 (P4, OTHER-138; approved at dae4071, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "ee945ce56b",
@@ -11256,13 +11256,13 @@
         "head": "79140cc229",
         "conclusion": "failure",
         "title": "Held by #55",
-        "summary": "#17 (no priority, ACME-120; approved at 79140cc): #17 would add a conflict to #55 (P1, OTHER-241; approved at 36dcad7) in ``a`b.txt``, `internal/app/app.go`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#17 (no priority, ACME-120; approved at 79140cc): #17 would add a conflict to #55 (P1, OTHER-241; approved at 36dcad7, carried across merges of main) in ``a`b.txt``, `internal/app/app.go`. #55 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "a06dece90a",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #54",
-        "summary": "#55 (P1, OTHER-241; approved at 36dcad7) is not judged. Not read: the Dispatch issue of #54."
+        "summary": "#55 (P1, OTHER-241; approved at 36dcad7, carried across merges of main) is not judged. Not read: the Dispatch issue of #54."
       },
       {
         "head": "c013880d5f",
@@ -11415,7 +11415,7 @@
         "head": "d1386a1d6d",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #37",
-        "summary": "#37 (P2, OTHER-166; approved at 095b808): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#37 (P2, OTHER-166; approved at 095b808, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -11583,7 +11583,7 @@
         "head": "1a46e0933f",
         "conclusion": "failure",
         "title": "Held by #48",
-        "summary": "#59 (no priority, ACME-189; approved at 9506420): #59 would add a conflict to #48 (no Dispatch issue; queued) in `docs/guide.md`, `go.mod`. #48 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#59 (no priority, ACME-189; approved at 9506420, carried across merges of main): #59 would add a conflict to #48 (no Dispatch issue; queued) in `docs/guide.md`, `go.mod`. #48 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "204b9aa1b7",
@@ -11921,7 +11921,7 @@
         "head": "b2cfd5ea2a",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #55 with #26",
-        "summary": "#45 (P2, ACME-281, at the rank of #51 above it; approved at d473752) is not judged. Not read: the conflict of #55 with #26; the stack of #45, not up to date."
+        "summary": "#45 (P2, ACME-281, at the rank of #51 above it; approved at d473752, carried across merges of b55) is not judged. Not read: the conflict of #55 with #26; the stack of #45, not up to date."
       },
       {
         "head": "beb342e379",
@@ -11979,7 +11979,7 @@
         "head": "9df5c001fc",
         "conclusion": "failure",
         "title": "Held by #8",
-        "summary": "#26 (the Dispatch issue of #26 not read; approved at 9c1a6cc): #26 would add a conflict to #8 (P4, ACME-97; queued) in `docs/guide.md`. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#26 (the Dispatch issue of #26 not read; approved at 9c1a6cc, carried across merges of main): #26 would add a conflict to #8 (P4, ACME-97; queued) in `docs/guide.md`. #8 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -12101,7 +12101,7 @@
         "head": "d7355281c8",
         "conclusion": "failure",
         "title": "Held by #10, #58",
-        "summary": "#9 (P3, OTHER-210; approved at bd70167): #9 would add a conflict to #10 (P2, ACME-29; approved at 3af4b70) in `notes and plans.md`. #10 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #9 would add a conflict to #58 (P3, OTHER-112; queued) in files git does not name. #58 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#9 (P3, OTHER-210; approved at bd70167, carried across merges of main): #9 would add a conflict to #10 (P2, ACME-29; approved at 3af4b70) in `notes and plans.md`. #10 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #9 would add a conflict to #58 (P3, OTHER-112; queued) in files git does not name. #58 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -12121,7 +12121,7 @@
         "head": "6022c3b330",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #50",
-        "summary": "#50 (P0, OTHER-224, at the rank of #36 above it; approved at 0186f95): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#50 (P0, OTHER-224, at the rank of #36 above it; approved at 0186f95, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "bb45f5dff0",
@@ -12173,7 +12173,7 @@
         "head": "8495c16f6d",
         "conclusion": "failure",
         "title": "Not judged: GitHub not read yet",
-        "summary": "#27 (P1, OTHER-93; approved at 23be1ba) is not judged. Not read: GitHub not read yet."
+        "summary": "#27 (P1, OTHER-93; approved at 23be1ba, carried across merges of main) is not judged. Not read: GitHub not read yet."
       },
       {
         "head": "b92528b542",
@@ -12205,19 +12205,19 @@
         "head": "54efee5a39",
         "conclusion": "failure",
         "title": "Not judged: the stack of #44",
-        "summary": "#44 (P3, OTHER-324; approved at 7128576) is not judged. Not read: the stack of #44."
+        "summary": "#44 (P3, OTHER-324; approved at 7128576, carried across merges of gone-142) is not judged. Not read: the stack of #44."
       },
       {
         "head": "57c3d531a8",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #21",
-        "summary": "#45 (P4, ACME-117; approved at 0126e75) is not judged. Not read: the Dispatch issue of #21."
+        "summary": "#45 (P4, ACME-117; approved at 0126e75, carried across merges of main) is not judged. Not read: the Dispatch issue of #21."
       },
       {
         "head": "fedeaf73f0",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #21",
-        "summary": "#22 (no priority, OTHER-387; approved at a23abfb) is not judged. Not read: the Dispatch issue of #21; the state of #55."
+        "summary": "#22 (no priority, OTHER-387; approved at a23abfb, carried across merges of main) is not judged. Not read: the Dispatch issue of #21; the state of #55."
       }
     ],
     [
@@ -12445,7 +12445,7 @@
         "head": "19c7235535",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #59",
-        "summary": "#59 (P4, OTHER-94; approved at 14f6008): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#59 (P4, OTHER-94; approved at 14f6008, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "b687eb6452",
@@ -12613,7 +12613,7 @@
         "head": "e364a2aac0",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #53",
-        "summary": "#53 (no Dispatch issue; approved at b75e9e5): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#53 (no Dispatch issue; approved at b75e9e5, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -12901,7 +12901,7 @@
         "head": "1c8804565a",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #21",
-        "summary": "#21 (P0, OTHER-193; approved at fc3f7dd): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#21 (P0, OTHER-193; approved at fc3f7dd, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "21266053f5",
@@ -13071,7 +13071,7 @@
         "head": "a464e16751",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #46",
-        "summary": "#46 (P4, OTHER-324; approved at 1b01006): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#46 (P4, OTHER-324; approved at 1b01006, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "a7b95d41cf",
@@ -13137,7 +13137,7 @@
         "head": "352c7a6c59",
         "conclusion": "success",
         "title": "In the merge queue: #12 lands",
-        "summary": "#12 (P4, ACME-2; queued) is in the merge queue and lands.\n\n#59 (P0, ACME-117; approved at 57e1a55) is not judged. Not read: GitHub not read yet. This shared check cannot hold #59 while #12 is queued."
+        "summary": "#12 (P4, ACME-2; queued) is in the merge queue and lands.\n\n#59 (P0, ACME-117; approved at 57e1a55, carried across merges of b28) is not judged. Not read: GitHub not read yet. This shared check cannot hold #59 while #12 is queued."
       },
       {
         "head": "35716b233b",
@@ -13203,13 +13203,13 @@
         "head": "935b0aa7f9",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #26",
-        "summary": "#26 (P0, OTHER-14; approved at 89a2243): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#26 (P0, OTHER-14; approved at 89a2243, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "9c8c28573a",
         "conclusion": "failure",
         "title": "Held by #26",
-        "summary": "#13 (P1, ACME-161; the checks of #13 at 9c8c285 not read): #13 would add a conflict to #26 (P0, OTHER-14; approved at 89a2243) in `notes and plans.md`. #26 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#13 (P1, ACME-161; the checks of #13 at 9c8c285 not read): #13 would add a conflict to #26 (P0, OTHER-14; approved at 89a2243, carried across merges of main) in `notes and plans.md`. #26 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -13269,7 +13269,7 @@
         "head": "8d573cf27a",
         "conclusion": "failure",
         "title": "Not judged: the state of #44",
-        "summary": "#48 (P3, OTHER-198; approved at 0510153) is not judged. Not read: the state of #44."
+        "summary": "#48 (P3, OTHER-198; approved at 0510153, carried across merges of main) is not judged. Not read: the state of #44."
       },
       {
         "head": "bf477e47ef",
@@ -13503,7 +13503,7 @@
         "head": "4e4cb7729e",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #28 with #25",
-        "summary": "#55 (P1, ACME-141, at the rank of #23 above it; approved at 356644d) is not judged. Not read: the conflict of #28 with #25."
+        "summary": "#55 (P1, ACME-141, at the rank of #23 above it; approved at 356644d, carried across merges of b28) is not judged. Not read: the conflict of #28 with #25."
       },
       {
         "head": "c0da4d612d",
@@ -13543,7 +13543,7 @@
         "head": "298ecf238b",
         "conclusion": "failure",
         "title": "Held by #2, #9, #52",
-        "summary": "#49 (P4, OTHER-193; approved at 298ecf2): #49 would add a conflict to #2 (P1, ACME-211; approved at 8cf0ca9) in files git does not name. #2 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #49 would add a conflict to #9 (P1, ACME-211; approved at dbb9298) in ``a`b.txt``, `docs/guide.md`. #9 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #49 would add a conflict to #52 (P1, ACME-394; approved at c4edf3a) in ``a`b.txt``, `web/src/page.tsx`. #52 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#49 (P4, OTHER-193; approved at 298ecf2): #49 would add a conflict to #2 (P1, ACME-211; approved at 8cf0ca9, carried across merges of main) in files git does not name. #2 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #49 would add a conflict to #9 (P1, ACME-211; approved at dbb9298, carried across merges of main) in ``a`b.txt``, `docs/guide.md`. #9 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #49 would add a conflict to #52 (P1, ACME-394; approved at c4edf3a) in ``a`b.txt``, `web/src/page.tsx`. #52 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "2c69dd6b14",
@@ -13561,7 +13561,7 @@
         "head": "a1472fa48a",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #9",
-        "summary": "#9 (P1, ACME-211; approved at dbb9298): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#9 (P1, ACME-211; approved at dbb9298, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "c4edf3ae14",
@@ -13573,7 +13573,7 @@
         "head": "f3a126aaa2",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #2",
-        "summary": "#2 (P1, ACME-211; approved at 8cf0ca9): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#2 (P1, ACME-211; approved at 8cf0ca9, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -13621,13 +13621,13 @@
         "head": "de21e5e2db",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #50",
-        "summary": "#50 (the Dispatch issue of #50 not read; approved at 54b9f32) is not judged. Not read: the Dispatch issue of #50; the conflict of #50 with #24; the state of #43; the conflict of #50 with #52."
+        "summary": "#50 (the Dispatch issue of #50 not read; approved at 54b9f32, carried across merges of main) is not judged. Not read: the Dispatch issue of #50; the conflict of #50 with #24; the state of #43; the conflict of #50 with #52."
       },
       {
         "head": "fc8ed4c9f2",
         "conclusion": "failure",
         "title": "Not judged: the state of #43",
-        "summary": "#18 (no priority, ACME-42; approved at 6664481) is not judged. Not read: the state of #43."
+        "summary": "#18 (no priority, ACME-42; approved at 6664481, carried across merges of main) is not judged. Not read: the state of #43."
       }
     ],
     [
@@ -13725,7 +13725,7 @@
         "head": "5393151b2c",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #35",
-        "summary": "#35 (P0, ACME-385; approved at 8a891f8): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#35 (P0, ACME-385; approved at 8a891f8, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -13982,7 +13982,7 @@
         "head": "8d2337e3ec",
         "conclusion": "success",
         "title": "#43 conflicts with main: GitHub holds it until main is merged in",
-        "summary": "#43 (P4, ACME-363; approved at bfd16b3) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
+        "summary": "#43 (P4, ACME-363; approved at bfd16b3, carried across merges of main) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
       }
     ],
     [
@@ -14040,7 +14040,7 @@
         "head": "a7c5af52b4",
         "conclusion": "failure",
         "title": "Held by #52",
-        "summary": "#22 (no priority, OTHER-123; approved at 5b53346): #22 would add a conflict to #52 (P3, ACME-220; approved at 09a6809) in files git does not name. #52 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#22 (no priority, OTHER-123; approved at 5b53346, carried across merges of main): #22 would add a conflict to #52 (P3, ACME-220; approved at 09a6809) in files git does not name. #52 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "cdf1a2fc21",
@@ -14068,7 +14068,7 @@
         "head": "1cf4719e0f",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #1",
-        "summary": "#1 (no priority, OTHER-354; approved at 1a944bf): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#1 (no priority, OTHER-354; approved at 1a944bf, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "2b2cf4439b",
@@ -14138,7 +14138,7 @@
         "head": "83a06e3a79",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #15",
-        "summary": "#15 (the Dispatch issue of #15 not read; approved at 034ed4b) is not judged. Not read: the Dispatch issue of #15."
+        "summary": "#15 (the Dispatch issue of #15 not read; approved at 034ed4b, carried across merges of main) is not judged. Not read: the Dispatch issue of #15."
       },
       {
         "head": "961359007c",
@@ -14170,7 +14170,7 @@
         "head": "62f69be506",
         "conclusion": "failure",
         "title": "Not judged: the state of #37",
-        "summary": "#39 (P0, ACME-142; approved at dda69cc) is not judged. Not read: the state of #37."
+        "summary": "#39 (P0, ACME-142; approved at dda69cc, carried across merges of b2) is not judged. Not read: the state of #37."
       },
       {
         "head": "c141098726",
@@ -14295,13 +14295,13 @@
         "head": "069caa476a",
         "conclusion": "failure",
         "title": "Held by #17",
-        "summary": "#52 (P1, ACME-135; approved at 4950d23): #52 would add a conflict to #17 (no priority, ACME-111; queued) in `go.mod`. #17 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#52 (P1, ACME-135; approved at 4950d23, carried across merges of b53): #52 would add a conflict to #17 (no priority, ACME-111; queued) in `go.mod`. #17 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "3d676905a3",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #53",
-        "summary": "#53 (P4, OTHER-129, at the rank of #52 above it; approved at 1d5afd9): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#53 (P4, OTHER-129, at the rank of #52 above it; approved at 1d5afd9, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "e2030d0a6a",
@@ -14389,7 +14389,7 @@
         "head": "0303947223",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #28",
-        "summary": "#19 (P4, OTHER-21, at the rank of #28 above it; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #28, so the head is judged at that rank.\n\n#28 (P3, OTHER-365; approved at 44e8d35): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#19 (P4, OTHER-21, at the rank of #28 above it; not ready): no ready pull request of higher delivery rank conflicts with it. It shares its head with #28, so the head is judged at that rank.\n\n#28 (P3, OTHER-365; approved at 44e8d35, carried across merges of b19): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [],
@@ -14404,7 +14404,7 @@
         "head": "ffb435a9bf",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #31",
-        "summary": "#31 (P2, OTHER-292; approved at 1220796): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#31 (P2, OTHER-292; approved at 1220796, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -14657,7 +14657,7 @@
         "head": "52860fff47",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #54",
-        "summary": "#54 (no priority, ACME-8, at the rank of #47 above it; approved at e2f9a46): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#54 (no priority, ACME-8, at the rank of #47 above it; approved at e2f9a46, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "68898929e6",
@@ -14669,7 +14669,7 @@
         "head": "feeffdb433",
         "conclusion": "failure",
         "title": "Held by #54",
-        "summary": "#2 (P4, ACME-321; approved at feeffdb): #2 would add a conflict to #54 (no priority, ACME-8, at the rank of #47 above it; approved at e2f9a46) in files git does not name. #54 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#2 (P4, ACME-321; approved at feeffdb): #2 would add a conflict to #54 (no priority, ACME-8, at the rank of #47 above it; approved at e2f9a46, carried across merges of main) in files git does not name. #54 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -14748,7 +14748,7 @@
         "head": "f9403054b7",
         "conclusion": "failure",
         "title": "Not judged: the state of #60",
-        "summary": "#59 (P0, ACME-94; approved at 2f2e2e2) is not judged. Not read: the state of #60."
+        "summary": "#59 (P0, ACME-94; approved at 2f2e2e2, carried across merges of main) is not judged. Not read: the state of #60."
       }
     ],
     [
@@ -14776,7 +14776,7 @@
         "head": "4ba39358ab",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #9",
-        "summary": "#9 (the Dispatch issue of #9 not read; approved at ddf07da) is not judged. Not read: the Dispatch issue of #9."
+        "summary": "#9 (the Dispatch issue of #9 not read; approved at ddf07da, carried across merges of main) is not judged. Not read: the Dispatch issue of #9."
       }
     ],
     [
@@ -14906,7 +14906,7 @@
         "head": "8edfbfac50",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #24",
-        "summary": "#24 (P3, ACME-139; approved at 8c381b6): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#24 (P3, ACME-139; approved at 8c381b6, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -15033,7 +15033,7 @@
         "head": "d7f52ce29e",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #38 with #12",
-        "summary": "#38 (P4, ACME-149; approved at b6f1623) is not judged. Not read: the conflict of #38 with #12; the state of #33; the Dispatch issue of #36."
+        "summary": "#38 (P4, ACME-149; approved at b6f1623, carried across merges of main) is not judged. Not read: the conflict of #38 with #12; the state of #33; the Dispatch issue of #36."
       },
       {
         "head": "e94b1eec28",
@@ -15135,7 +15135,7 @@
         "head": "07ee8ecdb6",
         "conclusion": "success",
         "title": "In the merge queue: #11 lands",
-        "summary": "#11 (P3, ACME-270; queued) is in the merge queue and lands.\n\n#39 (P4, ACME-142; approved at a473806): no ready pull request of higher delivery rank conflicts with it. It shares its head with #11, so the head is judged at that rank."
+        "summary": "#11 (P3, ACME-270; queued) is in the merge queue and lands.\n\n#39 (P4, ACME-142; approved at a473806, carried across merges of main): no ready pull request of higher delivery rank conflicts with it. It shares its head with #11, so the head is judged at that rank."
       },
       {
         "head": "7b8005110e",
@@ -15147,13 +15147,13 @@
         "head": "e6125eabed",
         "conclusion": "success",
         "title": "#45 conflicts with main: GitHub holds it until main is merged in",
-        "summary": "#45 (P4, ACME-142; approved at e72c21c) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
+        "summary": "#45 (P4, ACME-142; approved at e72c21c, carried across merges of main) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
       },
       {
         "head": "e61fd09a93",
         "conclusion": "failure",
         "title": "Held by #45",
-        "summary": "#20 (P4, ACME-78; approved at e61fd09): #20 would add a conflict to #45 (P4, ACME-142; approved at e72c21c) in files git does not name. #45 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#20 (P4, ACME-78; approved at e61fd09): #20 would add a conflict to #45 (P4, ACME-142; approved at e72c21c, carried across merges of main) in files git does not name. #45 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -15569,7 +15569,7 @@
         "head": "1498739b49",
         "conclusion": "failure",
         "title": "Held by #19, #25",
-        "summary": "#53 (P4, ACME-18, at the rank of #24 above it; approved at c098541): #53 would add a conflict to #19 (P2, ACME-68; queued) in ``a`b.txt``. #19 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #53 would add a conflict to #25 (P1, OTHER-5; approved at 4f7a5f7) in `web/src/page.tsx`. #25 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#53 (P4, ACME-18, at the rank of #24 above it; approved at c098541, carried across merges of main): #53 would add a conflict to #19 (P2, ACME-68; queued) in ``a`b.txt``. #19 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #53 would add a conflict to #25 (P1, OTHER-5; approved at 4f7a5f7) in `web/src/page.tsx`. #25 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "34210ccccc",
@@ -15587,7 +15587,7 @@
         "head": "9313224cc4",
         "conclusion": "failure",
         "title": "Held by #19, #25",
-        "summary": "#24 (P4, ACME-202; approved at ea3c795): its merge lands #53, whose change would add a conflict to #19 (P2, ACME-68; queued) in ``a`b.txt``. #19 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. its merge lands #53, whose change would add a conflict to #25 (P1, OTHER-5; approved at 4f7a5f7) in `web/src/page.tsx`. #25 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #24 would add a conflict to #25 (P1, OTHER-5; approved at 4f7a5f7) in files git does not name. #25 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#24 (P4, ACME-202; approved at ea3c795, carried across merges of b53): its merge lands #53, whose change would add a conflict to #19 (P2, ACME-68; queued) in ``a`b.txt``. #19 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. its merge lands #53, whose change would add a conflict to #25 (P1, OTHER-5; approved at 4f7a5f7) in `web/src/page.tsx`. #25 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #24 would add a conflict to #25 (P1, OTHER-5; approved at 4f7a5f7) in files git does not name. #25 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "96c07ae69b",
@@ -15599,7 +15599,7 @@
         "head": "ef6e8e888e",
         "conclusion": "failure",
         "title": "Held by #19",
-        "summary": "#32 (P3, OTHER-193; approved at a5694a0): #32 would add a conflict to #19 (P2, ACME-68; queued) in `internal/app/app.go`. #19 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#32 (P3, OTHER-193; approved at a5694a0, carried across merges of main): #32 would add a conflict to #19 (P2, ACME-68; queued) in `internal/app/app.go`. #19 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       }
     ],
     [
@@ -15646,13 +15646,13 @@
         "head": "30b885048b",
         "conclusion": "failure",
         "title": "Held by #33, #46",
-        "summary": "#50 (P1, ACME-374; not ready): #50 would add a conflict to #33 (the Dispatch issue of #33 not read, at the rank of #46 above it; approved at e49779b) in files git does not name. #33 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #50 would add a conflict to #46 (P0, OTHER-356; approved at 3efe670) in ``a`b.txt``, `web/src/page.tsx`. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#50 (P1, ACME-374; not ready): #50 would add a conflict to #33 (the Dispatch issue of #33 not read, at the rank of #46 above it; approved at e49779b) in files git does not name. #33 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #50 would add a conflict to #46 (P0, OTHER-356; approved at 3efe670, carried across merges of b33) in ``a`b.txt``, `web/src/page.tsx`. #46 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "482174fa47",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #46",
-        "summary": "#46 (P0, OTHER-356; approved at 3efe670): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#46 (P0, OTHER-356; approved at 3efe670, carried across merges of b33): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "9d2bb620dd",
@@ -15844,13 +15844,13 @@
         "head": "0da788d53d",
         "conclusion": "failure",
         "title": "Held by #50",
-        "summary": "#2 (no priority, ACME-321; approved at 0eba502): #2 would add a conflict to #50 (P1, ACME-142; queued) in `docs/guide.md`, `go.mod`. #50 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#2 (no priority, ACME-321; approved at 0eba502, carried across merges of main): #2 would add a conflict to #50 (P1, ACME-142; queued) in `docs/guide.md`, `go.mod`. #50 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "1615e7d615",
         "conclusion": "failure",
         "title": "Held by #50",
-        "summary": "#1 (P1, ACME-142; approved at 851aa4b): #1 would add a conflict to #50 (P1, ACME-142; queued) in files git does not name. #50 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#1 (P1, ACME-142; approved at 851aa4b, carried across merges of main): #1 would add a conflict to #50 (P1, ACME-142; queued) in files git does not name. #50 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "3037760246",
@@ -15986,7 +15986,7 @@
         "head": "6ebc82fec1",
         "conclusion": "failure",
         "title": "Not judged: the state of #36",
-        "summary": "#32 (P1, ACME-84; approved at b17b80e) is not judged. Not read: the state of #36; the conflict of #32 with #59."
+        "summary": "#32 (P1, ACME-84; approved at b17b80e, carried across merges of main) is not judged. Not read: the state of #36; the conflict of #32 with #59."
       },
       {
         "head": "ac8714f1f7",
@@ -15998,7 +15998,7 @@
         "head": "bccac1e74d",
         "conclusion": "success",
         "title": "In the merge queue: #44 lands",
-        "summary": "#40 (the Dispatch issue of #40 not read; approved at 34e51a9) is not judged. Not read: the Dispatch issue of #40; the conflict of #40 with #32; the conflict of #40 with #59. This shared check cannot hold #40 while #44 is queued.\n\n#44 (no priority, OTHER-47; queued) is in the merge queue and lands."
+        "summary": "#40 (the Dispatch issue of #40 not read; approved at 34e51a9, carried across merges of main) is not judged. Not read: the Dispatch issue of #40; the conflict of #40 with #32; the conflict of #40 with #59. This shared check cannot hold #40 while #44 is queued.\n\n#44 (no priority, OTHER-47; queued) is in the merge queue and lands."
       },
       {
         "head": "e681aab8a2",
@@ -16066,19 +16066,19 @@
         "head": "4c1171680f",
         "conclusion": "failure",
         "title": "Held by #15",
-        "summary": "#37 (P1, OTHER-246; approved at fbb08d0): #37 would add a conflict to #15 (the Dispatch issue of #15 not read; queued) in `docs/guide.md`, `internal/app/app.go`. #15 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#37 (P1, OTHER-246; approved at fbb08d0, carried across merges of main): #37 would add a conflict to #15 (the Dispatch issue of #15 not read; queued) in `docs/guide.md`, `internal/app/app.go`. #15 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "8248aa9918",
         "conclusion": "failure",
         "title": "Held by #37",
-        "summary": "#45 (P2, ACME-264; approved at 8248aa9): its merge lands #59, whose change would add a conflict to #37 (P1, OTHER-246; approved at fbb08d0) in files git does not name. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #45 would add a conflict to #37 (P1, OTHER-246; approved at fbb08d0) in `go.mod`, `internal/app/app.go`. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#45 (P2, ACME-264; approved at 8248aa9): its merge lands #59, whose change would add a conflict to #37 (P1, OTHER-246; approved at fbb08d0, carried across merges of main) in files git does not name. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #45 would add a conflict to #37 (P1, OTHER-246; approved at fbb08d0, carried across merges of main) in `go.mod`, `internal/app/app.go`. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "c806df19cc",
         "conclusion": "success",
         "title": "In the merge queue: #15 lands",
-        "summary": "#15 (the Dispatch issue of #15 not read; queued) is in the merge queue and lands.\n\n#59 (P2, ACME-238; the queue of #59 not read): #59 would add a conflict to #37 (P1, OTHER-246; approved at fbb08d0) in files git does not name. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #15, so the head is judged at that rank. This shared check cannot hold #59 while #15 is queued."
+        "summary": "#15 (the Dispatch issue of #15 not read; queued) is in the merge queue and lands.\n\n#59 (P2, ACME-238; the queue of #59 not read): #59 would add a conflict to #37 (P1, OTHER-246; approved at fbb08d0, carried across merges of main) in files git does not name. #37 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. It shares its head with #15, so the head is judged at that rank. This shared check cannot hold #59 while #15 is queued."
       },
       {
         "head": "e881df0caf",
@@ -16341,7 +16341,7 @@
         "head": "0e0260a472",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #41",
-        "summary": "#41 (P3, ACME-399; approved at 86f1037): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#41 (P3, ACME-399; approved at 86f1037, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -16386,7 +16386,7 @@
         "head": "1cc914d008",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #54",
-        "summary": "#54 (P0, OTHER-264; approved at 14857e2): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#54 (P0, OTHER-264; approved at 14857e2, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "a1a419edd4",
@@ -16452,7 +16452,7 @@
         "head": "77888e05e9",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T08:29:00Z",
-        "summary": "#51 (P3, ACME-380; approved at 2b4c6da): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T08:29:00Z."
+        "summary": "#51 (P3, ACME-380; approved at 2b4c6da, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T08:29:00Z."
       },
       {
         "head": "d99c297b77",
@@ -16505,7 +16505,7 @@
         "head": "6d36dc6ad3",
         "conclusion": "failure",
         "title": "Not judged: the checks of #43 at 6d36dc6",
-        "summary": "#15 (P1, ACME-237; approved at 1356d34): no ready pull request of higher delivery rank conflicts with it.\n\n#43 (P3, OTHER-141; the checks of #43 at 6d36dc6 not read) is not judged. Not read: the checks of #43 at 6d36dc6. It shares its head with #15, so the head is judged at that rank."
+        "summary": "#15 (P1, ACME-237; approved at 1356d34, carried across merges of main): no ready pull request of higher delivery rank conflicts with it.\n\n#43 (P3, OTHER-141; the checks of #43 at 6d36dc6 not read) is not judged. Not read: the checks of #43 at 6d36dc6. It shares its head with #15, so the head is judged at that rank."
       }
     ],
     [
@@ -16714,7 +16714,7 @@
         "head": "5d4c3ffc11",
         "conclusion": "failure",
         "title": "Not judged: the state of #43",
-        "summary": "#59 (P3, ACME-182; approved at 238977b) is not judged. Not read: the state of #43; the stack of #59, not up to date."
+        "summary": "#59 (P3, ACME-182; approved at 238977b, carried across merges of b18) is not judged. Not read: the state of #43; the stack of #59, not up to date."
       },
       {
         "head": "b84a9da737",
@@ -16945,7 +16945,7 @@
         "head": "5bd8ee4820",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T13:26:00Z",
-        "summary": "#60 (P2, ACME-79; approved at da7e27a): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:26:00Z."
+        "summary": "#60 (P2, ACME-79; approved at da7e27a, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:26:00Z."
       },
       {
         "head": "95947c5676",
@@ -16957,7 +16957,7 @@
         "head": "e036bd9eba",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T13:26:00Z",
-        "summary": "#28 (no priority, ACME-370; approved at 150ada9): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:26:00Z."
+        "summary": "#28 (no priority, ACME-370; approved at 150ada9, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:26:00Z."
       },
       {
         "head": "e2559b8694",
@@ -17011,7 +17011,7 @@
         "head": "9f5c7b6e12",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T13:57:00Z",
-        "summary": "#52 (P2, ACME-46; approved at fe85653): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:57:00Z."
+        "summary": "#52 (P2, ACME-46; approved at fe85653, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:57:00Z."
       }
     ],
     [
@@ -17127,7 +17127,7 @@
         "head": "7a7b6aa7ac",
         "conclusion": "success",
         "title": "In the merge queue: #35 lands",
-        "summary": "#35 (no Dispatch issue; queued) is in the merge queue and lands.\n\n#40 (P4, OTHER-164; approved at 7a7b6aa) is not judged. Not read: the conflict of #49 with #23. It shares its head with #49, so the head is judged at that rank. This shared check cannot hold #40 while #35 is queued.\n\n#49 (P4, OTHER-49; approved at f73fe3f) is not judged. Not read: the conflict of #49 with #23. This shared check cannot hold #49 while #35 is queued."
+        "summary": "#35 (no Dispatch issue; queued) is in the merge queue and lands.\n\n#40 (P4, OTHER-164; approved at 7a7b6aa) is not judged. Not read: the conflict of #49 with #23. It shares its head with #49, so the head is judged at that rank. This shared check cannot hold #40 while #35 is queued.\n\n#49 (P4, OTHER-49; approved at f73fe3f, carried across merges of main) is not judged. Not read: the conflict of #49 with #23. This shared check cannot hold #49 while #35 is queued."
       },
       {
         "head": "91c351d25a",
@@ -17155,7 +17155,7 @@
         "head": "2d564eb7b1",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T13:16:00Z",
-        "summary": "#18 (no Dispatch issue; approved at d0b2ac4): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:16:00Z."
+        "summary": "#18 (no Dispatch issue; approved at d0b2ac4, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T13:16:00Z."
       }
     ],
     [
@@ -17240,7 +17240,7 @@
         "head": "686ffad55e",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #5",
-        "summary": "#5 (P3, OTHER-340; approved at bc23107): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#5 (P3, OTHER-340; approved at bc23107, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "acfc7714fc",
@@ -17260,7 +17260,7 @@
         "head": "186b5deb54",
         "conclusion": "failure",
         "title": "Held by #18, #41",
-        "summary": "#9 (P2, ACME-241; approved at c501ce1): #9 would add a conflict to #18 (P1, ACME-104; approved at b7df987) in `web/src/page.tsx`. #18 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #9 would add a conflict to #41 (P1, ACME-267; queued) in files git does not name. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#9 (P2, ACME-241; approved at c501ce1, carried across merges of main): #9 would add a conflict to #18 (P1, ACME-104; approved at b7df987) in `web/src/page.tsx`. #18 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #9 would add a conflict to #41 (P1, ACME-267; queued) in files git does not name. #41 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "287f0e976e",
@@ -17372,7 +17372,7 @@
         "head": "5505b5d92c",
         "conclusion": "failure",
         "title": "Held by #39, #59",
-        "summary": "#48 (P1, ACME-141; approved at 1f79c6d): #48 would add a conflict to #39 (the Dispatch issue of #39 not read; queued) in files git does not name. #39 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #48 would add a conflict to #59 (no priority, ACME-181; queued) in ``a`b.txt``, `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#48 (P1, ACME-141; approved at 1f79c6d, carried across merges of main): #48 would add a conflict to #39 (the Dispatch issue of #39 not read; queued) in files git does not name. #39 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #48 would add a conflict to #59 (no priority, ACME-181; queued) in ``a`b.txt``, `web/src/page.tsx`. #59 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "687b70166d",
@@ -17398,7 +17398,7 @@
         "head": "8fff7b4127",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #24",
-        "summary": "#24 (the Dispatch issue of #24 not read, at the rank of #54 above it; approved at 8698221) is not judged. Not read: the Dispatch issue of #24."
+        "summary": "#24 (the Dispatch issue of #24 not read, at the rank of #54 above it; approved at 8698221, carried across merges of b21) is not judged. Not read: the Dispatch issue of #24."
       },
       {
         "head": "ab3fff81aa",
@@ -17567,7 +17567,7 @@
         "head": "7ec723328f",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #59",
-        "summary": "#59 (P1, OTHER-248; approved at 8984f88): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#59 (P1, OTHER-248; approved at 8984f88, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -17838,7 +17838,7 @@
         "head": "650d40571c",
         "conclusion": "failure",
         "title": "Held by #7",
-        "summary": "#12 (P1, ACME-313; the checks of #12 at 650d405 not read): #12 would add a conflict to #7 (P0, ACME-369; approved at 5eac51e) in `notes and plans.md`. #7 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#12 (P1, ACME-313; the checks of #12 at 650d405 not read): #12 would add a conflict to #7 (P0, ACME-369; approved at 5eac51e, carried across merges of main) in `notes and plans.md`. #7 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "6c91108a46",
@@ -17856,7 +17856,7 @@
         "head": "a07b10587f",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #7",
-        "summary": "#7 (P0, ACME-369; approved at 5eac51e): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#7 (P0, ACME-369; approved at 5eac51e, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "a912a404ba",
@@ -17936,7 +17936,7 @@
         "head": "86d39a0dab",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #14",
-        "summary": "#14 (the Dispatch issue of #14 not read; approved at 4b7b104) is not judged. Not read: the Dispatch issue of #14."
+        "summary": "#14 (the Dispatch issue of #14 not read; approved at 4b7b104, carried across merges of main) is not judged. Not read: the Dispatch issue of #14."
       }
     ],
     [
@@ -18018,7 +18018,7 @@
         "head": "3abd346888",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #44",
-        "summary": "#44 (P4, ACME-86; approved at e60c963): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#44 (P4, ACME-86; approved at e60c963, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       },
       {
         "head": "e3898b1257",
@@ -18156,7 +18156,7 @@
         "head": "ce56f3c7ba",
         "conclusion": "success",
         "title": "#18 conflicts with main: GitHub holds it until main is merged in",
-        "summary": "#18 (P2, ACME-257; approved at 37cf5be) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
+        "summary": "#18 (P2, ACME-257; approved at 37cf5be, carried across merges of main) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
       },
       {
         "head": "eb5becf12f",
@@ -18675,7 +18675,7 @@
         "head": "b9104953a6",
         "conclusion": "failure",
         "title": "Not judged: the conflict of #9 with #4",
-        "summary": "#9 (P2, OTHER-23; approved at b6ee7e6) is not judged. Not read: the conflict of #9 with #4; the conflict of #9 with #19."
+        "summary": "#9 (P2, OTHER-23; approved at b6ee7e6, carried across merges of main) is not judged. Not read: the conflict of #9 with #4; the conflict of #9 with #19."
       }
     ],
     [
@@ -18749,7 +18749,7 @@
         "head": "e283ca30cf",
         "conclusion": "failure",
         "title": "Not judged: the state of #33",
-        "summary": "#15 (P2, ACME-124; approved at 767aca8) is not judged. Not read: the state of #33."
+        "summary": "#15 (P2, ACME-124; approved at 767aca8, carried across merges of main) is not judged. Not read: the state of #33."
       }
     ],
     [
@@ -18809,7 +18809,7 @@
         "head": "aca39f76b7",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T10:31:00Z",
-        "summary": "#24 (no priority, ACME-260; approved at d16d146): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T10:31:00Z."
+        "summary": "#24 (no priority, ACME-260; approved at d16d146, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T10:31:00Z."
       },
       {
         "head": "c01a5a1a27",
@@ -18901,7 +18901,7 @@
         "head": "9610a76a28",
         "conclusion": "failure",
         "title": "Not judged: the state of #2",
-        "summary": "#13 (P2, OTHER-377; approved at 74b3933) is not judged. Not read: the state of #2; the conflict of #13 with #10."
+        "summary": "#13 (P2, OTHER-377; approved at 74b3933, carried across merges of main) is not judged. Not read: the state of #2; the conflict of #13 with #10."
       },
       {
         "head": "ccb7fe2bce",
@@ -19027,7 +19027,7 @@
         "head": "be353857e4",
         "conclusion": "success",
         "title": "Could not judge, holds nothing: GitHub not read since 2026-12-05T15:23:00Z",
-        "summary": "#35 (P2, OTHER-188; approved at 0176a36): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T15:23:00Z."
+        "summary": "#35 (P2, OTHER-188; approved at 0176a36, carried across merges of main): the window could not judge it, and holds nothing until it can. Not read: GitHub not read since 2026-12-05T15:23:00Z."
       },
       {
         "head": "cacb568ded",
@@ -19147,13 +19147,13 @@
         "head": "25ea69a34a",
         "conclusion": "failure",
         "title": "Held by #52",
-        "summary": "#58 (P4, ACME-72; approved at 25ea69a): #58 would add a conflict to #52 (P4, ACME-383; approved at 72d8ae8) in `notes and plans.md`. #52 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#58 (P4, ACME-72; approved at 25ea69a): #58 would add a conflict to #52 (P4, ACME-383; approved at 72d8ae8, carried across merges of main) in `notes and plans.md`. #52 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "e0c1b200f6",
         "conclusion": "success",
         "title": "No ready pull request of higher delivery rank conflicts with #52",
-        "summary": "#52 (P4, ACME-383; approved at 72d8ae8): no ready pull request of higher delivery rank conflicts with it."
+        "summary": "#52 (P4, ACME-383; approved at 72d8ae8, carried across merges of main): no ready pull request of higher delivery rank conflicts with it."
       }
     ],
     [
@@ -19205,7 +19205,7 @@
         "head": "5c19ff569f",
         "conclusion": "failure",
         "title": "Not judged: the state of #36",
-        "summary": "#58 (P0, OTHER-1; approved at bb329d2) is not judged. Not read: the state of #36."
+        "summary": "#58 (P0, OTHER-1; approved at bb329d2, carried across merges of main) is not judged. Not read: the state of #36."
       },
       {
         "head": "a899118399",
@@ -19217,7 +19217,7 @@
         "head": "ecc93d22d3",
         "conclusion": "failure",
         "title": "Held by #36, #58",
-        "summary": "#9 (P3, ACME-189; the reviews of #9 not read): #9 would add a conflict to #36 (P0, ACME-290; approved at f799587) in files git does not name. #36 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #9 would add a conflict to #58 (P0, OTHER-1; approved at bb329d2) in files git does not name. #58 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+        "summary": "#9 (P3, ACME-189; the reviews of #9 not read): #9 would add a conflict to #36 (P0, ACME-290; approved at f799587) in files git does not name. #36 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there. #9 would add a conflict to #58 (P0, OTHER-1; approved at bb329d2, carried across merges of main) in files git does not name. #58 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
       },
       {
         "head": "f799587d81",
@@ -19263,7 +19263,7 @@
         "head": "0e893959ca",
         "conclusion": "failure",
         "title": "Not judged: the state of #9",
-        "summary": "#16 (no priority, OTHER-183; approved at e25e759) is not judged. Not read: the state of #9; the conflict of #16 with #11; the state of #46; the state of #59."
+        "summary": "#16 (no priority, OTHER-183; approved at e25e759, carried across merges of main) is not judged. Not read: the state of #9; the conflict of #16 with #11; the state of #46; the state of #59."
       },
       {
         "head": "13a2cd4892",
@@ -19275,7 +19275,7 @@
         "head": "14ecef3ec3",
         "conclusion": "success",
         "title": "#18 conflicts with main: GitHub holds it until main is merged in",
-        "summary": "#18 (P2, OTHER-324; approved at 0db0dee) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
+        "summary": "#18 (P2, OTHER-324; approved at 0db0dee, carried across merges of main) conflicts with main: GitHub holds it until main is merged into it, and the window judges it then."
       },
       {
         "head": "3e7ffa81c5",
@@ -19393,7 +19393,7 @@
         "head": "8419069fb9",
         "conclusion": "failure",
         "title": "Not judged: the Dispatch issue of #36",
-        "summary": "#36 (the Dispatch issue of #36 not read; approved at 797dff3) is not judged. Not read: the Dispatch issue of #36; the state of #26."
+        "summary": "#36 (the Dispatch issue of #36 not read; approved at 797dff3, carried across merges of main) is not judged. Not read: the Dispatch issue of #36; the state of #26."
       }
     ],
     [

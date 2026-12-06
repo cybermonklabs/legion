@@ -92,8 +92,9 @@ type PullRequest struct {
 	QueueStay                         bool
 }
 
-// Readiness is Ready's answer: whether the pull request is ready, on what basis ("queued" or
-// "approved at <sha7>"), or, when a fact Ready needs was not read, which one.
+// Readiness is Ready's answer: whether the pull request is ready, on what basis ("queued",
+// "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for an approval
+// of an earlier head that Head carries), or, when a fact Ready needs was not read, which one.
 type Readiness struct {
 	Ready         bool
 	Basis, Unread string

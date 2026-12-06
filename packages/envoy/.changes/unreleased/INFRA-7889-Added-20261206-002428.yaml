@@ -16,7 +16,9 @@ body: |-
     verdict writes the dependent's merge-wait receipt and the order notices. A Legion phase
     change, or a Legion setting added or removed, wakes the merge window, so a predecessor's
     move out of `merging` is judged at the next pass. The window gives way at the first moment
-    past 15 minutes with no complete read, not at its next 5-minute pass after it.
+    past 15 minutes with no complete read, not at its next 5-minute pass after it. A pull request
+    ready on an approval of an earlier head says so: `approved at <sha7>, carried across merges
+    of <base>`.
 time: 2026-12-06T00:24:28Z
 custom:
     Issue: INFRA-7889
