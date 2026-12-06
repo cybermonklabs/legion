@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -27,8 +28,10 @@ import (
 )
 
 // The upload of one attempt of a run of ci.yaml. It reads the run, the attempt and the artifacts
-// from GitHub's API, never from its inputs beyond the run and the attempt, and writes in this
-// order:
+// from GitHub's API, never from its inputs beyond the run and the attempt. Each job of the attempt
+// has two artifacts, bazel-results-<job>-<attempt> and bazel-cache-<job>-<attempt>, each with one
+// directory for each invocation of the job, paired by name; the upload reads each artifact once.
+// It writes in this order, across every job and invocation of the attempt:
 //
 //  1. a failure entry (bucket.FailureEntry) at ac/<D>, over any object, for each digest D of a test
 //     spawn that failed by the one failure rule (analyze) on any try of any attempt, a timeout, a
@@ -49,11 +52,16 @@ import (
 //
 // What it cannot trust it refuses, names in one ::warning:: line for each refused source, and goes
 // on with the rest: an artifact of another run, of another attempt or outside its attempt's window,
-// an expired one, a cache artifact with no results partner or whose invocation is not its results'
-// one, a results artifact that does not validate or passes its bound, and a run's cache artifacts
-// over theirs. A refused results artifact gives nothing; a refused cache artifact gives no blob and
-// no pass, and its results' failure records and rows are still written, since a failure is always
-// safe to record. No new try changes such a refusal, so none fails the upload. It fails where a
+// an expired one, a cache artifact with no results partner, a results artifact that does not
+// extract or passes its bound, a file at a results artifact's root other than the job's request
+// record, an invocation directory of a results artifact that does not validate or whose origin is
+// not the run, the attempt, the repository, the job its artifact names and the invocation its
+// directory names, an invocation directory of a cache artifact with no results partner or whose
+// invocation-id.txt is not its partner's Bazel UUID, and a run's cache artifacts over their bounds.
+// A refused results artifact gives nothing, and a refused invocation nothing of it, while its
+// neighbors are read; a refused cache artifact or invocation directory gives no blob and no pass,
+// and its results' failure records and rows are still written, since a failure is always safe to
+// record. No new try changes such a refusal, so none fails the upload. It fails where a
 // read of GitHub, a read or a write of the bucket, the sign-in or the runner's disk failed, and
 // where its input names a run or an attempt it refuses whole (github.Client.Source: a run GitHub
 // does not have, another workflow's run, a fork's run, an attempt the run does not have or that
@@ -232,7 +240,9 @@ type uploader struct {
 	now   time.Time
 	work  string
 
-	// problems are the sources the upload refused, each printed as one ::warning:: line at its end.
+	// problems are the sources the upload refused, each printed as one ::warning:: line at its end;
+	// missing are the invocations, <cache artifact>/<invocation>, of an attempt that failed, was
+	// cancelled or timed out whose cache payload the attempt does not have.
 	problems []string
 	missing  []string
 
@@ -397,41 +407,49 @@ func (u *uploader) warn(what string) {
 	u.logf("::warning::upload of run %d attempt %d: %s", u.o.run, u.o.attempt, strings.ReplaceAll(what, "%", "%25"))
 }
 
-// invocationFacts is one pair whose results artifact validated.
+// job is one job attempt's pair of artifacts and what the upload read of it.
+type job struct {
+	pair pair
+	// invocations are the invocation directories of its results artifact that validated.
+	invocations []*invocationFacts
+	// named are the names of every invocation directory its results artifact holds, refused ones
+	// included, so a cache directory of a refused invocation is not named a second time.
+	named map[string]bool
+	// dir is its extracted cache artifact; empty where the disk holds none.
+	dir string
+}
+
+// invocationFacts is one invocation of a job whose results validated.
 type invocationFacts struct {
-	pair  pair
+	// name is the invocation token, the name of its directory in both artifacts of its job.
+	name  string
 	facts *facts
-	// payload is the extracted cache artifact; empty where it has none the upload takes.
+	// payload is its directory of the extracted cache artifact; empty where it has none the upload
+	// takes.
 	payload payload
 }
 
 // write downloads and reads the selected pairs and writes the bucket in the order of the
-// package's comment.
+// package's comment: every job's results first, then every failure record, and only then any
+// cache payload.
 func (u *uploader) write(ctx context.Context, pairs []pair) error {
-	read := make([]*invocationFacts, len(pairs))
+	jobs := make([]*job, len(pairs))
 	for i, p := range pairs {
-		read[i] = &invocationFacts{pair: p}
+		jobs[i] = &job{pair: p}
 	}
-	err := parallel(ctx, min(u.o.writers, resultsAtOnce), read, func(ctx context.Context, inv *invocationFacts) error {
-		var err error
-		inv.facts, err = u.readResults(ctx, inv.pair)
-		return err
-	})
-	if err != nil {
+	if err := parallel(ctx, min(u.o.writers, resultsAtOnce), jobs, u.readResults); err != nil {
 		return err
 	}
 	var invocations []*invocationFacts
-	for _, inv := range read {
-		if inv.facts != nil {
-			invocations = append(invocations, inv)
-		}
+	for _, j := range jobs {
+		invocations = append(invocations, j.invocations...)
 	}
 	failed, err := u.writeFailures(ctx, invocations)
 	if err != nil {
 		return err
 	}
 	if u.o.attempt == 1 {
-		if err := u.readPayloads(ctx, invocations); err != nil {
+		if err := u.readPayloads(ctx, jobs); err != nil {
 			return err
 		}
 		entries, err := u.prepare(ctx, invocations, failed)
@@ -484,45 +502,82 @@ var (
 	readInvocationID = os.ReadFile
 )
 
-// readResults downloads, validates and judges a pair's results artifact, whose origin must be the
-// selected run and attempt as GitHub's API names them, and removes it from the disk once judged.
-// It answers nil, with a problem, for one it cannot trust: one whose archive or files pass
-// maxResultsBytes, or whose members or files and directories pass maxResultsFiles.
-func (u *uploader) readResults(ctx context.Context, p pair) (*facts, error) {
+// readResults downloads and extracts a job's results artifact once, validates and judges each
+// invocation directory in it, and removes the artifact from the disk once judged. It refuses the
+// whole artifact, as a problem, where its archive or files pass maxResultsBytes, or its members
+// or files and directories pass maxResultsFiles. It refuses one invocation, as a problem, and
+// reads its neighbors, where it does not validate or names another origin (readInvocation). It
+// names each file at the root other than the job's request record, and reads none of them.
+func (u *uploader) readResults(ctx context.Context, j *job) error {
+	p := j.pair
 	if p.results.SizeInBytes > maxResultsBytes {
 		u.problem("the results artifact %s (%d) is an archive of %d bytes, over the %d a results artifact may hold: nothing of it is uploaded", p.results.Name, p.results.ID, p.results.SizeInBytes, int64(maxResultsBytes))
-		return nil, nil
+		return nil
 	}
 	dir := filepath.Join(u.work, p.results.Name)
 	archive := dir + ".zip"
 	if err := u.gh.Download(ctx, p.results.Artifact, archive); err != nil {
-		return nil, err
+		return err
 	}
 	_, err := extract(archive, dir, extraction{maxBytes: maxResultsBytes, maxFiles: maxResultsFiles})
 	if rerr := os.Remove(archive); rerr != nil {
-		return nil, errors.Join(err, rerr)
+		return errors.Join(err, rerr)
 	}
 	defer os.RemoveAll(dir)
 	if err != nil {
 		if isLocal(err) {
-			return nil, err
+			return err
 		}
 		u.problem("the results artifact %s (%d): %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
-		return nil, nil
+		return nil
 	}
-	a, err := readArtifact(dir)
+	// Extraction makes no directory for an archive with no file, so a missing one holds nothing.
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	j.named = map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case e.IsDir():
+			j.named[name] = true
+			inv, err := u.readInvocation(p, dir, name)
+			if err != nil {
+				return err
+			}
+			if inv != nil {
+				j.invocations = append(j.invocations, inv)
+			}
+		case name != requestRecord:
+			u.problem("the results artifact %s (%d) holds %s at its root, which is neither an invocation's directory nor the job's %s: it is not read", p.results.Name, p.results.ID, name, requestRecord)
+		}
+	}
+	if len(j.named) == 0 {
+		u.problem("the results artifact %s (%d) holds no invocation's directory: nothing of it is uploaded", p.results.Name, p.results.ID)
+	}
+	return nil
+}
+
+// readInvocation validates and judges the invocation directory name of a job's extracted results
+// artifact root. Its origin must be the selected run and attempt as GitHub's API names them, the
+// job the artifact's name gives and the invocation the directory's name gives. It answers nil,
+// with a problem, for one it cannot trust.
+func (u *uploader) readInvocation(p pair, root, name string) (*invocationFacts, error) {
+	a, err := readArtifact(filepath.Join(root, name))
 	if err != nil {
 		if isLocal(err) {
 			return nil, err
 		}
-		u.problem("the results artifact %s (%d) does not validate: %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
+		u.problem("the results artifact %s (%d): its invocation %s does not validate: %v: nothing of that invocation is uploaded", p.results.Name, p.results.ID, name, err)
 		return nil, nil
 	}
-	if o := a.Manifest.Origin; o.RunID != u.run.ID || o.Attempt != u.o.attempt || o.Repository != u.run.Repository.FullName {
-		u.problem("the results artifact %s (%d) names run %d attempt %d of %s, and GitHub lists it for run %d attempt %d of %s: nothing of it is uploaded", p.results.Name, p.results.ID, o.RunID, o.Attempt, o.Repository, u.run.ID, u.o.attempt, u.run.Repository.FullName)
+	if o := a.Manifest.Origin; o.RunID != u.run.ID || o.Attempt != u.o.attempt || o.Repository != u.run.Repository.FullName || o.Job != p.results.Job || o.Invocation != name {
+		u.problem("the results artifact %s (%d): its invocation %s names run %d attempt %d of %s, job %s and invocation %s, and GitHub lists it for run %d attempt %d of %s, job %s: nothing of that invocation is uploaded",
+			p.results.Name, p.results.ID, name, o.RunID, o.Attempt, o.Repository, o.Job, o.Invocation, u.run.ID, u.o.attempt, u.run.Repository.FullName, p.results.Job)
 		return nil, nil
 	}
-	return analyze(a), nil
+	return &invocationFacts{name: name, facts: analyze(a)}, nil
 }
 
 // failure is one digest's failure record and why.
@@ -586,38 +641,42 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 	return failed, nil
 }
 
-// readPayloads downloads, checks and extracts the cache artifact of each pair whose results
-// validated, one at a time: each archive is removed once it is extracted, and one whose
-// invocation-id.txt is not its results' Bazel UUID is removed whole, so the runner's disk holds
-// the payloads taken so far and one archive. It refuses every blob and pass of the run where its
-// cache archives, as GitHub lists them, pass maxRunBlobBytes, before it downloads any, and where
-// the entries and blobs their headers give (payloadSize) pass it, as soon as they do. The run's
-// extracted files and directories also share maxRunPayloadFiles. It writes and reads no
-// invocation-id.txt over maxInvocationIDBytes (payloadSkip).
-func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFacts) error {
+// readPayloads downloads, checks and extracts the cache artifact of each job an invocation of
+// whose results validated, one job at a time and each archive once, and takes each invocation
+// directory in it whose invocation-id.txt is its results partner's Bazel UUID (takeInvocations).
+// Each archive is removed once it is extracted, and each invocation directory not taken is
+// removed, so the runner's disk holds the payloads taken so far and one archive. It refuses every
+// blob and pass of the run where its cache archives, as GitHub lists them, each counted once,
+// pass maxRunBlobBytes, before it downloads any, and where the entries and blobs their headers
+// give (payloadSize, once for each archive) pass it, as soon as they do. The run's extracted files
+// and directories also share maxRunPayloadFiles. It writes and reads no invocation-id.txt over
+// maxInvocationIDBytes (payloadSkip).
+func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 	terminal := u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
-	var cached []*invocationFacts
+	var cached []*job
 	var listed int64
-	for _, inv := range invocations {
-		if inv.pair.cache == nil {
-			name := github.CachePrefix + inv.pair.results.Suffix
-			if terminal {
-				u.missing = append(u.missing, name)
-			} else {
-				u.problem("the results artifact %s has no cache artifact %s, and attempt %d ended %s: no pass of it is uploaded", inv.pair.results.Name, name, u.o.attempt, u.att.Conclusion)
+	for _, j := range jobs {
+		switch {
+		case len(j.invocations) == 0:
+			// No invocation of it validated, so nothing of its cache artifact can be taken.
+		case j.pair.cache != nil:
+			cached = append(cached, j)
+			listed += j.pair.cache.SizeInBytes
+		case terminal:
+			for _, inv := range j.invocations {
+				u.missing = append(u.missing, github.CachePrefix+j.pair.results.Suffix+"/"+inv.name)
 			}
-			continue
+		default:
+			u.problem("the results artifact %s has no cache artifact %s, and attempt %d ended %s: no pass of it is uploaded", j.pair.results.Name, github.CachePrefix+j.pair.results.Suffix, u.o.attempt, u.att.Conclusion)
 		}
-		cached = append(cached, inv)
-		listed += inv.pair.cache.SizeInBytes
 	}
 	if listed > maxRunBlobBytes {
 		u.problem("the run's %d cache artifacts are archives of %d bytes, over the %d a run's blobs may hold: no blob or pass of the run is uploaded", len(cached), listed, int64(maxRunBlobBytes))
 		return nil
 	}
 	var total payloadUsage
-	for i, inv := range cached {
-		c := inv.pair.cache
+	for i, j := range cached {
+		c := j.pair.cache
 		archive := filepath.Join(u.work, c.Name+".zip")
 		if err := u.gh.Download(ctx, c.Artifact, archive); err != nil {
 			return err
@@ -626,19 +685,31 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		if over {
 			u.problem("the run's cache artifacts exceed their extraction bounds (%d bytes of entries and blobs or %d files and directories), %s passing them: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), maxRunPayloadFiles, c.Name)
 			for _, taken := range cached[:i] {
-				if err := os.RemoveAll(taken.payload.dir); err != nil {
+				if err := os.RemoveAll(taken.dir); err != nil {
 					return err
 				}
-				taken.payload = payload{}
+				taken.dir = ""
+				for _, inv := range taken.invocations {
+					inv.payload = payload{}
+				}
 			}
 			return os.Remove(archive)
 		}
 		dir := filepath.Join(u.work, c.Name)
 		var refusals []string
+		// children are the invocation directories the archive names a file in, whether or not
+		// the extraction keeps one of their files.
+		children := map[string]bool{}
 		if err == nil {
 			total.bytes += n.bytes
 			total.files += n.files
-			refusals, err = extract(archive, dir, extraction{skip: payloadSkip, maxFiles: maxRunPayloadFiles})
+			skip := func(name string, size uint64) (bool, string) {
+				if invocation, _, ok := invocationMember(name); ok {
+					children[invocation] = true
+				}
+				return payloadSkip(name, size)
+			}
+			refusals, err = extract(archive, dir, extraction{skip: skip, maxFiles: maxRunPayloadFiles})
 		}
 		if rerr := os.Remove(archive); rerr != nil {
 			return errors.Join(err, rerr)
@@ -653,28 +724,79 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 			}
 			continue
 		}
+		j.dir = dir
 		for _, why := range refusals {
 			u.logf("%s in %s", why, c.Name)
 		}
-		id, err := readInvocationID(filepath.Join(dir, "invocation-id.txt"))
-		if isLocal(err) {
+		if err := u.takeInvocations(j, children, terminal); err != nil {
 			return err
 		}
-		want := inv.facts.artifact.Manifest.Origin.BazelUUID
-		if err != nil || string(id) != want+"\n" {
-			names := "names the invocation " + strings.TrimSpace(string(id))
-			if err != nil {
-				names = fmt.Sprintf("holds no invocation-id.txt of at most %d bytes", maxInvocationIDBytes)
-			}
-			u.problem("the cache artifact %s %s, and its results artifact %s is the invocation %s: no pass of it is uploaded", c.Name, names, inv.pair.results.Name, want)
-			if err := os.RemoveAll(dir); err != nil {
-				return err
-			}
-			continue
-		}
-		inv.payload = payload{dir: dir}
 	}
 	return nil
+}
+
+// takeInvocations pairs the invocation directories of a job's extracted cache artifact, children,
+// with the invocations of its results that validated, by name. It takes each one whose
+// invocation-id.txt is its partner's Bazel UUID, and removes from the disk each other one: one
+// whose invocation-id.txt is not, one whose results partner was refused, and one the results do
+// not hold, which it names. An invocation of the results with no directory in the cache artifact
+// has no payload, as one of a job with no cache artifact.
+func (u *uploader) takeInvocations(j *job, children map[string]bool, terminal bool) error {
+	c := j.pair.cache
+	byName := map[string]*invocationFacts{}
+	for _, inv := range j.invocations {
+		byName[inv.name] = inv
+	}
+	for _, name := range slices.Sorted(maps.Keys(children)) {
+		child := filepath.Join(j.dir, name)
+		inv := byName[name]
+		switch {
+		case inv != nil:
+			same, err := u.sameInvocation(j, inv, child)
+			if err != nil {
+				return err
+			}
+			if same {
+				inv.payload = payload{dir: child}
+				continue
+			}
+		case !j.named[name]:
+			u.problem("the cache artifact %s (%d) holds the invocation %s, and its results artifact %s holds none: no entry of it is uploaded", c.Name, c.ID, name, j.pair.results.Name)
+		}
+		if err := os.RemoveAll(child); err != nil {
+			return err
+		}
+	}
+	for _, inv := range j.invocations {
+		switch {
+		case children[inv.name]:
+		case terminal:
+			u.missing = append(u.missing, c.Name+"/"+inv.name)
+		default:
+			u.problem("the results artifact %s holds the invocation %s, and its cache artifact %s holds none, and attempt %d ended %s: no pass of that invocation is uploaded", j.pair.results.Name, inv.name, c.Name, u.o.attempt, u.att.Conclusion)
+		}
+	}
+	return nil
+}
+
+// sameInvocation says whether the invocation directory child of a job's cache artifact holds an
+// invocation-id.txt of its results partner inv's Bazel UUID, and names it as a problem where it
+// does not. It answers an error only where the runner's disk failed.
+func (u *uploader) sameInvocation(j *job, inv *invocationFacts, child string) (bool, error) {
+	id, err := readInvocationID(filepath.Join(child, "invocation-id.txt"))
+	if isLocal(err) {
+		return false, err
+	}
+	want := inv.facts.artifact.Manifest.Origin.BazelUUID
+	if err == nil && string(id) == want+"\n" {
+		return true, nil
+	}
+	names := "names the Bazel invocation " + strings.TrimSpace(string(id))
+	if err != nil {
+		names = fmt.Sprintf("holds no invocation-id.txt of at most %d bytes", maxInvocationIDBytes)
+	}
+	u.problem("the cache artifact %s's invocation %s %s, and its results partner in %s is the Bazel invocation %s: no pass of it is uploaded", j.pair.cache.Name, inv.name, names, j.pair.results.Name, want)
+	return false, nil
 }
 
 // blob is one blob a pass entry names: its digest and, where the payload holds it with the bytes

@@ -14,9 +14,11 @@ import (
 
 // bundle exposes bep.Bundle, the collector of one invocation after it ended: it reads the
 // invocation's build events, its compact log, the reports its TestResults reference and the
-// job's disk cache, and writes its results/ and cache/ directories, which a job uploads as
-// bazel-results-<job>-<invocation>-<attempt> and bazel-cache-<job>-<invocation>-<attempt>.
-// The origin's GitHub fields default to the job's own variables.
+// job's disk cache, and writes the invocation's results and cache directories at the paths
+// --results and --cache give. A job gives results/<invocation> and cache/<invocation>, and after
+// its last invocation uploads results/, which also holds its s3-requests.jsonl, as
+// bazel-results-<job>-<attempt> and cache/ as bazel-cache-<job>-<attempt>; bundle uploads
+// nothing. The origin's GitHub fields default to the job's own variables.
 func newBundle(stdout io.Writer) *cobra.Command {
 	var in bep.BundleInput
 	// The job's run id and attempt; the attempt is parsed to an int's own size, so no value is cut

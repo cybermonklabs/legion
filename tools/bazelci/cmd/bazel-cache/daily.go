@@ -63,7 +63,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		Use:   "daily",
 		Short: "Compare each test spawn of a daily audit-mode run with the entry the cache holds for its input key",
 		Long: "Compare each test spawn of the job's invocations with the entry the cache holds for each action digest the index gives its input key, and fail on a difference or a missing comparison.\n" +
-			"EVENTS holds one directory for each invocation of the job, or is one invocation's directory itself: a results directory (bazel-cache bundle's), or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner. " +
+			"EVENTS is the job's results root, which holds one directory for each invocation of the job (each a results directory, bazel-cache bundle's, or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner) beside files such as the job's s3-requests.jsonl, which the comparison does not read; or EVENTS is one invocation's directory itself. " +
 			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the reader role, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -77,7 +77,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&o.events, "events", "", "the directory of the job's invocations, each a results directory or an invocation's bep.json and execution-log.binpb.zst")
+	f.StringVar(&o.events, "events", "", "the job's results root, one directory for each invocation, each a results directory or an invocation's bep.json and execution-log.binpb.zst; or one invocation's directory")
 	o.bucket.register(cmd, "bazel-cache-daily")
 	// The namespace follows the run as the upload's does (namespaceOf): the job's own event and
 	// branch, which GitHub sets in every job.
@@ -108,8 +108,9 @@ type dailyInvocation struct {
 	problem string
 }
 
-// invocationDirs answers the events directory itself where it holds bep.json, and otherwise each
-// directory in it, one for each invocation of the job.
+// invocationDirs answers the directory itself where it holds bep.json, and otherwise each
+// directory in it, one for each invocation of the job: a job's results root holds them beside its
+// request record, a file, which no reader of invocations reads.
 func invocationDirs(events string) ([]string, error) {
 	if _, err := os.Stat(filepath.Join(events, "bep.json")); err == nil {
 		return []string{events}, nil

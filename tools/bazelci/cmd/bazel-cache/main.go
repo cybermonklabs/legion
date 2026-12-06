@@ -1,13 +1,13 @@
 // Command bazel-cache is the remote cache's program in CI:
 //
-//   - upload writes one ci.yaml run's attempt into the bucket after the run, from the run's
-//     paired invocation artifacts, which it reads from GitHub's API as data (upload.go says what
-//     it writes and in which order);
+//   - upload writes one ci.yaml run's attempt into the bucket after the run, from each job's
+//     paired results and cache artifacts and the invocation directories in them, which it reads
+//     from GitHub's API as data (upload.go says what it writes and in which order);
 //   - ran reads a run's invocation directories and prints, for each target an invocation
 //     requested, whether it failed, ran or a cache served it, and compares the targets that were
 //     not served with a list (ran.go);
 //   - bundle collects one invocation's build events, compact log, reports and disk cache into
-//     its two artifact directories with bep.Bundle (bundle.go);
+//     its results and cache directories with bep.Bundle (bundle.go);
 //   - daily reads the invocation directories of a daily audit-mode run and compares each test
 //     spawn with the entry the cache holds for its inputs (daily.go).
 //

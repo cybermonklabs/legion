@@ -19,7 +19,7 @@ func newUploads(opts *options, stdout, stderr io.Writer) *cobra.Command {
 	var headSHA string
 	cmd := &cobra.Command{
 		Use:   "uploads",
-		Short: "Capture the paired artifacts the upload harness reads beside artifacts/: a build entry, a browser-style target's retried row, and one digest's pass, failure and daily-audit failure",
+		Short: "Capture the invocations' results and cache directories the upload harness places in job artifacts, beside artifacts/: a build entry, a browser-style target's retried row, and one digest's pass, failure and daily-audit failure",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := opts.resolve(); err != nil {

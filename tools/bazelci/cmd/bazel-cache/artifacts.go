@@ -18,12 +18,14 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// An artifact is refused at each bound, before extraction creates anything. Results have byte
-// and file/directory bounds; cache payloads share byte and file/directory bounds across the run.
-// The same count bounds also cap archive members, and 256 central-directory bytes per member
-// allowed cap their metadata, before archive/zip builds its directory index (openArchive).
-// Results are read resultsAtOnce at a time and removed once judged; payloads stay until upload
-// ends, beside at most one cache archive. invocation-id.txt has its own small byte bound.
+// An artifact is refused at each bound, before extraction creates anything. Each artifact is one
+// job attempt's archive, read once whatever number of invocations it holds, and each bound is
+// charged once for the archive. Results have byte and file/directory bounds for each archive;
+// cache payloads share byte and file/directory bounds across the run. The same count bounds also
+// cap archive members, and 256 central-directory bytes per member allowed cap their metadata,
+// before archive/zip builds its directory index (openArchive). Results are read resultsAtOnce at
+// a time and removed once judged; payloads stay until upload ends, beside at most one cache
+// archive. Each invocation's invocation-id.txt has its own small byte bound, and each blob its own.
 const (
 	maxBlobBytes       = 2 << 30
 	maxRunBlobBytes    = 20 << 30
@@ -35,7 +37,7 @@ const (
 	maxInvocationIDBytes = 64
 )
 
-// pair is one invocation's two artifacts of the selected attempt (github.ResultsPrefix and
+// pair is one job attempt's two artifacts of the selected attempt (github.ResultsPrefix and
 // github.CachePrefix): its results, and its cache payload where the attempt has one.
 type pair struct {
 	results github.Member
@@ -47,25 +49,30 @@ type selection struct {
 	pairs []pair
 	// any says the run has an artifact of either family, of any attempt.
 	any bool
-	// problems are the members the upload refuses: one of another attempt, an orphan cache
-	// payload, an expired one.
+	// problems are the artifacts the upload refuses: a malformed name, one of another attempt,
+	// an orphan cache payload, an expired one.
 	problems []string
 }
 
 // selectAttempt pairs the members of attempt, whose run went from start to end. A member belongs
 // to the attempt only where its name says the attempt and GitHub made it within that window: one
 // that has either and not the other is refused, so a later attempt can supply neither member.
+// An artifact with a known family prefix but no valid job-attempt suffix is refused, not ignored.
 func selectAttempt(artifacts []github.Artifact, run int64, attempt int, start, end time.Time) selection {
 	var sel selection
 	results := map[string]github.Member{}
 	caches := map[string]github.Member{}
 	for _, a := range artifacts {
 		for _, family := range []string{github.ResultsPrefix, github.CachePrefix} {
-			m, ok := github.ParseMember(a, family)
-			if !ok {
+			if !strings.HasPrefix(a.Name, family) {
 				continue
 			}
 			sel.any = true
+			m, ok := github.ParseMember(a, family)
+			if !ok {
+				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) has an invalid job-attempt suffix. Expected %s<job>-<attempt>, with a positive decimal attempt. Nothing of it is uploaded", a.Name, a.ID, family))
+				continue
+			}
 			inWindow := !a.CreatedAt.Before(start) && !a.CreatedAt.After(end)
 			switch {
 			case m.Attempt != attempt && !inWindow:
@@ -248,11 +255,25 @@ func extractFile(f *zip.File, dst string) error {
 	return nil
 }
 
+// requestRecord is the job's record of its bucket requests at the results artifact's root, which
+// the reading of the cache's cost reads; the upload reads none of it.
+const requestRecord = "s3-requests.jsonl"
+
+// invocationMember splits a cleaned member name of a job's artifact into its invocation's
+// directory and the path inside it; a member at the archive's root has neither.
+func invocationMember(name string) (invocation, rest string, ok bool) {
+	invocation, rest, ok = strings.Cut(name, "/")
+	return invocation, rest, ok && invocation != "" && invocation != "." && invocation != ".." && rest != ""
+}
+
 // payloadMember recognizes exactly the object paths payload.path reads: lower-case SHA-256 names
-// under their first two hex digits, in one of Bazel's two cache directories.
+// under their first two hex digits, in one of Bazel's two cache directories of an invocation.
 func payloadMember(name string) bool {
-	rest, ok := strings.CutPrefix(name, "bazel-new/")
+	_, rest, ok := invocationMember(name)
 	if !ok {
+		return false
+	}
+	if rest, ok = strings.CutPrefix(rest, "bazel-new/"); !ok {
 		return false
 	}
 	kind, rest, ok := strings.Cut(rest, "/")
@@ -263,15 +284,21 @@ func payloadMember(name string) bool {
 	return rest[2] == '/' && rest[:2] == hash[:2] && execlog.IsSHA256Hex(hash)
 }
 
+// invocationIDMember recognizes an invocation's invocation-id.txt.
+func invocationIDMember(name string) bool {
+	_, rest, ok := invocationMember(name)
+	return ok && rest == "invocation-id.txt"
+}
+
 // payloadSkip says whether the upload leaves out the cache member with this cleaned name and
 // header size, with a refusal to log only for one over its bound. It writes entries and blobs
-// (payloadMember) of up to maxBlobBytes each, and invocation-id.txt of up to maxInvocationIDBytes,
-// which it reads whole. Other members are skipped without a refusal.
+// (payloadMember) of up to maxBlobBytes each, and each invocation's invocation-id.txt of up to
+// maxInvocationIDBytes, which it reads whole. Other members are skipped without a refusal.
 func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 	switch {
-	case name == "invocation-id.txt":
+	case invocationIDMember(name):
 		if size > maxInvocationIDBytes {
-			return true, fmt.Sprintf("refused invocation-id.txt: %d bytes, over the %d it may hold", size, maxInvocationIDBytes)
+			return true, fmt.Sprintf("refused %s: %d bytes, over the %d it may hold", name, size, maxInvocationIDBytes)
 		}
 	case !payloadMember(name):
 		return true, ""
@@ -286,9 +313,10 @@ type payloadUsage struct {
 	files int
 }
 
-// payloadSize bounds what extraction would write against the run's remaining room. The byte
-// total covers entries and blobs; the path count also covers invocation-id.txt and directories.
-// It stops at the first exceeded bound, so neither sum can wrap.
+// payloadSize bounds what extraction of one job's cache archive would write against the run's
+// remaining room. The byte total covers entries and blobs; the path count also covers each
+// invocation-id.txt and directories. It stops at the first exceeded bound, so neither sum can
+// wrap.
 func payloadSize(src string, room payloadUsage) (payloadUsage, bool, error) {
 	r, in, err := openArchive(src, maxRunPayloadFiles)
 	if err != nil {
@@ -322,8 +350,8 @@ func payloadSize(src string, room payloadUsage) (payloadUsage, bool, error) {
 
 var errNoEntry = errors.New("no such entry in the cache payload")
 
-// payload is one extracted cache artifact: bazel-new/ac/<xx>/<hash> and bazel-new/cas/<xx>/<hash>,
-// as Bazel's disk cache lays them out.
+// payload is one invocation's directory of an extracted cache artifact:
+// bazel-new/ac/<xx>/<hash> and bazel-new/cas/<xx>/<hash>, as Bazel's disk cache lays them out.
 type payload struct {
 	dir string
 }

@@ -18,9 +18,10 @@ func (e *archiveOpenError) Unwrap() error { return e.error }
 var openArtifactArchive = os.Open
 
 // maxDirectoryBytesPerMember sizes an archive's central-directory budget from its member bound.
-// A header is 46 bytes before its name, extra field and comment; a cache object's path is 81
-// bytes, so 256 leaves room for ordinary extra fields. archive/zip keeps each member's metadata
-// in its index, so this byte budget, not the member count alone, bounds that index's growth.
+// A header is 46 bytes before its name, extra field and comment; a cache object's path is 82
+// bytes after its invocation token (ci-0000/bazel-new/cas/<2 hex>/<64 hex> is 89), so 256 leaves
+// room for ordinary extra fields. archive/zip keeps each member's metadata in its index, so this
+// byte budget, not the member count alone, bounds that index's growth.
 const maxDirectoryBytesPerMember = 256
 
 // openArchive checks the declared and actual member counts and the actual central-directory

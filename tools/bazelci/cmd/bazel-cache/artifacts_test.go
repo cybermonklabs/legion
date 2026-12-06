@@ -219,19 +219,22 @@ func TestPayloadSkipSeparatesIgnoredAndRefusedMembers(t *testing.T) {
 		size          uint64
 		skip, refusal bool
 	}{
-		{name: "README", skip: true},
-		{name: "invocation-id.txt", size: maxInvocationIDBytes},
-		{name: "invocation-id.txt", size: maxInvocationIDBytes + 1, skip: true, refusal: true},
-		{name: "bazel-new/ac/ab/" + strings.Repeat("ab", 32), size: maxBlobBytes},
-		{name: "bazel-new/cas/ab/" + strings.Repeat("ab", 32), size: maxBlobBytes + 1, skip: true, refusal: true},
-		{name: "bazel-new/ac/ab/hash", skip: true},
-		{name: "bazel-new/cas/ab/" + strings.Repeat("ab", 32) + "/more", skip: true},
-		{name: "bazel-new/ac/ab/extra/" + strings.Repeat("ab", 32), skip: true},
-		{name: "bazel-new/ac/zz/" + strings.Repeat("ab", 32), skip: true},
-		{name: "bazel-new/ac/cd/" + strings.Repeat("ab", 32), skip: true},
-		{name: "bazel-new/ac/AB/" + strings.Repeat("AB", 32), skip: true},
-		{name: "bazel-new/ac/ab/" + strings.Repeat("ag", 32), skip: true},
-		{name: "bazel-new/other/ab/" + strings.Repeat("ab", 32), skip: true},
+		{name: "ci-0000/README", skip: true},
+		{name: "ci-0000/invocation-id.txt", size: maxInvocationIDBytes},
+		{name: "ci-0000/invocation-id.txt", size: maxInvocationIDBytes + 1, skip: true, refusal: true},
+		{name: "ci-0000/bazel-new/ac/ab/" + strings.Repeat("ab", 32), size: maxBlobBytes},
+		{name: "ci-0000/bazel-new/cas/ab/" + strings.Repeat("ab", 32), size: maxBlobBytes + 1, skip: true, refusal: true},
+		{name: "ci-0000/bazel-new/ac/ab/hash", skip: true},
+		{name: "ci-0000/bazel-new/cas/ab/" + strings.Repeat("ab", 32) + "/more", skip: true},
+		{name: "ci-0000/bazel-new/ac/ab/extra/" + strings.Repeat("ab", 32), skip: true},
+		{name: "ci-0000/bazel-new/ac/zz/" + strings.Repeat("ab", 32), skip: true},
+		{name: "ci-0000/bazel-new/ac/cd/" + strings.Repeat("ab", 32), skip: true},
+		{name: "ci-0000/bazel-new/ac/AB/" + strings.Repeat("AB", 32), skip: true},
+		{name: "ci-0000/bazel-new/ac/ab/" + strings.Repeat("ag", 32), skip: true},
+		{name: "ci-0000/bazel-new/other/ab/" + strings.Repeat("ab", 32), skip: true},
+		// A single invocation's layout at the archive's root is no member of a job's artifact.
+		{name: "invocation-id.txt", skip: true},
+		{name: "bazel-new/ac/ab/" + strings.Repeat("ab", 32), skip: true},
 	} {
 		skip, refusal := payloadSkip(c.name, c.size)
 		if skip != c.skip || (refusal != "") != c.refusal {
@@ -267,33 +270,36 @@ func TestExtractReportsCorruptDeflateOnce(t *testing.T) {
 func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	hash := strings.Repeat("ab", 32)
 	claims := map[string]uint64{
-		"bazel-new/ac/ab/" + hash:      11,
-		"bazel-new/cas/ab/" + hash:     11,
-		"bazel-new/ac/ab/hash":         11,
-		"bazel-new/cas/cd/" + hash:     11,
-		"bazel-new/ac/ab/x/" + hash:    11,
-		"bazel-new/ac/AB/" + hash:      11,
-		"bazel-new/cas/ab/" + hash[:2]: 11,
-		"invocation-id.txt":            11,
-		"invocation-id.txt/x":          11,
+		"ci-0000/bazel-new/ac/ab/" + hash:      11,
+		"ci-0000/bazel-new/cas/ab/" + hash:     11,
+		"ci-0000/bazel-new/ac/ab/hash":         11,
+		"ci-0000/bazel-new/cas/cd/" + hash:     11,
+		"ci-0000/bazel-new/ac/ab/x/" + hash:    11,
+		"ci-0000/bazel-new/ac/AB/" + hash:      11,
+		"ci-0000/bazel-new/cas/ab/" + hash[:2]: 11,
+		"ci-0000/invocation-id.txt":            11,
+		"ci-0000/invocation-id.txt/x":          11,
+		"ci-0001/bazel-new/cas/ab/" + hash:     11,
+		"ci-0001/invocation-id.txt":            11,
 	}
 	src := filepath.Join(t.TempDir(), "archive.zip")
 	if err := os.WriteFile(src, zipWith(t, t.TempDir(), claims), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Root, bazel-new, ac, cas, their two shard directories, two objects and invocation-id.
-	want := payloadUsage{bytes: 22, files: 9}
+	// The archive's root counts once. The first invocation needs nine paths and the second six:
+	// their own invocation directories, cache directories, objects and invocation-id files.
+	want := payloadUsage{bytes: 33, files: 16}
 	got, over, err := payloadSize(src, want)
 	if err != nil || over || got != want {
 		t.Fatalf("payloadSize = %+v, %v, %v; want %+v within its exact bounds", got, over, err, want)
 	}
-	for _, room := range []payloadUsage{{bytes: 21, files: 9}, {bytes: 22, files: 8}} {
+	for _, room := range []payloadUsage{{bytes: 32, files: 16}, {bytes: 33, files: 15}} {
 		if _, over, err := payloadSize(src, room); err != nil || !over {
 			t.Errorf("payloadSize with room %+v returned over %v, %v", room, over, err)
 		}
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	refusals, err := extract(src, dst, extraction{skip: payloadSkip, maxFiles: maxRunPayloadFiles})
+	refusals, err := extract(src, dst, extraction{skip: payloadSkip, maxFiles: want.files})
 	if err != nil || len(refusals) != 0 {
 		t.Fatalf("extract returned %q, %v", refusals, err)
 	}
@@ -307,7 +313,7 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	if paths != want.files {
 		t.Errorf("extraction created %d files and directories, want %d", paths, want.files)
 	}
-	for _, name := range []string{"bazel-new/ac/ab/" + hash, "bazel-new/cas/ab/" + hash, "invocation-id.txt"} {
+	for _, name := range []string{"ci-0000/bazel-new/ac/ab/" + hash, "ci-0000/bazel-new/cas/ab/" + hash, "ci-0000/invocation-id.txt", "ci-0001/bazel-new/cas/ab/" + hash, "ci-0001/invocation-id.txt"} {
 		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != "a few bytes" {
 			t.Errorf("%s holds %q (%v), want the kept member", name, data, err)
 		}

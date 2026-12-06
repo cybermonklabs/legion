@@ -21,16 +21,20 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The invocation artifact. One invocation, one bazel build, test or run command, makes two
-// directories that a job uploads as two artifacts paired by job, invocation and workflow attempt:
+// The invocation's two directories. One invocation, one bazel build, test or run command, makes
+// a results directory and a cache directory, which Bundle writes at the paths its caller gives:
 //
-//   - results/ (bazel-results-<job>-<invocation>-<attempt>): manifest.json; bep.json and
-//     execution-log.binpb.zst, the invocation's two native files unchanged; and
-//     testlogs/d000001/, testlogs/d000002/, ..., the reports the build events reference and the
-//     testlogs directories that hold them;
-//   - cache/ (bazel-cache-<job>-<invocation>-<attempt>): invocation-id.txt, the manifest's Bazel
-//     UUID and a newline, and bazel-new/ac/ and bazel-new/cas/, the job's disk cache. It holds no
-//     result metadata and no report; the results hold no cache blob.
+//   - results: manifest.json; bep.json and execution-log.binpb.zst, the invocation's two native
+//     files unchanged; and testlogs/d000001/, testlogs/d000002/, ..., the reports the build events
+//     reference and the testlogs directories that hold them;
+//   - cache: invocation-id.txt, the manifest's Bazel UUID and a newline, and bazel-new/ac/ and
+//     bazel-new/cas/, the job's disk cache. It holds no result metadata and no report; the results
+//     hold no cache blob.
+//
+// Bundle writes one invocation and uploads nothing. Its caller places the two directories at
+// <invocation>/ under the job's two transport roots, which the job uploads as
+// bazel-results-<job>-<attempt> and bazel-cache-<job>-<attempt>. Every path a manifest names is
+// relative to the invocation's results directory.
 
 // SchemaVersion is the version of manifest.json this package writes and reads.
 const SchemaVersion = 1
