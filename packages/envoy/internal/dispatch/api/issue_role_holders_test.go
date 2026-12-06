@@ -287,8 +287,8 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
 	requireNoRoleHolderMark(t, database, "ACME")
-	// A pair written again would take its transaction's time, so wait until the database's clock
-	// has passed the first publication's: a kept pair then shows by its unchanged time.
+	// Wait until the database's clock has passed the first publication's, so a pair written again
+	// would take a later time: a kept pair then shows by its unchanged time.
 	awaitDatabasePast(t, database, stored[0].RecordedAt)
 	unchanged := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": daemonSessionOf("ACME"),
@@ -385,8 +385,8 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if len(first) == 0 {
 		t.Fatalf("the shared token's publication of %v stored no pair", set)
 	}
-	// A pair written again would take its transaction's time, so wait until the database's clock
-	// has passed the first publication's: a kept pair then shows by its unchanged time.
+	// Wait until the database's clock has passed the first publication's, so a pair written again
+	// would take a later time: a kept pair then shows by its unchanged time.
 	awaitDatabasePast(t, rig.database, first[0].RecordedAt)
 	rig.publishRoles(t, issue, set...)
 	kept := readStoredRoleHolders(t, rig.database, issue)

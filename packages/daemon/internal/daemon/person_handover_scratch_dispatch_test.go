@@ -1040,8 +1040,7 @@ func (r *personHandoverRig) answerBlock(askID, selected string) {
 // addReading writes reading inside the answered ask block blockID of key's document
 // artifactID, after the block's own content, as the person's upload of the whole document - the
 // write that places a reading after a block's options - and answers the version it wrote. The
-// person writes it, as editDocument does, since Dispatch refuses a spec write of a labelled root
-// from a session that is no architect of it. The upload replaces the version it read, so it names
+// person writes it, as editDocument does. The upload replaces the version it read, so it names
 // that version's token, as every replacement does.
 func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string) int {
 	r.t.Helper()
