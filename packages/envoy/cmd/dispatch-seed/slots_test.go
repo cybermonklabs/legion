@@ -46,7 +46,13 @@ func TestTemplateAndCloneCLIBudgetWaitEndsAtTheStepBound(t *testing.T) {
 		t.Fatal("parse the test server's connection settings")
 	}
 	server.Host = "not-the-effective-server.invalid"
-	server.User = url.UserPassword(config.User, "seed-budget-password")
+	// A server that asks for a password gets its own; a test server that asks for none gets a
+	// stand-in, so the output check below always has a credential to look for.
+	credential := config.Password
+	if credential == "" {
+		credential = "seed-budget-marker"
+	}
+	server.User = url.UserPassword(config.User, credential)
 	server.RawQuery += "&host=" + url.PathEscape(config.Host) + "&port=" + strconv.Itoa(int(config.Port)) + "&options=-c%20statement_timeout%3D0"
 	for _, step := range []string{stepSeed, stepClone} {
 		t.Run(step, func(t *testing.T) {
@@ -77,7 +83,7 @@ func TestTemplateAndCloneCLIBudgetWaitEndsAtTheStepBound(t *testing.T) {
 					t.Errorf("CLI output lacks %q:\n%s", want, output)
 				}
 			}
-			if strings.Contains(output, "seed-budget-password") {
+			if strings.Contains(output, credential) {
 				t.Error("CLI printed the credential")
 			}
 			if _, err := os.Stat(filepath.Join(tmp, "handoff.json")); err == nil {
@@ -119,38 +125,47 @@ func TestTemplateAndCloneCLIUseALiveHoldersSlot(t *testing.T) {
 	holder.WaitExit(t, "the live holder's exit")
 }
 
+// TestTemplateAndCloneCLIPreservePrivateServers: the real template and clone steps run on the
+// server DISPATCH_TEST_DATABASE_URL names, which holds pgvector and the migrated template, while
+// the child's own DISPATCH_TEST_DATABASE_URL names no server, or the private one: a server of
+// another system_identifier, which only answers that comparison. Neither step takes a slot.
 func TestTemplateAndCloneCLIPreservePrivateServers(t *testing.T) {
-	raw, _ := templateServer(t)
+	raw, server := templateServer(t)
 	binary := cmdtest.Build(t, "dispatch-seed")
 	private := privateSeedServer(t)
+	template := expectedTemplate(t, emptyCountsPath, binary, "empty", migratedTemplate(t, raw).Name)
 	tmp := t.TempDir()
-	for _, tests := range []string{"", raw} {
+	for _, tests := range []string{"", private.String()} {
 		name := "without a configured test server"
 		if tests != "" {
 			name = "with a different configured Postgres server"
 		}
 		t.Run(name, func(t *testing.T) {
-			// An invalid shared-budget override would fail a reservation: neither private step
-			// should read it, even though both use the real template and clone entry paths.
+			// An invalid shared-budget override would fail a reservation: neither step should
+			// read it, even though both use the real template and clone entry paths.
 			env := append(seedSlotEnvironment(tmp, tests), testdb.SlotsEnv+"=not-a-slot-count")
-			handoff := filepath.Join(t.TempDir(), "handoff.json")
-			made := startSeedCLI(t, binary, env, "--counts", emptyCountsPath, "--template-on", private.String(), "--shape", "empty", "--template-out", handoff)
-			made.WaitExit(t, "the private template step")
-			if made.Cmd.ProcessState.ExitCode() != 0 {
-				t.Fatalf("private template exit=%d:\n%s", made.Cmd.ProcessState.ExitCode(), made.Output.String())
-			}
 			target := newDatabaseName(t)
-			cloned := startSeedCLI(t, binary, env, "--clone-from", readHandOff(t, handoff).Template, "--database-url", testdb.DatabaseURL(private, target))
-			cloned.WaitExit(t, "the private clone step")
+			dropAfter(t, server, template, target)
+			handoff := filepath.Join(t.TempDir(), "handoff.json")
+			made := startSeedCLI(t, binary, env, "--counts", emptyCountsPath, "--template-on", raw, "--shape", "empty", "--template-out", handoff)
+			made.WaitExit(t, "the template step outside the test budget")
+			if made.Cmd.ProcessState.ExitCode() != 0 {
+				t.Fatalf("template exit=%d:\n%s", made.Cmd.ProcessState.ExitCode(), made.Output.String())
+			}
+			if got := readHandOff(t, handoff).Template; got != template {
+				t.Fatalf("the template step's hand-off file names %s; want %s", got, template)
+			}
+			cloned := startSeedCLI(t, binary, env, "--clone-from", template, "--database-url", testdb.DatabaseURL(server, target))
+			cloned.WaitExit(t, "the clone step outside the test budget")
 			if cloned.Cmd.ProcessState.ExitCode() != 0 {
-				t.Fatalf("private clone exit=%d:\n%s", cloned.Cmd.ProcessState.ExitCode(), cloned.Output.String())
+				t.Fatalf("clone exit=%d:\n%s", cloned.Cmd.ProcessState.ExitCode(), cloned.Output.String())
 			}
 			for _, child := range []*cmdtest.Process{made, cloned} {
 				if strings.Contains(child.Output.String(), "testdb:") {
-					t.Errorf("private step used the shared budget:\n%s", child.Output.String())
+					t.Errorf("a step outside the test budget used it:\n%s", child.Output.String())
 				}
 			}
-			t.Logf("real private template and clone exit=0:\n%s%s", made.Output.String(), cloned.Output.String())
+			t.Logf("real template and clone outside the test budget exit=0:\n%s%s", made.Output.String(), cloned.Output.String())
 		})
 	}
 }

@@ -4214,6 +4214,9 @@
         },
         "restored": {
           "type": "boolean"
+        },
+        "scope_artifact_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -5484,6 +5487,9 @@
         },
         "restored": {
           "type": "boolean"
+        },
+        "scope_artifact_id": {
+          "type": "string"
         },
         "previous_answer": {
           "readOnly": true,
@@ -6833,6 +6839,9 @@
         "restored": {
           "type": "boolean"
         },
+        "scope_artifact_id": {
+          "type": "string"
+        },
         "previous": {
           "readOnly": true,
           "type": "object",
@@ -7182,6 +7191,9 @@
               "additionalProperties": false
             }
           ]
+        },
+        "scope_artifact_id": {
+          "type": "string"
         }
       },
       "required": [
@@ -8443,6 +8455,9 @@
         },
         "restored": {
           "type": "boolean"
+        },
+        "scope_artifact_id": {
+          "type": "string"
         }
       },
       "required": [

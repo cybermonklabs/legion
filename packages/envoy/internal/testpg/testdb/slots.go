@@ -473,7 +473,7 @@ func (t *take) try() (bool, error) {
 // take truncates and writes each file it locks (own). It answers an error naming the file where
 // its mode is another that this account cannot change: another account made it so.
 func openShared(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, sharedFileMode)
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, sharedFileMode&^0o111)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +483,7 @@ func openShared(path string) (*os.File, error) {
 		return nil, err
 	}
 	if mode := info.Mode().Perm(); mode != sharedFileMode {
-		if err := file.Chmod(sharedFileMode); err != nil {
+		if err := file.Chmod(sharedFileMode &^ 0o111); err != nil {
 			file.Close()
 			return nil, fmt.Errorf("%s is mode %s, not %s, and this account cannot change it (%w): another account made it so", path, octal(mode), octal(sharedFileMode), err)
 		}
