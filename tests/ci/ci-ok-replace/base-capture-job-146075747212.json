@@ -1,0 +1,186 @@
+{
+  "id": 146075747212,
+  "run_id": 47647512949,
+  "workflow_name": "CI",
+  "head_branch": "tmp/INFRA-7845-base-capture",
+  "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47647512949",
+  "run_attempt": 1,
+  "node_id": "CR_kwDORFy7ds8AAAAiAssDjA",
+  "head_sha": "a46c2914130796759dbf1b065a78bc15bd0eb743",
+  "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/146075747212",
+  "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47647512949/job/146075747212",
+  "status": "completed",
+  "conclusion": "cancelled",
+  "created_at": "2026-12-06T12:07:48Z",
+  "started_at": "2026-12-06T12:26:24Z",
+  "completed_at": "2026-12-06T12:27:26Z",
+  "name": "changes",
+  "steps": [
+    {
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 1,
+      "started_at": "2026-12-06T12:26:25Z",
+      "completed_at": "2026-12-06T12:26:27Z"
+    },
+    {
+      "name": "Read whether this run's ref is exactly refs/heads/main",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 2,
+      "started_at": "2026-12-06T12:26:27Z",
+      "completed_at": "2026-12-06T12:26:27Z"
+    },
+    {
+      "name": "Read whether this run selects every job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 3,
+      "started_at": "2026-12-06T12:26:27Z",
+      "completed_at": "2026-12-06T12:26:27Z"
+    },
+    {
+      "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 4,
+      "started_at": "2026-12-06T12:26:27Z",
+      "completed_at": "2026-12-06T12:26:29Z"
+    },
+    {
+      "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 5,
+      "started_at": "2026-12-06T12:26:29Z",
+      "completed_at": "2026-12-06T12:26:34Z"
+    },
+    {
+      "name": "Cancel replaced runs",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 6,
+      "started_at": "2026-12-06T12:26:34Z",
+      "completed_at": "2026-12-06T12:26:34Z"
+    },
+    {
+      "name": "Install the Go packages/daemon/go.mod names",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 7,
+      "started_at": "2026-12-06T12:26:34Z",
+      "completed_at": "2026-12-06T12:26:37Z"
+    },
+    {
+      "name": "Setup Bun",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 8,
+      "started_at": "2026-12-06T12:26:37Z",
+      "completed_at": "2026-12-06T12:26:39Z"
+    },
+    {
+      "name": "Install dependencies",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 9,
+      "started_at": "2026-12-06T12:26:39Z",
+      "completed_at": "2026-12-06T12:26:45Z"
+    },
+    {
+      "name": "Find the commit this run's change is measured against",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 10,
+      "started_at": "2026-12-06T12:26:45Z",
+      "completed_at": "2026-12-06T12:27:05Z"
+    },
+    {
+      "name": "Keep the base this run measures against",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 11,
+      "started_at": "2026-12-06T12:27:05Z",
+      "completed_at": "2026-12-06T12:27:07Z"
+    },
+    {
+      "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 12,
+      "started_at": "2026-12-06T12:27:07Z",
+      "completed_at": "2026-12-06T12:27:08Z"
+    },
+    {
+      "name": "Compute every filter from what each job reads",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "number": 13,
+      "started_at": "2026-12-06T12:27:08Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Keep the filters this run computed",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 14,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 15,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Say what decided each slow suite on this run",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 16,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Run ./.github/actions/changes-outputs",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 17,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Post Setup Bun",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 33,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 34,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    },
+    {
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 35,
+      "started_at": "2026-12-06T12:27:22Z",
+      "completed_at": "2026-12-06T12:27:22Z"
+    }
+  ],
+  "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/146075747212",
+  "labels": ["ubuntu-24.04-arm"],
+  "runner_id": 1002098157,
+  "runner_name": "GitHub Actions 1002098157",
+  "runner_group_id": 0,
+  "runner_group_name": "GitHub Actions"
+}
