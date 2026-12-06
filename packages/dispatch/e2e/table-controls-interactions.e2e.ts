@@ -3051,7 +3051,7 @@ test("every list of options a reader picks from holds a text box that narrows it
 }) => {
   // Pages after the first are reached by route change (`navigateInApp`), not a load: a load at each
   // reach spent 40.1 s on WebKit in a two-core issue pod against 24.0 s on Chromium, and with route
-  // changes the row took 119 to 123 s on WebKit and 72 to 73 s on Chromium there (2026-12-06).
+  // changes the row took 119 to 123 s on WebKit and 72 to 73 s on Chromium there.
   test.setTimeout(360_000);
   const seed = await seedPickLists();
   /** The lists the row could not read: no trigger, a trigger that names no list of its own, or
