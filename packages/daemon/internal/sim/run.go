@@ -188,15 +188,20 @@ const passTurn PassKind = "turn"
 // passLeave reaches the terminal boundary after a stage's last worker segment.
 const passLeave PassKind = "leave"
 
+// passMeasure observes a Dispatch status that changes a measured wait without running
+// an admission pass or starting work.
+const passMeasure PassKind = "measure"
+
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
 // instant in (PassKinds), and passTurn's after them all.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+2)
+	order := make(map[PassKind]int, len(PassKinds)+3)
 	for place, kind := range PassKinds {
 		order[kind] = place
 	}
 	order[passLeave] = order[PassSegment]
 	order[passTurn] = len(PassKinds)
+	order[passMeasure] = len(PassKinds) + 1
 	return order
 }()
 
@@ -491,6 +496,9 @@ type run struct {
 	facts    []readingTurn
 	crossed  int
 	wakes    wakeQueue
+	// waitsDirty holds the courses to read after every event of the current instant has
+	// settled, so a tie is decided by the record's causes, not the loop's event order.
+	waitsDirty issueSet
 	// bases is the index of each repository's chain of base commits, which the conflict
 	// questions of R2 read. holding is the holders the last pass handed its rule
 	// (Pass.Holding), which stand while holdersRead says no holder and no holder's reading has
@@ -905,6 +913,7 @@ func (r *run) loop() {
 			return
 		}
 		if ev.at.After(r.now) {
+			r.recordWaits()
 			r.now = ev.at
 			r.cross()
 		}
@@ -923,6 +932,7 @@ func (r *run) loop() {
 		r.pass(ev.kind)
 		r.record()
 	}
+	r.recordWaits()
 }
 
 // apply does what an event says and answers whether a pass follows it: a fact of a piece of work
@@ -933,6 +943,9 @@ func (r *run) loop() {
 // nothing a rule reads, so no pass follows it.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
+	case passMeasure:
+		r.record()
+		return false
 	case passTurn:
 		iss := r.issues[ev.issue]
 		if iss != nil && iss.running && !iss.heldEnd && iss.gen == ev.gen {
@@ -1314,7 +1327,7 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		}
 	}
 	if admitted && gateOpen {
-		if since, held := r.firstPhaseHold(iss, tree, gateSince); held {
+		if since, held := r.firstPhaseHold(iss, tree, gateSince, iss.current().arrive); held {
 			return WaitChildren, since
 		}
 	}
@@ -1348,17 +1361,17 @@ func (r *run) startedHold(iss *issueRun, tree string) (time.Time, bool) {
 
 // firstPhaseHold is when the open children of an issue standing at admitted under its tree's open
 // gate began to hold its first worker phase, and whether they hold it at the run's moment, tree
-// being the tree the daemon's record names it in and opened the moment that tree's gate last
-// opened. Under every rule an open child holds it, as the daemon's children-first judgement does
-// (record.ChildrenFirstCandidates, the same at each recorded release and today), where the issue
-// stands in the workflow and its tree has not stopped; the wait begins no earlier than the
-// gate's opening and the issue's own arrival. Its admitted work runs on (run.stopWork).
-func (r *run) firstPhaseHold(iss *issueRun, tree string, opened time.Time) (time.Time, bool) {
+// being the tree the daemon's record names it in, opened the moment that tree's gate last
+// opened and arrived the issue's admission. Under every rule an open child holds it, as the
+// daemon's children-first judgement does (record.ChildrenFirstCandidates, the same at each
+// recorded release and today), where the issue stands in the workflow and its tree has not
+// stopped; the wait begins no earlier than the gate's opening and its admission.
+// Its admitted work runs on (run.stopWork).
+func (r *run) firstPhaseHold(iss *issueRun, tree string, opened, arrived time.Time) (time.Time, bool) {
 	since, open := r.openChildSince(iss, time.Time{})
 	if !open {
 		return time.Time{}, false
 	}
-	arrived := iss.current().arrive
 	if arrived.IsZero() || r.now.Before(arrived) || r.treeStopped(tree) {
 		return time.Time{}, false
 	}

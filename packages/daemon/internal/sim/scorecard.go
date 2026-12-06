@@ -39,6 +39,10 @@ const (
 	EndedByChildrenClosed = window.EndedByChildrenClosed
 	// EndedByGateClosed is the design gate of the issue's tree closing.
 	EndedByGateClosed = window.EndedByGateClosed
+	// EndedByLeftWorkflow is an issue leaving flight or its admitted generation.
+	EndedByLeftWorkflow = window.EndedByLeftWorkflow
+	// EndedByMovedOn is a children wait whose phase visit advanced.
+	EndedByMovedOn = window.EndedByMovedOn
 	// EndedByWindowEnd is a wait still standing at the end of the scorecard's span.
 	EndedByWindowEnd = window.EndedByWindowEnd
 )
@@ -46,7 +50,8 @@ const (
 // WaitEnders is every word a wait on another issue ends by, in the order the output lists them.
 // A word no wait of the window ended by stands at no waits.
 var WaitEnders = []string{
-	EndedByBlockerDone, EndedByLinkRemoved, EndedByChildrenClosed, EndedByGateClosed, EndedByWindowEnd,
+	EndedByBlockerDone, EndedByLinkRemoved, EndedByChildrenClosed, EndedByGateClosed,
+	EndedByLeftWorkflow, EndedByMovedOn, EndedByWindowEnd,
 }
 
 // RemovalCauses is every cause a pull request leaves a merge queue by other than its merge, in

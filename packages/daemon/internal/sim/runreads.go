@@ -103,9 +103,12 @@ func (r *run) readReaders() {
 	r.holderMarked = newIssueSet(len(r.order))
 	r.lineIn = newIssueSet(len(r.order))
 	r.lineMarked = newIssueSet(len(r.order))
+	r.waitsDirty = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
 	for _, reader := range r.order {
-		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
+		reader.measuresWaits = len(reader.stages) > 0 ||
+			len(r.children[reader.key]) > 0 && stoodInLine(r.w, reader.in)
+		if !reader.measuresWaits && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
 			continue
 		}
 		reader.kept = true
@@ -121,6 +124,10 @@ func (r *run) readReaders() {
 			r.lineChanged(reader)
 			r.wake(reader)
 		}
+		if reader.measuresWaits && len(reader.stages) == 0 {
+			r.active.add(reader.place)
+			r.schedule(event{at: r.now, kind: passMeasure})
+		}
 	}
 	for _, iss := range r.order {
 		if len(iss.runReaders) == 0 && len(iss.recordReaders) == 0 {
@@ -130,6 +137,24 @@ func (r *run) readReaders() {
 			if !at.IsZero() {
 				r.facts = append(r.facts, readingTurn{at: at, iss: iss})
 			}
+		}
+		// A Dispatch-only blocker or unworked parent changes waits at its own status
+		// moments, including an arrival before its first worker. These observations make
+		// no admission pass; the next ordinary pass keeps its original timing.
+		if len(iss.stages) == 0 {
+			for _, status := range iss.in.Status {
+				r.schedule(event{at: status.At, kind: passMeasure})
+			}
+		}
+		if r.lengths != nil || len(iss.stages) == 0 {
+			continue
+		}
+		last := iss.stages[len(iss.stages)-1]
+		if last.terminal != parked {
+			continue
+		}
+		if close := recordedDone(iss.in); close.After(last.exit) {
+			r.schedule(event{at: close, kind: passMeasure})
 		}
 	}
 	slices.SortFunc(r.facts, func(a, b readingTurn) int { return a.at.Compare(b.at) })
@@ -419,9 +444,11 @@ func (r *run) changed(readers []*issueRun) {
 	for _, each := range readers {
 		each.heldRead, each.stateRead, each.recorded = false, false, false
 		r.linesRead, r.recordsRead, r.stopsRead = false, false, false
-		if len(each.stages) > 0 {
+		if each.measuresWaits {
 			r.active.add(each.place)
-			r.lineChanged(each)
+			if len(each.stages) > 0 {
+				r.lineChanged(each)
+			}
 		}
 		if each.slot {
 			r.holdersRead = false

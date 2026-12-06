@@ -189,15 +189,14 @@ func (r *run) record() {
 // a turn while the piece it runs stands inside one of its turns (readTurn), as the record reads
 // a turn from the turns it holds and not from the segment around them.
 func (r *run) recordStand(iss *issueRun) {
+	r.waitsDirty.add(iss.place)
 	if !iss.flight.flying && len(iss.course.States) == 0 {
 		return
 	}
 	kind := ""
-	var since time.Time
 	if iss.flight.flying || r.due(iss) {
-		kind, since = r.heldOf(iss)
+		kind, _ = r.heldOf(iss)
 	}
-	r.recordWait(iss, kind, since)
 	if !iss.flight.flying {
 		// An issue out of flight holds a slot only where a down span of the daemon or a pause
 		// of its project holds the pass that gives back the slot of an issue that has left
@@ -277,55 +276,222 @@ func (r *run) placeOf(iss *issueRun, stand Stand) placed {
 	return place
 }
 
-// recordWait opens and closes the issue's waits on another issue as the run meets them: a wait
-// of another kind than the one standing before it ends that one, with the word that ended it
-// (WaitEnders). A wait on a hold or on a person is no wait on another issue and is counted in
-// none.
-func (r *run) recordWait(iss *issueRun, kind string, since time.Time) {
-	if iss.waitKind == kind {
-		return
-	}
-	if at := len(iss.course.Waits) - 1; at >= 0 && iss.course.Waits[at].End.IsZero() {
-		iss.course.Waits[at].End = r.now
-		iss.course.Waits[at].EndedBy = r.endedBy(iss, iss.waitKind)
-	}
-	iss.waitKind = kind
-	if !waitOnAnIssue(kind) {
-		return
-	}
-	start := since
-	if start.IsZero() || start.After(r.now) {
-		start = r.now
-	}
-	iss.course.Waits = append(iss.course.Waits, Waited{Start: start})
+// waitVisit identifies the phase visit a children wait began in. Pausing and resuming the
+// same piece is no advancement; a parent stopped for its children stands in awaiting_children.
+type waitVisit struct {
+	stage, piece int
+	phase        phase.Phase
+	entry        *window.Entry
 }
 
-// waitOnAnIssue says whether a wait of kind is a wait on another issue, which R4 counts: a
-// blocked_by link, an open child, and the design gate of the issue's tree, which its root's
-// design holds.
-func waitOnAnIssue(kind string) bool {
-	return kind == WaitLink || kind == WaitChildren || kind == WaitGate
+// waitCourse is one kind's place in the issue's measured waits and the visit and tree it
+// began in. The open flag keeps index zero usable without a sentinel or an allocation.
+type waitCourse struct {
+	open        bool
+	index       int
+	visit       waitVisit
+	tree        string
+	inFlight    bool
+	endedAtGate bool
 }
 
-// endedBy is the word that ended the wait of kind standing over the issue at the run's moment:
-// the blocker finishing or the link coming off for a link wait, the last child closing or the
-// parent link coming off for a children wait, and the gate closing for a gate wait.
-func (r *run) endedBy(iss *issueRun, kind string) string {
-	switch kind {
-	case WaitGate:
-		return EndedByGateClosed
-	case WaitLink:
-		if slices.ContainsFunc(iss.in.BlockedBy, func(l window.BlockLink) bool { return standing(l.From, l.To, r.now) }) {
-			return EndedByBlockerDone
-		}
-		return EndedByLinkRemoved
-	case WaitChildren:
-		if slices.ContainsFunc(r.children[iss.key], func(l childLink) bool { return standing(l.from, l.to, r.now) }) {
-			return EndedByChildrenClosed
-		}
-		return EndedByLinkRemoved
+func (w *waitCourse) begin(iss *issueRun, at time.Time, visit waitVisit, tree string) {
+	w.open, w.index, w.visit, w.tree, w.inFlight = true, len(iss.course.Waits), visit, tree, iss.flight.flying
+	iss.course.Waits = append(iss.course.Waits, Waited{Start: at})
+}
+
+func (w *waitCourse) end(iss *issueRun, at time.Time, cause string) {
+	wait := &iss.course.Waits[w.index]
+	wait.End, wait.EndedBy = at, cause
+	w.open, w.endedAtGate = false, cause == EndedByGateClosed
+}
+
+// recordWaits reads only courses changed at this instant, once all its events have settled.
+// In particular a gate event cannot beat a child completion merely by preceding its event.
+func (r *run) recordWaits() {
+	for iss := range r.each(r.waitsDirty) {
+		r.recordWait(iss)
+		r.waitsDirty.drop(iss.place)
 	}
-	return ""
+}
+
+// recordWait measures links and children independently of waitingOn's admission judgement.
+// Holds, gates and asks are not waits on another issue (recordWaits). A newly eligible course
+// starts now, including at the window's start for a wait already standing there.
+func (r *run) recordWait(iss *issueRun) {
+	openLinks, removed := false, false
+	for _, key := range iss.linkBlockers {
+		if !slices.ContainsFunc(iss.in.BlockedBy, func(link window.BlockLink) bool {
+			return link.Blocker == key && standing(link.From, link.To, r.now)
+		}) {
+			removed = true
+		}
+	}
+	iss.linkBlockers = iss.linkBlockers[:0]
+	for _, link := range iss.in.BlockedBy {
+		if standing(link.From, link.To, r.now) && !r.blockerDone(link.Blocker) {
+			openLinks = true
+			iss.linkBlockers = append(iss.linkBlockers, link.Blocker)
+		}
+	}
+	visit := r.waitVisit(iss)
+	if iss.linkWait.open {
+		// raw.linkWaits: leaving flight wins a tie; otherwise a removed link among
+		// the previously unfinished blockers wins over blocker completion.
+		switch {
+		case !iss.flight.flying:
+			iss.linkWait.end(iss, r.now, EndedByLeftWorkflow)
+		case !openLinks:
+			cause := EndedByBlockerDone
+			if removed {
+				cause = EndedByLinkRemoved
+			}
+			iss.linkWait.end(iss, r.now, cause)
+		}
+	}
+	if !iss.linkWait.open && openLinks && iss.flight.flying && measuredWaitPhase(visit.phase) {
+		iss.linkWait.begin(iss, r.now, visit, "")
+	}
+	if len(r.children[iss.key]) == 0 && !iss.childrenWait.open {
+		return
+	}
+
+	tree := r.treeOf(iss)
+	_, openChildren := r.openChildSince(iss, time.Time{})
+	if iss.childrenWait.open {
+		wait := &iss.childrenWait
+		// raw.childrenWaitEnd's stable tie order is child closure or reparenting,
+		// then a gate close (except in awaiting_children), then the visit's exit.
+		switch {
+		case !openChildren:
+			wait.end(iss, r.now, EndedByChildrenClosed)
+		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(iss, wait):
+			wait.end(iss, r.now, EndedByGateClosed)
+		case wait.visit.stage != visit.stage || wait.inFlight && !iss.flight.flying ||
+			wait.visit.stage < 0 && leftByRecord(iss.in, r.now):
+			wait.end(iss, r.now, EndedByLeftWorkflow)
+		case wait.visit != visit:
+			wait.end(iss, r.now, EndedByMovedOn)
+		}
+	}
+	if !iss.childrenWait.open && r.childrenWaiting(iss, tree) {
+		// A gate-ended course can reopen only under an open gate in the same visit,
+		// as raw.childrenWaitAgain requires. A new awaiting_children visit is
+		// independent of that gate under main's StartedParents judgement.
+		wait := &iss.childrenWait
+		gateOpen, _ := r.gateOf(tree)
+		if gateOpen || wait.visit != visit || !wait.endedAtGate {
+			wait.begin(iss, r.now, visit, tree)
+		}
+	}
+}
+
+// blockerDone follows raw.linkWaits: a missing or parked blocker is not done. Work the run
+// drives completes at its own close; a blocker it runs no work of keeps Dispatch's status.
+func (r *run) blockerDone(key string) bool {
+	blocker := r.issues[key]
+	if blocker == nil {
+		return false
+	}
+	if len(blocker.stages) > 0 {
+		if !blocker.out || blocker.inStage(r.now) {
+			return false
+		}
+		done := r.doneOf(blocker)
+		return !done.IsZero() && !done.After(r.now)
+	}
+	return inForce(blocker.in.Status, r.now, func(s window.StatusAt) (time.Time, string) {
+		return s.At, s.Status
+	}) == "done"
+}
+
+// measuredWaitPhase is raw.measuredPhase's opening boundary for a link wait. A wait already
+// open survives later phase advancement until flight or the last unfinished blocker ends it.
+func measuredWaitPhase(at phase.Phase) bool {
+	switch at {
+	case phase.Admitted, phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.AwaitingChildren:
+		return true
+	}
+	return false
+}
+
+func (r *run) waitVisit(iss *issueRun) waitVisit {
+	visit := waitVisit{stage: iss.stage, piece: iss.piece, phase: iss.standsAt()}
+	if stage := iss.current(); stage != nil {
+		visit.piece = min(visit.piece, len(stage.pieces)-1)
+		if iss.standsAtAdmitted() {
+			visit.piece, visit.phase = -1, phase.Admitted
+		} else if r.holdsStarted && !iss.running && iss.ran > 0 {
+			visit.phase = phase.AwaitingChildren
+		}
+	}
+	if !iss.inStage(r.now) && !r.unworkedAdmission(iss).IsZero() {
+		visit.stage, visit.piece, visit.phase, visit.entry = -1, -1, phase.Admitted, iss.entryAt(r.now)
+	}
+	return visit
+}
+
+// childrenWaiting reuses the chosen rule's eligibility, not the first hold admission meets.
+// An admitted issue needs no worker start or even a work segment to wait for its children.
+func (r *run) childrenWaiting(iss *issueRun, tree string) bool {
+	if _, held := r.startedHold(iss, tree); held {
+		return true
+	}
+	if _, held := r.retroHold(iss); held {
+		return true
+	}
+	arrived := iss.arrived()
+	admitted := iss.inStage(r.now) && iss.standsAtAdmitted()
+	if !iss.inStage(r.now) {
+		arrived = r.unworkedAdmission(iss)
+		admitted = !arrived.IsZero()
+	}
+	if open, since := r.gateOf(tree); admitted && open {
+		_, held := r.firstPhaseHold(iss, tree, since, arrived)
+		return held
+	}
+	return false
+}
+
+// unworkedAdmission is the admission currently standing in a generation the run runs no work
+// of. Dispatch data alone is no arrival: the issue must have reached this project's line and
+// still stand at admitted, before any phase advancement or exit.
+func (r *run) unworkedAdmission(iss *issueRun) time.Time {
+	if !stoodInLine(r.w, iss.in) || leftByRecord(iss.in, r.now) {
+		return time.Time{}
+	}
+	arrived := arrivalOf(iss.in)
+	if entry := iss.entryAt(r.now); entry != nil {
+		if !iss.unworked(entry) {
+			return time.Time{}
+		}
+		arrived = entry.At
+	} else if len(iss.stages) > 0 {
+		return time.Time{}
+	}
+	if arrived.IsZero() || arrived.After(r.now) {
+		return time.Time{}
+	}
+	for _, move := range iss.in.Timeline.Moves {
+		if !move.At.Before(arrived) && !move.At.After(r.now) && move.To != string(phase.Admitted) {
+			return time.Time{}
+		}
+	}
+	return arrived
+}
+
+func (r *run) waitGateClosed(iss *issueRun, wait *waitCourse) bool {
+	root := r.w.Issues[wait.tree]
+	if root == nil {
+		return false
+	}
+	start := iss.course.Waits[wait.index].Start
+	for _, gate := range root.Gates {
+		if gate.Kind == "closed" && gate.At.After(start) && !gate.At.After(r.now) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordStart puts the issue's wait in the admission line before the start the run is making
@@ -399,6 +565,24 @@ func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
 	delete(iss.open, starting)
 }
 
+// doneOf is the close the run's course counts. An issue with no work keeps its recorded
+// close, as does an external close after the last worked stage parked; no rule moves it.
+// Link waits read the same close, rather than treating parking itself as completion.
+func (r *run) doneOf(iss *issueRun) time.Time {
+	if len(iss.stages) == 0 {
+		return recordedDone(iss.in)
+	}
+	if r.lengths == nil && iss.out && iss.current() == nil {
+		last := iss.stages[len(iss.stages)-1]
+		if last.terminal == parked {
+			if close := recordedDone(iss.in); close.After(last.exit) {
+				return maxTime(close, iss.exited)
+			}
+		}
+	}
+	return iss.done
+}
+
 // timeline is the run's own work as the measures read it (Timeline): each issue's course, each
 // repository's merge queue, and the line's order under the run's own priority rule.
 func (r *run) timeline() Timeline {
@@ -413,21 +597,7 @@ func (r *run) timeline() Timeline {
 		iss := r.issues[key]
 		course := &iss.course
 		course.Todo = arrivalOf(iss.in)
-		course.Done, course.InLine = iss.done, stoodInLine(r.w, iss.in)
-		if len(iss.stages) == 0 {
-			// An issue the run runs no work of is done where the record shows it done: no
-			// rule moves it, and the scorecard gives such issues apart (DoneWithoutWork).
-			course.Done = recordedDone(iss.in)
-		} else if r.lengths == nil && iss.out && iss.current() == nil {
-			// A Dispatch-only close after the last worked stage parked is external: the
-			// run moves that stage's leave, not a later close with no work behind it.
-			last := iss.stages[len(iss.stages)-1]
-			if last.terminal == parked {
-				if close := recordedDone(iss.in); close.After(last.exit) {
-					course.Done = maxTime(close, iss.exited)
-				}
-			}
-		}
+		course.Done, course.InLine = r.doneOf(iss), stoodInLine(r.w, iss.in)
 		for _, slot := range iss.slots {
 			course.Slots = append(course.Slots, slot.Taken)
 		}

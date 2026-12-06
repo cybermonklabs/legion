@@ -390,14 +390,15 @@ const (
 )
 
 // The words that end a wait which both the reader and a run write (Wait.EndedBy): the blocker
-// is done, the link that held it is gone, the open children closed, the tree's design gate
-// closed, and the window's end cut a wait that never ended. The reader writes words of its
-// own besides these, which a run reads as they stand.
+// is done, its link is gone, the children closed, the gate closed, the issue left the workflow,
+// its phase visit advanced, or the window's end cut a wait that never ended.
 const (
 	EndedByBlockerDone    = "blocker_done"
 	EndedByLinkRemoved    = "link_removed"
 	EndedByChildrenClosed = "children_closed"
 	EndedByGateClosed     = "gate_closed"
+	EndedByLeftWorkflow   = "left_workflow"
+	EndedByMovedOn        = "moved_on"
 	EndedByWindowEnd      = "window_end"
 )
 

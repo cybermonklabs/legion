@@ -605,7 +605,15 @@ These are the measures of the spec's R4, each over the window, in a run's output
 
 - **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
 
-- **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, and `window_end` for a wait still standing at the window's end.
+- **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
+  Link waits and children waits count independently, even when they overlap.
+  A design-gate wait, a hold and a wait on a person count in neither.
+  A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
+  A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
+  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow (`left_workflow`) or when its phase visit advances (`moved_on`).
+  A gate-ended wait can reopen when the gate opens again; each new course starts at that moment, never at an earlier link's start.
+  At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
+  For children, the last child's close or move wins over gate closure, which wins over the visit's exit.
 
 - **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.

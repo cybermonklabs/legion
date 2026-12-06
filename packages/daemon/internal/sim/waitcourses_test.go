@@ -1,0 +1,288 @@
+package sim
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// waitFactIssue is a Dispatch issue that never reached Legion's line: a blocker or an
+// unreleased child, whose status changes still end another issue's wait.
+func waitFactIssue(t *testing.T, key, closed string) *window.Issue {
+	t.Helper()
+	in := &window.Issue{Key: key, Project: "ACME", Status: []window.StatusAt{{At: at(t, "09:00"), Status: "backlog"}}}
+	if closed != "" {
+		in.Status = append(in.Status, window.StatusAt{At: at(t, closed), Status: "done"})
+	}
+	return in
+}
+
+func requireWaitHours(t *testing.T, got Scorecard, want map[string]WaitHours) {
+	t.Helper()
+	for cause, waited := range got.Waits {
+		if waited != want[cause] {
+			t.Errorf("waits[%s] = %+v; want %+v", cause, waited, want[cause])
+		}
+	}
+	for cause, waited := range want {
+		if _, held := got.Waits[cause]; !held {
+			t.Errorf("waits[%s] is absent; want %+v", cause, waited)
+		}
+	}
+}
+
+// The child is already in flight when its link starts at 10:00. Its architect's work
+// continues through both the link wait and the tree gate's close from 11:00 to 11:30.
+func TestATreeGateDoesNotSplitAStandingLinkWait(t *testing.T) {
+	t.Parallel()
+	root := waitFactIssue(t, "ACME-1", "")
+	root.Gates = append(openedGate(t, "09:00"),
+		window.GateEvent{At: at(t, "11:00"), Kind: "closed", Artifact: "art-1", Version: 1},
+		window.GateEvent{At: at(t, "11:30"), Kind: "opened", Artifact: "art-1", Version: 1, Open: true})
+	child := fixtureIssue(t, "ACME-2", "09:00", work(t, phase.Admitted, "09:00", "13:00"))
+	child.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "09:00")}}
+	child.BlockedBy = []window.BlockLink{{Blocker: "ACME-3", From: at(t, "10:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, root, child, waitFactIssue(t, "ACME-3", "12:00")),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 2}})
+}
+
+func TestAHoldDoesNotSplitAStandingLinkWait(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "13:00"))
+	in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
+	in.Holds = []window.HoldSpan{{Start: at(t, "11:00"), End: at(t, "11:30")}}
+	got := runFixture(t, fixtureWindow(t, 2, in, waitFactIssue(t, "ACME-2", "12:00")),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 2}})
+}
+
+func TestALinkAndAChildrenWaitEndFromTheirOwnFacts(t *testing.T) {
+	t.Parallel()
+	parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "14:00"))
+	parent.Gates = openedGate(t, "09:00")
+	parent.BlockedBy = []window.BlockLink{{Blocker: "ACME-3", From: at(t, "10:30")}}
+	child := waitFactIssue(t, "ACME-2", "12:30")
+	child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "10:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, parent, child, waitFactIssue(t, "ACME-3", "12:00")),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{
+		EndedByBlockerDone: {Count: 1, Hours: 1.5}, EndedByChildrenClosed: {Count: 1, Hours: 2.5},
+	})
+}
+
+func TestAChildrenWaitReopensAtTheGatesNewOpening(t *testing.T) {
+	t.Parallel()
+	parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "14:00"))
+	parent.Gates = append(openedGate(t, "09:00"),
+		window.GateEvent{At: at(t, "11:00"), Kind: "closed", Artifact: "art-1", Version: 1},
+		window.GateEvent{At: at(t, "11:30"), Kind: "opened", Artifact: "art-1", Version: 1, Open: true})
+	child := waitFactIssue(t, "ACME-2", "13:00")
+	child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "10:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, parent, child),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{
+		EndedByGateClosed: {Count: 1, Hours: 1}, EndedByChildrenClosed: {Count: 1, Hours: 1.5},
+	})
+}
+
+func TestAParkedStageEndsItsLinkWaitByLeavingTheWorkflow(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "11:00"))
+	in.Timeline.Leaves[0].Status = "backlog"
+	in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, in, waitFactIssue(t, "ACME-2", "")),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{"left_workflow": {Count: 1, Hours: 1}})
+	if !got.Issues[in.Key].Done.IsZero() {
+		t.Errorf("parked issue is done at %s", got.Issues[in.Key].Done)
+	}
+}
+
+// An own hold leaves work under way running. The open child cannot stop that work
+// through the prioritized hold, but its independent wait ends when planning advances.
+func TestAPhaseAdvancementEndsAChildrenWaitAsMovedOn(t *testing.T) {
+	t.Parallel()
+	parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "09:00", "11:00"),
+		work(t, phase.Implementing, "11:00", "13:00"))
+	parent.Gates = openedGate(t, "09:00")
+	parent.Holds = []window.HoldSpan{{Start: at(t, "09:30"), End: at(t, "12:00")}}
+	child := waitFactIssue(t, "ACME-2", "14:00")
+	child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "10:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, parent, child),
+		Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{
+		"moved_on": {Count: 1, Hours: 1}, EndedByChildrenClosed: {Count: 1, Hours: 3},
+	})
+}
+
+func TestAnAdmittedIssueCountsItsChildrenWaitBeforeAnyWorkerStarts(t *testing.T) {
+	t.Parallel()
+	for _, noWork := range []bool{false, true} {
+		name := "work waiting for capacity"
+		if noWork {
+			name = "no work yet"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			parent := fixtureIssue(t, "ACME-1", "10:00")
+			parent.Timeline.Entries = entered(t, parent.Key, "10:00")
+			parent.Gates = openedGate(t, "10:00")
+			if !noWork {
+				parent.Timeline.Segments = []window.WorkSegment{work(t, phase.Planning, "10:00", "11:00")}
+				parent.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "done"}}
+			}
+			child := waitFactIssue(t, "ACME-2", "12:00")
+			child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "09:30")}}
+			busy := fixtureIssue(t, "ACME-3", "09:00", work(t, phase.Planning, "09:00", "13:00"))
+			unarrived := waitFactIssue(t, "ACME-4", "")
+			unarrived.Gates = openedGate(t, "09:00")
+			otherChild := waitFactIssue(t, "ACME-5", "12:00")
+			otherChild.Parents = []window.ParentLink{{Parent: unarrived.Key, From: at(t, "09:30")}}
+			got := runFixture(t, fixtureWindow(t, 1, parent, child, busy, unarrived, otherChild),
+				Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+			requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByChildrenClosed: {Count: 1, Hours: 2}})
+			if noWork && !got.Issues[parent.Key].FirstStart.IsZero() {
+				t.Errorf("issue with no work started at %s", got.Issues[parent.Key].FirstStart)
+			} else if !noWork && !got.Issues[parent.Key].FirstStart.Equal(at(t, "13:00")) {
+				t.Errorf("first worker started at %s; want 13:00", got.Issues[parent.Key].FirstStart)
+			}
+		})
+	}
+}
+
+// Main ignores a link for admission past review, and the record opens no link wait
+// there. The standing link becomes measurable only at the next day's return to planning.
+func TestAWaitOpenedOnALaterDayAddsNoHoursToTheFirstDay(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00")
+	next := at(t, "10:00").Add(24 * time.Hour)
+	in.Timeline.Segments = []window.WorkSegment{
+		{Phase: string(phase.Accepting), Start: at(t, "09:00"), End: next, EndedBy: "move"},
+		{Phase: string(phase.Planning), Start: next, End: next.Add(time.Hour), EndedBy: "move"},
+	}
+	in.Timeline.Leaves = []window.Leave{{At: next.Add(time.Hour), Status: "done"}}
+	in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
+	blocker := waitFactIssue(t, "ACME-2", "")
+	blocker.Status = append(blocker.Status, window.StatusAt{At: next.Add(2 * time.Hour), Status: "done"})
+	w := fixtureWindow(t, 2, in, blocker)
+	w.To = w.To.Add(24 * time.Hour)
+	got := runFixture(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 2}})
+	if got.Scorecard.FirstDay == nil {
+		t.Fatal("first-day scorecard is absent")
+	}
+	requireWaitHours(t, *got.Scorecard.FirstDay, nil)
+}
+
+func TestWaitEndCausesFollowTheRecordsTieOrder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, kind, cause        string
+		remove, closeGate, leave bool
+	}{
+		{name: "link removal beats blocker completion", kind: WaitLink, remove: true, cause: EndedByLinkRemoved},
+		{name: "leaving flight beats link removal and completion", kind: WaitLink, remove: true, leave: true, cause: "left_workflow"},
+		{name: "last child beats gate closure and leaving", kind: WaitChildren, closeGate: true, leave: true, cause: EndedByChildrenClosed},
+		{name: "gate closure beats leaving", kind: WaitChildren, closeGate: true, leave: true, cause: EndedByGateClosed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			end := "13:00"
+			if row.leave {
+				end = "12:00"
+			}
+			in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", end))
+			in.Gates = openedGate(t, "09:00")
+			closed := "12:00"
+			if row.cause == EndedByGateClosed {
+				closed = ""
+			}
+			other := waitFactIssue(t, "ACME-2", closed)
+			if row.kind == WaitLink {
+				in.BlockedBy = []window.BlockLink{{Blocker: other.Key, From: at(t, "10:00")}}
+				if row.remove {
+					in.BlockedBy[0].To = at(t, "12:00")
+				}
+			} else {
+				other.Parents = []window.ParentLink{{Parent: in.Key, From: at(t, "10:00")}}
+			}
+			if row.closeGate {
+				in.Gates = append(in.Gates, window.GateEvent{
+					At: at(t, "12:00"), Kind: "closed", Artifact: "art-1", Version: 1,
+				})
+			}
+			got := runFixture(t, fixtureWindow(t, 2, in, other),
+				Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+			requireWaitHours(t, got.Scorecard, map[string]WaitHours{row.cause: {Count: 1, Hours: 2}})
+		})
+	}
+}
+
+func TestAMovedOutChildClosesTheChildrenWait(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "13:00"))
+	in.Gates = openedGate(t, "09:00")
+	child := waitFactIssue(t, "ACME-2", "")
+	child.Parents = []window.ParentLink{{Parent: in.Key, From: at(t, "10:00"), To: at(t, "12:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, in, child),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByChildrenClosed: {Count: 1, Hours: 2}})
+}
+
+func TestAnInitialLinkWaitAndItsLaterReopenCountOnlyTheirOwnHours(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "17:00"))
+	in.Gates = openedGate(t, "09:00")
+	in.Holds = []window.HoldSpan{{Start: at(t, "11:00"), End: at(t, "11:30")}}
+	in.BlockedBy = []window.BlockLink{
+		{Blocker: "ACME-2", From: at(t, "09:30"), To: at(t, "12:00")},
+		{Blocker: "ACME-2", From: at(t, "14:00"), To: at(t, "16:00")},
+	}
+	w := fixtureWindow(t, 2, in, waitFactIssue(t, "ACME-2", ""))
+	w.From, w.Before = at(t, "10:00"), window.Duration(2*time.Hour)
+	got := runFixture(t, w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByLinkRemoved: {Count: 2, Hours: 4}})
+}
+
+func TestAMissingOrParkedBlockerDoesNotCountAsCompleted(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		name := "parked"
+		if missing {
+			name = "missing"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "14:00"))
+			in.Gates = openedGate(t, "09:00")
+			in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
+			w := fixtureWindow(t, 2, in)
+			w.To = at(t, "13:00")
+			if !missing {
+				blocker := fixtureIssue(t, "ACME-2", "09:00", work(t, phase.Planning, "09:00", "12:00"))
+				blocker.Timeline.Leaves[0].Status = "backlog"
+				w.Issues[blocker.Key] = blocker
+			}
+			got := runFixture(t, w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+			requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByWindowEnd: {Count: 1, Hours: 3}})
+		})
+	}
+}
+
+func TestAParkedBlockersLaterDispatchCloseEndsItsLinkWait(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "15:00"))
+	in.Gates = openedGate(t, "09:00")
+	in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
+	blocker := fixtureIssue(t, "ACME-2", "09:00", work(t, phase.Planning, "09:00", "12:00"))
+	blocker.Timeline.Leaves[0].Status = "backlog"
+	blocker.Status = append(blocker.Status,
+		window.StatusAt{At: at(t, "12:00"), Status: "backlog"},
+		window.StatusAt{At: at(t, "12:30"), Status: "done"})
+	got := runFixture(t, fixtureWindow(t, 2, in, blocker),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 2.5}})
+}

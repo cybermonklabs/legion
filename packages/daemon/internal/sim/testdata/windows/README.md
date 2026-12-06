@@ -38,7 +38,9 @@ In a run every issue in flight has a pod; in a record an issue has one while the
 `pastReview` counts the issues standing in accepting, retro or merging, those holding a slot apart from those holding none.
 `lineWait.firstStart` is the time each first start waited in the line and `lineWait.return` the time each later start waited, both as a median and a 90th percentile by nearest rank, over every start of the run.
 `loops[<cause>]` counts the rounds of the send-back loops of that cause and their hours, from the move back to the issue's return into the phase it left.
-`waits[<ended by>]` counts the waits on another issue a started issue stood in, by what ended each.
+`waits[<ended by>]` counts link waits in flight and eligible children waits independently, including a parent's children wait before its first worker starts.
+A design gate, a hold and an ask are not themselves waits on another issue.
+Each reopened course starts when it becomes eligible again, without reusing earlier hours.
 `urgent.P0` and `urgent.P1` count the issues that reached the line at that priority and the minutes from that moment to the first slot and to done.
 `priorityTaken` is the share of the pairs of a slot holder and an issue that waits for a slot in which the waiting issue stands above the holder in the line's order, averaged over the window's four hours, read in the run's own order, in the recorded releases' order (`rank`) and in today's banded order (`priorityFirst`).
 `queue[<repository>]` gives the minutes from a pull request's entry into the merge queue to its merge and to its removal, the groups the queue built again and the removals by cause.

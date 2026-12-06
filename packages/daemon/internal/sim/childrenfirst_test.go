@@ -235,6 +235,7 @@ func TestChildrenFirstReadsTheGateOfTheTreeTheEntryNames(t *testing.T) {
 	for _, gates := range []struct {
 		name             string
 		other, ownGateOf func(t *testing.T) []window.GateEvent
+		waits            WaitHours
 	}{
 		{
 			// ACME-1's gate never opens; ACME-2's, registered closed by its architect at 10:15,
@@ -242,6 +243,7 @@ func TestChildrenFirstReadsTheGateOfTheTreeTheEntryNames(t *testing.T) {
 			name:      "the other tree's gate stands closed",
 			other:     func(t *testing.T) []window.GateEvent { return gateEvents(t, "09:00", "") },
 			ownGateOf: func(t *testing.T) []window.GateEvent { return gateEvents(t, "10:15", "11:00") },
+			waits:     WaitHours{Count: 1, Hours: 1.5},
 		},
 		{
 			// ACME-1's gate is open throughout; ACME-2's holds no row from its entry at 10:00
@@ -252,6 +254,10 @@ func TestChildrenFirstReadsTheGateOfTheTreeTheEntryNames(t *testing.T) {
 				return []window.GateEvent{{At: at(t, "09:00"), Kind: "registered", Artifact: "art-0", Step: "spec", Version: 1, Open: true}}
 			},
 			ownGateOf: func(t *testing.T) []window.GateEvent { return gateEvents(t, "10:15", "11:00") },
+			// ACME-1 is admitted at 09:00 with no work of its own yet. Its open
+			// gate makes it wait on ACME-2 until that issue closes at 13:30:
+			// another 4.5 hours, beside ACME-2's 1.5-hour wait on ACME-3.
+			waits: WaitHours{Count: 2, Hours: 6},
 		},
 	} {
 		for _, row := range []struct {
@@ -272,7 +278,7 @@ func TestChildrenFirstReadsTheGateOfTheTreeTheEntryNames(t *testing.T) {
 					"ACME-2": row.own,
 					"ACME-3": ran(t, "11:00", []string{"11:00-12:30"}, "12:30"),
 				})
-				if waits, want := childrenWaitsOf(got), (WaitHours{Count: 1, Hours: 1.5}); waits != want {
+				if waits, want := childrenWaitsOf(got), gates.waits; waits != want {
 					t.Errorf("the run counted %+v of waits on children; want %+v", waits, want)
 				}
 			})

@@ -212,9 +212,14 @@ type issueRun struct {
 	course Course
 	// flight says the run counts the issue in flight: it has started and is not done.
 	flight flight
-	// waitKind is the wait the run last read standing over the issue, "" for none, by which a
-	// change of it closes the wait before it (run.recordWait).
-	waitKind string
+	// Each measured kind keeps its own open course, independently of the prioritized hold
+	// admission reads. linkBlockers is the last set of unfinished blockers, reused between
+	// readings so a removal can be distinguished from a completion (raw.linkWaits).
+	linkWait, childrenWait waitCourse
+	linkBlockers           []string
+	// measuresWaits includes an admitted parent the run runs no work of: its children wait
+	// still needs readings, but it takes no place in the admission line.
+	measuresWaits bool
 	// open is the round of a send-back loop the issue stands in, by the phase the move that
 	// opened it left, as the place of that round in course.Loops.
 	open map[phase.Phase]int
