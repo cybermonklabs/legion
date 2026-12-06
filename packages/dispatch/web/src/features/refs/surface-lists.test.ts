@@ -1030,10 +1030,11 @@ const STORED_PROSE_FIELDS = new Set([
  *  tab's, a menu item's or a filter's `label`, a picker row's `description`, the `name` of a
  *  document, a project, a job or a group, the `title` of an issue, a card, a column or a link,
  *  the `value` of an input, a filter or a measured row, and the `answer` an ask's row holds as
- *  an object - so a member of one of these names is read as a stored text only on a value
- *  reached through a field of the contract that holds it (`ContractTexts.holders`; the test
- *  "reads exactly the fields of the contract that hold one of the dashboard's own words" lists
- *  them). Every other field is read as stored wherever it is written. */
+ *  an object or a Decisions entry holds as its text - so a member of one of these names is read
+ *  as a stored text only on a value reached through a field of the contract that holds it
+ *  (`ContractTexts.holders`; the test "reads exactly the fields of the contract that hold one of
+ *  the dashboard's own words" lists them). Every other field is read as stored wherever it is
+ *  written. */
 const UI_WORD_FIELDS: readonly string[] = [
   "answer",
   "description",
@@ -2225,12 +2226,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
-    file: `${FEATURES}/ask-body/AskBody.tsx`,
-    holds:
-      "the page's own word for an answer, or for saving a changed answer, the label of the ask form's answer button (`ASK_FORM_WORDS`)",
-    written: "answerLabel",
-  },
-  {
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
@@ -2264,12 +2259,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
-    holds:
-      "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
-    written: "CONTROL_LABELS.answer",
-  },
-  {
-    file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
   },
@@ -2278,11 +2267,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the issue's title, joined to its key for the words the words filter matches and the batched name read's citations are read from, drawn nowhere (`nodeWords`)",
     written: "title",
-  },
-  {
-    file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
-    holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
-    written: "CONTROL_LABELS.answer",
   },
   {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
@@ -2341,12 +2325,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "a reference's name by the naming rule (`useReferenceLabel`): its target's title, cut and marked edited, or the page's own deleted line",
     written: "named",
-  },
-  {
-    file: `${FEATURES}/refs/post-citation.ts`,
-    holds:
-      "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
-    written: "kind",
   },
   {
     file: `${FEATURES}/verification/VerificationTab.tsx`,
@@ -3050,7 +3028,7 @@ describe("the walk reads the dashboard's source", () => {
     // one too many - a schema's own name, a key of an operation - would read it as one on any
     // value reached through a member so named.
     const holders: Readonly<Record<string, readonly string[]>> = {
-      answer: ["asks"],
+      answer: ["asks", "entries"],
       description: ["options", "priorities"],
       label: ["options"],
       name: ["linked_from", "links"],
