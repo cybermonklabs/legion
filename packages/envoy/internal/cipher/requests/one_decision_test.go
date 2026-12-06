@@ -29,6 +29,7 @@ func TestFiftyConcurrentDecisionsOfOneRequestCommitOne(t *testing.T) {
 		t.Fatalf("Create = %+v, %v; want a pending request with a record", req, err)
 	}
 	persons := []string{"bob@example.com", "carol@example.com"}
+	shown := m.scopeForDecision(ctx, *req.RecordID)
 	sessions := make([]store.BrowserSessionRef, len(persons))
 	for i, login := range persons {
 		if sessions[i], err = m.signInToThePage(ctx, login); err != nil {
@@ -53,7 +54,7 @@ func TestFiftyConcurrentDecisionsOfOneRequestCommitOne(t *testing.T) {
 		calls[k].person, calls[k].approve = persons[who], k/len(persons)%2 == 0
 		wg.Go(func() {
 			<-start
-			calls[k].decision, calls[k].err = m.ApplyPageDecision(ctx, *req.RecordID, calls[k].approve, sessions[who])
+			calls[k].decision, calls[k].err = m.ApplyPageDecision(ctx, *req.RecordID, calls[k].approve, sessions[who], shown)
 		})
 	}
 	close(start)

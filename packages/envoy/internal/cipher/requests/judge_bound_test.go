@@ -105,7 +105,7 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
 			approve := func() (Decision, error) {
-				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(ctx, *req.RecordID))
 			}
 
 			var approval callAnswer[Decision]
@@ -243,7 +243,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 		t.Fatalf("JudgeRequestState = %q, %v; want pending", state, err)
 	}
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 
@@ -273,7 +273,7 @@ func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 	asked := log.questions()

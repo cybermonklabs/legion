@@ -105,7 +105,7 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			form := decision(formA, "approve")
 			expires := time.Now().Add(-time.Second).Unix()
 			form.Set("expires", strconv.FormatInt(expires, 10))
-			form.Set("token", approval.PageToken(secret, expires, form["printed"]))
+			form.Set("token", approval.PageToken(secret, expires, form["printed"], form["scope_digest"]))
 			return b.FromPage(t, "/approve", form)
 		}, http.StatusForbidden, "PAGE_EXPIRED"},
 		{"a record its page did not print", func(t *testing.T) ciphertest.Response {
@@ -118,11 +118,16 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			defer r.release(ada)
 			return b.FromPage(t, "/approve", decision(formA, "approve"))
 		}, http.StatusForbidden, "MEMBERSHIP_HELD"},
-		{"an approval of a profile the page printed otherwise", func(t *testing.T) ciphertest.Response {
+		{"SCOPE_CHANGED", func(t *testing.T) ciphertest.Response {
 			form := decision(formA, "approve")
-			form.Add("profile_digest", a.recordID+" TEST_SECRET "+strings.Repeat("0", 64))
+			form.Set("scope_digest", a.recordID+"="+strings.Repeat("0", 64))
+			expires, err := strconv.ParseInt(form.Get("expires"), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			form.Set("token", approval.PageToken(secret, expires, form["printed"], form["scope_digest"]))
 			return b.FromPage(t, "/approve", form)
-		}, http.StatusForbidden, "PROFILE_CHANGED"},
+		}, http.StatusSeeOther, "SCOPE_CHANGED"},
 		{"a decision from another origin", func(t *testing.T) ciphertest.Response {
 			return b.Post(t, "/approve", decision(formA, "approve"), elsewhere)
 		}, http.StatusForbidden, "ORIGIN_REFUSED"},
@@ -178,6 +183,10 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			driven++
 			res := row.drive(t)
 			id := res.Header.Get(answer.Header)
+			if row.code == "SCOPE_CHANGED" {
+				requireScopeRefused(t, r.rig, a, res.Status, res.Header.Get("Location"))
+				return
+			}
 			if res.Status != row.status || len(id) != 32 {
 				t.Fatalf("%s = %d with answer id %q, want %d with one:\n%s", row.name, res.Status, id, row.status, res.Body)
 			}

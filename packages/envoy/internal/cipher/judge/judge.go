@@ -175,9 +175,12 @@ type Requests interface {
 	// costs no model call.
 	JudgeRequestState(ctx context.Context, recordID string) (state string, err error)
 
+	// RecordScope captures the set used for model input and the digest both verdicts bind.
+	RecordScope(ctx context.Context, recordID string) (*policy.Set, string, error)
+
 	// ApplyJudgeDecision writes the approval and its request.judged row in one
 	// transaction, so a grant and the record of why it exists commit together or not at all.
-	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.Decision, error)
+	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (requests.Decision, error)
 
 	// LogJudged writes the request.judged row of a run that decided nothing and hands the
 	// request to its person: it ends the judge's hold in the same transaction. That is a
@@ -194,7 +197,7 @@ type Requests interface {
 	// DenyJudged ends a request the judge holds as the judge's refusal: the denial, why as
 	// its detail for the agent to read, and the request.judged row, in one transaction. It
 	// refuses a request the judge does not hold (requests.ErrJudgeHoldEnded).
-	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (requests.Decision, error)
+	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (requests.Decision, error)
 }
 
 // Options are what a Runner judges with.
@@ -288,11 +291,27 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	}
 	checks, data := r.beforeTheModel(ctx, p)
 	row := verdictRow{checks: checks, verdict: Verdict{Word: Deny}}
-	if firstFailure(checks) == nil || r.opts.SkipChecks {
-		if row.notPending = r.stillPending(ctx, p); row.notPending == "" {
-			row.asked = true
-			row.calls = r.askEachKey(ctx, data)
-			row.verdict, row.usage, row.raw, row.err = combine(row.calls)
+	failed := decidingFailure(checks)
+	mayAsk := firstFailure(checks) == nil || r.opts.SkipChecks
+	if mayAsk {
+		row.notPending = r.stillPending(ctx, p)
+	}
+	if row.notPending == "" && (mayAsk || failed != nil && failed.Final) {
+		set, digest, err := r.opts.Requests.RecordScope(ctx, p.RecordID)
+		if err != nil {
+			row.notPending = "the request's scope could not be read: " + err.Error()
+		} else {
+			row.scopeDigest = digest
+			data.Keys = make([]KeyData, 0, len(p.Decided))
+			for _, name := range p.Decided {
+				seconds, _ := set.JudgeSeconds(name)
+				data.Keys = append(data.Keys, KeyData{Name: name, JudgeSeconds: seconds, Guidance: set.Secrets[name].Guidance})
+			}
+			if mayAsk {
+				row.asked = true
+				row.calls = r.askEachKey(ctx, data)
+				row.verdict, row.usage, row.raw, row.err = combine(row.calls)
+			}
 		}
 	}
 	r.write(ctx, p, row)
@@ -458,11 +477,6 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	// once beside them, which no guidance is about.
 	set := r.opts.Policy.Get()
 	data := Data{Reason: p.Reason}
-	data.Keys = slices.Grow(data.Keys, len(p.Decided))
-	for _, name := range p.Decided {
-		seconds, _ := set.JudgeSeconds(name)
-		data.Keys = append(data.Keys, KeyData{Name: name, JudgeSeconds: seconds, Guidance: set.Secrets[name].Guidance})
-	}
 
 	if ok, detail := judgeTags(set, p); !add(checkJudgeTag, ok, detail, false) {
 		return checks, data
@@ -679,7 +693,8 @@ func (r *Runner) ask(ctx context.Context, p requests.PendingRequest, data *Data)
 
 // verdictRow is one run's outcome, and what its request.judged row is written from.
 type verdictRow struct {
-	checks []check
+	checks      []check
+	scopeDigest string
 	// asked is whether the model was asked at all: a run stopped by a check was not.
 	asked bool
 	// calls is each key's own model call, in the request's key order (askEachKey); verdict,
@@ -809,7 +824,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 	case row.asked && row.err != nil:
 		// The model gave no verdict: handed over.
 	case row.asked && row.verdict.Word == Grant:
-		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID))
+		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID), row.scopeDigest)
 		if err == nil {
 			// The transaction wrote its own request.judged row and set that row's
 			// applied from what it did, so what is left for this line is the state
@@ -884,7 +899,7 @@ func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error
 			attrs...)
 	case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) ||
 		errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, record.ErrNotApprover) ||
-		errors.Is(err, requests.ErrTargetRefused) || errors.As(err, new(record.JudgeTagRefusal)):
+		errors.Is(err, requests.ErrScopeChanged) || errors.Is(err, requests.ErrTargetRefused) || errors.As(err, new(record.JudgeTagRefusal)):
 		slog.Info("broker judge: the request was decided, expired, handed over or moved out of the judge's policy before the judge's grant landed",
 			attrs...)
 	case errors.Is(err, context.Canceled):
@@ -925,8 +940,8 @@ func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Cont
 func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verdictRow) bool {
 	modelID := r.opts.Model.ID
 	why := refusalOf(row)
-	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why); err != nil {
-		if errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) {
+	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why, row.scopeDigest); err != nil {
+		if errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, requests.ErrScopeChanged) {
 			slog.Info("broker judge: the request was decided, expired or handed over before the judge's refusal landed",
 				"record", p.RecordID, "request", p.RequestID, "model", modelID, "reason", err)
 		} else {

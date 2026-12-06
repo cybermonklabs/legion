@@ -2584,11 +2584,14 @@ type RecordDetail struct {
 	Service         string
 	Reason          string
 	LifetimeSeconds *int
-	RulesVersion    string
-	ExpiresAt       time.Time
-	RequestedAt     time.Time
-	Decided         *RecordDecision
-	Session         Session
+	// ScopeDigest and LifetimeSeconds cover the scope and effective lifetime from the
+	// same captured set as Profiles, including a default on a session-long record.
+	ScopeDigest  string
+	RulesVersion string
+	ExpiresAt    time.Time
+	RequestedAt  time.Time
+	Decided      *RecordDecision
+	Session      Session
 	// SessionProjects are the Dispatch projects the credentials the request has had name: the
 	// enrollment that asked, which the record names, and the one the request hangs off now, which
 	// an adoption rewrites (credentialsProjects). SecretProjects is the project of each requested
@@ -2600,28 +2603,14 @@ type RecordDetail struct {
 	// JudgeDeciding is whether the model judge holds the record's request now: pending, with its
 	// judge_until ahead. No person decides such a record until the judge has given it up.
 	JudgeDeciding bool
-	// Profiles is each name of an agent_secret record that the live policy serves as a profile or
-	// behind a kind of the profiles file, in the record's own order, with the target the record
-	// narrows it to: the scope a person's approval grants (recordProfiles). It is nil for a machine
-	// login and for a record of stored secrets behind no kind alone.
+	// Profiles is each requested profile, kind-bound name and Google service-account
+	// scope, including an unproxied secret's scopes, from one captured set.
 	Profiles []RecordProfile
 }
 
-// RecordProfile is one name a record asks for whose scope an approval binds: a profile, or a
-// stored secret served by its own name behind a kind (its proxy tag names one). It holds its name,
-// its entry of the profiles file as the live policy serves it (nil for such a stored secret, which
-// has none), the kind it is behind (policy.Secret.Proxy, "" for none), the hosts and the allow
-// rows of that kind as the same policy holds them (kindScope), its fingerprint
-// (policy.Secret.ProfileDigest, which for such a stored secret holds its kind), and the target the
-// record's signed request narrows it to (record.AuthorizationDetail.Target), as a refusal of a
-// target words one (record.Target.String), "" for a record that names none. Every field is read
-// from one policy set, so a page that prints a record prints one reading of each name. The scope
-// is the live one, not one frozen with the record: an approval binds its grant to the fingerprint
-// live when it is given (decidedUnder), however it was when the request was made, and a change of
-// it after the approval ends that grant (checkRelease). So what an approval can release is what
-// the live policy says, and the approval page binds a person's approval to the scope it printed by
-// carrying Digest back in its decision form, refusing the approval when the live fingerprint is
-// another.
+// RecordProfile is one requested name's scope from the captured policy set:
+// its profile, bound kind's hosts, headers and allow, and unproxied OAuth scopes.
+// Digest remains the existing grant fingerprint, not the record's ScopeDigest.
 type RecordProfile struct {
 	Name    string
 	Profile *policy.Profile
@@ -2629,7 +2618,9 @@ type RecordProfile struct {
 	// Hosts is where the name's credential may go behind its kind (kindScope): nil for a name
 	// behind no kind, empty for a profile whose own allow holds no row and so allows no request,
 	// and one host or more for every other name behind a kind.
-	Hosts []string
+	Hosts   []string
+	Headers []string
+	Scopes  []string
 	// Allow is the allow rows of the name's kind: nil for a kind with no allow, which allows any
 	// request on its hosts, and empty for one that allows none.
 	Allow  []proxyrules.Allow
@@ -2691,10 +2682,12 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	agentSecret := kind == record.KindAgentSecret
 	var enr *record.Enrollment
 	var profiles []RecordProfile
+	var set *policy.Set
 	if agentSecret {
+		set = m.Policy.Get()
 		e := body.Enrollment
 		enr = &e
-		profiles = recordProfiles(m.Policy.Get(), obj.Details)
+		profiles = recordProfiles(set, obj.Details)
 	}
 	identifiers := make([]string, len(obj.Details))
 	service := ""
@@ -2710,6 +2703,10 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 		RulesVersion: body.RulesVersion, ExpiresAt: expiresAt, RequestedAt: createdAt,
 		Session: Session{Request: requestSession, Enrollment: enrollmentSession}, SessionProjects: sessionProjects,
 		JudgeDeciding: judgeDeciding, Profiles: profiles,
+	}
+	if agentSecret {
+		detail.LifetimeSeconds = defaultLifetime(set, identifiers, body.LifetimeSeconds)
+		detail.ScopeDigest = ScopeDigest(set, detail)
 	}
 	for _, name := range identifiers {
 		if i := slices.IndexFunc(secrets, func(p SecretProject) bool { return p.Name == name }); i >= 0 {
@@ -2755,52 +2752,60 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	return detail, nil
 }
 
-// RecordProfiles reads a record's kind, the names it asks for in its own order, and, for an
-// agent_secret record, each of them the live policy serves as a profile or behind a kind:
-// ReadRecord's Kind, Identifiers and Profiles, its Profiles built the same way (recordProfiles).
-// Unlike ReadRecord, whose SecretProjects asks Dispatch for a name of a project, it asks Dispatch
-// nothing. The approval page checks every record an approval names against it before deciding any
-// (approval.Page.profilesMoved), so that check holds while Dispatch is down: a record of a private
-// project's secret, or of a profile of one, is then still checked, and left to ApplyDecision,
-// which decides it as unavailable (ErrProjectAccessUnavailable), and the approval's other records
-// are decided as ever. pgx.ErrNoRows means no such record.
-func (m *Machine) RecordProfiles(ctx context.Context, recordID string) (kind string, identifiers []string, profiles []RecordProfile, err error) {
-	var canonical string
+// RecordProfiles reads a record's scope without asking Dispatch, capturing one set
+// for its effective lifetime, every requested name's scope and its ScopeDigest.
+// It returns that set too, so the judge builds its model input from the same read.
+func (m *Machine) RecordProfiles(ctx context.Context, recordID string) (*policy.Set, RecordDetail, error) {
+	var canonical, kind string
 	var createdAt time.Time
 	if err := m.Store.Pool.QueryRow(ctx, `select body, kind, created_at from credential_requests where id=$1`, recordID).
 		Scan(&canonical, &kind, &createdAt); err != nil {
-		return "", nil, nil, err
+		return nil, RecordDetail{}, err
 	}
-	_, obj, err := m.verifiedRequest(canonical, createdAt)
+	body, obj, err := m.verifiedRequest(canonical, createdAt)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, RecordDetail{}, err
 	}
-	identifiers = make([]string, len(obj.Details))
+	set := m.Policy.Get()
+	detail := RecordDetail{RecordID: recordID, Kind: kind, LifetimeSeconds: body.LifetimeSeconds,
+		Identifiers: make([]string, len(obj.Details))}
 	for i, d := range obj.Details {
-		identifiers[i] = d.Identifier
+		detail.Identifiers[i] = d.Identifier
 	}
 	if kind == record.KindAgentSecret {
-		profiles = recordProfiles(m.Policy.Get(), obj.Details)
+		detail.Profiles = recordProfiles(set, obj.Details)
+		detail.LifetimeSeconds = defaultLifetime(set, detail.Identifiers, body.LifetimeSeconds)
+		detail.ScopeDigest = ScopeDigest(set, detail)
 	}
-	return kind, identifiers, profiles, nil
+	return set, detail, nil
 }
 
-// recordProfiles is each name of an agent_secret record's details that set, the live policy read
-// once, serves as a profile or behind a kind, in the details' order, with its kind's hosts and allow
-// rows from the same set's rules and the target its detail narrows it to (RecordProfile): the
-// scope an approval grants, which ReadRecord prints and RecordProfiles answers alike, so what the
-// approval page printed and what its approval is checked against are one reading of the record. A
-// stored secret its proxy tag puts behind a kind has a fingerprint of its own, which holds that
-// kind, as a profile's holds its entry, so a retag between the page and the approval moves it as an
-// edit of a profile moves a profile's; one behind no kind has none, and is left out.
+// RecordScope returns the policy set and digest the judge must read before its
+// model call and give back with either an approval or a denial.
+func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set, string, error) {
+	set, detail, err := m.RecordProfiles(ctx, recordID)
+	return set, detail.ScopeDigest, err
+}
+
+// recordProfiles captures each requested profile, kind-bound name and Google
+// service-account scope from the same set as the record's lifetime and digest.
 func recordProfiles(set *policy.Set, details []record.AuthorizationDetail) []RecordProfile {
 	var profiles []RecordProfile
 	rules := set.ProxyRules()
 	for _, d := range details {
-		if served := set.Secrets[d.Identifier]; served.Profile != nil || served.Proxy != "" {
+		if served := set.Secrets[d.Identifier]; served.Profile != nil || served.Proxy != "" || served.Type() == policy.TypeGoogleServiceAccount {
 			hosts, allow := kindScope(rules, d.Identifier)
+			var headers []string
+			if kind := rules.KindOf(rules.Lookup(d.Identifier)); kind != nil {
+				headers = kind.HeaderNames()
+			}
+			scopes := served.ScopeURLs()
+			if served.Type() == policy.TypeGoogleServiceAccount && len(scopes) == 0 {
+				scopes = []string{secrets.GoogleCloudPlatformScope}
+			}
 			profiles = append(profiles, RecordProfile{Name: d.Identifier, Profile: served.Profile, Kind: served.Proxy,
-				Hosts: hosts, Allow: allow, Digest: served.ProfileDigest, Target: d.Target().String()})
+				Hosts: hosts, Headers: headers, Allow: allow, Scopes: scopes,
+				Digest: served.ProfileDigest, Target: d.Target().String()})
 		}
 	}
 	return profiles

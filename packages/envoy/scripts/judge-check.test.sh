@@ -29,10 +29,8 @@
 #       by the policy loader's read of the judge tag alone, and k10's control (k10_tag_control)
 #       builds its broker in that copy. For a tree with no such read to take out, or one whose read
 #       the edit does not match, the control reports UNKNOWN and builds nothing;
-#   (k) page_of and post_decision, the approval k10's card case makes, post back each
-#       profile_digest field the page prints, against a stand-in page that refuses an approval
-#       naming none, as the broker does (403 Profile changed); with page_of's profile_digest taken
-#       out, the same approval is refused.
+#   (k) page_of and post_decision send every signed scope_digest from the page.
+#       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID.
 # The lib is sourced into this shell, each other function is read out of the script that defines
 # it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
 set -euo pipefail
@@ -324,10 +322,9 @@ check "k10's control builds its broker in its own copy of the tree, whose load.g
   test "$built_in" = "$work/control-work/k10-control-src 0"
 [[ "$built_in" == "$work/control-work/k10-control-src 0" ]] || printf 'the stand-in go ran as [%s]; the control said: %s\n' "$built_in" "$said"
 
-# --- (k) page_of and post_decision against a stand-in approval page: it prints a form with two
-# profile_digest fields, each "<record> <name> <digest>" with spaces, as the broker prints one for
-# each profile a request names, and holds the POST to the broker's rule (approval.profilesMoved):
-# every printed fingerprint must come back as printed, or the answer is 403 and nothing is decided.
+# --- (k) page_of and post_decision against a stand-in approval page with two
+# record=digest fields. Each signed digest must come back as printed or the
+# answer is 403 PAGE_TOKEN_INVALID and nothing is decided.
 # JUDGE_CHECK_TEST_PAGE_OF, when set, names a file holding another page_of to run in its place. ---
 for function in page_of post_decision; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
@@ -343,7 +340,7 @@ mkdir -p "$page_dir"
 cat >"$page_dir/stand.py" <<'PY'
 import http.server, urllib.parse
 REC = "ab" * 32
-DIGESTS = [REC + " AIRLOCK_JUDGED_TOKEN " + "1f" * 32, REC + " AIRLOCK_UNJUDGED_TOKEN " + "2e" * 32]
+DIGESTS = [REC + "=" + "1f" * 32, "cd" * 32 + "=" + "2e" * 32]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body=b""):
@@ -352,16 +349,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/approve/" + REC or "__Host-broker-session=s" not in self.headers.get("Cookie", ""):
             return self.send(404)
-        fields = '<input type="hidden" name="printed" value="%s">' % REC
-        fields += "".join('<input type="hidden" name="profile_digest" value="%s">' % d for d in DIGESTS)
+        fields = "".join('<input type="hidden" name="printed" value="%s">' % rec for rec in [REC, "cd" * 32])
+        fields += "".join('<input type="hidden" name="scope_digest" value="%s">' % d for d in DIGESTS)
         fields += '<input type="hidden" name="token" value="tok"><input type="hidden" name="expires" value="9">'
         fields += '<input type="hidden" name="record" value="%s">' % REC
         self.send(200, ("<form>" + fields + "</form>").encode())
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True)
         ok = (self.headers.get("Origin") and form.get("decision") == ["approve"] and form.get("record") == [REC]
-              and form.get("token") == ["tok"] and sorted(form.get("profile_digest", [])) == sorted(DIGESTS))
-        self.send(303 if ok else 403, b"" if ok else b"Profile changed")
+              and form.get("token") == ["tok"] and sorted(form.get("scope_digest", [])) == sorted(DIGESTS))
+        self.send(303 if ok else 403, b"" if ok else b"Page token invalid")
 s = http.server.HTTPServer(("127.0.0.1", 0), H)
 print(s.server_port, flush=True)
 s.serve_forever()
@@ -374,17 +371,17 @@ record="$(printf 'ab%.0s' $(seq 1 32))"
 AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$page_dir/port")" SIGNED_IN_COOKIE="__Host-broker-session=s" WORK_DIR="$page_dir"
 page_of "$record"
 posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
-check "page_of and post_decision post back each profile_digest the page printed, and the approval is decided (303)" \
+check "page_of and post_decision post back each scope_digest the page printed, and the approval is decided (303)" \
   test "$posted" = 303
 [[ "$posted" == 303 ]] || printf 'the POST answered %s with the fields %s\n' "$posted" "$PAGE_TOKEN_FIELDS"
-# The control: the same page_of with profile_digest taken out of what it reads off the page.
+# The control: the same page_of with scope_digest taken out of what it reads.
 without="$(sed -n '/^page_of() {/,/^}/p' "$script_dir/judge-check.sh")"
-without="${without//\\|profile_digest/}"
-[[ "$without" != *profile_digest\\\)* ]] || { printf 'FAIL: the control could not take profile_digest out of page_of\n'; exit 1; }
+without="${without//\\|scope_digest/}"
+[[ "$without" != *scope_digest\\\)* ]] || { printf 'FAIL: the control could not take scope_digest out of page_of\n'; exit 1; }
 eval "$without"
 page_of "$record"
 posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
-check "control: the same approval without the page's profile_digest fields is refused 403" \
+check "control: the same approval without the page's scope_digest fields is refused 403" \
   test "$posted" = 403
 kill "$page_stand" 2>/dev/null || true
 

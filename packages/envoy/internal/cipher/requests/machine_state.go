@@ -18,6 +18,11 @@
 // grant it produced re-verifies the whole chain — record hash, requester signature, one approval
 // by a login the record allows — so a row written by anyone but the broker releases nothing.
 //
+// A person's or judge's approval or denial commits only when the scope digest
+// its decider saw (ScopeDigest) equals the digest the decision transaction
+// computes from the record and the policy set it decides under. Otherwise it
+// returns ErrScopeChanged and writes no decision, grant or audit row.
+//
 // One column of a request row is not frozen: its enrollment_id, and the same holds for a grant's
 // and a withheld name's. A session that enrols on a box it has not run on before takes what the
 // enrollment it is moving off holds — its grants, its requests and the names its operator withheld
@@ -91,6 +96,8 @@ var (
 	ErrNotOwner    error = notOwnerError{}
 	ErrNotApprover       = errors.New("only the grant's approver or the person its session acts for may revoke it")
 	ErrTerminal          = errors.New("request is already decided")
+	// ErrScopeChanged refuses an approval or denial of a scope the decider did not see.
+	ErrScopeChanged = errors.New("the request changed after its scope was read; open it again")
 	// ErrExpired is a decision's refusal (ApplyPageDecision, ApplyJudgeDecision) for a record
 	// that expired undecided: the sweeper expired its request, or its pending_expires_at has
 	// passed before the sweeper got to it.
@@ -154,7 +161,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 // the two of airlock.go. A sentinel added to this package belongs in it, which is why it sits
 // beside them rather than in a caller that reads them.
 var refusals = []error{
-	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
+	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrMintFailed,
 	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
@@ -2101,8 +2108,10 @@ func (m *Machine) endPending(ctx context.Context, scope pendingScope, arg any, e
 // under it. A session moves once per enrolment, so the attempt after a move reads one enrollment
 // under both of its locks; the bound on how many are made is the one enroll.Service.Create puts
 // on its own retries.
-func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approve bool, session store.BrowserSessionRef) (Decision, error) {
-	return m.applyDecision(ctx, recordID, approve, bySession(session))
+func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approve bool, session store.BrowserSessionRef, shownDigest string) (Decision, error) {
+	who := bySession(session)
+	who.scopeDigest = shownDigest
+	return m.applyDecision(ctx, recordID, approve, who)
 }
 
 // ApplyJudgeDecision approves recordID as the model judge running as modelID, writing everything
@@ -2127,8 +2136,10 @@ func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approv
 // ErrJudgeHoldEnded, which are the ordinary answers for a judge that lost the race and no fault
 // of its (D10). Each of those writes nothing, and the judge records its reasoning with LogJudged,
 // which hands a request it holds to its person, or with DenyJudged, which refuses it.
-func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (Decision, error) {
-	return m.applyDecision(ctx, recordID, true, byJudge(modelID, auditDetail(judged)))
+func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (Decision, error) {
+	who := byJudge(modelID, auditDetail(judged))
+	who.scopeDigest = shownDigest
+	return m.applyDecision(ctx, recordID, true, who)
 }
 
 // JudgeHold is how long the model judge holds a request it decides, from the moment the request
@@ -2159,9 +2170,10 @@ var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google gro
 // decision detail — what the judge found, and that this request will not be granted — since no
 // person is asked about it. judged is the judge's verdict, written as the request.judged row in
 // the same transaction, as ApplyJudgeDecision writes it beside an approval.
-func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (Decision, error) {
+func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (Decision, error) {
 	who := byJudge(modelID, auditDetail(judged))
 	who.refusal = why
+	who.scopeDigest = shownDigest
 	return m.applyDecision(ctx, recordID, false, who)
 }
 
@@ -2481,7 +2493,8 @@ type decider struct {
 	judged auditDetail
 	// refusal is why the judge refused a request it holds (DenyJudged), written as the
 	// denial's detail for its agent to read; empty for every other decision.
-	refusal string
+	refusal     string
+	scopeDigest string
 }
 
 // bySession is the decider of a decision a person made on the broker's own approval page under
@@ -2835,6 +2848,27 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, ErrRestrictedDecider
 		}
 	}
+	// Terminal state comes before scope binding, so a replay remains already decided
+	// even if a digest-covered field changed after the first decision.
+	switch {
+	case state == "expired" || state == "pending" && expired:
+		return Decision{}, false, ErrExpired
+	case state != "pending":
+		return Decision{}, false, ErrTerminal
+	}
+	if err := verifyObject(); err != nil {
+		return Decision{}, false, err
+	}
+	// The revision fence belongs here, between the state read and scope comparison.
+	scope := RecordDetail{RecordID: recordID, LifetimeSeconds: parsed.LifetimeSeconds,
+		Identifiers: make([]string, len(obj.Details))}
+	for i, detail := range obj.Details {
+		scope.Identifiers[i] = detail.Identifier
+	}
+	digest := ScopeDigest(set, scope)
+	if who.scopeDigest != digest {
+		return Decision{}, false, ErrScopeChanged
+	}
 	// The request's names, read once rather than three times: the default lifetime below,
 	// currentPolicyAdmits and decidedUnder all want them, and the requests row is locked
 	// `for update` from the read above until this transaction ends, so three reads of them
@@ -2845,17 +2879,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, err
 		}
 	}
-	// A record that names no lifetime gets the default the current policy gives its names: a
-	// request pending from before the 12-hour default, or one whose names were all
-	// default-grant=session when it was made, is held to the policy as it stands at approval.
-	lifetime := parsed.LifetimeSeconds
-	if approve && lifetime == nil {
-		names := make([]string, len(requested))
-		for i, g := range requested {
-			names[i] = g.name
-		}
-		lifetime = defaultLifetime(set, names, nil)
-	}
+	// Approval and denial bind the same effective lifetime, including its current default.
+	lifetime := defaultLifetime(set, scope.Identifiers, parsed.LifetimeSeconds)
 	// denied is set when the current policy denies one of the names because the secret's
 	// requesters tag no longer lists this session, or because Dispatch calls the session's person
 	// a restricted member: the approval is recorded as the request's own denial below rather than
@@ -2878,15 +2903,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {
 			return Decision{}, false, err
 		}
-	}
-	switch {
-	case state == "expired" || state == "pending" && expired:
-		return Decision{}, false, ErrExpired
-	case state != "pending":
-		return Decision{}, false, ErrTerminal
-	}
-	if err := verifyObject(); err != nil {
-		return Decision{}, false, err
 	}
 	// Who may decide a pending request is its hold's to say: while the judge holds it, the judge
 	// alone, and no person from any page or route; once the hold has ended — handed over, or run
@@ -2958,7 +2974,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, err
 		}
 	}
-	rowDetail := auditDetail{"detail": detail, "record_id": recordID}
+	rowDetail := auditDetail{"detail": detail, "record_id": recordID, "scope_digest": digest}
 	if err := audit(ctx, tx, "request."+next, enr.ID, requestID, nullable(grantID), by, rowDetail); err != nil {
 		return Decision{}, false, err
 	}
