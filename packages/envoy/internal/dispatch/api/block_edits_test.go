@@ -248,15 +248,17 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 
 // A list item whose first paragraph is empty is written with its next block on the marker's line,
 // so a rule there is written `***`: `- ---` would be a thematic break at the list's level, and the
-// item and the list around it would be lost, here and in the browser editor. A task item's emptied
-// first paragraph beside another block is refused, since the browser editor reads no form of that
-// item as a task: the marker's line would carry the next block as the task's text.
+// item and the list around it would be lost, here and in the browser editor. An edit that empties
+// a task item's first paragraph beside another block is taken, the item written as the plain item
+// the browser editor's writer writes for it, with no box (LINUX-2858).
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	for index, test := range []struct{ name, spec, with, want string }{
 		{"a rule after it", "- Body.\n\n  ***\n- two\n", "", "- ***\n- two\n"},
 		{"a rule an edit does not touch", "- ***\n\nBody.\n", "x", "- ***\n\nx\n"},
+		{"a task over a sublist", "- [ ] Body.\n  - sub\n", "", "- - sub\n"},
+		{"a task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "", "- ```\n  code\n  ```\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "L"+string(rune('A'+index)), test.name, test.spec)
@@ -270,19 +272,6 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 				t.Fatalf("stored %q, want %q", markdown, test.want)
 			}
 		})
-	}
-	for index, spec := range []string{"- [ ] Body.\n  - sub\n", "- [ ] Body.\n\n  ```\n  code\n  ```\n"} {
-		issue := createInteractionIssue(t, handler, "LT"+string(rune('A'+index)), "a task item", spec)
-		before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
-		}, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(response.Body.String(), "task") {
-			t.Fatalf("emptying a task item's first paragraph in %q: status=%d body=%s", spec, response.Code, response.Body.String())
-		}
-		if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
-			t.Fatalf("a refused replace changed the document: %q, was %q", after, before)
-		}
 	}
 }
 

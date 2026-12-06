@@ -227,22 +227,16 @@ func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 }
 
 // AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
-// validator reads and the renderer refuses: a checked task whose empty first paragraph precedes a
-// heading has no markdown the browser reads back as a task. Tests here and in package api build
-// that history with it, while no room holds the document.
+// validator reads and the renderer refuses: a callout with no block id, whose directive line has
+// no id to write. A crafted client can write it; the live editor gives every block an id. Tests
+// here and in package api build that history with it, while no room holds the document.
 func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
-		Type: "bullet_list",
-		Children: []*pmdoc.Node{{
-			Type:  "list_item",
-			Attrs: pmdoc.Attrs{"checked": true},
-			Children: []*pmdoc.Node{
-				{Type: "paragraph"},
-				{Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2)}, Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable task"}}},
-			},
-		}},
+		Type:     "callout",
+		Attrs:    pmdoc.Attrs{"kind": "note"},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
 	}}}
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
 		return pmdoc.Update(transaction, fragment, tree)
@@ -260,7 +254,8 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 // document, as a crafted client or an older server could have left it. Refusal is the schema's
 // refusal of the tree, the part of every read's error that names what is wrong. RenderOnly marks
 // a tree the reader takes and only the renderer refuses, so a read of the tree alone (a block's
-// path) answers it.
+// path) answers it, and an edit, which gives each block of the tree it writes the id it lacks,
+// repairs the one such tree (AppendRenderOnlySchemaViolationForTest).
 type OutsideSchemaCorruptionForTest struct {
 	Name       string
 	Corrupt    func(ctx context.Context, database *store.Store, artifactID string) error
@@ -280,7 +275,7 @@ var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 	{Name: "a tree the reader refuses", Corrupt: appendSchemaInvalidUpdate,
 		Refusal: `typed block "callout" content "block+" requires one or more blocks`},
 	{Name: "a tree only the renderer refuses", Corrupt: AppendRenderOnlySchemaViolationForTest,
-		Refusal: "a task item whose first paragraph is empty cannot hold another block after it; the browser editor reads no such item as a task", RenderOnly: true},
+		Refusal: `typed block "callout" is missing blockId`, RenderOnly: true},
 	{Name: "a paragraph whose text holds an embed", Corrupt: appendTextEmbed,
 		Refusal: "unsupported yjs text embed map[string]interface {}"},
 	{Name: "a mark nested past the bound", Corrupt: AppendNestedLinkForTest,

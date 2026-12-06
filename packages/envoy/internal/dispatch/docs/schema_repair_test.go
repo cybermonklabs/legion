@@ -205,9 +205,9 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 	}
 }
 
-// A stored task item can pass the tree validator while the renderer rejects it: a checked task
-// whose empty first paragraph precedes a heading has no markdown representation the browser reads
-// back as a task. It remains repairable instead of failing room creation.
+// A stored tree can pass the tree validator while the renderer refuses it
+// (AppendRenderOnlySchemaViolationForTest): a callout with no block id has no directive line to
+// write. It remains repairable instead of failing room creation.
 func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
