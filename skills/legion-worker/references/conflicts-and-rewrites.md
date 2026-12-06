@@ -4,11 +4,18 @@ Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-f
 
 ## Reintegrating the base
 
-The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
-Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base").
-The implementer merges then only when the daemon's merge-forward message or the merger asks it, or its architect asks it in `accepting` or `reviewing`.
-The architect's ask is for a retarget, a head GitHub reports behind or conflicting, or a need only the base meets, such as a parent's check.
-Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
+Before queue entry, merge `main` into the pull request only for a confirmed conflict or a named check that cannot run on an unpushed integration tree.
+Confirm a conflict as `skill://legion-worker/references/conflicts-and-rewrites-steps.md#confirming-a-conflict` says.
+After queue entry, the merger follows its queued-entry rules; a base conflict alone removes no entry.
+A retarget, a `behind` head, age, or a missing squash ancestor alone is no trigger for a pushed merge of `main`.
+Run checks that need newer `main` code on an unpushed integration checkout whenever possible, and record each result at the reviewed head with that base commit.
+A base other than `main` keeps its existing triggers: GitHub reports the pull request `CONFLICTING`, the daemon asks for a forward merge, the architect asks for a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
+In `accepting` and `reviewing`, the architect may also ask for a merge of a base other than `main` for a `behind` head.
+In `merging`, the merger integrates under the same trigger rule for that base.
+Outside `implementing`, the implementer merges only when the daemon or merger asks, or its architect asks in `accepting` or `reviewing`, naming a trigger for that base.
+A base merge, including its conflict resolution, keeps the issue's phase and queue entry and starts no tester or reviewer task step.
+Required GitHub reviews and CI still apply.
+Never merge merely to refresh CI or pick up newer base code.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
 1. Merge the bookmark, never `@`, with the base in one new commit.
@@ -17,7 +24,10 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
 
-3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
+3. Before pushing, post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha> onto <base-sha>; <the trigger>`.
+   For the named-check trigger, name the check and explain why it cannot run on the unpushed integration tree.
+
+4. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
    Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
    In `merging`, the merger records each `before_merge` check with no `ci_check` at the pushed merge head itself, in its own step.
@@ -25,9 +35,7 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
    It runs the affected checks again and reads `ci_check` evidence from CI.
    It asks the implementer and the tester for no result and starts no new round.
 
-4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
-
-After a retarget, do the same merge onto the new base, and cite the new head's run in the PR body.
+After a retarget onto a base other than `main`, do the same merge onto the new base, and cite the new head's run in the PR body.
 Recover a jj mistake forward (`jj new`, `jj restore <paths>`), never with `jj undo`, `jj abandon` or `jj op restore`.
 
 ## Reading a merge of the base

@@ -24,8 +24,11 @@ Read, against the goal, every check and every requirement:
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
-  After a change of base, ask its implementer on its role topic to merge the default branch forward while it stays in `accepting`.
-  Accept the head that merge leaves, with no move back for the merge.
+  After a change of base, follow `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` for that base while the issue stays in `accepting`.
+  For `main`, ask its implementer on its role topic to run checks that need the merged code on an unpushed integration checkout and record each result at the reviewed head with that base commit.
+  A retarget or a missing squash ancestor alone requires no pushed merge of `main`.
+  Request a pushed merge only on a trigger of that rule, named in your ask.
+  Accept the reviewed head, or the head a triggered merge leaves, once the required evidence stands, with no move back for the merge.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -56,7 +59,7 @@ That role runs those checks on the head merged with the base tip, in a checkout 
 It pushes that merge nowhere and records each result at the head with that base commit.
 Nothing moves back for it.
 A check that fails there is a defect.
-The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
+The last round pushes a merge of the base only on a trigger of `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` for that base, named in the request to the implementer.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
