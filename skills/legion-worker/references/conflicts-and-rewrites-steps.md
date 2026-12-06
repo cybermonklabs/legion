@@ -51,7 +51,8 @@ The read of *Reintegrating the base* that confirms a conflict: the head onto the
    Any other result is a failed read, which decides nothing: `git merge-tree` also exits 1 for a revision it cannot read, and then prints no tree id.
 
 3. A clean read answers a single `DIRTY` read, which was stale: merge nothing for it, and tell whoever asked for the merge, quoting the read.
-   Outside the merge queue, two `DIRTY` reads at least a minute apart, or the daemon's merge-forward message, confirm the conflict even so: merge, and name those reads in place of the files.
+   Outside the merge queue, two `DIRTY` reads at least a minute apart, or the daemon's merge-forward message, confirm the conflict even so: merge, and in place of the files the forward-merge comment names both reads with the time of each, or the message by the head it names and the time it reached you.
+   That comment still names the base SHA, and you post it before the push.
 
 ## The unpushed merge tree
 
@@ -74,6 +75,7 @@ It needs the fetch of *The conflict read*.
 
 The read of *Reintegrating the base* that decides whether a `BEHIND` head needs the base merged forward.
 GitHub merges no head that is behind a strict base, which is either a ruleset's `required_status_checks` rule with `strict_required_status_checks_policy: true` or classic branch protection whose required status checks are `strict`.
+A merge for a strict base, whether a read below shows the strict rule or step 3 takes it from `BEHIND`, comes only once the head is approved: through the architect's send-back of a `behind` head, or by the merger in `merging`, never before the review.
 `<base_path>` is the base branch escaped as `jq -rn --arg b '<base>' '$b | split("/") | map(@uri) | join("/")'` prints it, since a raw `#` or `%` reads another branch.
 
 1. Read the base's rules, its classic protection and its merge queue, one command at a time:
@@ -90,6 +92,5 @@ GitHub merges no head that is behind a strict base, which is either a ruleset's 
 
 3. The second read needs the repository's administration read.
    Where GitHub refuses it or the first read, GitHub's own `BEHIND` is its up-to-date rule: a head that GitHub reads `BEHIND` on a base whose third read prints `none` is on a strict base.
+   The forward-merge comment of that merge names GitHub's `BEHIND` read, the refused read and the base SHA.
    Where the third read fails, the base's merge queue is unknown: merge nothing for `BEHIND`, and tell your architect.
-   That merge comes only once the head is approved: through the architect's send-back of a `behind` head, or by the merger in `merging`, never before the review.
-   Its forward-merge comment names GitHub's `BEHIND` read, the refused read and the base SHA.

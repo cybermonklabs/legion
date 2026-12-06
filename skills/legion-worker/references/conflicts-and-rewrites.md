@@ -1,6 +1,6 @@
 # Conflicts, retargets, and a wrong pushed commit
 
-Read it before any merge of the base, whatever asks for it, when the daemon's message asks you to stop writing the workspace, when you read a merge of the base, or when a commit you pushed is wrong.
+Read it before any merge of the base, when the daemon's message asks you to stop writing the workspace, when you read a merge of the base, or when a commit you pushed is wrong.
 
 ## Reintegrating the base
 
@@ -8,7 +8,7 @@ A merge of the default branch into a branch needs one of two reasons: a conflict
 This holds for the implementer and the merger, and after a retarget onto the default branch.
 A merge of another base, such as a stacked pull request's base, needs a confirmed conflict or code only that base has.
 Each merge is a new head that reruns CI and can void a review.
-Never merge with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
+Never merge with `jj rebase`, which rewrites pushed commits.
 
 No reason to merge the default branch: the branch's age, refreshing CI, picking up the default branch, a retarget, or a plan, task, term or message that asks that the head merged the default branch within a time window, such as 2 hours.
 Such a request asks for reads: run them on the unpushed merge tree, merge nothing, and tell whoever asked (for a plan task, in a departure comment on its block).
@@ -20,7 +20,7 @@ While the pull request is in the merge queue, no role merges the default branch 
 Confirm a conflict with *The conflict read*, and run a check on *The unpushed merge tree*, both in `skill://legion-worker/references/conflicts-and-rewrites-steps.md`.
 Two `DIRTY` reads of `mergeStateStatus` at least a minute apart also confirm a conflict.
 One `DIRTY` read can be stale and confirms nothing.
-`BEHIND` is no conflict, and starts a merge only on a strict base with no merge queue, where a ruleset or classic protection requires a head current with the base (*The strict base* in that file).
+`BEHIND` is no conflict, and starts a merge only on a strict base with no merge queue, where a ruleset or classic protection requires a head current with the base, once the head is approved (*The strict base* in that file).
 GitHub merges no head behind such a base, a named check that cannot run on an unpushed merge tree, which the forward-merge comment names as the reason.
 On any other base, `BEHIND` starts no merge.
 
@@ -37,13 +37,14 @@ Merge for the check only where it cannot pass on the branch without the base's c
 3. Build the branch: a clean merge can change a function's signature under the branch's own callers.
    Run again each check the merge can reach (*Reading a merge of the base*, below).
 
-4. Before the push, post one PR comment with the Legion footer, `forward merge <old-tip-sha> → <new-tip-sha>; base <base> <base-sha>; conflict: <file>, <file>` or `forward merge <old-tip-sha> → <new-tip-sha>; base <base> <base-sha>; check: <check>; not on an unpushed merge tree: <why>`, `<base-sha>` being the base commit it merges.
+4. Before the push, post one PR comment with the Legion footer, `forward merge <old-tip-sha> → <new-tip-sha>; base <base> <base-sha>; conflict: <file>, <file>`, `<base-sha>` being the base commit it merges.
+   For a check, `check: <check>; not on an unpushed merge tree: <why>` replaces `conflict: …`; `DIRTY` reads or the daemon's message replace the files (*The conflict read*, step 3).
    A merge of another base writes `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
 
 5. Push the merge as any code push.
    Record each check you ran again at the merge head, and each other check there as carried from its earlier pass (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
-   The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt).
+   The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head.
 
 Recover a jj mistake forward (`jj new`, `jj restore <paths>`), never with `jj undo`, `jj abandon` or `jj op restore`.
 
