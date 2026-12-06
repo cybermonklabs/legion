@@ -53,6 +53,7 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import * as readersPlace from "../doc/readers-place";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -2588,7 +2589,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     },
   ]);
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
-  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
+  const scroll = spyOn(readersPlace, "placeInView");
 
   try {
     const mark = await waitFor(() => {
@@ -2598,8 +2599,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
       expect(element).toHaveTextContent("SQLit");
       return element;
     });
-    expect(scroll.mock.contexts).toContain(mark);
-    expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+    expect(scroll).toHaveBeenCalledWith(mark, { block: "center" });
     expect(
       within(within(view.container).getByRole("tabpanel", { name: "Spec" })).getAllByRole("article")
     ).toHaveLength(1);
