@@ -3376,14 +3376,15 @@ Each step first reads the live holder of the role it reads (`role-holder`), and 
 | :--- | :--- |
 | `the-testers-async-job-tells-the-tester-once` | the task meets the hold (`gate`); one message comes, and no second in 30 s (`one-message`), opening `Your background work (async-job) holds the implementer's implementing task of <issue> since ` and ending with what ends the wait (`message-words`); its stored bytes are kept as `stored-background-hold-message.json` |
 | `later-decisions-and-a-restart-tell-nothing-more` | three more observations reach the daemon (`decided-again`), the daemon restarts and decides the task again (`decided-after-restart`), and no message comes (`no-second-message`) |
-| `a-refreshed-report-tells-nothing-more` | a turn of the tester's stores a newer report of the same kinds (`refreshed`), and no message comes (`no-second-message`) |
+| `a-refreshed-report-tells-nothing-more` | the driver posts the tester's report again as its session, newer and with the same kinds, and the store holds it (`refreshed`); no message comes (`no-second-message`) |
 | `new-kinds-tell-the-holder-once-more` | the tester's subagent joins its job, and one message names `async-job, subagent` (`new-kinds-message`) |
-| `a-hold-that-clears-and-comes-back-tells-once-more` | under the turn the job's result starts, the hold leaves the task (`hold-gone`); that turn starts a second job (`returned`), and one new message comes (`one-new-message`) |
+| `a-hold-that-clears-and-comes-back-tells-once-more` | under the turn the job's result starts, the hold leaves the task (`hold-gone`); that turn starts a second job and stays open until the job's report is stored (`returned`), and one new message comes (`one-new-message`) |
 | `the-implementers-own-subagent-tells-it-its-own-work-holds-its-own-task` | one message to the implementer opens `Your own background work (subagent) holds your own implementing task of <issue> since ` (`own-message`) |
 | `a-turn-whose-report-is-owed-holds-for-the-grace-and-tells-nothing` | the daemon's front leaves the tester's reports unanswered over a turn's end; the task holds for `waiting for activity after a turn` (`awaiting-gate`) with no hold recorded (`no-record`), goes once the grace has passed (`sent-after-grace`), and no message comes (`no-message`) |
 
 `clear-resends` seeds an implementer, a tester and a reviewer of one issue, and an implementer and a tester of another, sets the runtime's observation period and the daemon's probe interval to 2 hours, and has each holder run a real job for the whole run, so a turn a hold's notice starts reports work as the posted report did.
 Every report that holds or clears is posted by the driver as the claim's session, through the client's `activity`, with the registration answer the daemon's front keeps in memory alone, once every worker is idle and past its last turn's report grace.
+Each hold's notice starts a turn of its holder's own; a step waits for that turn's end and then for its report grace before it posts the clearing report.
 Each window, from the clearing report to what the step reads, holds no turn's start or end on the relay, no observation or probe of the issue's claims, and no claim route a pane posted (`quiet-window`).
 
 | step | read back as |
@@ -3395,7 +3396,7 @@ Each window, from the clearing report to what the step reads, holds no turn's st
 
 The rig seams these drivers add, each an option that leaves the rig as it was where a proof sets none: the scripted stand-in (`rigOptions.scripted`), the daemon's front (`rigOptions.daemonFront`, `rigDaemonFront`), the runtime's observation period with its counts of observations and probes (`rigOptions.observeEvery`, `localRuntime.observations`), a seed of several roles of one issue (`rigSeed.others`) with a phase task queued after the boot (`rig.queuePhaseTask`), and the relay's record of each turn's start and end and of each prompt's delivery.
 `BACKGROUND_HOLD_EVIDENCE_DIR` keeps one directory for each run, `hold-named` to `clear-resends-control`, each with what [`lib/live-rig.sh`](#liblive-rigsh) lists, the tree's fetch and install logs, and `run.log`, its whole output.
-`holder-told`'s directory holds `stored-background-hold-message.json`, the listener's stored bytes of the first hold message, which the fixture-backed test of `roleMessageIn` reads.
+`holder-told`'s directory holds `stored-background-hold-message.json`, the listener's stored bytes of the first hold message; the committed copy, `packages/daemon/internal/daemon/testdata/rig/stored-background-hold-message.json`, is what `TestTheHoldMessageReaderFindsTheBodyInTheListenersStoredMessage` holds `roleMessageIn` to.
 No secret, registration answer or session credential is printed or kept: the front prints a registration as its claim and generation alone.
 
 ## handoff-records.sh

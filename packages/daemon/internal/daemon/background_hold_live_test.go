@@ -471,25 +471,42 @@ func (h *holdLive) toldNothingMoreForDecisions(c *holdTold) {
 	h.note("no second message about the hold reached the tester's role topic over the decisions and the restart")
 }
 
-// toldNothingMoreForARefresh is row (c): a turn of the tester's posts its report again, with a
-// newer time and the same kinds (refreshed), and no second message comes (no-second-message).
+// toldNothingMoreForARefresh is row (c): the tester's report is refreshed, a newer report of the
+// same launch with the same kinds, which the store takes (refreshed); the implementer's held task
+// is decided again after it, at two more of the runtime's observations (decided-again), and keeps
+// its hold with the start of the report that opened it (same-episode); and no second message comes
+// (no-second-message). The driver posts the refresh as the tester's session, as clear-resends posts
+// its reports: the row opens no hold, it reads what the daemon does with a refreshed report, and a
+// pane sends one between turns only when its content changed.
 func (h *holdLive) toldNothingMoreForARefresh(c *holdTold) {
 	h.rowALeftATask(c)
-	tester := h.token(c.issue, claim.RoleTester)
+	implementer, tester := h.token(c.issue, claim.RoleImplementer), h.token(c.issue, claim.RoleTester)
 	session, told := h.toldSoFar(tester, c.issue)
+	opened, held := holdIn(h.pendingVia("", "state", c.issue, claim.RoleImplementer, "same-episode").parsed)
+	if !held || opened.Role != string(claim.RoleTester) {
+		h.fails("premise", "the implementer's task names no hold of the tester before the refresh: %+v", opened)
+	}
 	before := h.stored(tester)
-	marker := "REFRESH-" + randomSuffix(h.t)
-	h.deliver(tester, "Say the word "+marker+" and nothing else.")
-	h.quiet(tester, 2*time.Minute)
+	h.post(tester, true, "async-job")
 	refreshed, ok := h.awaitStored(tester, time.Minute, func(a activityRow) bool {
 		return a.at.After(before.at) && a.running && slices.Equal(a.kinds, []string{"async-job"})
 	})
 	if !ok {
-		h.fails("refreshed", "no newer report naming the same kinds reached the store after the tester's turn: was %s, now %s", before, refreshed)
+		h.fails("refreshed", "no newer report naming the same kinds reached the store after the posted refresh: was %s, now %s", before, refreshed)
+	}
+	was, _ := h.rt.observations(implementer)
+	var now int
+	if !testwait.Holds(time.Minute, 200*time.Millisecond, func() bool { now, _ = h.rt.observations(implementer); return now >= was+2 }) {
+		h.fails("decided-again", "the runtime handed the daemon %d observations of %s's process in a minute after the refresh, want 2 or more: each decides its held task", now-was, implementer)
+	}
+	kept, held := holdIn(h.pendingVia("", "state", c.issue, claim.RoleImplementer, "same-episode").parsed)
+	if !held || kept.Role != opened.Role || kept.Since != opened.Since || !slices.Equal(kept.Kinds, opened.Kinds) {
+		h.fails("same-episode", "after the refresh the implementer's task holds %+v, want the episode it held before, %+v", kept, opened)
 	}
 	h.noMoreMessages("no-second-message", session, tester, c.issue, told,
 		"%d more messages reached the tester's role topic after its refreshed report: %v")
-	h.note("the tester's report was refreshed, %s, and no second message came", refreshed)
+	h.note("the tester's report was refreshed, %s; %d observations decided the held task after it, its hold still started at %s, and no second message came",
+		refreshed, now-was, kept.Since)
 }
 
 // toldOnceMoreForNewKinds is row (d): the tester starts a `task` subagent beside its job, its report
@@ -514,13 +531,16 @@ func (h *holdLive) toldOnceMoreForNewKinds(c *holdTold) {
 // report are new kinds again, whose message comes before the count this row reads. Then the job
 // ends, its result starts a turn of Oh My Pi's own that the stand-in holds, and while it runs the
 // report says nothing runs and the hold leaves the implementer's task (hold-gone). The stand-in
-// then answers that turn with a second job, whose report holds the task again (returned), and one
-// new message reaches the tester's role topic (one-new-message).
+// then answers that turn with a second job, and holds the turn open until the job's report holds
+// the task again (returned), so the turn's end meets that hold rather than a task with none; then
+// one new message reaches the tester's role topic (one-new-message). The task that comes back
+// under the hold is the one row (a) queued, never sent between and still queued at the same moment
+// (same-task), and its hold starts at the second job's report, not at the first's (new-episode).
 func (h *holdLive) toldOnceMoreWhenItComesBack(c *holdTold) {
 	if c.job.delivery == "" || c.subagent == nil {
 		h.fails("premise", "rows (a) and (d) left no held task and subagent on %s", c.issue)
 	}
-	tester := h.token(c.issue, claim.RoleTester)
+	implementer, tester := h.token(c.issue, claim.RoleImplementer), h.token(c.issue, claim.RoleTester)
 	session := h.liveHolder(tester)
 	c.subagent.let()
 	h.mustStored(tester, "its report to name the job alone once the subagent ended", func(a activityRow) bool {
@@ -529,10 +549,17 @@ func (h *holdLive) toldOnceMoreWhenItComesBack(c *holdTold) {
 	h.quiet(tester, 2*time.Minute)
 	time.Sleep(holdMessageSettle)
 	told := len(h.holdMessages(session, tester, c.issue))
+	opening := h.pendingVia("", "state", c.issue, claim.RoleImplementer, "same-task").parsed
+	queuedBefore := queuedAtOf(opening)
+	first, _ := holdIn(opening)
 	suffix := randomSuffix(h.t)
 	again := holdJob{file: h.jobFile(c.issue, suffix), done: "JOB-DONE-" + suffix}
 	turn := h.holdThenCall(promptCarrying(c.job.done), "bash", map[string]any{"command": jobCommand(again), "async": true})
 	defer turn.let()
+	// The request that goes on with that turn once the second job has started: held until the
+	// job's report is stored, so the turn does not end before the report that holds the task.
+	started := h.scripted.hold(turnContinuing(c.job.done))
+	defer started.let()
 	reported := h.stored(tester)
 	if err := os.WriteFile(c.job.file, nil, 0o600); err != nil {
 		h.t.Fatalf("end the tester's job, writing %s: %v", c.job.file, err)
@@ -543,15 +570,41 @@ func (h *holdLive) toldOnceMoreWhenItComesBack(c *holdTold) {
 	}
 	h.awaitPendingWithoutHold("state", c.issue, claim.RoleImplementer, 30*time.Second)
 	turn.let()
-	if back, ok := h.awaitStored(tester, time.Minute, func(a activityRow) bool { return a.running && slices.Contains(a.kinds, "async-job") }); !ok {
+	h.awaitHeld(started, "the request that goes on with the turn once the second job has started", time.Minute)
+	back, ok := h.awaitStored(tester, time.Minute, func(a activityRow) bool { return a.running && slices.Contains(a.kinds, "async-job") })
+	if !ok {
 		h.fails("returned", "the tester's report of its second job did not reach the store within a minute (last: %s)", back)
 	}
+	started.let()
 	messages := h.oneMoreMessage("one-new-message", session, tester, c.issue, told,
 		"no new message reached the tester's role topic within %s of the hold coming back", holdMessageWithin)
 	if len(messages) != told+1 {
 		h.fails("one-new-message", "%d new messages reached the tester's role topic once the hold came back, want one: %v", len(messages)-told, bodies(messages[told:]))
 	}
-	h.note("the hold cleared under the tester's own turn and came back with its second job: one new message, %s", messages[told].body)
+	if sent, ok := h.sentAfter(implementer, c.job.delivery, reported.at); ok {
+		h.fails("same-task", "the implementer's task %s was sent at %s, between the clear and the hold's return", c.job.delivery, clockAt(sent))
+	}
+	pending := h.pendingVia("", "state", c.issue, claim.RoleImplementer, "same-task").parsed
+	if queued := queuedAtOf(pending); absent(pending) || queued != queuedBefore {
+		h.fails("same-task", "the implementer's pendingTask is %s, want the task queued at %s still held", pending, queuedBefore)
+	}
+	returned, held := holdIn(pending)
+	if !held || returned.Role != string(claim.RoleTester) || returned.Since == first.Since {
+		h.fails("new-episode", "the implementer's task holds %+v once the hold came back, want the tester's hold starting at its second job's report, not at %s", returned, first.Since)
+	}
+	h.note("the hold cleared under the tester's own turn and came back with its second job on the same task, queued at %s: its hold now starts at %s, and one new message came: %s",
+		queuedBefore, returned.Since, messages[told].body)
+}
+
+// queuedAtOf is a pendingTask's `queuedAt` as the wire carries it, "" where it names none.
+func queuedAtOf(pending json.RawMessage) string {
+	var task struct {
+		QueuedAt string `json:"queuedAt"`
+	}
+	if absent(pending) || json.Unmarshal(pending, &task) != nil {
+		return ""
+	}
+	return task.QueuedAt
 }
 
 // toldOfItsOwnWork is row (f): the implementer's own subagent holds its own phase task (gate), and
@@ -673,11 +726,12 @@ func (h *holdLive) clearDecidesBoth(issue string) {
 	h.mustStored(implementer, "its posted running report", func(a activityRow) bool { return a.running })
 	suffix := randomSuffix(h.t)
 	from := h.daemon.count()
+	queued := time.Now()
 	own := h.queuePhaseTask(issue, claim.RoleImplementer, "Implement the decided change. BOTH-OWN-"+suffix)
 	other := h.queuePhaseTask(issue, claim.RoleTester, "Test the decided change. BOTH-OTHER-"+suffix)
 	h.awaitGate("gate", from, own, implementer, holdRunningReason)
 	h.awaitGate("gate", from, other, implementer, holdRunningReason)
-	testwait.Holds(holdNoticeSettle, time.Second, func() bool { return len(h.holdMessages(session, implementer, issue)) >= told+2 })
+	h.noticeSettled(session, implementer, issue, told+2, queued)
 	h.pastGrace(implementer, tester)
 	before := h.observed(implementer, tester)
 	mark := h.daemon.count()
@@ -812,8 +866,8 @@ func (h *holdLive) clearOfNoHold(issue string) {
 
 // holdByPostedReport posts holder's report of a running async job, once its claims are past the
 // grace of their last turns, and queues role's claim of issue a phase task (marker names it), which
-// reaches the hold (gate). It then gives the hold's notice to holder time to come and the turn it
-// may start to end (holdNoticeSettle). It answers the task's delivery.
+// reaches the hold (gate). It then waits out the hold's notice to holder and the turn it starts
+// (noticeSettled), and that turn's report grace (pastGrace). It answers the task's delivery.
 func (h *holdLive) holdByPostedReport(issue string, holder claim.Token, role claim.Role, marker string) string {
 	h.t.Helper()
 	tokens := []claim.Token{h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RoleReviewer)}
@@ -822,10 +876,29 @@ func (h *holdLive) holdByPostedReport(issue string, holder claim.Token, role cla
 	h.post(holder, true, "async-job")
 	h.mustStored(holder, "its posted running report", func(a activityRow) bool { return a.running })
 	from := h.daemon.count()
+	queued := time.Now()
 	delivery := h.queuePhaseTask(issue, role, "Implement the cleared change. "+marker+randomSuffix(h.t))
 	h.awaitGate("gate", from, delivery, holder, holdRunningReason)
-	testwait.Holds(holdNoticeSettle, time.Second, func() bool { return len(h.holdMessages(session, holder, issue)) > told })
+	h.noticeSettled(session, holder, issue, told+1, queued)
+	h.pastGrace(tokens...)
 	return delivery
+}
+
+// noticeSettled waits within holdNoticeSettle for count hold messages about issue to reach holder's
+// session and, where they came, for the end of the turn the first starts on holder's session after
+// from: a hold's notice reaches its holder as a message, which starts a turn of the holder's own,
+// and that turn's end opens the wait for the turn's report (awaitsTurnReport), which the caller
+// waits out with pastGrace before a window it reads. A clear posted before that turn ends meets that
+// wait rather than the hold it clears. A daemon that sends no notice (the control's) waits
+// holdNoticeSettle out.
+func (h *holdLive) noticeSettled(session string, holder claim.Token, issue string, count int, from time.Time) {
+	h.t.Helper()
+	if !testwait.Holds(holdNoticeSettle, time.Second, func() bool { return len(h.holdMessages(session, holder, issue)) >= count }) {
+		return
+	}
+	if ended, ok := h.awaitTurnFrame(holder, shimwire.TypeAgentEnd, from, holdNoticeSettle); ok {
+		h.note("the hold's notice reached %s and the turn it started ended at %s", holder, clockAt(ended))
+	}
 }
 
 // holdDecision is the daemon's decision line for a clearing report (holdClearedLine), read back:

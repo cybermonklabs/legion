@@ -1,0 +1,11 @@
+{
+  "event_id": "94e223b1d189a4e0f97bb8f50a502090",
+  "source": "agent",
+  "source_event_id": "609ae1260895e1ea3ab423da61529626",
+  "topic": "notifications.role.legion-t389f64104-t389f64104-1-tester",
+  "dedupe_key": "envoy.role.forward.legion-outbox:60",
+  "issued_at": 1796585468125,
+  "payload_summary": "Your background work (async-job) holds the implementer's implementing task of T389F64104-1 since 2026-12-06T19:31:03.95Z. The daemon sends that task once this …",
+  "payload": "\"Your background work (async-job) holds the implementer's implementing task of T389F64104-1 since 2026-12-06T19:31:03.95Z. The daemon sends that task once this work is finished or stopped and a turn of yours has ended.\"",
+  "trace_id": "f1d3390b7b455bd6d02769d89325c3e4"
+}
