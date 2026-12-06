@@ -341,10 +341,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		repair.Restored = len(restore.restored)
 		repair.LeftResolved = len(restore.leftResolved)
 		if opened != nil {
-			restored = make([]string, 0, len(restore.restored))
-			for _, ask := range restore.restored {
-				restored = append(restored, ask.ID)
-			}
+			restored = scopedAskIDs(restore.restored)
 		}
 	default:
 		return repair, nil

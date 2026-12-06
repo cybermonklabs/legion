@@ -193,8 +193,14 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
 // the leader of the notification stream or of one of its consumers to step down and reads
 // nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
-// *, so scopeGrant passes it whole. The operator's is the hold row's phase's, which
-// decideOperator reads, and is none of this function's.
+// *, so scopeGrant passes it whole. The OSS Verify find-index runner's is natsgrant.OSSVFind,
+// which reads the info of its one durable of the notification stream, pulls its messages and
+// acknowledges them, and creates no consumer; the Job that makes that durable is answered with
+// natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
+// consumer of the notification stream, which serves every project, and is held to no project:
+// config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
+// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
+// reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -214,6 +220,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.JSRead()
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
+	case config.NATSOSSVFind:
+		return natsgrant.OSSVFind()
+	case config.NATSOSSVFindConsumers:
+		return natsgrant.OSSVFindConsumers()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}

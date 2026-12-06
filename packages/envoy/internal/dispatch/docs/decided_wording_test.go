@@ -122,7 +122,7 @@ func resolveAsTheServer(t *testing.T, service *Service, document string, ask mod
 	if err != nil {
 		t.Fatalf("write the %s resolution: %v", kind, err)
 	}
-	payload := model.NewAskEventPayload(resolved, model.ReferenceChanges{})
+	payload := model.NewAskEventPayload(resolved, model.ReferenceChanges{}, "")
 	if quiet {
 		payload.Quiet = true
 		payload.ThreadLogins = []string{}
