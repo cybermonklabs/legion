@@ -688,15 +688,15 @@ async function runSharedCodexOwner(
   }
   let shutdownStandby: Promise<boolean> | undefined
   const findShutdownStandby = async (): Promise<boolean> => {
+    const appServerRuns = (): boolean =>
+      processStarted(codexPid) === started && sharedAppServer(codexPid)
     await markCodexServerStopping(serversDirectory, owner)
-    if (
-      (!signal.aborted && !idleExit) ||
-      processStarted(codexPid) !== started ||
-      !sharedAppServer(codexPid)
-    )
-      return false
-    if (await hasStandbyServer(serversDirectory, owner)) return true
-    if (standbyFor !== undefined && !idleExit) return false
+    if ((!signal.aborted && !idleExit) || !appServerRuns()) return false
+    if (standbyFor !== undefined && !idleExit)
+      return await hasStandbyServer(serversDirectory, owner)
+    // A sibling plugin server stops with the app server; only a separate standby outlives it to
+    // deregister the threads.
+    if (await hasSeparateStandby(serversDirectory, owner)) return true
 
     // The stopping marker must precede this final scan: a hook that already saw us accepting
     // left its record for this scan; a later hook sees the marker and prepares a successor.
@@ -708,17 +708,12 @@ async function runSharedCodexOwner(
     const deadline = Date.now() + SHUTDOWN_STANDBY_START_MS
     await provisionStandby(true)
     while (Date.now() < deadline) {
-      if (await hasStandbyServer(serversDirectory, owner)) {
+      if (await hasSeparateStandby(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
         if (standby !== undefined) standby.published = true
         return true
       }
-      if (
-        standby === undefined ||
-        processStarted(codexPid) !== started ||
-        !sharedAppServer(codexPid)
-      )
-        return false
+      if (standby === undefined || !appServerRuns()) return false
       const current = await readSharedCodexState(stateDirectory, codexPid, started)
       if (current.live.size === 0) return false
       await delay(Math.min(RECORD_POLL_MS, Math.max(0, deadline - Date.now())))
@@ -726,7 +721,8 @@ async function runSharedCodexOwner(
     process.stderr.write(
       `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
     )
-    return false
+    // A sibling is trusted only once the app server outlives the deadline.
+    return appServerRuns() && (await hasStandbyServer(serversDirectory, owner))
   }
   const stopThreads = (): void => {
     shutdownStandby ??= findShutdownStandby().catch((error: unknown) => {

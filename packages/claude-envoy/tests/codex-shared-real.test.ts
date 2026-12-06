@@ -1704,7 +1704,14 @@ scenario("ephemeral-first", () =>
 // must leave both rosters, and every plugin process, standbys included, must exit before teardown.
 async function stopAndCheck(home: Home, appServer: number, threads: readonly string[]) {
   const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
-  console.log(`live plugin processes before daemon stop: ${JSON.stringify(livePlugins())}`)
+  const named = livePlugins().map((row) => {
+    try {
+      return { ...row, command: processCommand(row.pid) }
+    } catch {
+      return { ...row, command: "exited" }
+    }
+  })
+  console.log(`live plugin processes before daemon stop: ${JSON.stringify(named)}`)
   const before = hookCalls().length
   const stop = await stopAppServer(home, appServer)
   await Promise.all(threads.map((id) => absent(id, stop.exitedAt)))

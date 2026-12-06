@@ -39,6 +39,7 @@ import {
   sharedCodexRecordFile,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
@@ -671,6 +672,26 @@ describe("under Codex's shared app server", () => {
     )
     expect(run.serversInOrder().slice(0, 2)).toEqual(servers)
     for (const pid of servers) expect(process.kill(pid, 0)).toBe(true)
+  })
+
+  test("beside a live sibling server, the owner deregisters a recorded thread when no separate standby can start at its stop", async () => {
+    const run = await startSharedAppServer(2)
+    await until(run, () => run.serversInOrder().length === 2, "both servers' entries")
+    // The sibling stops with the app server, so the owner can still read its entry at the stop.
+    // An entry for the app server's own process holds that reading: it stays live until the app
+    // server exits, as the sibling's does.
+    await registerServer(run.serversDirectory, run.app.pid, processStarted(run.app.pid) ?? null)
+    // A directory where the standby's log goes fails every separate standby start at its spawn.
+    mkdirSync(codexStandbyLogFile(run.serversDirectory))
+    await run.record(A, "alpha")
+    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
+    // Each plugin server reads the end of its MCP pipe and stops. The stand-in app server waits
+    // for them, so it still runs when the owner decides.
+    run.app.stdin.end()
+    await until(run, () => run.app.exitCode !== null, "the app server's exit")
+    // No process outlives the app server to deregister A: the owner did, before it stopped.
+    expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
   })
 
   test("a first prompt recorded after an idle standby's empty scan is registered by its successor", async () => {

@@ -360,9 +360,12 @@ and does not register.
   Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
   During shutdown, one successor attempt bypasses this delay after any current provision operation finishes.
   This exception applies only while a recorded thread still needs a successor.
-  Shutdown waits for the successor's actual entry with a five-second startup deadline.
-  Expiry reports the missing publication and completes an unsuccessful handoff instead of waiting indefinitely.
-  Child failure, app-server exit, or no remaining loaded threads also ends this wait.
+  When Codex stops the owner's MCP process, the owner keeps the loaded threads registered at once only for a separate standby that published its entry.
+  Otherwise, also beside another thread's plugin server, it starts a separate standby and waits for its entry with a five-second startup deadline.
+  If the app server exits first, the owner deregisters the threads.
+  Expiry reports the missing publication instead of waiting indefinitely.
+  If the app server still runs then, another thread's plugin server takes over; with none, the owner deregisters the threads.
+  Child failure or no remaining loaded threads also ends this wait, and the owner then deregisters the threads.
   An ended thread deregisters without waiting for a successor that only its loaded siblings need.
   Shared-record scans read one record or end marker at a time. Only the elected owner's
   reconciliation loop collects ended records, after the runtime has finished and every saved
