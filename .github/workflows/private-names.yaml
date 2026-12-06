@@ -76,13 +76,13 @@ jobs:
     name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 21
     # why: .github/ci-notes/private-names.md#where-the-list-comes-from
     environment:
       name: private-names
       deployment: false
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 21 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: .github/ci-notes/private-names.md#why-the-edit-job-holds-actions-write
     permissions:
       actions: write
@@ -91,6 +91,7 @@ jobs:
       pull-requests: read
     steps:
       - name: Check out main's commit, whose scripts run
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: trusted
@@ -98,6 +99,7 @@ jobs:
 
       - name: Check out the pull request's head, which is read and never run
         if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -106,6 +108,7 @@ jobs:
 
       - name: Check no file of the head names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
         if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+        timeout-minutes: 2
         env:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
           PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate
@@ -114,7 +117,9 @@ jobs:
 
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
+        timeout-minutes: 7
         env:
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |
@@ -122,7 +127,9 @@ jobs:
 
       - name: Check a fork's title, body, branch name, commits, comments and reviews, public-only
         if: ${{ !cancelled() && !(github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id) }}
+        timeout-minutes: 7
         env:
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

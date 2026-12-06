@@ -99,9 +99,11 @@ TREE_ENV = {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.w
 TEXT_ENV = {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}
 SETUP_GO_WITH = {"go-version-file": "trusted/tools/go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
                  "cache": False}
-# The keys steps 6 and 7 of the edit job carry beside their own: each stops at 3 minutes, and its
-# failure, that stop among them, leaves the job's conclusion to the text check.
+# Steps 6 and 7 of the edit job each stop at 3 minutes and leave its conclusion to the text check.
+# The checkouts and scan stop at 2 minutes each, the text step at 7; the job's 21 minutes leave
+# those two their full 6 minutes, plus 2 minutes for setup and post steps.
 REPAIR_BOUNDS = {"continue-on-error": True, "timeout-minutes": 3}
+EDIT_JOB_TIMEOUT = 21
 
 
 def checkout(what, fixed, wanted):
@@ -132,13 +134,16 @@ SCAN_STEPS = (
     command("step 4, the check of the pull request's text", {"if": NOT_CANCELLED}, TEXT_RUN, TEXT_ENV),
 )
 EDIT_STEPS = (
-    MAIN_CHECKOUT,
-    checkout("step 2, the checkout of the head at candidate/", {"if": SAME_REPOSITORY}, HEAD_WITH),
-    command("step 3, the scan of candidate/", {"if": SAME_REPOSITORY}, TREE_RUN, TREE_ENV),
+    checkout("step 1, the checkout of main's commit at trusted/", {"timeout-minutes": 2}, MAIN_CHECKOUT_WITH),
+    checkout("step 2, the checkout of the head at candidate/",
+             {"if": SAME_REPOSITORY, "timeout-minutes": 2}, HEAD_WITH),
+    command("step 3, the scan of candidate/", {"if": SAME_REPOSITORY, "timeout-minutes": 2}, TREE_RUN, TREE_ENV),
     command("step 4, the check of the pull request's text with the list",
-            {"if": f"${{{{ !cancelled() && {SAME_REPOSITORY} }}}}"}, TEXT_RUN, TEXT_ENV),
-    command("step 5, the public-only check of a fork's text", {"if": f"${{{{ !cancelled() && !({SAME_REPOSITORY}) }}}}"},
-            TEXT_RUN, {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_PUBLIC_ONLY": "yes"}),
+            {"if": f"${{{{ !cancelled() && {SAME_REPOSITORY} }}}}", "timeout-minutes": 7},
+            TEXT_RUN, {"STEP_TIMEOUT_MINUTES": 7, **TEXT_ENV}),
+    command("step 5, the public-only check of a fork's text",
+            {"if": f"${{{{ !cancelled() && !({SAME_REPOSITORY}) }}}}", "timeout-minutes": 7},
+            TEXT_RUN, {"STEP_TIMEOUT_MINUTES": 7, "GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_PUBLIC_ONLY": "yes"}),
     setup_go("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED, **REPAIR_BOUNDS}),
     command("step 7, the repair of the head's newest pr-title.yaml row",
             {"if": "${{ !cancelled() && steps.setup-go.outcome == 'success' }}", **REPAIR_BOUNDS,
@@ -292,11 +297,15 @@ def scanner_gap(document, name, job, shared):
     repository (SAME_REPOSITORY); the text check public-only, with no secret, only where it is not;
     and setup-go pinned to a commit and trusted/tools' repair helper, which alone uses the
     `actions: write` the edit job holds beside the read scopes. Those two alone carry
-    `continue-on-error: true` and `timeout-minutes: 3`, so their failure, a hang stopped at 3
-    minutes among them, leaves the job's conclusion, and so `pr-title`, to the text check; no other
-    step carries `continue-on-error`, so each other step's failure fails its job. No other job,
-    workflow or job default, container, service, shell, working directory, environment variable or
-    extra step may change what those run, so the head's files are only ever read."""
+    `continue-on-error: true` and `timeout-minutes: 3`. The checkouts and scan stop at 2 minutes
+    each, and either text check stops at 7, with STEP_TIMEOUT_MINUTES bounding gh-read.sh's wait
+    within that step. The job's 21 minutes leave steps 6 and 7 their full 6 minutes after the
+    preceding steps' combined 13, plus 2 minutes for setup and post steps. Thus their failure,
+    a hang stopped at 3 minutes among them, leaves the job's conclusion, and so `pr-title`, to the
+    text check; no other step carries `continue-on-error`, so each other step's failure fails its
+    job. No other job, workflow or job default, container, service, shell, working directory,
+    environment variable or extra step may change what those run, so the head's files are only
+    ever read."""
     jobs = set(document["jobs"])
     if jobs - set(SCANNER_JOBS):
         return (f"its workflow holds jobs beside {shown(SCANNER_JOBS)} ({shown(jobs - set(SCANNER_JOBS))}), "
@@ -328,6 +337,10 @@ def scanner_gap(document, name, job, shared):
     outside = set(stored_names({key: value for key, value in job.items() if key != "steps"}))
     if outside:
         return f"the job's own keys name stored secret {shown(outside)}, which only the fixed env: of a step may"
+    timeout = job.get("timeout-minutes")
+    if name == EDIT_JOB and (type(timeout) is not int or timeout != EDIT_JOB_TIMEOUT):
+        return (f"its timeout-minutes is not the integer {EDIT_JOB_TIMEOUT}, which leaves steps 6 and 7 their "
+                "6 minutes after the preceding steps' 13, plus 2 minutes for setup and post steps")
     return steps_gap(job.get("steps"), wanted_steps)
 
 

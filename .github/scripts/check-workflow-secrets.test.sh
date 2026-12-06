@@ -8,7 +8,7 @@
 # a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's two
 # jobs, the scan and the edit job, read the term list in their fixed shape alone, so a change of
 # that shape that could run the pull request's code, read the list elsewhere or on a fork's path,
-# add a job, a step or a scope, or change which steps can fail the job, is refused;
+# add a job, a step or a scope, change which steps can fail the job or consume repair's time, is refused;
 # pr-title-repair.yaml, the completion handler of old pr-title.yaml rows, holds its fixed trigger,
 # condition, permissions and steps though it names no secret; a directory with no workflow, or one
 # the check cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
@@ -332,10 +332,10 @@ echo "case: G-secret-fork: no step a fork's edit runs checks out its head or nam
 terms_line=$'          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
 refuses "G-secret-fork: the edit job's head checkout without SAME" pr-title \
   "step 2, the checkout of the head at candidate/ carries no if:, not .if: $same." \
-  "        if: $same"$'\n        uses:' $'        uses:'
+  "        if: $same"$'\n        timeout-minutes: 2\n        uses:' $'        timeout-minutes: 2\n        uses:'
 refuses "G-secret-fork: the edit job's scan with the list, without SAME" pr-title \
   "step 3, the scan of candidate/ carries no if:, not .if: $same." \
-  "        if: $same"$'\n        env:\n          PRIVATE_NAME_TERMS' $'        env:\n          PRIVATE_NAME_TERMS'
+  "        if: $same"$'\n        timeout-minutes: 2\n        env:\n          PRIVATE_NAME_TERMS' $'        timeout-minutes: 2\n        env:\n          PRIVATE_NAME_TERMS'
 refuses "G-secret-fork: the edit job's text check with the list, without SAME" pr-title \
   "step 4, the check of the pull request.s text with the list carries .if: .{{ !cancelled() }}., not .if: .{{ !cancelled() && $same }}." \
   "        if: \${{ !cancelled() && $same }}"$'\n' $'        if: ${{ !cancelled() }}\n'
@@ -346,10 +346,10 @@ refuses "G-secret-fork: the fork step reads the list, not the public rules alone
   "step 5, the public-only check of a fork.s text carries another env: than its fixed one: PRIVATE_NAME_PUBLIC_ONLY is missing; PRIVATE_NAME_TERMS is not in it" \
   $'          PRIVATE_NAME_PUBLIC_ONLY: \'yes\'\n' "$terms_line"
 refuses "G-secret-fork: the list in the edit job's env" pr-title "the job.s env sets PRIVATE_NAME_TERMS, which reaches every step" \
-  $'      JOB_TIMEOUT_MINUTES: 10' $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      JOB_TIMEOUT_MINUTES: 10'
+  $'      JOB_TIMEOUT_MINUTES: 21' $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      JOB_TIMEOUT_MINUTES: 21'
 refuses "G-secret-fork: the list as the edit job's JOB_TIMEOUT_MINUTES" pr-title \
   "the job.s own keys name stored secret PRIVATE_NAME_TERMS, which only the fixed env: of a step may" \
-  $'      JOB_TIMEOUT_MINUTES: 10 #' $'      JOB_TIMEOUT_MINUTES: ${{ secrets.PRIVATE_NAME_TERMS }} #'
+  $'      JOB_TIMEOUT_MINUTES: 21 #' $'      JOB_TIMEOUT_MINUTES: ${{ secrets.PRIVATE_NAME_TERMS }} #'
 refuses "G-secret-fork: the list in the fork step's name" pr-title \
   "step 5, the public-only check of a fork.s text names stored secret PRIVATE_NAME_TERMS in its name, which only its fixed env: may" \
   $'      - name: Check a fork\'s title' $'      - name: ${{ secrets.PRIVATE_NAME_TERMS }} Check a fork\'s title'
@@ -407,7 +407,7 @@ refuses "G-shape: the repair runs where Go was not set up" pr-title \
   "step 7, the repair of the head.s newest pr-title.yaml row carries .if: .{{ always() }}., not .if: .{{ !cancelled() && steps.setup-go.outcome == .success. }}." \
   $'        if: ${{ !cancelled() && steps.setup-go.outcome == \'success\' }}\n' $'        if: ${{ always() }}\n'
 refuses "G-shape: a container on the edit job" pr-title "the job carries container, which can change what its steps run" \
-  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    container: golang:1\n'
+  $'    timeout-minutes: 21\n' $'    timeout-minutes: 21\n    container: golang:1\n'
 refuses "G-shape: the edit job's if: that runs it on every event" pr-title \
   "its if: is not .(github.event.changes.title || github.event.changes.body)." \
   $'    if: (github.event.changes.title || github.event.changes.body)\n' $'    if: always()\n'
@@ -416,6 +416,64 @@ from_repo "$trusted_file" g-shape-no-list pr-title "$terms_line$tree_env" "$tree
 check "G-shape: the edit job, reading no list, with a step of its own: exits 1" "$(is "$status" 1)"
 check "G-shape: the edit job, reading no list, with a step of its own: says why" \
   "$(contains "$out" "job pr-title: reads no stored secret, but is one of the two jobs of private-names.yaml, which hold their fixed shape on pull_request_target, and it does not run exactly its 7 steps")"
+
+echo "case: bounded edit steps leave Go setup and repair their 6 minutes within the 21-minute job"
+from_repo "$trusted_file" edit-limits-as-is
+check "the repository's private-names.yaml, with the edit job's limits: exits 0" "$(is "$status" 0)"
+check "either text path at every preceding step's limit leaves both repair limits and 2 minutes" \
+  "$(python3 - "$trusted_file" <<'PY'
+import sys
+import yaml
+
+job = yaml.safe_load(open(sys.argv[1]))["jobs"]["pr-title"]
+limits = [step.get("timeout-minutes") for step in job["steps"]]
+if len(limits) != 7 or not all(type(limit) is int for limit in limits):
+    print("false")
+else:
+    repair = sum(limits[5:])
+    paths = (sum(limits[:3]) + limits[3], limits[0] + limits[4])
+    print("true" if type(job.get("timeout-minutes")) is int and
+          all(job["timeout-minutes"] - elapsed >= repair + 2 for elapsed in paths) else "false")
+PY
+)"
+refuses "the edit job's step 1 without timeout-minutes" pr-title \
+  "step 1, the checkout of main.s commit at trusted/ carries no timeout-minutes:, not .timeout-minutes: 2." \
+  $'whose scripts run\n        timeout-minutes: 2\n        uses:' $'whose scripts run\n        uses:'
+refuses "the edit job's step 2 with timeout-minutes: 9" pr-title \
+  "step 2, the checkout of the head at candidate/ carries .timeout-minutes: 9., not .timeout-minutes: 2." \
+  "        if: $same"$'\n        timeout-minutes: 2\n        uses:' \
+  "        if: $same"$'\n        timeout-minutes: 9\n        uses:'
+refuses "the edit job's step 3 without timeout-minutes" pr-title \
+  "step 3, the scan of candidate/ carries no timeout-minutes:, not .timeout-minutes: 2." \
+  "        if: $same"$'\n        timeout-minutes: 2\n        env:' "        if: $same"$'\n        env:'
+edit_text_keys="        if: \${{ !cancelled() && $same }}"$'\n        timeout-minutes: 7\n        env:\n'
+fork_text_if="        if: \${{ !cancelled() && !($same) }}"$'\n'
+step_wait=$'          STEP_TIMEOUT_MINUTES: 7 # this step\'s timeout-minutes, for gh-read.sh\'s wait\n'
+refuses "the edit job's step 4 without timeout-minutes" pr-title \
+  "step 4, the check of the pull request.s text with the list carries no timeout-minutes:, not .timeout-minutes: 7." \
+  "$edit_text_keys" "        if: \${{ !cancelled() && $same }}"$'\n        env:\n'
+refuses "the edit job's step 4 with timeout-minutes: \"7\", a string and no number" pr-title \
+  "step 4, the check of the pull request.s text with the list carries .timeout-minutes: .7.., not .timeout-minutes: 7." \
+  "$edit_text_keys" "        if: \${{ !cancelled() && $same }}"$'\n        timeout-minutes: "7"\n        env:\n'
+refuses "the edit job's step 5 with timeout-minutes: 9" pr-title \
+  "step 5, the public-only check of a fork.s text carries .timeout-minutes: 9., not .timeout-minutes: 7." \
+  "$fork_text_if"$'        timeout-minutes: 7\n' "$fork_text_if"$'        timeout-minutes: 9\n'
+refuses "the edit job's step 4 without STEP_TIMEOUT_MINUTES" pr-title \
+  "step 4, the check of the pull request.s text with the list carries another env: than its fixed one: STEP_TIMEOUT_MINUTES is missing" \
+  "$edit_text_keys$step_wait" "$edit_text_keys"
+from_repo "$trusted_file" edit-job-limit pr-title $'    timeout-minutes: 21\n' $'    timeout-minutes: 10\n' \
+  pr-title $'      JOB_TIMEOUT_MINUTES: 21 #' $'      JOB_TIMEOUT_MINUTES: 10 #'
+check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: 10: exits 1" "$(is "$status" 1)"
+check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: 10: says why" \
+  "$(contains "$out" "job pr-title: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but its timeout-minutes is not the integer 21, which leaves steps 6 and 7 their 6 minutes after the preceding steps. 13, plus 2 minutes for setup and post steps")"
+from_repo "$trusted_file" edit-job-limit-string pr-title $'    timeout-minutes: 21\n' $'    timeout-minutes: "21"\n' \
+  pr-title $'      JOB_TIMEOUT_MINUTES: 21 #' $'      JOB_TIMEOUT_MINUTES: "21" #'
+check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: \"21\": exits 1" "$(is "$status" 1)"
+check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: \"21\": says why" \
+  "$(contains "$out" "job pr-title: .*its timeout-minutes is not the integer 21")"
+refuses "the scan job's step 4 with timeout-minutes: 7" private-names \
+  "step 4, the check of the pull request.s text carries timeout-minutes, which can change what it runs" \
+  $'        if: ${{ !cancelled() }}\n' $'        if: ${{ !cancelled() }}\n        timeout-minutes: 7\n'
 
 echo "case: the edit job's Go setup and repair alone carry continue-on-error, each stopping at 3 minutes, so the text check alone decides pr-title"
 from_repo "$trusted_file" conclusion-as-is
