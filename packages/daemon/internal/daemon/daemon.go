@@ -2044,6 +2044,23 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 	}
 }
 
+// launchMergedHeads is the one reader a launch's merged heads come from (specs.mergedHeads): the
+// merged heads the record of the launch's issue names, read from the daemon's own store for
+// project, the claim token's spelling (store.Store.MergedHeads), as the reads of the issue's
+// workspace that the idle release and the update round make read them. There is one only under a
+// runtime rt that sends them, one whose launch reads the issue's pod through its launcher before
+// its own replacement of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's
+// launchTaken); under any other, tmux's among them, it is nil, and a launch reads and carries
+// none.
+func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func(ctx context.Context, issue string) ([]string, error) {
+	if _, ok := rt.(runtime.PodWorkspaceReader); !ok {
+		return nil
+	}
+	return func(ctx context.Context, issue string) ([]string, error) {
+		return st.MergedHeads(ctx, project, issue)
+	}
+}
+
 // tmuxRuntime builds the tmux runtime over the worker stream: the listener is its connection
 // directory, and the listener's address is the `--connect` every pane's shim is started with;
 // providerEnvDir, when set, is the `--provider-env-dir` beside it. The workflow's App tokens, when
@@ -2590,7 +2607,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir)),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
@@ -2684,12 +2701,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // launchSpecs is the specs every launch of the daemon is built by (supervise.Deps.Specs), from its
 // configuration and its plan: openSupervision's, over the plan the workflow completed, and the
 // launch tests' (bootedChecker), over the plan boot prepared, so a test of a launch runs the
-// daemon's own wiring. hostWorkspaces and variants are the two parts that need supervision's
-// runtime and store: whether the runtime leaves each claim's workspace to the daemon's host
-// (runtime.Runtime.ProvisionsWorkspaces false) and the arms a launch reads from the store
-// (launchVariants).
+// daemon's own wiring. hostWorkspaces, variants and mergedHeads are the parts that need
+// supervision's runtime and store: whether the runtime leaves each claim's workspace to the
+// daemon's host (runtime.Runtime.ProvisionsWorkspaces false), the arms a launch reads from the
+// store (launchVariants), and the merged heads the issue's record names (launchMergedHeads), nil
+// under a runtime that is no runtime.PodWorkspaceReader, whose launch makes no read to send them.
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
-	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
+	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
+	mergedHeads func(ctx context.Context, issue string) ([]string, error)) specs {
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 		roleOf:          cfg.RoleOf,
@@ -2701,7 +2720,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
 		ensureReviewClone: p.ensureReviewClone, reviewHead: p.reviewHead,
-		variants: variants,
+		variants: variants, mergedHeads: mergedHeads,
 	}
 }
 
