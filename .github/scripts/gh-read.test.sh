@@ -1159,6 +1159,21 @@ check "prints the answer of the second request" \
 check "the first cut at the 3-s bound, not held to the stand-in's 300 s or the job's limit ($took s)" \
   "$([ "$took" -ge 3 ] && [ "$took" -lt 30 ] && echo true || echo false)"
 
+echo "case: a read that names no --bound and stalls once in a one-minute step is tried again within it"
+# STEP_TIMEOUT_MINUTES=1 under the stand-in Runner.Worker: the step's 60 s less the 30 s margin
+# leave about 30, fewer than GH_READ_BOUND's 35, so a first attempt cut at the seconds left would
+# leave no second. The first runs to half of what is left once the ladder's first wait (none at
+# drive's GH_RETRY_SECONDS=0) and timeout's 5-s kill grace are set aside, about 12 s, and the second
+# request is answered before the deadline.
+github never
+plan /repos/o/r/pulls/1 stall 200
+began=$(date +%s)
+drive STEP_TIMEOUT_MINUTES=1 -- 'gh_read gh api repos/o/r/pulls/1'
+took=$(($(date +%s) - began))
+check "prints the answer of the second request" \
+  "$(is "$status|$out|$(calls /repos/o/r/pulls/1)" '0|{"title":"t"}|2')"
+check "within the 30 s the step's limit leaves before its margin ($took s)" "$(below "$took" 30)"
+
 echo "case: a write that stalls is not cut at a read's default bound"
 # JOB_TIMEOUT_MINUTES=1, with the stand-in clock 15 s ahead of the job's start: of the job's 60 s,
 # less the 30 s margin, about 15 are left, so the POST's attempt runs to them, past the 3-s bound a

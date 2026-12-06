@@ -407,7 +407,11 @@ The reading's longest run and each line's arithmetic remain in the TSV and on th
 ## The attempt bound of each read
 
 `gh_read` runs each attempt of a read under a bound: the caller's `--bound`, else `GH_READ_BOUND`, 35 s (`.github/scripts/gh-read.sh#GH_READ_BOUND`), and never past the seconds the step's deadline leaves.
-A first attempt that stalls then ends at its bound, and the window's next attempt runs while the deadline leaves time.
+A first attempt that stalls then ends at its bound, or `timeout`'s kill grace later (`.github/scripts/gh-read.sh#GH_READ_KILL_GRACE`, 5 s) where its signal does not end it, and the window's next attempt runs while the deadline leaves time.
+A first attempt on `GH_READ_BOUND` also runs to no more than half of the seconds the deadline leaves once the ladder's first wait and that kill grace are set aside, since an attempt cut at the seconds left leaves no second attempt.
+A one-minute step's deadline leaves about 30 s, fewer than `GH_READ_BOUND`, so its first attempt runs to about 10 s, and a stall cut there ends at 10 s, or at 15 s where `timeout` kills it, and the second starts after the 5-s wait, by 20 s.
+Where the seconds left hold no two attempts of a second each beside that wait and grace, the first attempt runs to the seconds left, as every later attempt does.
+A two-minute step's 90 s leave 40 s at that half, so its first attempt keeps `GH_READ_BOUND`, and a caller's `--bound` below is a measured attempt and is never halved.
 Each bound is 1.5 times the longest attempt of that read in the logs of the slowest successful runs of the 7 days before T0, rounded up to 5 s, and at least `GH_READ_BOUND`.
 `durations.md` on the linked issue holds each measurement, taken from the job log's line times.
 Those runs ran before the git reads went through `gh_read`, so each fetch measured is one plain attempt, and none printed an error.
@@ -422,9 +426,10 @@ Those runs ran before the git reads went through `gh_read`, so each fetch measur
 
 A write has no such bound, only the deadline: a write that a timeout cut may have landed, and the ladder's next attempt would make it twice.
 
-The room each step's limit leaves for a second attempt, with the deadline its limit less `GH_WAIT_MARGIN`'s 30 s:
+The ladder starts no wait that would end past the deadline, the step's limit less `GH_WAIT_MARGIN`'s 30 s, and cuts every attempt there.
+So what each step's limit leaves is a second attempt that starts and runs until the deadline cuts it, not a second attempt as long as the first; each time below counts from the read's first attempt:
 
-- The two steps that fetch main's history without blobs, 2 minutes each: a stalled attempt ends at 50 s, and the second starts at 55 s with 35 s left, more than the longest fetch's 31.73 s.
+- The two steps that fetch main's history without blobs, 2 minutes each: a stalled attempt ends at 50 s, or at 55 s where `timeout` kills it, and the second starts after the 5-s wait, by 60 s.
 - The copy step of `.github/workflows/ci-job-ci-images.yaml`, 9 minutes for its reads: each read keeps its second attempt.
-- The steps that read the Postgres service's settings back, 2 minutes each, whose whole run takes 6 s at the most: a stalled fetch ends at 65 s, and the second starts at 70 s with 20 s left.
-- The steps of `.github/scripts/edited-migrations-base.sh`, 2 minutes each, whose three fetches took 75.8 s together at the longest: a fetch that stalls ends at 65 s, and its second attempt runs only while the deadline leaves time, cut at the deadline.
+- The steps that read the Postgres service's settings back, 2 minutes each, whose whole run takes 6 s at the most: a stalled fetch ends at 65 s, or at 70 s where `timeout` kills it, and the second starts after the 5-s wait, by 75 s.
+- The steps of `.github/scripts/edited-migrations-base.sh`, 2 minutes each, whose three fetches took 75.8 s together at the longest: a fetch that stalls ends at 65 s, or at 70 s where `timeout` kills it, and its second attempt runs only while the deadline leaves time, cut at the deadline.

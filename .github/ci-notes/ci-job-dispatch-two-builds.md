@@ -54,7 +54,7 @@ every git process on the runner, which runs this one job, and then empties the w
 the second attempt is a fresh clone; both run on the cut alone. The history step runs
 .github/scripts/fetch-main-history.sh, whose fetch goes through gh-read.sh's gh_read and each of
 whose attempts does the same first, asks for --unshallow only while .git/shallow is there (an
-attempt cut after git deepened the tree leaves none), and is bounded at 30 s; it stops at once
-on a permanent answer. With the checkout this small, the job's last step finds
-./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing merge group
-is reported at once.
+attempt cut after git deepened the tree leaves none), and is bounded at a read's default bound,
+35 s (`.github/scripts/gh-read.sh#GH_READ_BOUND`); it stops at once on a permanent answer. With
+the checkout this small, the job's last step finds ./.github/actions/ci-ok-report in it even when
+the history fetch fails, so a failing merge group is reported at once.

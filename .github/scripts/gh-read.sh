@@ -22,11 +22,11 @@
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
 # every line of the helper's own, still reach stderr, where the job log holds them.
 #
-# Two options are gh_read's own: --bound <seconds> runs the command under `timeout -k 5`, the
-# first run for <seconds> and the run after a rate-limit wait for what is left of them (a
-# command that is a file on PATH; a shell function runs unbounded), and --verdict <file> writes
-# into <file>, after a failure that is not the helper's own 75, what gh_read's ladder decides on:
-# `<class> <kind>` (_gh_read_verdict).
+# Two options are gh_read's own: --bound <seconds> runs the command under `timeout`, which kills it
+# GH_READ_KILL_GRACE seconds after its signal, the first run for <seconds> and the run after a
+# rate-limit wait for what is left of them (a command that is a file on PATH; a shell function runs
+# unbounded), and --verdict <file> writes into <file>, after a failure that is not the helper's own
+# 75, what gh_read's ladder decides on: `<class> <kind>` (_gh_read_verdict).
 #
 # The two limits, told apart by the answer alone, its status and its headers, as GitHub's
 # documentation defines each (REST API, "Rate limits for the REST API", and GraphQL API, "Rate
@@ -156,6 +156,13 @@
 # job, and ci-ok-report.sh's must post there all the same. gh_read names the limit and makes that
 # one attempt under `timeout` to GH_WAIT_MARGIN seconds (to its bound, where fewer), and none after
 # it, for a read or a write, whatever it was answered.
+# Under a deadline with seconds left, a read's first attempt on GH_READ_BOUND runs to no more than
+# half of them once the ladder's first wait (as GH_RETRY_SECONDS sleeps it) and `timeout`'s
+# GH_READ_KILL_GRACE are set aside: an attempt cut at the seconds left leaves no second attempt, as
+# in a one-minute step, whose 30 s are fewer than GH_READ_BOUND, and a stall cut at that half leaves
+# a second attempt about as long. Where the seconds left hold no two attempts of a second each
+# beside that wait and grace, the first attempt runs to the seconds left, as every later attempt
+# does. A caller's --bound, measured for its read, and a write's attempt are not halved.
 # Two options, before the command, size one call's ladder: `gh_read --window <seconds>` starts no
 # new attempt past that many seconds, for a step whose limit leaves no room for the whole window
 # (a whole number from 30 to GH_READ_WINDOW, in place of GH_READ_WINDOW), and `gh_read --bound
@@ -219,8 +226,13 @@ GH_READ_WINDOW=120
 # The seconds `timeout` gives each attempt of a read that names no --bound: 1.5 times the longest
 # attempt measured of such a read, 21.81 s at the most, rounded up to 5 s; a caller whose read takes
 # longer names its own (.github/ci-notes/step-limits.md#the-attempt-bound-of-each-read). A stall
-# cut at this bound leaves GH_READ_WINDOW room for the attempts after it.
+# cut at this bound leaves GH_READ_WINDOW room for the attempts after it; under a deadline too near
+# for two such attempts beside the first wait and the kill grace, the first runs to half of what
+# those leave instead (gh_read's header).
 GH_READ_BOUND=35
+# The seconds `timeout` waits after it signals an attempt at its bound before it kills it: an
+# attempt that does not end on the signal runs that much past its bound.
+GH_READ_KILL_GRACE=5
 # This file's absolute path, for the gh the helper puts first on PATH, which sources it: a caller
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -245,7 +257,7 @@ gh_wait_reset() {
   _gh_read_shim "$dir"
   first=("$@")
   if [ -n "$bound" ] && [ "$(type -t "$1")" = file ]; then
-    first=(timeout -k 5 "$bound" "$@")
+    first=(timeout -k "$GH_READ_KILL_GRACE" "$bound" "$@")
     bound_end=$(($(date +%s) + bound))
   fi
   _gh_read_run "$dir" "${first[@]}" || status=$?
@@ -298,7 +310,7 @@ gh_wait_reset() {
       again=("$@")
       if [ -n "$bound_end" ]; then
         left=$((bound_end - $(date +%s)))
-        again=(timeout -k 5 "$((left > 0 ? left : 1))" "$@")
+        again=(timeout -k "$GH_READ_KILL_GRACE" "$((left > 0 ? left : 1))" "$@")
       fi
       _gh_read_run "$dir" "${again[@]}" || status=$?
       if [ -n "$(_gh_read_refusal "$status" "$dir")" ]; then
@@ -337,8 +349,8 @@ gh_wait_reset() {
 }
 
 gh_read() {
-  local attempt=0 status=0 output verdict class kind limit deadline='' left wait reads=0 scale
-  local started credit=0 before window=$GH_READ_WINDOW own_bound='' late=''
+  local attempt=0 status=0 output verdict class kind limit deadline='' left most spare wait reads=0
+  local scale started credit=0 before window=$GH_READ_WINDOW own_bound='' late=''
   local -a bound
   while [ "$#" -ge 2 ]; do
     case $1 in
@@ -375,7 +387,15 @@ gh_read() {
     if [ -n "$deadline" ]; then
       left=$((deadline - $(date +%s)))
       if [ "$left" -gt 0 ]; then
-        [ "${#bound[@]}" -gt 0 ] && [ "${bound[1]}" -lt "$left" ] || bound=(--bound "$left")
+        most=$left
+        # A first attempt on GH_READ_BOUND cut at the seconds left would leave no second attempt
+        # (the header says why): it runs to half of what the first wait and the kill grace leave,
+        # where that holds two attempts of a second each.
+        if [ "$attempt" -eq 1 ] && [ -z "$own_bound" ] && [ "$class" = read ]; then
+          spare=$((left - $(_gh_read_pause_seconds "${GH_READ_WAITS[0]}" "$scale") - GH_READ_KILL_GRACE))
+          [ "$spare" -lt 2 ] || most=$((spare / 2))
+        fi
+        [ "${#bound[@]}" -gt 0 ] && [ "${bound[1]}" -lt "$most" ] || bound=(--bound "$most")
       elif [ "$attempt" -gt 1 ]; then
         break
       else
@@ -415,7 +435,7 @@ gh_read() {
         break
       fi
     fi
-    if [ -n "$deadline" ] && [ $(($(date +%s) + (wait * scale + 9) / 10)) -ge "$deadline" ]; then
+    if [ -n "$deadline" ] && [ $(($(date +%s) + $(_gh_read_pause_seconds "$wait" "$scale"))) -ge "$deadline" ]; then
       break
     fi
     # The wait counts as its ladder seconds, whatever its sleep took.
@@ -713,6 +733,12 @@ _gh_read_pause() {
   else
     sleep "$(($1 / 10)).$(($1 % 10))"
   fi
+}
+
+# _gh_read_pause_seconds <ladder seconds> <GH_RETRY_SECONDS>: the whole seconds, rounded up, that
+# gh_read's pause for that wait sleeps, which the deadline must leave for it.
+_gh_read_pause_seconds() {
+  echo $((($1 * $2 + 9) / 10))
 }
 
 # _gh_read_shim <dir>: writes <dir>/bin/gh, the gh the commands of one gh_wait_reset meet first
