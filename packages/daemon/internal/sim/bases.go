@@ -8,26 +8,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// baseIndex is one repository's chain of base commits read once for the conflict questions a
-// run asks of it many times over: the places of the commits GitHub merged, in the order of
-// their merges and by place within one moment, the first place of each commit and of the
-// merge of each pull request, and the walk of the chain each head read has had (chainScan).
+// baseIndex is one branch's chain of base commits in a repository, read once for the conflict
+// questions a run asks of it many times over: the places of the branch's commits in the chain's
+// order (window.BaseCommit.OnBranch), the places of those GitHub merged, in the order of their
+// merges and by place within one moment, the first place of each commit and of the merge of each
+// pull request, and the walk of the chain each head read has had (chainScan). A commit of another
+// branch is in none of them: a stack branch repeats the history of the branch it was cut from, and
+// its own later commits are no base of a pull request into that branch.
 type baseIndex struct {
 	repo   *window.Repository
+	chain  []int
 	merged []int
 	first  map[string]int
 	pulls  map[int]int
 	scans  map[*window.PRHead]*chainScan
 }
 
-// newBaseIndex reads repo's chain into its index.
-func newBaseIndex(repo *window.Repository) *baseIndex {
+// newBaseIndex reads the chain of branch in repo into its index.
+func newBaseIndex(repo *window.Repository, branch string) *baseIndex {
 	index := &baseIndex{
 		repo:  repo,
 		first: make(map[string]int, len(repo.BaseCommits)),
 		pulls: map[int]int{},
 	}
-	for place, commit := range repo.BaseCommits {
+	for place := range repo.BaseCommits {
+		commit := &repo.BaseCommits[place]
+		if !commit.OnBranch(branch) {
+			continue
+		}
+		index.chain = append(index.chain, place)
 		if !commit.At.IsZero() {
 			index.merged = append(index.merged, place)
 		}
@@ -44,10 +53,9 @@ func newBaseIndex(repo *window.Repository) *baseIndex {
 	return index
 }
 
-// at is the place of the commit the base branch stands at at, as window.Repository.BaseAt
-// reads it: the last of the commits merged by then, the one at the later place where two were
-// merged at one moment, and -1 where none was. A nil index is a repository the window does not
-// hold.
+// at is the place of the commit the branch stands at at, as window.Repository.BaseAt reads it:
+// the last of its commits merged by then, the one at the later place where two were merged at one
+// moment, and -1 where none was. A nil index is a repository the window does not hold.
 func (b *baseIndex) at(at time.Time) int {
 	if b == nil {
 		return -1
@@ -100,25 +108,30 @@ func (b *baseIndex) ownPlace(pull *window.PullRequest) int {
 	return own
 }
 
-// baseIndexes is the index of each of a window's repositories (repos), each read the first time
-// a question asks for it.
+// baseIndexes is the index of each branch of each of a window's repositories (repos), each read
+// the first time a question asks for it.
 type baseIndexes struct {
 	repos map[string]*window.Repository
-	of    map[string]*baseIndex
+	of    map[branchOf]*baseIndex
 }
 
-// index is the index of the repository name, nil for one the window does not hold.
-func (b *baseIndexes) index(name string) *baseIndex {
-	if index, held := b.of[name]; held {
+// branchOf is one branch of one repository of a window.
+type branchOf struct{ repo, branch string }
+
+// index is the index of branch of the repository name, nil for a repository the window does not
+// hold.
+func (b *baseIndexes) index(name, branch string) *baseIndex {
+	key := branchOf{repo: name, branch: branch}
+	if index, held := b.of[key]; held {
 		return index
 	}
 	var index *baseIndex
 	if repo := b.repos[name]; repo != nil {
-		index = newBaseIndex(repo)
+		index = newBaseIndex(repo, branch)
 	}
 	if b.of == nil {
-		b.of = map[string]*baseIndex{}
+		b.of = map[branchOf]*baseIndex{}
 	}
-	b.of[name] = index
+	b.of[key] = index
 	return index
 }

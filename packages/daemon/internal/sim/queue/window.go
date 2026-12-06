@@ -73,7 +73,7 @@ func indexOf(record *window.Repository) *recordIndex {
 		for _, review := range pull.Reviews {
 			switch strings.ToLower(review.State) {
 			case "approved", "changes_requested", "dismissed":
-				moments = append(moments, review.At)
+				moments = append(moments, review.At, review.Dismissed)
 			}
 		}
 		for _, check := range pull.Checks {
@@ -765,7 +765,8 @@ func (r *reading) atHead(place int) []int {
 // approved says whether an approving review stands on the pull request's head and no check the
 // repository requires has failed there (R2). The window holds no list of the checks a
 // repository requires, so every run the record holds of that head is read as one. A dismissal
-// or a request for changes by the same reviewer takes that reviewer's approval back.
+// or a request for changes by the same reviewer takes that reviewer's approval back; an approval
+// stands from its submission until its own dismissal (window.Review.Dismissed).
 //
 // Each of these is a fact of the pull request's own work, so it has come where that work has
 // reached the moment the record gave it (sim.QueuePull.Reached): a review, check or merge
@@ -810,10 +811,14 @@ func approved(record *recordIndex, pull sim.QueuePull, at time.Time) bool {
 }
 
 // reviewState is the state of a review on head given by reached, read in lower case, and
-// whether it is one that gives or takes back an approval.
+// whether it is one that gives or takes back an approval. A review dismissed by reached reads as
+// dismissed from its dismissal on, and as the state it was given in before then.
 func reviewState(review window.Review, head string, reached time.Time) (string, bool) {
 	if review.Head != head || review.At.After(reached) {
 		return "", false
+	}
+	if came(review.Dismissed, reached) {
+		return "dismissed", true
 	}
 	for _, state := range []string{"approved", "changes_requested", "dismissed"} {
 		if lowerIs(review.State, state) {

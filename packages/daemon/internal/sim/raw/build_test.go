@@ -449,6 +449,45 @@ func TestTheReaderTakesEachReviewFromTheTimeline(t *testing.T) {
 	}
 }
 
+// A review the timeline's review_dismissed event names keeps the time of its dismissal, and the
+// state it stood in until then, which that event gives: GitHub's REST answer calls the review
+// dismissed whenever it is read, so its state alone would take the approval back from its
+// submission. person-1's approval #711 of 10:35 was dismissed at 10:50, and the approval #712 of
+// 11:00 stands to the end. person-2's review #713 GitHub calls dismissed, and no event of the
+// timeline names its dismissal, so it keeps that state and no time.
+func TestTheReaderKeepsTheTimeOfEachReviewsDismissal(t *testing.T) {
+	t.Parallel()
+	const head = "2222222222222222222222222222222222222222"
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawTimelinesDir + "/acme__repo-1/10.jsonl": jsonLines(`[` +
+			`{"event":"committed","sha":"` + head + `","committer":{"date":"2001-03-05T10:30:00Z"}},` +
+			`{"event":"reviewed","id":711,"user":{"login":"person-1"},"state":"dismissed","submitted_at":"2001-03-05T10:35:00Z","commit_id":"` + head + `"},` +
+			`{"event":"review_dismissed","id":9101,"actor":{"login":"person-1"},"created_at":"2001-03-05T10:50:00Z","commit_id":null,` +
+			`"dismissed_review":{"state":"approved","review_id":711,"dismissal_message":"text 1"}},` +
+			`{"event":"reviewed","id":712,"user":{"login":"person-1"},"state":"approved","submitted_at":"2001-03-05T11:00:00Z","commit_id":"` + head + `"},` +
+			`{"event":"reviewed","id":713,"user":{"login":"person-2"},"state":"dismissed","submitted_at":"2001-03-05T11:10:00Z","commit_id":"` + head + `"}` +
+			`]`),
+	})
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	if repo == nil || len(repo.PullRequests) != 1 {
+		t.Fatalf("Repositories[acme/repo-1] = %+v", repo)
+	}
+	want := []window.Review{
+		{ID: 711, At: mustAt(t, "2001-03-05T10:35:00Z"), Actor: "person-1", Head: head, State: "approved",
+			Dismissed: mustAt(t, "2001-03-05T10:50:00Z")},
+		{ID: 712, At: mustAt(t, "2001-03-05T11:00:00Z"), Actor: "person-1", Head: head, State: "approved"},
+		{ID: 713, At: mustAt(t, "2001-03-05T11:10:00Z"), Actor: "person-2", Head: head, State: "dismissed"},
+	}
+	if got := repo.PullRequests[0].Reviews; !reflect.DeepEqual(got, want) {
+		t.Errorf("Reviews =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
 // When --removal-reasons is supplied, Build uses GitHub's GraphQL reason where provided (marking
 // ExitCauseSource "github"), falls back to the REST classifier otherwise (marking ExitCauseSource
 // "classifier"), and stores the GraphQL-vs-classifier comparison in Validation, which ForRun

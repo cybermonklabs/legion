@@ -104,10 +104,10 @@ func mergedForward(iss *window.Issue, open, end time.Time) bool {
 
 // buildStretchReads gives a window whose log holds no read of a pull request's merge state one
 // read at the end of each stretch of each issue's recorded work (StretchEnds): the pull request
-// the issue's work stood on there, the head it stood on at that moment and the commit its base
-// branch stood at, answered conflicting where the stretch ended in a conflict. Each is marked
-// as a read the reader built, so a run counts the decisions it answers apart from those of the
-// daemon's own reads (R2).
+// the issue's work stood on there, the head it stood on at that moment and the commit its own base
+// branch stood at (window.Repository.BranchOf), answered conflicting where the stretch ended in a
+// conflict. Each is marked as a read the reader built, so a run counts the decisions it answers
+// apart from those of the daemon's own reads (R2).
 //
 // A window whose log holds one read holds the daemon's reads of every state it read, and the
 // reader builds none: the record answers those reads itself.
@@ -128,10 +128,11 @@ func buildStretchReads(w *window.Window) {
 			if end.Conflict {
 				answer = window.MergeableConflicting
 			}
+			base := repo.BranchOf(pull)
 			iss.Timeline.MergeStateReads = append(iss.Timeline.MergeStateReads, window.MergeStateRead{
 				At: end.Move.At, Repo: iss.Repo, PullRequest: pull.Number,
-				HeadSHA: pull.HeadAt(end.Move.At), Base: repo.BaseBranch,
-				BaseSHA: repo.BaseSHA(repo.BaseAt(end.Move.At)), Mergeable: answer, Built: true,
+				HeadSHA: pull.HeadAt(end.Move.At), Base: base,
+				BaseSHA: repo.BaseSHA(repo.BaseAt(base, end.Move.At)), Mergeable: answer, Built: true,
 			})
 		}
 	}

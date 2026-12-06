@@ -1,9 +1,16 @@
 // Package window defines the input file format of a recorded window for legion-sim:
 // one gzip-compressed JSON object (Format 3) holding the window's span, reach, daemon
 // parts, boots and down spans, issues with their facts over time and recorded timelines,
-// repositories with their pull requests, reviews, checks, merge queues, settings, base
-// commits, interned path sets and git verdicts, signals series, unreadable inputs, raw
-// input digests, and a validation section that no simulation run reads.
+// repositories with their default branch, pull requests, reviews with the time of each
+// dismissal, checks, merge queues, settings, the base commits of each base branch, interned
+// path sets and git verdicts, signals series, unreadable inputs, raw input digests, and a
+// validation section that no simulation run reads.
+//
+// The one field Format 3 gained after its first files were written, a review's dismissal
+// (Review.Dismissed), is optional. A file written before it reads as it stands: each review
+// GitHub called dismissed is dismissed from its submission, and the base branch is the one its
+// reader gave, the branch of the earliest merge it read, where this reader gives the
+// repository's default branch (Repository.BaseBranch).
 //
 // Write encodes a Window as deterministic gzip-compressed JSON and returns its sha256
 // and byte size. Read verifies the format number and expected sha256 (when supplied),

@@ -495,6 +495,12 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	commit := func(sha, stamp string) TimelineEvent {
 		return TimelineEvent{Kind: EventCommitted, At: at(t, stamp), Commit: sha}
 	}
+	// dismissed is a review a review_dismissed event of its timeline names: dismissed at stamp,
+	// from the state given.
+	dismissed := func(review TimelineEvent, stamp, state string) TimelineEvent {
+		review.Dismissed, review.DismissedState = at(t, stamp), state
+		return review
+	}
 	merge := func(sha, stamp string, pr int) Merge {
 		return Merge{SHA: sha, At: at(t, stamp), Branch: "main", PR: pr}
 	}
@@ -504,7 +510,7 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	}
 	pull := PullRequest{Number: 6366, State: "closed", Author: agent, HeadRef: "fix/search-timeout-fallback",
 		HeadSHA: "6f42a9a65dba5050eb19d746daaff2e3052dcaed", BaseRef: "main", BaseSHA: "8773a08a80d36dd85c6b00adf70fd9ef13771135",
-		BaseRepo: "cybermonklabs/legion", Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"),
+		BaseRepo: "cybermonklabs/legion", DefaultBranch: "main", Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"),
 		Merged: at(t, "2026-11-30T11:56:35Z"), MergeCommit: "29147baa110ec2af7cc33300446281efa97c303d"}
 	params := QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 5, MinEntriesToMerge: 1, MaxEntriesToMerge: 4, GroupingStrategy: "ALLGREEN",
 		CheckResponseTimeoutMinutes: 180}
@@ -587,6 +593,28 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 				event(EventAddedToQueue, 37726695399, "2026-11-30T17:05:29Z", "person-1", "", ""),
 				event(EventMerged, 37731160655, "2026-11-30T17:48:31Z", "person-1", "1aa86112d7b1cc7bb2f93a987cda88cd490b9ab0", ""),
 				event(EventRemovedFromQueue, 37731161175, "2026-11-30T17:48:31Z", queue, "", ""),
+			}}},
+		// The review_dismissed event of 16:37:18 names the approval #5894675092 of 16:36:55, which
+		// GitHub's REST answer calls dismissed: the review keeps that time and the state the event
+		// says it was dismissed from. No other review of the timeline, nor of the timelines above,
+		// has a review_dismissed event, so none of them holds a time of dismissal.
+		"timeline-3769.json": {route: timelineRoute, read: readTimeline, want: timelineReading{commits: 38,
+			named: []TimelineEvent{commit("f3467fea5262afd4b88573b6871a762beecb69ab", "2026-11-13T16:09:49Z")},
+			others: []TimelineEvent{
+				event(EventReviewed, 5872780419, "2026-11-12T10:24:13Z", reviewer, "2d26c58c06f142d22c03489f6a843c943e250fd3", "changes_requested"),
+				event(EventReviewed, 5881040984, "2026-11-12T19:50:11Z", reviewer, "c493d388859487665ac4827e6b0ace0e451e57a2", "changes_requested"),
+				event(EventReviewed, 5882657392, "2026-11-12T21:58:34Z", reviewer, "092d8bb39e1a023a2bda6ad9af182f93ba705a7a", "changes_requested"),
+				event(EventReviewed, 5884366299, "2026-11-13T00:44:41Z", reviewer, "30895367c7a7d54f70b2701a97ff61a401c191fd", "changes_requested"),
+				event(EventReviewed, 5885493346, "2026-11-13T03:17:48Z", reviewer, "bcf27c220e1bd59925b91518e7f83069e1ddd5a4", "changes_requested"),
+				event(EventReviewed, 5887258313, "2026-11-13T06:51:07Z", reviewer, "8e32b2c46b2f604761768a93364ff0daedf6ae23", "changes_requested"),
+				event(EventReviewed, 5888728479, "2026-11-13T09:22:38Z", reviewer, "bc3eb067314ec693f7ecf3f3e1ea5021c770aa3f", "changes_requested"),
+				event(EventReviewed, 5891971839, "2026-11-13T13:39:36Z", reviewer, "977114376ea463fed267e8a5537198783d2e6924", "changes_requested"),
+				dismissed(event(EventReviewed, 5894675092, "2026-11-13T16:36:55Z", reviewer, "f3467fea5262afd4b88573b6871a762beecb69ab", "dismissed"),
+					"2026-11-13T16:37:18Z", "approved"),
+				event(EventReviewed, 5894921034, "2026-11-13T16:55:10Z", reviewer, "f3467fea5262afd4b88573b6871a762beecb69ab", "approved"),
+				event(EventAddedToQueue, 36055102420, "2026-11-13T17:20:05Z", implementer, "", ""),
+				event(EventRemovedFromQueue, 36057685262, "2026-11-13T17:49:15Z", queue, "", ""),
+				event(EventMerged, 36057684797, "2026-11-13T17:49:16Z", implementer, "b601d25b3fa1966a1ee66f4be948e613164a5a8b", ""),
 			}}},
 		"runs-merge-group.json": {route: mergeGroupRunsRoute, read: readRuns, want: runsReading{Total: 2, Runs: []Run{
 			run(45202263114, "CI", "merge_group", "gh-readonly-queue/main/pr-5138-2d5812de99b232492a140828dd02214d425aec22",

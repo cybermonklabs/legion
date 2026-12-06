@@ -1,11 +1,13 @@
 package queue
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -194,6 +196,52 @@ func TestAQueueTakesTheSettingsOfItsOwnBranchAndOfItsOwnTime(t *testing.T) {
 			first, second := got.Issues["ACME-1"].Done, got.Issues["ACME-2"].Done
 			if first.Equal(second) != row.together {
 				t.Errorf("ACME-1 merged at %s and ACME-2 at %s; want them %s",
+					clock(first), clock(second), map[bool]string{true: "merged in one group", false: "merged one at a time"}[row.together])
+			}
+		})
+	}
+}
+
+// A repository's queue is the queue of its default branch, whatever branch the window's earliest
+// merge stands on. The reader's raw directory stack-branch-first records main as the default
+// branch of acme/repo-1, and its earliest merge is on the stack branch stack-ACME-7; main's queue
+// merges one entry at a time and the stack branch's two. A run of the base branch and the
+// settings the reader built from it merges the two pull requests one at a time, under main's
+// settings. A repository whose default branch the window could not read has no base branch, and
+// its queue runs under no branch's settings, which are GitHub's own: a group merges up to five
+// entries, so the two merge together.
+func TestAQueueRunsUnderTheSettingsOfItsRepositorysDefaultBranch(t *testing.T) {
+	t.Parallel()
+	built, err := raw.Build(filepath.Join("..", "raw", "testdata", "raw", "stack-branch-first"), raw.BuildOptions{})
+	if err != nil {
+		t.Fatalf("raw.Build(stack-branch-first): %v", err)
+	}
+	read := built.Repositories["acme/repo-1"]
+	if read == nil {
+		t.Fatal("the reader built no acme/repo-1")
+	}
+	for _, row := range []struct {
+		name       string
+		baseBranch string
+		together   bool
+	}{
+		{name: "the base branch the reader read", baseBranch: read.BaseBranch, together: false},
+		{name: "a base branch the window could not read", baseBranch: "", together: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := runFixture(t)
+			repo := w.Repositories["acme/repo-1"]
+			repo.BaseBranch, repo.QueueSettings = row.baseBranch, read.QueueSettings
+			got, err := sim.Run(w, sim.Options{
+				Admission: "test-start-every-issue", Merge: "github-queue", Priority: "rank", Seed: 1,
+			})
+			if err != nil {
+				t.Fatalf("the run: %v", err)
+			}
+			first, second := got.Issues["ACME-1"].Done, got.Issues["ACME-2"].Done
+			if first.Equal(second) != row.together {
+				t.Errorf("under the base branch %q ACME-1 merged at %s and ACME-2 at %s; want them %s", row.baseBranch,
 					clock(first), clock(second), map[bool]string{true: "merged in one group", false: "merged one at a time"}[row.together])
 			}
 		})

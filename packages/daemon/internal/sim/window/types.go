@@ -471,6 +471,11 @@ type FreshRetry struct {
 }
 
 // Repository holds all GitHub, merge-queue and git facts for one owner/repo.
+//
+// BaseBranch is the repository's default branch, as the recorded pull requests give it
+// (base.repo.default_branch): the branch of its merge queue and of that queue's settings. It is
+// "" where no pull request records one, and the window then lists the base branch among the
+// inputs it lacks (Unreadable, kind base-branch); no merge names it.
 type Repository struct {
 	BaseBranch    string          `json:"baseBranch,omitempty"`
 	BaseCommits   []BaseCommit    `json:"baseCommits,omitempty"`
@@ -485,7 +490,10 @@ type Repository struct {
 	PairVerdicts []PairVerdict `json:"pairVerdicts,omitempty"`
 }
 
-// BaseCommit is one first-parent commit of the repository's base branch.
+// BaseCommit is one first-parent commit of one of the repository's base branches, the one Branch
+// names: a commit that stands on several branches, as a stack branch repeats the history of the
+// branch it was cut from, stands once for each. A commit that names no branch is one of every
+// branch, as each commit of a window written by hand for its one base branch is (OnBranch).
 // PathSet is an index into Window.PathSets (-1 where git did not read the commit).
 type BaseCommit struct {
 	SHA       string    `json:"sha"`
@@ -574,7 +582,9 @@ type PRHead struct {
 	Verdicts  []HeadVerdict `json:"verdicts,omitempty"`
 }
 
-// HeadVerdict is git's merge verdict of a head against BaseCommits[Base].
+// HeadVerdict is git's merge verdict of a head against BaseCommits[Base], a commit of the branch
+// its pull request's chain was read on: of the pull request's own base branch wherever that branch
+// holds the commit.
 type HeadVerdict struct {
 	Base      int  `json:"base"`
 	Conflict  bool `json:"conflict,omitempty"`
@@ -592,13 +602,19 @@ type PairVerdict struct {
 	PathCount int  `json:"pathCount,omitempty"`
 }
 
-// Review is one GitHub pull request review on a specific head commit.
+// Review is one GitHub pull request review on a specific head commit: its id, when it was
+// submitted, its reviewer, the head and its state, and when it was dismissed. A review dismissed
+// later holds the state it was given in, approved or changes_requested, and the time of its
+// dismissal, and stands as that state from its submission until then. A review GitHub calls
+// dismissed whose dismissal the record holds no time of, as every window written before that time
+// was kept, holds the state dismissed and no time, and is dismissed from its submission on.
 type Review struct {
-	ID    int64     `json:"id,omitempty"`
-	At    time.Time `json:"at"`
-	Actor string    `json:"actor,omitempty"`
-	Head  string    `json:"head"`
-	State string    `json:"state"`
+	ID        int64     `json:"id,omitempty"`
+	At        time.Time `json:"at"`
+	Actor     string    `json:"actor,omitempty"`
+	Head      string    `json:"head"`
+	State     string    `json:"state"`
+	Dismissed time.Time `json:"dismissed,omitzero"`
 }
 
 // CheckRun is one GitHub Actions workflow run for a pull request or merge group.

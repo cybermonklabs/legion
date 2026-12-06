@@ -21,6 +21,9 @@ So every window whose tree has members registers its root's spec open (`register
 A set starts with its first path index, followed by the difference between each later index and its predecessor.
 The window file has used this encoding since format 2.
 A base commit or a pull request head names a set by its place in `pathSets`.
+A repository's `baseBranch` is its default branch, the branch of its merge queue and of that queue's `queueSettings`, and a pull request's base in force is read on its own `base`.
+A base commit that names no `branch`, as every base commit here, is a commit of every branch.
+A review holds the `state` it was given in, and a review dismissed later holds the time of its dismissal in `dismissed`, so an approval stands on its head from its `at` until then; no window here holds a dismissed review.
 `expect.seeds` are the seeds the check runs; `expect.runs` is one rule of each kind with the measures that run must give; `expect.record` is the scorecard the window's own record gives with no run.
 A measure a `measures` or `record` map does not name stands at 0, and each window below says which facts leave the others at none.
 

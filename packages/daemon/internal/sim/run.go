@@ -2180,11 +2180,13 @@ func (r *run) workMoment(pull window.PullRequest, at time.Time) time.Time {
 }
 
 // queueSettings is the settings in force over a repository's merge queue at the run's moment:
-// the last version of the settings of the base branch that queue is on (Repository.BaseBranch)
-// that came into force by then. Settings that name no branch are the repository's own queue,
-// which is what a window written by hand for one queue holds. A version with no parameters is
-// the ruleset holding no merge queue rule from then on (raw's QueueSettings), which leaves the
-// queue no settings of its own rather than the earlier ones.
+// the last version of the settings of the base branch that queue is on (Repository.BaseBranch,
+// the repository's default branch) that came into force by then. Settings that name no branch
+// are the repository's own queue, which is what a window written by hand for one queue holds. A
+// version with no parameters is the ruleset holding no merge queue rule from then on (raw's
+// QueueSettings), which leaves the queue no settings of its own rather than the earlier ones. A
+// repository whose base branch the window could not read takes no branch's settings, and its
+// queue runs under the parameters the rule's name gives and GitHub's defaults for the rest.
 func (r *run) queueSettings(name string) window.QueueParams {
 	repo := r.w.Repositories[name]
 	if repo == nil {

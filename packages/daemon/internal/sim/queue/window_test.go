@@ -156,6 +156,42 @@ func TestTheWindowReadsAnApprovalWhereTheWorkStands(t *testing.T) {
 	}
 }
 
+// R2 of the merge window's spec, version 25: an approving review stands on its head from its
+// submission until its dismissal. #1's approval of 09:00 holds #2, which asks to enter at 10:00 and
+// whose merge would add a conflict to #1, for as long as it stands: dismissed at 10:30, it makes
+// #1 ready to then and not after, so #2 enters at 10:30; never dismissed, it holds #2 to the end.
+// A review GitHub calls dismissed with no time of its dismissal, as a window written before that
+// time was kept holds it, takes the approval back from its submission, so #2 enters at once.
+func TestAnApprovalStandsOnItsHeadUntilItsDismissal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		state     string
+		dismissed string
+		want      map[int]string
+	}{
+		{name: "an approval dismissed later", state: "approved", dismissed: "10:30", want: map[int]string{2: "10:30:00"}},
+		{name: "an approval never dismissed", state: "approved", want: map[int]string{}},
+		{name: "a dismissal of no recorded time", state: "dismissed", want: map[int]string{2: "10:00:00"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := []pull{
+				{number: 1, rank: 0, head: "a1", approved: "09:00"},
+				{number: 2, rank: 1, head: "b2"},
+			}
+			d := newWindowDriver(t, pulls, conflicts{{2, 1}: true}, []stay{{pull: 2, asks: "10:00"}})
+			review := &d.record.PullRequests[0].Reviews[0]
+			review.State = row.state
+			if row.dismissed != "" {
+				review.Dismissed = at(t, row.dismissed)
+			}
+			d.run(at(t, "20:00"))
+			requireEntering(t, d.entering(), row.want)
+		})
+	}
+}
+
 // R3 of the merge window's spec, version 25: a ready pull request of equal or lower effective
 // rank that stands outside the merge queue holds nothing for conflict, so the pull request it
 // conflicts with enters at once.
