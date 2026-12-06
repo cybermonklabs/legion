@@ -99,11 +99,16 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# What the Dispatch harness lane reads of this package beyond :srcs. The manifest is whole: the
+# lane's `before` runs `bun run build:contracts`, which runs this manifest's build:dispatch script,
+# and e2e/__tests__/contracts-build-entries.test.ts runs build:dispatch here too, so the lane reads
+# the manifest's scripts.
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
+        "package.json",
         "schemas/dispatch-openapi.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -160,8 +165,8 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The sources a package that imports @legion/contracts reads: its modules, its manifest's install
-# and resolution fields, whose exports map names them, and its bunfig.toml and tsconfig.json.
+# The sources a package that imports @legion/contracts reads: its modules, its manifest's read
+# fields, whose exports map names them, and its bunfig.toml and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -175,7 +180,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspace it links.
 bun_manifest_fields(
     name = "package_fields",

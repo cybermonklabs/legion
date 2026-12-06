@@ -205,7 +205,7 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",

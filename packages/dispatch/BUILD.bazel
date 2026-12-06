@@ -439,7 +439,7 @@ step_test(
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of
 # pi-legion compile (their tsconfig includes reach packages/dispatch/e2e by relative path), with
-# the install and resolution fields of this package's manifest and of e2e/'s.
+# the read fields of this package's manifest and of e2e/'s.
 filegroup(
     name = "e2e_files",
     srcs = glob(
@@ -465,7 +465,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",

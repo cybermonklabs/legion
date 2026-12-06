@@ -19,7 +19,7 @@ go_test(
     data = [
         # The field list's twin, and the root manifest with every workspace manifest it lists,
         # whose top-level fields the test holds to the fields kept and dropped.
-        "//:bun_frozen_install_inputs",  # keep
+        "//:bun_manifests",  # keep
         "//bazel/bun:repositories.bzl",  # keep
     ],
     embed = [":bun-manifest-fields_lib"],

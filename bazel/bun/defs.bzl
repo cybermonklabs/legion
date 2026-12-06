@@ -7,17 +7,19 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
-bun_manifest_fields: the fields of one workspace manifest that `bun install` and Bun's module
-  resolution read, as package_fields.json beside it (tools/bazelci/cmd/bun-manifest-fields), with
-  those of each workspace it links with a `workspace:` version, transitively.
+bun_manifest_fields: the read fields of one workspace manifest, as package_fields.json beside it
+  (tools/bazelci/cmd/bun-manifest-fields): the fields a Bun target's commands read of a workspace
+  other than their own (what `bun install`, Bun's module resolution and its bundler read, and what
+  the dashboard's build writes its notices from), with those of each workspace it links with a
+  `workspace:` version, transitively.
 
 Both macros run bazel/bun/runner.sh, which copies the files the target declares into $TEST_TMPDIR
 and runs there, so a file the target does not declare is missing when it runs. Every target holds
 the pinned Bun, .bun-version and //:bazel_pins. A target with the install (install = True, the
 default) also holds the node_modules repository's install_fields.json, //:bun_install_inputs
 (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs and .bun-version) and the
-package_fields of each workspace it installs from (BUN_WORKSPACES), so a change to a field that
-the install or the resolution reads in a manifest it installs from reaches it. A change to another
+package_fields of each workspace it installs from (BUN_WORKSPACES), so a change to a read field
+in a manifest it installs from reaches it. A change to another
 field of another workspace's manifest it installs from leaves the target's action key the same, so
 a run that reads the cache serves the target from it; CI's change selection (bazel-diff) still
 reaches the target, since the field rule's input is that whole manifest. Its own workspace's
@@ -254,7 +256,7 @@ def _bun_manifest_fields_impl(ctx):
         inputs = [ctx.file.manifest] + linked,
         outputs = [out],
         mnemonic = "BunManifestFields",
-        progress_message = "Writing the install and resolution fields of %{label}",
+        progress_message = "Writing the read fields of %{label}",
     )
     closure = depset([out], transitive = [dep[_ManifestFieldsInfo].closure for dep in ctx.attr.deps])
     return [
@@ -276,8 +278,8 @@ _bun_manifest_fields = rule(
 )
 
 def bun_manifest_fields(name, deps = [], visibility = ["//visibility:public"], **kwargs):
-    """package_fields.json: the fields of a workspace's package.json that `bun install` and Bun's
-    module resolution read (tools/bazelci/cmd/bun-manifest-fields), beside that manifest.
+    """package_fields.json: the read fields of a workspace's package.json
+    (tools/bazelci/cmd/bun-manifest-fields), beside that manifest.
 
     Its files are it and those of each workspace it links, transitively, so a target that holds it
     holds the fields of every manifest it installs from; bazel/bun/runner.sh puts each in place of

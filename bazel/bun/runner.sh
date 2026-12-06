@@ -61,10 +61,12 @@ else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
   cp -RL "$TEST_SRCDIR/_main/." "$ws/"
-  # A workspace manifest the target holds only through its install and resolution fields
+  # A workspace manifest the target holds only through its read fields
   # (bun_manifest_fields of bazel/bun/defs.bzl: package_fields.json beside the package.json it is
-  # written from) takes that manifest's place, where bun install's links and Bun's resolution read
-  # it. Where the target holds the manifest whole (its own workspace's), the whole one stays.
+  # written from) takes that manifest's place, where bun install's links, Bun's resolution and
+  # bundler, tsc and the dashboard's notices read it. Where the target holds the manifest whole
+  # (its own workspace's, or one WHOLE_MANIFEST_READS of .github/scripts/ci-bazel-jobs.test.sh
+  # names), the whole one stays.
   while IFS= read -r -d '' fields; do
     if [ -e "${fields%/*}/package.json" ]; then
       rm -f -- "$fields"

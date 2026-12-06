@@ -8,11 +8,10 @@ description: >-
   action names no URL and no digest of its own: the row's primary is the address GitHub serves the
   release asset at, which is no GitHub API call, and its second source is the copy in the package
   .github/ci-tools.yaml names, read when the primary does not serve the bytes. Either is held to
-  the row's digest before anything is unpacked. The action reads no token. Until 2026-11-21 it ran
-  `mise install <pin>`, whose github backend reads the release through the API with the run's
-  GITHUB_TOKEN; that token's hourly budget is shared by every job of this repository's CI, and
-  when it ran out (`github rate limit: 0/15000 (core)`, before 17:24:15Z that day) the install
-  failed in daemon-go, plugin-pack, pi-envoy and pi-legion alike.
+  the row's digest before anything is unpacked. The action reads no token and calls no GitHub
+  API, because an install through mise's github backend reads the release through the API with
+  the run's GITHUB_TOKEN, whose hourly budget every job of this repository's CI shares: once that
+  budget is spent, such an install fails in every job.
 
   A refusal names its cause and installs nothing: a fetch neither source served, or bytes whose
   sha256 is not the row's.

@@ -2048,4 +2048,33 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the url" "$(contains "$out" "the node row's url is http://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz, which is not an https address.")"
 
+echo "case: rule 6 — a value written bare or in double quotes reads one way to both readers"
+root=$(fixture one-reading-green)
+pin_rows "$root" "  - name: node
+    version: \"24.0.0\"
+    url: https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz
+  - name: leak-check
+    version: leak-check-v1"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 6 — a single-quoted value, which the line reader reads with its quotes"
+root=$(fixture one-reading-quoted)
+pin_rows "$root" "  - name: node
+    version: 24.0.0
+    url: 'https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz'"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both readings of the url" \
+  "$(contains "$out" "the node row's url is \`https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz\` to YAML and \`'https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz'\` to the line reader")"
+
+echo "case: rule 6 — a float-like value, which YAML reads as a number"
+root=$(fixture one-reading-float)
+pin_rows "$root" "  - name: leak-check
+    version: 1.10"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both readings of the version" \
+  "$(contains "$out" "the leak-check row's version is \`1.1\` to YAML and \`1.10\` to the line reader")"
+
 summary "check-ci-tools.sh"

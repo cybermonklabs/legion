@@ -186,7 +186,7 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests, its build outputs and its manifest, whose install and resolution fields stand in
+# but its tests, its build outputs and its manifest, whose read fields stand in
 # its place (the server imports its name and version), and the workspace packages they import. Its
 # reader is //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's
 # channel.
@@ -200,7 +200,7 @@ filegroup(
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",

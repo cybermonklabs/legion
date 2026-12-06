@@ -304,17 +304,49 @@ func TestKeepsTheFieldsTheBundlerAndTheInstallRead(t *testing.T) {
 	}
 }
 
+// The dashboard's build (packages/dispatch/web/vite.config.ts) writes the notices of every
+// licensed workspace it bundles from that workspace's manifest (scripts/third-party-notices.ts):
+// its license, licenses, repository and homepage. The field file keeps each, so a change to one
+// moves it.
+func TestKeepsTheFieldsTheNoticesRead(t *testing.T) {
+	t.Parallel()
+	manifest := `{
+  "name": "@legion/proof-editor",
+  "version": "0.1.0",
+  "description": "not read",
+  "license": "Apache-2.0",
+  "licenses": [{"type": "MIT"}],
+  "repository": {"type": "git", "url": "https://github.com/example/legion"},
+  "homepage": "https://example.com/legion"
+}`
+	got := fieldsOf(t, manifest)
+	for _, field := range []string{"license", "licenses", "repository", "homepage"} {
+		if !strings.Contains(got, `"`+field+`": `) {
+			t.Errorf("field %s is missing from:\n%s", field, got)
+		}
+	}
+	for _, change := range [][2]string{
+		{`"Apache-2.0"`, `"MIT"`},
+		{`[{"type": "MIT"}]`, `[{"type": "ISC"}]`},
+		{`"https://github.com/example/legion"`, `"https://github.com/example/other"`},
+		{`"https://example.com/legion"`, `"https://example.com/other"`},
+	} {
+		if moved := fieldsOf(t, strings.Replace(manifest, change[0], change[1], 1)); moved == got {
+			t.Errorf("a change from %s to %s left the field file as it was:\n%s", change[0], change[1], moved)
+		}
+	}
+}
+
 // droppedFields are the top-level fields of a manifest that the field file leaves out, each with
-// what reads it: neither bun install, nor Bun's module resolution, nor its bundler reads one of
-// them in a workspace the manifest is not the one of.
+// what reads it: no command of a Bun target reads one of them of a workspace other than the
+// target's own, but where WHOLE_MANIFEST_READS of .github/scripts/ci-bazel-jobs.test.sh names the
+// target, and that target holds the manifest whole.
 var droppedFields = map[string]string{
 	"//":          "a note, which nothing reads",
 	"description": "the registry's text for the package, which a publish alone reads",
-	"license":     "the registry's license of the package, which a publish alone reads",
-	"repository":  "the registry's link to the source, which a publish alone reads",
 	"private":     "the refusal of a publish of the package, which a publish alone reads",
-	"files":       "what a pack ships, which a pack of this workspace reads; WHOLE_MANIFEST_READS of .github/scripts/ci-bazel-jobs.test.sh names each target that packs another workspace",
-	"scripts":     "what `bun run` runs in this workspace, whose own targets hold its manifest whole; the install runs none (--ignore-scripts), and WHOLE_MANIFEST_READS names each target that runs another workspace's",
+	"files":       "what a pack ships, which a pack of this workspace reads; WHOLE_MANIFEST_READS names each target that packs another workspace",
+	"scripts":     "what `bun run` runs in this workspace, whose own targets hold its manifest whole; the install runs none (--ignore-scripts), and WHOLE_MANIFEST_READS names each target that runs another workspace's script, `bun run --filter` included",
 	"omp":         "Oh My Pi's plugin manifest, which Oh My Pi reads of a plugin it loads; WHOLE_MANIFEST_READS names each target that packs another workspace's plugin",
 }
 
@@ -344,7 +376,7 @@ func TestEveryWorkspaceManifestFieldIsKeptOrDropped(t *testing.T) {
 		}
 		for field := range object {
 			if !slices.Contains(fields, field) && droppedFields[field] == "" {
-				t.Errorf("%s: its field %q is neither kept nor dropped: add it to fields here and to _MANIFEST_FIELDS of bazel/bun/repositories.bzl where bun install, Bun's module resolution or its bundler reads it, and to this test's droppedFields, with what reads it, where none of them does",
+				t.Errorf("%s: its field %q is neither kept nor dropped: add it to fields here and to _MANIFEST_FIELDS of bazel/bun/repositories.bzl where a Bun target's command reads it of a workspace other than its own (bun install, Bun's resolution or bundler, tsc, the dashboard's build), and to this test's droppedFields, with what reads it, where none does",
 					manifest, field)
 			}
 		}

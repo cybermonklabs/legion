@@ -49,7 +49,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The root manifest's fields that bun install and Bun's module resolution read
+# The root manifest's read fields
 # (bazel/bun/defs.bzl), with those of @legion/dispatch-e2e and @legion/test-fixtures, which it
 # links: every Bun target with the install holds them through //:bun_install_inputs, since each
 # runs on the root's node_modules.
@@ -62,13 +62,14 @@ bun_manifest_fields(
 )
 
 # What decides the install a Bun target runs on, as far as the target reads it: the lock, the root
-# manifest's install and resolution fields, the patches, the file: tarball the proof editor's
+# manifest's read fields, the patches, the file: tarball the proof editor's
 # manifest installs, and the Bun version. Every Bun target with the install holds them, so a change
 # to one reaches each of them; the macros add the package_fields of the target's own workspace,
 # whose closure holds the fields of each workspace it links (bazel/bun/defs.bzl). The whole
-# manifests are no input of a Bun target but its own workspace's: bazel/bun/repositories.bzl reads
-# them, and a change to a field neither the install nor the resolution reads changes no target's
-# inputs. .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds them.
+# manifests are no input of a Bun target but its own workspace's and the ones WHOLE_MANIFEST_READS
+# of .github/scripts/ci-bazel-jobs.test.sh names: bazel/bun/repositories.bzl reads them, and a
+# change to a field that is no read field changes no other target's inputs. That file's
+# lock-inputs case holds them.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -79,6 +80,15 @@ filegroup(
         "//patches:tree",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The root manifest and each workspace manifest it lists, whole: the one list of them, which
+# //:bun_frozen_install_inputs holds and tools/bazelci/cmd/bun-manifest-fields's test reads (it
+# holds every top-level field of each to the fields kept and dropped).
+filegroup(
+    name = "bun_manifests",
+    srcs = ["package.json"] + [bun_workspace_file(workspace, "package.json") for workspace in BUN_WORKSPACES],
+    visibility = ["//tools/bazelci/cmd/bun-manifest-fields:__pkg__"],
 )
 
 # What a `bun install --frozen-lockfile` of the whole workspace reads where it runs outside Bazel:
@@ -94,10 +104,10 @@ filegroup(
     srcs = [
         ".bun-version",
         "bun.lock",
-        "package.json",
+        ":bun_manifests",
         "//packages/proof-editor:sdk_tarballs",
         "//patches:tree",
-    ] + [bun_workspace_file(workspace, "package.json") for workspace in BUN_WORKSPACES],
+    ],
     visibility = ["//visibility:public"],
 )
 

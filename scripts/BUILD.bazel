@@ -147,7 +147,7 @@ exports_files(
     ],
 )
 
-# third-party-notices.ts with this workspace's install and resolution fields, which its imports
+# third-party-notices.ts with this workspace's read fields, which its imports
 # (zod and the two spdx packages) resolve by: what a Bun target that runs the notices holds (the
 # plugins' packs, the Claude Code plugin's build, the Dispatch web app's build).
 filegroup(
@@ -164,7 +164,7 @@ filegroup(
     ],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl):
+# The manifest's read fields (bazel/bun/defs.bzl):
 # every Bun target of a package under scripts/ holds them (the macros add them), and so does each
 # target elsewhere that runs a file of this directory which imports a package.
 bun_manifest_fields(name = "package_fields")

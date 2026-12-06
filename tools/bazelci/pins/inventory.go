@@ -22,7 +22,7 @@ const (
 // they read the rows; every build still passes each value, so no build takes one of these
 // defaults. TestNoWorkerArgHoldsAPinOfARow allows these defaults and no other, and
 // TestOutsideReadDefaultsAreTheirBuildArgs holds each to its row's value.
-var OutsideReadArgs = []string{"JJ_TOOL", "NODE_VERSION", "NODE_SHA256"}
+var OutsideReadArgs = []string{"JJ_TOOL", "OMP_SHA256", "NODE_VERSION", "NODE_SHA256"}
 
 // Arg is one `ARG` line of a Dockerfile.
 type Arg struct {

@@ -84,9 +84,9 @@
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
 #      My Pi, bazelisk and Bazel from these rows too: each build passes the values
 #      `bazel-pins build-args` reads here. The copies of a row's value that files keep — the
-#      worker image's JJ_TOOL, NODE_VERSION and NODE_SHA256 defaults and .omp-pin, for readers
-#      outside this repository, and the browser image's PGDG_KEY_SHA256, which its build reads —
-#      are held equal to their rows by tools/bazelci/pins's tests, not by this gate.
+#      worker image's JJ_TOOL, OMP_SHA256, NODE_VERSION and NODE_SHA256 defaults and .omp-pin,
+#      for readers outside this repository, and the browser image's PGDG_KEY_SHA256, which its
+#      build reads — are held equal to their rows by tools/bazelci/pins's tests, not by this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
@@ -199,6 +199,17 @@
 #      ends in `digest` is 64 lower-case bare hex, and carries the field of the same name with
 #      `_of` after it, which says what it is of; every field whose name ends in `url` is an
 #      https address.
+#
+#   6. One reading of a row.
+#      .github/scripts/ci-tools.sh reads a row as YAML, and tools/bazelci/pins's ParseRows and
+#      bazel/bun/repositories.bzl's _tool_row read it line by line: a row is a `  - name:` line,
+#      and each field the text after the first colon of a line under it, stripped of white space
+#      and then of double quotes. Each field of a row the line reader reads is the same text to
+#      both readers, so the worker image's build and a job's install never name two builds of one
+#      row. A value YAML reads as other text — single-quoted, or a number, a boolean or a null
+#      written in a shape the line reader keeps (1.10 is 1.1 to YAML, true is True) — is
+#      refused, as is a field one reader reads and the other does not. Write it bare, or in
+#      double quotes where YAML would read it as anything but that text.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
@@ -845,6 +856,59 @@ for pin in pins:
                 f"{CI_TOOLS}:{key_line(pin, field)}: the {name} row's {field} is "
                 f"{one_line(text) or 'empty'}, which is not an https address."
             )
+
+# ---------------------------------------------------------------- rule 6: one reading of a row
+ROW_LINE = "  - name: "
+
+
+def line_rows(text: str) -> dict[str, tuple[int, dict[str, str]]]:
+    """Each row as ParseRows and _tool_row read it, the first of each name, with its name's line."""
+    read: dict[str, tuple[int, dict[str, str]]] = {}
+    current: dict[str, str] | None = None
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.removesuffix("\r")
+        if line.startswith(ROW_LINE):
+            current = {}
+            read.setdefault(line[len(ROW_LINE) :].strip(), (number, current))
+            continue
+        if current is None:
+            continue
+        if line and not line.startswith(" "):
+            current = None
+            continue
+        stripped = line.strip()
+        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, _, value = stripped.partition(":")
+        current[key.strip()] = value.strip().strip('"')
+    return read
+
+
+def as_text(value: object) -> str:
+    """A field's value as .github/scripts/ci-tools.sh prints it: the empty string for a null."""
+    return "" if value is None else str(value)
+
+
+yaml_rows: dict[str, Mapping] = {}
+for row in [*(rows if isinstance(rows, list) else []), *pins]:
+    if isinstance(row, dict):
+        yaml_rows.setdefault(str(row.get("name") or "").strip(), row)
+for name, (number, fields) in line_rows(CI_TOOLS.read_text()).items():
+    row = yaml_rows.get(name)
+    if row is None:
+        continue
+    for field in sorted(set(fields) | {str(key) for key in row if key != "name"}):
+        as_yaml = as_text(row[field]) if field in row else None
+        as_line = fields.get(field)
+        if as_yaml == as_line:
+            continue
+        problems.append(
+            f"{CI_TOOLS}:{key_line(row, field) if field in row else number}: the {name} row's "
+            f"{field} is " + ("nothing" if as_yaml is None else f"`{one_line(as_yaml)}`") + " to YAML "
+            f"and " + ("nothing" if as_line is None else f"`{one_line(as_line)}`") + " to the line "
+            f"reader of tools/bazelci/pins and bazel/bun/repositories.bzl: write it bare, or in "
+            f"double quotes where YAML would read it as other text, so both read one value."
+        )
 
 # ---------------------------------------------------------------- rule 2: the pins
 bun_pin = ""

@@ -63,8 +63,8 @@ bun_script_test(
     ],
 )
 
-# The sources a package that imports @legion/pi-shared reads: its modules, the manifest's install
-# and resolution fields and tsconfig.json, and the workspace packages they import.
+# The sources a package that imports @legion/pi-shared reads: its modules, the manifest's read
+# fields and tsconfig.json, and the workspace packages they import.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -79,7 +79,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",

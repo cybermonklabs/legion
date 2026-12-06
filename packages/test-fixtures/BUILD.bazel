@@ -20,7 +20,7 @@ bun_script_test(
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules and its manifest's
-# install and resolution fields, whose exports map names them.
+# read fields, whose exports map names them.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -30,7 +30,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl).
+# The manifest's read fields (bazel/bun/defs.bzl).
 bun_manifest_fields(name = "package_fields")
 
 # //:bun_frozen_install_inputs holds the manifest of every workspace package whole.

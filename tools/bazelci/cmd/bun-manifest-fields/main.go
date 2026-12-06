@@ -1,10 +1,12 @@
-// Command bun-manifest-fields writes the fields of a workspace manifest (package.json) that
-// `bun install`, Bun's module resolution and its bundler read, and no other, as one JSON file. A
-// Bun target holds this file of each workspace it installs from in place of that manifest, so a
-// change to another field (`scripts`, a note) changes no input of a Bun target outside the
-// workspace (bun_manifest_fields of bazel/bun/defs.bzl). bun_install in
-// bazel/bun/repositories.bzl writes the root's install_fields.json from the same list of fields,
-// which this command's test holds equal, and the test names what reads each field it drops.
+// Command bun-manifest-fields writes the fields of a workspace manifest (package.json) that a Bun
+// target's commands read of a workspace other than their own, and no other, as one JSON file: what
+// `bun install`, Bun's module resolution and its bundler read, and what the dashboard's build
+// writes its third-party notices from. A Bun target holds this file of each workspace it installs
+// from in place of that manifest, so a change to another field (`scripts`, a note) changes no
+// input of a Bun target outside the workspace (bun_manifest_fields of bazel/bun/defs.bzl).
+// bun_install in bazel/bun/repositories.bzl writes the root's install_fields.json from the same
+// list of fields, which this command's test holds equal, and the test names what reads each field
+// it drops.
 //
 //	bun-manifest-fields <package.json> <out.json> [<package_fields.json of a linked workspace>...]
 //
@@ -29,8 +31,9 @@ import (
 )
 
 // fields are what `bun install` reads of a manifest, then what the module resolution and the
-// bundler read beside them, in the order the output holds them. `catalog` and `catalogs` are the
-// root's: they give each `catalog:` version of a workspace its range.
+// bundler read beside them, then what the dashboard's build reads for its notices
+// (scripts/third-party-notices.ts), in the order the output holds them. `catalog` and `catalogs`
+// are the root's: they give each `catalog:` version of a workspace its range.
 var fields = []string{
 	"name",
 	"version",
@@ -57,6 +60,10 @@ var fields = []string{
 	"imports",
 	"sideEffects",
 	"bin",
+	"license",
+	"licenses",
+	"repository",
+	"homepage",
 }
 
 // linkFields are the fields whose `workspace:` versions link another workspace into this one's

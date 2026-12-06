@@ -20,5 +20,11 @@ def _golden_test_impl(ctx):
         asserts.equals(env, golden[name], tool_row(ROWS, name), "the row %s of tools/bazelci/pins/testdata/rows.yaml" % name)
     return unittest.end(env)
 
-# The test rule; bazel/bun/BUILD.bazel declares its one target, tool_row_test.
-tool_row_test = unittest.make(_golden_test_impl)
+# The test rule; bazel/bun/BUILD.bazel declares its one target, tool_row_test. Its data holds
+# //:bazel_pins, the .bazelversion and .bazelrc every test target depends on, so CI's change
+# selection reaches it when either changes; the test reads neither, since its asserts run when
+# Bazel analyzes it.
+tool_row_test = unittest.make(
+    _golden_test_impl,
+    attrs = {"data": attr.label_list(allow_files = True, doc = "Files the target depends on.")},
+)

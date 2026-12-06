@@ -21,7 +21,8 @@ type Row struct {
 	// Line is the line of the `- name:` line, from 1.
 	Line int
 	// Fields holds every field of the row but name, as _tool_row returns them: the value stripped
-	// of white space, then of double quotes.
+	// of white space, then of double quotes. .github/scripts/check-ci-tools.sh's rule 6 refuses a
+	// row value that YAML, which .github/scripts/ci-tools.sh reads a row with, reads as other text.
 	Fields map[string]string
 }
 

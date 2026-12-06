@@ -37,7 +37,7 @@ bun_script_test(
 )
 
 # The sources a package that imports @legion/cipher-client reads: the modules and test helpers
-# its manifest's exports map names, the manifest's install and resolution fields and tsconfig.json,
+# its manifest's exports map names, the manifest's read fields and tsconfig.json,
 # @legion/contracts, which they import, and the broker's refusal corpus, which the helper
 # test/refusal-corpus.ts reads by relative path.
 filegroup(
@@ -57,7 +57,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",

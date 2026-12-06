@@ -123,10 +123,10 @@
 # first stage that checks one. An ARG here that keeps a default is a pin of this image alone, which
 # no CI job installs, and its default is its one place; tools/bazelci/pins's
 # TestNoWorkerArgHoldsAPinOfARow fails on a default here that holds a pin a row or MODULE.bazel
-# names. JJ_TOOL, NODE_VERSION and NODE_SHA256 are the exceptions, tools/bazelci/pins's
+# names. JJ_TOOL, OMP_SHA256, NODE_VERSION and NODE_SHA256 are the exceptions, tools/bazelci/pins's
 # OutsideReadArgs: readers outside this repository parse their `ARG NAME=value` lines, so each
 # keeps a default that repeats its row's value, as `bazel-pins build-args` prints it, until those
-# readers read the rows. Every build still passes all three, and
+# readers read the rows. Every build still passes all four, and
 # TestOutsideReadDefaultsAreTheirBuildArgs holds each default to its row.
 # Bun: the version .bun-version pins.
 ARG BUN_VERSION
@@ -152,7 +152,7 @@ ARG OMP_TOOL
 # archive of jj (jj-v<version>-x86_64-unknown-linux-musl.tar.gz, the jj row's primary_digest; its
 # digest is the jj binary's), the linux amd64 archive of gh (gh_<version>_linux_amd64.tar.gz of
 # cli/cli, the gh row's digest) and the linux-amd64 binary of gh-stack (the gh-stack row's digest).
-ARG OMP_SHA256
+ARG OMP_SHA256=ccba0b8cd590158e1a2dd44de7450e19ff3e740384b0a44215d6250ac5a28bfa
 ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256

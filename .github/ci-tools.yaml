@@ -12,8 +12,8 @@
 # bazelisk rows are their own pins. Their installers read the row and hold no version of their
 # own, and neither does the worker image: each build of packages/daemon/docker/worker.Dockerfile
 # passes its pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel from these rows, as the `pins:`
-# list below says, and its one default among them, JJ_TOOL's, repeats the jj row for readers
-# outside this repository.
+# list below says, and its defaults among them, JJ_TOOL's and OMP_SHA256's, repeat the jj and omp
+# rows for readers outside this repository.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -120,15 +120,13 @@
 # test's fixture, no row already covers its repository, and its `why` is a sentence.
 # WHETHER THAT REASON IS TRUE IS THE REVIEWER'S JUDGEMENT, not the gate's; the rules before it
 # are the whole of what a program can check.
-# THE LIST HOLDS ONE ENTRY TODAY, the release lane's gitleaks. It held elan, uv and the docker
-# provider plugin as well, and dispatch://INFRA-1986 gave each of those three a row with a second
-# source, which is what made each of those entries false and deleted it. The Oh My Pi archive
+# THE LIST HOLDS ONE ENTRY TODAY, the release lane's gitleaks. An entry is deleted once its bytes
+# have a second source a job can read, a row of `tools:` with a copy. The Oh My Pi archive
 # .github/actions/install-omp fetches needs no entry: its `omp` row has a copy, filled like jj's.
 # gitleaks waits on something else: not a copy of those bytes, but a way for a job holding the
 # release credentials to read one, which its own `why` sets out. The next entry is for the next
 # install whose bytes one publisher serves and no other: it is written when that install lands,
-# and it is deleted the day a second address for those bytes is found and can be reached, as the
-# three were.
+# and it is deleted the day a second address for those bytes is found and can be reached.
 
 # The package every ghcr-mirror copy lives in: the one .github/ci-images.yaml publishes, which is
 # public and which a job pulls with no login (sjawhar/legion#2512).
@@ -305,26 +303,22 @@ tools:
   # The digest is of the binary mise installs, so the second source and the primary path are held
   # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
   # it, which is what the copy holds.
-  # The release is built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7, sjawhar/jj#6,
-  # sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
-  # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
-  # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
-  # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
-  # sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
-  # (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
-  # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
-  # builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour.
-  # Only the fork's tests hold #5's change: no Legion test bounds the import's time.
-  # sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
-  # new file once, with its mode, and read and write files across the process's available CPUs with
-  # a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
-  # symlink-safe and bounded, serializing paths a file system may alias beyond ASCII case and
-  # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
-  # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
-  # disk.
-  # A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
-  # role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
-  # tree's checkout takes two to five times as long again.
+  # The release is jj 0.46 with the fork's seven changes, and a later pin must carry each of them:
+  # - pack mapping: gix-pack maps each pack, index and multi-pack-index in 8 MiB chunks and keeps
+  #   the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another budget). Under
+  #   gVisor a whole mapping counts as the pod's memory once one page of it is read, so without it
+  #   one jj command on a large pack fills an issue pod.
+  # - merges: a merge of two commits with several merge bases keeps what both sides hold; without
+  #   it a role's merge silently reverts work.
+  # - import: a `jj git import` that brings in many conflicted merges of many commits takes about a
+  #   second; without it a fresh workspace's import takes about an hour. Only the fork's tests hold
+  #   this change: no Legion test bounds the import's time.
+  # - the fork's own CI, which this change keeps green.
+  # - checkout, three changes: a checkout creates each new file once, with its mode, and reads and
+  #   writes files across the process's available CPUs with a bound on the bytes in flight
+  #   (keeping each worker's directory opens and empty-parent clean-ups symlink-safe and bounded,
+  #   serializing paths a file system may alias beyond ASCII case and preserving AccessDenied
+  #   skips); without them a large tree's checkout under gVisor takes two to five times as long.
   - name: jj
     version: 0.46.0-sami.20261128-120945
     digest: 5563fce2d04e98b70150ee25e56c28b51903cb39aba00c10ae86010fd9084b95
@@ -359,19 +353,22 @@ tools:
 
   # Oh My Pi, the fork build .github/actions/install-omp installs for the jobs whose tests run it,
   # and the worker image's tools stage ships at /opt/omp (OMP_TOOL, github:<owner>/<repo>@<version>
-  # of the repository `primary` names at this row's version, and OMP_SHA256, its digest). The fork
+  # of the first release-asset address among `primary`, `mirror_from` and `url`, here `primary`,
+  # at this row's version, and OMP_SHA256, its digest). The fork
   # publishes linux-x64 alone, so this row has no -aarch64 row beside it. The digest is the one
   # GitHub records for this release asset, and the archive verifies with `gh attestation verify
   # <archive> --repo cybermonklabs/oh-my-pi` against the fork's sami-build.yml workflow at
   # refs/heads/release-candidate; a bump repeats both reads.
   # The install reads the release asset's download address, which spends no GitHub API budget,
-  # as mise's resolution of the pin through the API does, and the second source is a copy, filled
+  # unlike mise's resolution of the pin through the API, and the second source is a copy, filled
   # from the primary itself, so a release-asset outage fails no job that installs it.
   # .omp-pin repeats this row, as the one line github:<owner>/oh-my-pi@<version> (OMP_TOOL's
-  # pin), for the readers of the Oh My Pi pin outside this repository (the deployment repository's
-  # pin checks, its pin bump and two of its scripts read it at a Legion commit) until they read
-  # this row; no reader in this repository reads it. A bump writes it in the same commit, and
-  # TestOmpPinFileNamesTheOmpRow (tools/bazelci/pins) fails while it names another build.
+  # pin), and worker.Dockerfile's ARG OMP_SHA256 repeats its digest as its default, for the readers
+  # of the Oh My Pi pin outside this repository (the deployment repository's pin checks, its pin
+  # bump and its scripts read them at a Legion commit) until they read this row; no reader in this
+  # repository reads either. A bump writes both in the same commit, and tools/bazelci/pins's
+  # TestOmpPinFileNamesTheOmpRow and TestOutsideReadDefaultsAreTheirBuildArgs fail while either
+  # names another build.
   - name: omp
     version: 18.18.6-sami.20261204-164134
     digest: ccba0b8cd590158e1a2dd44de7450e19ff3e740384b0a44215d6250ac5a28bfa

@@ -155,15 +155,19 @@ bun_script_test(
     ],
 )
 
-# The module the e2e drivers' typecheck compiles (scripts/e2e/dispatch-broker-clients.ts imports
-# it), for //scripts/e2e/lib:typecheck.
+# What the e2e drivers' typecheck compiles of this package, for //scripts/e2e/lib:typecheck:
+# scripts/e2e/dispatch-broker-clients.ts imports src/dispatch-session.ts, and the manifest's
+# `version`, which the manifest's fields hold (the runner puts them where package.json is).
 filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = ["src/dispatch-session.ts"],
+    srcs = [
+        "src/dispatch-session.ts",
+        ":package_fields",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The plugin's files with its manifest's install and resolution fields in place of the manifest,
+# The plugin's files with its manifest's read fields in place of the manifest,
 # for pi-legion's targets, which compile and import its extensions (extensions/legion.test.ts).
 filegroup(
     name = "reads_pi_legion",
@@ -174,7 +178,7 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",

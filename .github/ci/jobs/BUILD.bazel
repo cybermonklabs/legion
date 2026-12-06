@@ -995,7 +995,7 @@ job_steps_test(
 
 # plugin-pack: .github/workflows/ci-job-plugin-pack.yaml. Its install step (bun install
 # --frozen-lockfile) reads //:bun_frozen_install_inputs, of which its unit's test target holds only
-# some (the lock, the manifests' install and resolution fields, the patches and the trees of the
+# some (the lock, the manifests' read fields, the patches and the trees of the
 # workspaces it packs): this one holds all of them, so a change to the manifest of any workspace,
 # the proof editor's tarball or the Bun version runs the job.
 job_steps_test(

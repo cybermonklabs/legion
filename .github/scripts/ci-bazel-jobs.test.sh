@@ -54,16 +54,17 @@
 #                              of every package under its directory: the script's --check mode
 #                              passes, and the script with no argument writes what it lacks.
 #   lock-inputs                bun.lock, .bun-version, each file: tarball a manifest installs, each
-#                              patch under patches/ and the root manifest's package_fields (the
-#                              fields bun install and Bun's module resolution read,
-#                              bun_manifest_fields of bazel/bun/defs.bzl) are inputs of every Bun
+#                              patch under patches/ and the root manifest's package_fields (its
+#                              read fields, bun_manifest_fields of bazel/bun/defs.bzl) are inputs
+#                              of every Bun
 #                              test target that installs (rdeps), and so is the package_fields of
 #                              each workspace it installs from (the one its package is in, and
 #                              each whose manifest its package's BUILD file owns); no such
 #                              target's runfiles hold a workspace manifest whole but those
 #                              workspaces', beyond the rows of WHOLE_MANIFEST_READS, so a change
-#                              to a field no install or resolution reads leaves the action key of
-#                              each Bun target of another workspace the same, and a run that reads
+#                              to a field no Bun target reads of another workspace leaves the
+#                              action key of each Bun target of another workspace the same, and a
+#                              run that reads
 #                              the cache serves it (CI's bazel-diff selection still reaches each
 #                              target that holds that workspace's package_fields, whose rule reads
 #                              the whole manifest). One tagged bun-no-install (install = False in
@@ -730,6 +731,12 @@ WHOLE_MANIFEST_READS = [
         "tsc, and each script //packages/proof-editor's targets run with bun run",
     ),
     (
+        "//packages/dispatch:bun_test_harness",
+        "packages/contracts/package.json",
+        "its before runs bun run build:contracts, which runs contracts' build:dispatch script, and "
+        "e2e/__tests__/contracts-build-entries.test.ts runs that script too: bun run reads contracts' scripts",
+    ),
+    (
         "//packages/pi-legion:bun_test",
         "packages/pi-envoy/package.json",
         "rig.sh packs pi-envoy (scripts/e2e/lib/pack-plugin.sh), and the pack reads its scripts, files and omp fields",
@@ -750,8 +757,8 @@ WHOLE_MANIFEST_READS = [
 def bun_fields(universe):
     """The Bun targets of universe hold the package_fields of the root and of each workspace they
     install from, and no workspace manifest whole but those workspaces' and the rows of
-    WHOLE_MANIFEST_READS: so a change to a field that no install or resolution reads, in one
-    workspace's manifest, leaves the action key of each Bun target of another the same."""
+    WHOLE_MANIFEST_READS: so a change to a field that no Bun target reads of another workspace, in
+    one workspace's manifest, leaves the action key of each Bun target of another the same."""
     found, error = query(universe)
     if found is None:
         problems.append(f"the Bun test targets that install cannot be listed: {error}")

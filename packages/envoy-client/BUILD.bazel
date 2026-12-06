@@ -251,7 +251,7 @@ bun_test(
 ]
 
 # The sources a package that imports @legion/envoy-client reads: its modules, the manifest's
-# install and resolution fields, tsconfig.json and bunfig.toml, and the workspace packages they
+# read fields, tsconfig.json and bunfig.toml, and the workspace packages they
 # import.
 filegroup(
     name = "srcs",
@@ -268,7 +268,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# The manifest's read fields (bazel/bun/defs.bzl),
 # with those of the workspaces it links.
 bun_manifest_fields(
     name = "package_fields",
