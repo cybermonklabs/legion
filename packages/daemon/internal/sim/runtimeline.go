@@ -260,21 +260,9 @@ func (r *run) turnMoved(iss *issueRun) {
 // (run.stateIn): the fields a priority rule orders the line by, and none of the chain of
 // blockers, which places no issue of its own.
 func (r *run) placeOf(iss *issueRun, stand Stand) placed {
-	root := r.rootOf(iss.key)
-	due := time.Time{}
-	if !iss.running && !iss.workOver() {
-		due = iss.dueAt
-	}
-	return placed{
-		key:      iss.key,
-		root:     root,
-		rank:     rankOf(iss.in, r.now),
-		rootRank: r.rankOf(root),
-		priority: priorityOf(iss.in, r.now),
-		returned: stand.Waiting && iss.started,
-		arrived:  iss.arrived().UTC(),
-		due:      due.UTC(),
-	}
+	place := placedOf(r.lineFields(iss))
+	place.returned = place.returned && stand.Waiting
+	return place
 }
 
 // recordWait opens and closes the issue's waits on another issue as the run meets them: a wait

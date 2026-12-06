@@ -184,7 +184,8 @@ func recordTimeline(w window.Window) Timeline {
 	return tl
 }
 
-// recordCourse is one issue's course as its record shows it.
+// recordCourse is one issue's course as its record shows it: flights and slots each
+// keep their own boundaries, including a slot held after the issue leaves the workflow.
 func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	course := &Course{Todo: arrivalOf(in)}
 	flights := recordedFlight(in, end)
@@ -197,10 +198,9 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	slices.SortFunc(course.Slots, time.Time.Compare)
 	course.Done, course.InLine = recordedDone(in), stoodInLine(w, in)
 	course.Priority = urgentPriority(in, course.Todo, firstOf(course.Slots, end))
-	if len(flights) == 0 {
+	if len(flights) == 0 && len(in.Timeline.Slots) == 0 {
 		return course
 	}
-	first, last := flights[0].From, flights[len(flights)-1].To
 
 	stood := phaseCourse(in)
 	var moments []time.Time
@@ -237,9 +237,6 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	slices.SortFunc(moments, time.Time.Compare)
 	moments = slices.Compact(moments)
 	for _, at := range moments {
-		if at.Before(first) || at.After(last) {
-			continue
-		}
 		stand := Stand{
 			InFlight:   inSpans(flights, at, func(f window.Span) (time.Time, time.Time) { return f.From, f.To }),
 			InTurn:     inSpans(in.Timeline.Turns, at, func(t window.Turn) (time.Time, time.Time) { return t.Start, t.End }),
@@ -276,7 +273,7 @@ func (c *Course) add(at time.Time, stand Stand) {
 
 // recordPlace is what the line's order reads of in at at in the record: its priority, its board
 // rank, the tree root standing above it with that root's rank, and the moment its work came
-// back to the line, which is the end of the work it last ran.
+// back to the line: its last segment's end, or its current slot's release for a wait.
 func recordPlace(w window.Window, in *window.Issue, at time.Time, stand Stand) placed {
 	root := rootAt(w, in.Key, at)
 	place := placed{
@@ -290,6 +287,20 @@ func recordPlace(w window.Window, in *window.Issue, at time.Time, stand Stand) p
 	for _, segment := range in.Timeline.Segments {
 		if end := segment.End; !end.IsZero() && !end.After(at) && end.After(last) {
 			last = end
+		}
+	}
+	if !stand.Holds {
+		// A wait release marks work still running as returned (record.LineWaitingOnIssue,
+		// Issue.ReleasedForWaitAt). A later take clears it, and a non-wait release sets none.
+		var given *window.SlotSpan
+		for i := range in.Timeline.Slots {
+			slot := &in.Timeline.Slots[i]
+			if !slot.End.IsZero() && !slot.End.After(at) && (given == nil || slot.End.After(given.End)) {
+				given = slot
+			}
+		}
+		if given != nil && given.ForWait {
+			last = given.End
 		}
 	}
 	place.returned = stand.Waiting && !last.IsZero()
