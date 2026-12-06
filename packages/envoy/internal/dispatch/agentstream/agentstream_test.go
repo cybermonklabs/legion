@@ -325,6 +325,9 @@ func TestANATSSourceSignalsEachLossOfItsConnectionAndEndsWithIt(t *testing.T) {
 		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
 	default:
 	}
+	if connectionWatchers() == 0 {
+		t.Fatal("no goroutine follows the connection after its first loss: a later loss would close nothing, and the end checked below would prove nothing")
+	}
 
 	conn.Close()
 	closed := agentstream.NewNATS(conn)

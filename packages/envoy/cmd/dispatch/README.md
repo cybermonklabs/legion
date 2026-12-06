@@ -6804,6 +6804,7 @@ Each item below names a path with its method and identity, then its purpose.
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
   past them, or once the log is reset, it ends as `behind` and the page subscribes again.
   An agent view holds at most 8 MiB of queued frames and ends as `behind` past that.
+  Every agent view open when Dispatch's agent-stream NATS connection drops also ends as `behind`, since a frame a session publishes before the reconnect reaches no view, and Dispatch logs `dispatch: the agent stream lost its NATS connection` once for each outage.
   A page that stops reading meets the socket's own bounds first (#2449):
   the writer's 10 s write deadline (`liveSocketWriteWait`) ends the socket, which holds at most 16 of the hub's frames (`liveSocketQueue`) and 64 stream frames (`liveSocketStream`);
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.

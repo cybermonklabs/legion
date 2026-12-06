@@ -169,8 +169,8 @@ type NATS struct {
 // closed it starts none.
 func NewNATS(conn *nats.Conn) *NATS {
 	n := &NATS{conn: conn, lost: make(chan struct{})}
-	// Read before the listener exists, so every status change after the read reaches it: a
-	// CONNECTED while the connection was up then says a loss came between the two.
+	// Read before the listener exists, so every status change the listener hears comes after the
+	// read: a CONNECTED while the connection was up then says a loss came between the two.
 	up := conn.IsConnected()
 	statuses := conn.StatusChanged(nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	// A close after the listener exists reaches it as CLOSED; one before, this read sees.
