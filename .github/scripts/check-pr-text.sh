@@ -53,10 +53,11 @@
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
 # Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
-# CI runs it in `.github/workflows/ci.yaml#pr-title` job at every push to a pull request that is not a draft, when
-# a draft is marked ready, and on the merge queue's group, where that job finds the queued pull
-# request with find-pr-payload.sh; that job's own check run carries the verdict as pr-title on
-# each. It runs in pr-title.yaml when a pull request is edited, the event ci.yaml does not run on
+# CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
+# a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
+# where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
+# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
+# request is edited, the event ci.yaml does not run on
 # (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
 # other); its tests are in check-private-names.test.sh, those of the term list in
 # check-private-names-terms.test.sh, and those of the issue-key rule in

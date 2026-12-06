@@ -199,7 +199,7 @@ function running(
   toolCallId = "toolu_1"
 ): void {
   watchdog.callRequested({ toolName, toolCallId, input });
-  watchdog.executionStarted({ toolName, toolCallId, input });
+  watchdog.executionStarted({ toolName, toolCallId, args: input });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -225,9 +225,9 @@ test("the arguments are taken at tool_call and the clock starts at tool_executio
     undefined
   );
 
-  // The host hands the call to its tool. `tool_execution_start` carries the arguments too, and
-  // the record keeps the ones `tool_call` took.
-  r.watchdog.executionStarted({ toolName: "bash", toolCallId: "toolu_1", input: {} });
+  // The host hands the call to its tool. `tool_execution_start` carries the arguments too, under
+  // `args`, and the record keeps the ones `tool_call` took.
+  r.watchdog.executionStarted({ toolName: "bash", toolCallId: "toolu_1", args: {} });
   const started = r.watchdog.openCalls()[0] as StallCall;
   expect(started.startedAt).toBe(r.now());
   expect(started.input).toEqual({ command: "sleep 100000", timeout: 120 });
@@ -248,6 +248,32 @@ test("the arguments are taken at tool_call and the clock starts at tool_executio
     graceMs: 5 * MINUTE,
   });
   expect(overdue?.openMs).toBe(7 * MINUTE + SECOND);
+});
+
+test("a bash start whose tool_call the watch never saw opens a watched call from its args, with its deadline", () => {
+  const r = rig();
+  // The host's own payload: the arguments under `args`, and no `input`
+  // (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag).
+  r.watchdog.executionStarted({
+    toolName: "bash",
+    toolCallId: "toolu_unpaired",
+    args: { command: "sleep 100000", timeout: 120 },
+  });
+  const opened = r.watchdog.openCalls()[0] as StallCall;
+  expect(opened.toolCallId).toBe("toolu_unpaired");
+  expect(opened.input).toEqual({ command: "sleep 100000", timeout: 120 });
+  expect(opened.startedAt).toBe(r.now());
+  expect(opened.deadlineMs).toBe(120 * SECOND);
+
+  // Judged from that start by its own deadline and the grace.
+  r.tick(120 * SECOND + 5 * MINUTE);
+  expect(callOverdue(opened, r.now(), limitsFor("tester"))).toBeUndefined();
+  r.tick(SECOND);
+  expect(callOverdue(opened, r.now(), limitsFor("tester"))?.rule).toEqual({
+    kind: "deadline",
+    deadlineMs: 120 * SECOND,
+    graceMs: 5 * MINUTE,
+  });
 });
 
 /** Each way the host closes a call's record, with the event the plugin hears it through. A call

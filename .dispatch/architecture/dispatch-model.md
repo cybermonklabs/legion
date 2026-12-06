@@ -4,7 +4,7 @@ parent: dispatch-server
 depends_on: [contracts, dispatch-auth, dispatch-store, envoy-listener]
 paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/asks, packages/envoy/internal/dispatch/rank, packages/envoy/internal/dispatch/identity]
 ---
-The row and read shapes the API and the document service share (`model`, a search hit and the answer state of an ask hit among them), plus three small packages that travel with them: ask-follower bookkeeping (`asks`, whose `QueueFollowAuthor` puts the follow on a writer's write-phase batch, `store.WriteBatch`), fractional rank allocation (`rank`), and actor identity resolution with the sign-in pool's membership check, which names every person by lowercase email (`identity`, which imports `auth` and the listener's `oidc`). None is large enough to be its own component, and the bugs they produce — a rank collision, a missed follower, an ask read through the wrong columns — surface across every caller at once.
+The row and read shapes the API and the document service share (`model`, a search hit and the answer state of an ask hit among them), plus three small packages that travel with them: ask-follower bookkeeping (`asks`, whose `PlanFollowAuthor` and `PlanFollowNewAsk` plan an author's follow in a writer's read phase and whose `PlannedFollow.Queue` puts it on that writer's write-phase batch, `store.WriteBatch`), fractional rank allocation (`rank`), and actor identity resolution with the sign-in pool's membership check, which names every person by lowercase email (`identity`, which imports `auth` and the listener's `oidc`). None is large enough to be its own component, and the bugs they produce — a rank collision, a missed follower, an ask read through the wrong columns — surface across every caller at once.
 
 `Suggestions` holds the search outcome, mode, words and related items.
 It also names the near copies a `--force` create went past and the likely duplicate an unforced create can report.
@@ -21,3 +21,9 @@ It reads `write_suggestions`, not `related_checks`.
 
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
+
+`model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
+The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.
+HTTP responses omit `withdrawn_at` when the model pointer is nil and include the timestamp otherwise.
+The withdrawal does not overwrite the delivery state or acceptance fields.
+`model.MessageWithdrawnEventPayload` carries the message ID, attempt, session ID, original target and stopped turn ID, but no message text.

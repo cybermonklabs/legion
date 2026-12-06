@@ -159,6 +159,18 @@ func legionDaemonSessionOf(key string) string {
 	return legionDaemonSessionPrefix + legionProjectOf(key)
 }
 
+// legionRoleTokenOf is the role token of role on the issue key, built from the key alone
+// (legionclaim.RoleToken), its Legion project token being legionProjectOf(key) lower-cased. It is
+// the token the Legion daemon names its claim of that role by, by the daemon's own rule: the
+// daemon's `project` is a Dispatch project key (packages/daemon's config.CheckProjectKey), its
+// token is that key lower-cased (claim.ProjectToken, which drops nothing from a key of that
+// shape), and it publishes the role holders only of its own project's issues (claim.KeyOfProject,
+// which its store's role-holder queue takes). So each pair stored for an issue names a claim of
+// the daemon of the project the key names.
+func legionRoleTokenOf(key, role string) string {
+	return legionclaim.RoleToken(strings.ToLower(legionProjectOf(key)), key, role)
+}
+
 // isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
 // ratings and experiments, its plans and its role holders. The Legion daemon of the issue's project
 // writes them as legionDaemonSessionOf(key), with one of two credentials: its own broker token,
@@ -275,9 +287,9 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 }
 
 // maxRoleHolderSessionBytes is the longest session the route stores. A Legion session id is far
-// shorter: the Legion agent registry holds one to 128 bytes (legionagents.ValidateSessionID). The
-// bound keeps every row inside the unique index on (issue_key, session), whose B-tree entry holds
-// at most 2704 bytes, so no body reaches the index with a session it cannot hold.
+// shorter: Envoy's listener takes a session id of at most 128 bytes. The bound keeps every row
+// inside the unique index on (issue_key, session), whose B-tree entry holds at most 2704 bytes, so
+// no body reaches the index with a session it cannot hold.
 const maxRoleHolderSessionBytes = 256
 
 // putIssueRoleHolders answers PUT /api/v1/issues/{key}/role-holders: the publication
@@ -480,12 +492,18 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	// The delete above is the whole of the publication that names no holder, so the insert runs
-	// only when there is a pair to write.
+	// only when there is a pair to write. Each new pair's recorded_at is the clock read in this
+	// statement, under the owner lock, and not the column's default, the transaction's start: the
+	// transaction begins before it waits for the lock, so two writes of one issue that overlap
+	// would otherwise record their pairs out of the order they stored them, and a pair this write
+	// replaces could read as taken after the pair that replaced it. One read serves every pair of
+	// the write.
 	if len(holders) > 0 {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_holders (issue_key, role, session, daemon_proven)
-			select $1::text, published.role, published.session, $4::boolean
-			from unnest($2::text[], $3::text[]) as published(role, session)
+			with written as materialized (select clock_timestamp() as at)
+			insert into issue_role_holders (issue_key, role, session, daemon_proven, recorded_at)
+			select $1::text, published.role, published.session, $4::boolean, written.at
+			from unnest($2::text[], $3::text[]) as published(role, session), written
 			on conflict (issue_key, role) do nothing
 		`, issue, roles, sessions, daemonProven); err != nil {
 			s.writeHandlerError(w, r, err)

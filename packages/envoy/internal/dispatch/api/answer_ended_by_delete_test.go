@@ -119,6 +119,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 		// afresh is a recovered row whose first answer holds the deleted text only in what the
 		// replay reads again, so its replay keeps the members the first answer carries.
 		recovered, carries, afresh bool
+		upload                     bool
 		// write makes what the route's write needs and returns that write, sent under a key, and
 		// the delete of the post whose text the first answer carries.
 		write func(t *testing.T, letter, match, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func(first *httptest.ResponseRecorder))
@@ -166,14 +167,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			return keyedSend(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "renamed-" + letter + "-again.md"}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
-		{route: "POST /api/v1/issues/{key}/artifacts, to an existing document", write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/issues/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "uploaded-" + letter + ".md"
 			document := uploadIssueDocument(t, handler, holder.Key, name, "alpha bravo charlie")
 			comment := acceptSuggestion(t, handler, "/api/v1/issues/"+holder.Key+"/comments", document.Slug, "Say this instead, "+phrase+".", "alpha", "omega")
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+holder.Key+"/artifacts", map[string]any{"name": name, "content": "alpha bravo charlie delta", "precondition": uploadBase(t, handler, document.ID)}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
-		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "Ledger " + letter
 			document := createProjectDocument(t, handler, "TEST", name, "# Ledger\n\nkilo lima mike\n")
 			comment := acceptSuggestion(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", document.Slug, "Say this instead, "+phrase+".", "kilo", "november")
@@ -237,7 +238,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				}
 				return
 			}
-			if string(againMembers["id"]) != string(firstMembers["id"]) {
+			if row.upload {
+				landed := decodeBody[artifactUploadResponse](t, first)
+				repeat := decodeBody[artifactUploadResponse](t, again)
+				if repeat.Artifact.ID != landed.Artifact.ID || repeat.Version.Number != landed.Version.Number {
+					t.Fatalf("the repeat answers artifact %q version %d, want %q version %d",
+						repeat.Artifact.ID, repeat.Version.Number, landed.Artifact.ID, landed.Version.Number)
+				}
+			} else if string(againMembers["id"]) != string(firstMembers["id"]) {
 				t.Fatalf("the repeat answers %s, want %s, what the write made", againMembers["id"], firstMembers["id"])
 			}
 			carried := false

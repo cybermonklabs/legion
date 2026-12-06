@@ -250,6 +250,35 @@ test("a control message that is neither a replay nor a watch is ignored", async 
   live.runner.stop()
 })
 
+test("an old Claude session ignores interrupt and still answers the next replay", async () => {
+  const live = running()
+  try {
+    live.mod.push(prompt("row-1", "keep this conversation"))
+    await settle()
+    await live.control(SESSION, watchRequest)
+    await live.control(
+      SESSION,
+      { type: "interrupt", turnId: "running-turn", v: AGENT_STREAM_PROTOCOL },
+      "_INBOX.interrupt",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.after-interrupt")
+
+    expect(live.answered("_INBOX.interrupt")).toBeUndefined()
+    const replay = live.answered("_INBOX.after-interrupt")
+    expect(replay?.session_id).toBe(SESSION)
+    expect(replay?.frames).toContainEqual(
+      expect.objectContaining({
+        kind: "message",
+        message: expect.objectContaining({
+          parts: [{ text: "keep this conversation", type: "text" }],
+        }),
+      }),
+    )
+  } finally {
+    live.runner.stop()
+  }
+})
+
 test("a clear moves the control subject, and the new id replays nothing from before it", async () => {
   const live = running()
   await live.control(SESSION, watchRequest)

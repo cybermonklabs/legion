@@ -1,4 +1,5 @@
-/** Dispatch stores the tables and reads them back through the document room, past versions,
+/** @stack real
+ * Dispatch stores the tables and reads them back through the document room, past versions,
  * Inbox selection, and the server-rendered records behind each post surface. */
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";

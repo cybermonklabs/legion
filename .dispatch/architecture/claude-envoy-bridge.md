@@ -33,3 +33,7 @@ The channel-server process mints one client instance id when it starts and sends
 Its bundles inline `@legion/cipher-client` with the rest of the workspace, so the bundled `dispatch` command, `envoy-send` and the channel server all take a Dispatch or listener credential from the secrets broker when no bearer is configured; `scripts/build-inputs.txt` lists that package, since a change there changes this build.
 
 Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
+
+The `interrupt` compatibility case in `tests/agent-stream-control.test.ts` drives the existing control handler.
+It verifies that the handler sends no answer to Stop and still answers a later replay with the conversation.
+The live Stop rig in `scripts/e2e/dispatch-live-stop.sh` checks the other older clients.

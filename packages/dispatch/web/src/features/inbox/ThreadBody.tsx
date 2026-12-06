@@ -51,6 +51,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
+import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
@@ -580,12 +581,21 @@ function AskThreadBody({
 /** What the live view says of a session its list no longer holds. */
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-/** Said under a reply the session took as its user's own turn: the answer is streamed in the live
- *  view rather than stored under the reply. */
-function AcceptedAsTurn({ sessionId }: { sessionId: string }): ReactNode {
+/** Links the live view for a message the session accepted or a stop withdrew. */
+function LiveTurnNote({
+  sessionId,
+  withdrawn,
+}: {
+  sessionId: string;
+  withdrawn: boolean;
+}): ReactNode {
   return (
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      {withdrawn ? (
+        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+      ) : (
+        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
         to={buildAgentLivePath({ left: sessionId, right: null })}
@@ -626,13 +636,16 @@ function AgentThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
-  const turn = (message: MessageWithTrees): ThreadTurn =>
-    messageTurn(
+  const turn = (message: MessageWithTrees): ThreadTurn => {
+    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
+    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    return messageTurn(
       message,
-      (message.deliveries ?? []).some((attempt) => attempt.accepted_as === "user_turn") ? (
-        <AcceptedAsTurn sessionId={sessionId} />
+      withdrawn || accepted ? (
+        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
       ) : undefined
     );
+  };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that
   // takes a mode.

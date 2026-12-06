@@ -113,6 +113,7 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		bootBefore(t, pool, engine)
+		fact = namedReport(t, pool, fact)
 		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
@@ -120,6 +121,23 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 		factLeft(t, pool)
 		return result
 	}
+}
+
+// namedReport is fact with the check instance a report names, as the route sends it: the route
+// refuses a report without check_opened_at and gives the fact the OpenedAt of the open check it
+// matched (api's checkReport). A test's report that names no instance is given the OpenedAt of the
+// issue's check as it stands, so it names that check; one that names an instance keeps it, and an
+// issue with no check keeps a report as it is.
+func namedReport(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
+	t.Helper()
+	report, ok := fact.(intake.CheckReport)
+	if !ok || !report.OpenedAt.IsZero() {
+		return fact
+	}
+	if check := productionCheck(t, pool, report.Issue); check != nil {
+		report.OpenedAt = check.OpenedAt
+	}
+	return report
 }
 
 // messageBodies is every Dispatch message the outbox holds, in order.
