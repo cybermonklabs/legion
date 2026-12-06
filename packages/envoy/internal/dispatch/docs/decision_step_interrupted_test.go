@@ -37,9 +37,8 @@ const failSecondAskMark = `
 		for each statement execute function fail_second_ask_mark();`
 
 // A boot whose asks pass an error stops reports the rows the pass's committed batches stated, and
-// no count of the rows it left, which it never read: a first boot cancelled at its bound logged
-// `remaining=0` over thousands of asks it had not reached. Every batch it committed stays, and the
-// boot answers the error. The boot after it states the rest and reports the count it read.
+// no count of the rows it left, which it never read. Every batch it committed stays, and the boot
+// answers the error. The boot after it states the rest and reports the count it read.
 //
 // The release before writes interruptedAsks asks naming no node, and the second batch's mark of
 // its rows fails once (failSecondAskMark). The first boot answers that failure; its line for the
