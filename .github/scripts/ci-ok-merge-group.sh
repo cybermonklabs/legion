@@ -164,10 +164,11 @@
 #     outcome, a full read at once, then the same grid and bound; the job runs its upload step once,
 #     so a second ask fails. Where the state directory holds `refused`, it fails naming it before
 #     ci-ok.sh runs. Otherwise it runs ci-ok.sh as the ci-ok job's verdict step runs it, NEEDS from
-#     `needs`, SELECTED_BY, PULL_REQUEST_ONLY and ALWAYS_RUN from `classes`, EVENT and HEAD_SHA from
-#     GITHUB_EVENT_NAME and GITHUB_SHA, and GH_READ_DEADLINE from `deadline`, with no `timeout`:
-#     the bound is on reads, never on judging what was read, and ci-ok.sh reads GitHub only through
-#     runner-shutdown.sh, for a job that failed, where a read the bound refuses leaves the failure.
+#     `needs`, SELECTED_BY, PULL_REQUEST_ONLY, MERGE_GROUP_ONLY and ALWAYS_RUN from `classes`, EVENT
+#     and HEAD_SHA from GITHUB_EVENT_NAME and GITHUB_SHA, and GH_READ_DEADLINE from `deadline`, with
+#     no `timeout`: the bound is on reads, never on judging what was read, and ci-ok.sh reads GitHub
+#     only through runner-shutdown.sh, for a job that failed, where a read the bound refuses leaves
+#     the failure.
 #
 #   hold
 #     The step that holds a failing verdict until the group is the front of the queue: runs
@@ -1138,10 +1139,11 @@ cmd_verdict() {
   NEEDS=$(state_read needs)
   SELECTED_BY=$(sed -n 's/^selected_by=//p' <<<"$classes")
   PULL_REQUEST_ONLY=$(sed -n 's/^pull_request_only=//p' <<<"$classes")
+  MERGE_GROUP_ONLY=$(sed -n 's/^merge_group_only=//p' <<<"$classes")
   ALWAYS_RUN=$(sed -n 's/^always_run=//p' <<<"$classes")
   EVENT=${GITHUB_EVENT_NAME:-}
   HEAD_SHA=${GITHUB_SHA:-}
-  export NEEDS SELECTED_BY PULL_REQUEST_ONLY ALWAYS_RUN EVENT HEAD_SHA
+  export NEEDS SELECTED_BY PULL_REQUEST_ONLY MERGE_GROUP_ONLY ALWAYS_RUN EVENT HEAD_SHA
   state_deadline
   exec "$script_dir/ci-ok.sh"
 }

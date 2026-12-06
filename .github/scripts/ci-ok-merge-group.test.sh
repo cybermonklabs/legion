@@ -560,16 +560,18 @@ chmod +x "$work/stub-gh/gh"
 # read off <ci.yaml> and returns ci-ok.sh's exit status.
 run_ci_ok() {
   local ci_yaml=$1 needs_file=$2 event=$3 out_file=$4
-  local classes selected_by pr_only always_run rc=0
+  local classes selected_by pr_only mg_only always_run rc=0
   classes=$("$script_dir/ci-ok-classes.sh" "$ci_yaml")
   selected_by=$(jq -c .selected_by <<<"$classes")
   pr_only=$(jq -c .pull_request_only <<<"$classes")
+  mg_only=$(jq -c .merge_group_only <<<"$classes")
   always_run=$(jq -c .always_run <<<"$classes")
   PATH="$work/stub-gh:$PATH" \
     NEEDS=$(<"$needs_file") \
     EVENT=$event \
     SELECTED_BY=$selected_by \
     PULL_REQUEST_ONLY=$pr_only \
+    MERGE_GROUP_ONLY=$mg_only \
     ALWAYS_RUN=$always_run \
     GH_TOKEN=stub-token \
     HEAD_SHA=e6bc1bf81570cde3dd0ed8e7edfc4cfe4c7e3051 \
@@ -1333,7 +1335,7 @@ chain_copy() {
       printf '#!/usr/bin/env bash\nsource %q\nname=%q\n' "$fake/clock.sh" "$name"
       cat <<'SH'
 jq -n -c --arg at "$(ns_text "$(clock_ns)")" '{at: ($at | tonumber), env: ($ENV | {NEEDS, EVENT, HEAD_SHA,
-  SELECTED_BY, PULL_REQUEST_ONLY, ALWAYS_RUN, GH_READ_DEADLINE, GH_READ_NO_BUDGET_WAIT, BASE_SHA, BASE_REF,
+  SELECTED_BY, PULL_REQUEST_ONLY, MERGE_GROUP_ONLY, ALWAYS_RUN, GH_READ_DEADLINE, GH_READ_NO_BUDGET_WAIT, BASE_SHA, BASE_REF,
   HEAD_REF, CI_OK_HOLD_AGE_SECONDS, CI_OK_HOLD_CREATED_AT, CI_OK_HOLD_RUN_SECONDS, CHECK_RUN_ID, CONCLUSION, STEP_TIMEOUT_MINUTES})}' \
   >> "$logs/$name-calls"
 if [ "$name" = ci-ok ] && [ -s "$logs/ci-ok-seconds" ]; then
@@ -1717,9 +1719,10 @@ check "R11: NEEDS is the captured toJSON(needs) of the run, changes' outputs amo
 check "R11: the wait ends at 81, and its whole time is its sleeps, its requests' latencies and its two script calls" \
   "$([ "$(off "$wait_end")" = 81.000 ] && whole_time "$T0")"
 job_after_wait r11
-check "R11: the verdict step runs ci-ok.sh once, at 81, over the wait's NEEDS and classes, with EVENT, HEAD_SHA and the run's bound, and it passes" \
+check "R11: the verdict step runs ci-ok.sh once, at 81, over the wait's NEEDS and classes, SELECTED_BY and MERGE_GROUP_ONLY among them, with EVENT, HEAD_SHA and the run's bound, and it passes" \
   "$([ "$verdict_status" = 0 ] && spied ci-ok "length == 1 and (.[0].at - $T0) == 81 and (.[0].env.NEEDS | fromjson) == $captured_needs
     and (.[0].env.SELECTED_BY | fromjson) == $(sed -n 's/^selected_by=//p' "$mg/classes")
+    and (.[0].env.MERGE_GROUP_ONLY | fromjson) == $(sed -n 's/^merge_group_only=//p' "$mg/classes")
     and .[0].env.EVENT == \"merge_group\" and .[0].env.HEAD_SHA == \"$head\" and .[0].env.GH_READ_DEADLINE == \"$(<"$mg/deadline")\"")"
 check "R11: the reconcile step runs ci-ok-reconcile.sh at 82 with the run's bound and CONCLUSION success, its list answers at 87, and it sets the posted ci-ok to success" \
   "$([ "$reconcile_status" = 0 ] && [ "$(spied ci-ok-reconcile "length == 1 and (.[0].at - $T0) == 82 and .[0].env.CONCLUSION == \"success\"
