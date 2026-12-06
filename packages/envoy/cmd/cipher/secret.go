@@ -1184,6 +1184,8 @@ type secretView struct {
 	// Versions maps each version id to its AWS staging labels, or each GCP version number to its
 	// one-element state (ENABLED, DISABLED, DESTROYED). Only show answers it.
 	Versions map[string][]string `json:"versions,omitempty"`
+	// Duplicates names every active source sharing this name; the broker serves none.
+	Duplicates []string `json:"duplicates,omitempty"`
 }
 
 // withTags is v with the fields a secret's tags (AWS tags, or Secret Manager annotations) give.
@@ -1210,7 +1212,7 @@ func viewOf(l secretstore.Listing, prefix string) secretView {
 		Name: policy.DisplayName(prefix, l.ID), SecretName: l.ID, HasValue: l.HasCurrentValue,
 		Created: timeOrNil(l.Created), LastChanged: timeOrNil(l.LastChanged),
 		Deleted: timeOrNil(l.Deleted), EarliestPurge: timeOrNil(l.EarliestPurge), PurgeWindow: l.PurgeWindow,
-		Versions: l.Versions,
+		Versions: l.Versions, Duplicates: l.Duplicates,
 	}.withTags(l.Tags)
 }
 
@@ -1290,6 +1292,11 @@ func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr
 	// secret for a script. The source names the one store every row was read from, since a
 	// machine can hold another secrets CLI listing other secrets under the same names.
 	fmt.Fprintf(stderr, "Every row is a secret in %s.\n", s.storeName())
+	for _, v := range views {
+		if len(v.Duplicates) > 0 {
+			fmt.Fprintf(stderr, "%s: name-duplicated (%s); the broker serves none of these items.\n", v.Name, strings.Join(v.Duplicates, ", "))
+		}
+	}
 	// The legend names the store's own recovery window, so it is printed only for a row that has
 	// one (EarliestPurge, which a store sets beside the words for its window: AWS alone today, since
 	// GCP's expire_time is the exact purge moment, with no separate recovery window to explain).
@@ -1344,6 +1351,9 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 		view.Name, view.Store, view.SecretName, orDash(view.Owner), orDash(view.Tier), orDash(view.Type), orDash(view.GitHubOwners), orDash(view.Requesters), orDash(view.Scopes), orDash(view.Admin), orDashPtr(view.Project), orDashPtr(view.ProjectChannels), rollbackGuard, orDash(view.MaxGrant), orDash(view.DefaultGrant), formatTime(view.Created), formatTime(view.LastChanged))
 	fmt.Fprintf(stdout, "judge: %s\nguidance: %s\ndecides: %s\n", orDash(view.Judge), orDash(view.Guidance), whoDecides(view, s.settings))
 	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
+	if len(view.Duplicates) > 0 {
+		fmt.Fprintf(stdout, "refused: name-duplicated\nduplicates: %s\n", strings.Join(view.Duplicates, ", "))
+	}
 	switch {
 	case view.EarliestPurge != nil:
 		fmt.Fprintf(stdout, "deleted: %s\nearliest_purge: %s (the deletion plus %s: restorable at least until then; the window the delete chose may be longer)\n",

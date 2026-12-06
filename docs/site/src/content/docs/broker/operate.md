@@ -269,7 +269,9 @@ labelled with the tag's name. The prefix is lowercase letters, digits and hyphen
 at most 64 bytes, and matches titles byte for byte. Every item of the vault is on the vault's own
 key, so no item is refused as off the agent-secrets key. 1Password lets two items share a title:
 while two active items hold one, the broker serves neither and refuses the name `name-duplicated`,
-naming both items, until all but one are archived in the 1Password app.
+naming both items, until all but one are archived in the 1Password app. `secret list` and
+`secret show` still print the metadata, with the duplicate mark and every item's source;
+their JSON includes those sources in `duplicates`. Neither command chooses an item to write.
 
 The broker only reads, so the service account whose token `BROKER_ONEPASSWORD_TOKEN_FILE` holds
 needs `read_items` on that vault alone (`op service-account create <name> --vault
