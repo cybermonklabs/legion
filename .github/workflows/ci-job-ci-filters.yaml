@@ -316,7 +316,7 @@ jobs:
       # why: ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
         timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
@@ -324,17 +324,17 @@ jobs:
       # The base's filters as the push of that commit to main computed them, which the generation
       # reads rather than generating the base tree again.
       # why: ci-caches.md#the-two-entries-the-changes-job-restores
-      - if: github.event.merge_group.base_sha || steps.base.outputs.sha
+      - if: steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
           path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ steps.base.outputs.sha }}
       - name: Compute every filter from what each job reads
         id: generate
         timeout-minutes: 9
         env:
-          CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
       - name: Keep the filters this run computed
@@ -352,6 +352,7 @@ jobs:
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
+          base: ${{ github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}
       # why: ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
         if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}

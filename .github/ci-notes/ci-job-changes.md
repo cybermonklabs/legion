@@ -17,8 +17,9 @@ two cache restores, the checkout, the Go install, Bun's setup and install, the m
 upload and the paths filter; and 1 each for `ref`, `schedule` and the statement of what decided
 each slow suite. The steps that can run on each event sum to:
 
-- a pull request and an approval's call, which run every step: 44;
-- a merge group, which skips the merge base: 41;
+- a pull request, an approval's call and a merge group, which run every step: 44 (a merge group
+  runs the merge base too, since it measures its change from main's commit under it,
+  .github/ci-notes/ci.md#the-commit-a-change-is-measured-against);
 - the release comparison, which skips the paths filter and the statement: 40;
 - a scheduled run and a dispatch of `main`, which skip the merge base, the second cache restore
   and the paths filter: 35;
@@ -89,6 +90,10 @@ The `mine` function in `.github/scripts/ci-ok-report.sh` accepts a job name equa
 `.github/scripts/runner-shutdown.sh` uses the same test for this run's check runs.
 Both therefore include the nested names without matching the called job's id alone.
 The report script takes `changes`' result and outputs from the caller's `toJSON(needs.changes)`, not from its Jobs API name.
+
+`.github/scripts/runner-shutdown.sh#runner_shutdown_kills` reads annotations for each matching check run until a failure that is not a runner shutdown ends the loop.
+A lookup for a failed `changes` or `ci-filters` caller can therefore add one annotations GET for its skipped half.
+That read is conditional: an ordinary failure can stop the loop before it reaches the skipped half.
 
 ## What a change to the host file selects
 

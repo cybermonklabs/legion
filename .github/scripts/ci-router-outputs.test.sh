@@ -542,12 +542,32 @@ for ref in refs/heads/feature refs/heads/Main refs/tags/main refs/tags/v1; do
   check "$ref: matched_filters is empty" "$(is "$(value "$got" matched_filters)" "")"
 done
 
-# filter_step <argument>...: whether the filter step runs, and the base and ref it is handed (the
-# filters file it reads is held by the statement cases, through statement_of).
-filter_step() {
-  local out rc=0
-  out=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --filter-step "$@") || rc=$?
+# The commit the base step finds: the merge base with main on a merge group and on a release
+# comparison of a branch, the merge commit's first parent on a pull request.
+merge_base=3333333333333333333333333333333333333333
+# A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
+event_base=4444444444444444444444444444444444444444
+# A merge group event's own base_sha: the head of the group ahead of it, for any group behind the
+# queue's front (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+group_ahead=5555555555555555555555555555555555555555
+
+# filter_step_of <workflow> <argument>...: whether the filter step runs, and the base and ref it is
+# handed (the filters file it reads is held by the statement cases, through statement_of);
+# filter_step <argument>... reads this repository's own ci.yaml.
+filter_step_of() {
+  local workflow=$1 out rc=0
+  shift
+  out=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --filter-step "$@") || rc=$?
   [ "$rc" -eq 0 ] && { grep -v '^filters=' <<<"$out" | tr '\n' ' '; } || echo "ERROR(exit $rc) "
+}
+filter_step() { filter_step_of "$ci" "$@"; }
+# generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
+# its env as the runner evaluates it when that step starts.
+generate_step_of() {
+  local workflow=$1 out rc=0
+  shift
+  out=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --generate-step "$@") || rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" || echo "ERROR(exit $rc)"
 }
 echo "case: the filter step runs on a merge group, pull request and approval call, and skips every dispatch and schedule"
 check "a dispatch of main skips the step" "$(contains "$(filter_step --event workflow_dispatch --ref refs/heads/main)" '^runs=false ')"
@@ -557,7 +577,8 @@ check "a refused dispatch of a branch skips the step" \
   "$(contains "$(filter_step --event workflow_dispatch --ref refs/heads/feature)" '^runs=false ')"
 check "a refused dispatch of a tag skips the step" "$(contains "$(filter_step --event workflow_dispatch --ref refs/tags/main)" '^runs=false ')"
 check "a scheduled run skips the step" "$(contains "$(filter_step --event schedule)" '^runs=false ')"
-check "a merge group: neither input, so its own base_sha..head_sha" "$(is "$(filter_step --event merge_group)" "runs=true base= ref= ")"
+check "a merge group: base main's commit under it, which the base step finds, never the head of the group ahead; no ref, so its own head_sha" \
+  "$(is "$(filter_step --event merge_group --base "$merge_base" --group-base "$group_ahead")" "runs=true base=$merge_base ref= ")"
 check "a pull request: neither input, so the API's file list" "$(is "$(filter_step --event pull_request)" "runs=true base= ref= ")"
 check "an approval's run: neither input, so the API's file list" "$(is "$(filter_step --event pull_request_review)" "runs=true base= ref= ")"
 
@@ -606,24 +627,16 @@ else
   check "copy_with found filter step if: with requested_jobs" false
 fi
 
-# generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
-# its env as the runner evaluates it when that step starts.
-generate_step_of() {
-  local workflow=$1 out rc=0
-  shift
-  out=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --generate-step "$@") || rc=$?
-  [ "$rc" -eq 0 ] && printf '%s\n' "$out" || echo "ERROR(exit $rc)"
-}
-merge_base=3333333333333333333333333333333333333333
-# A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
-event_base=4444444444444444444444444444444444444444
 echo "case: the filter generation measures a change against the commit it lands onto"
 # The generation holds a change to how the filters are computed against the base tree's filters
 # only when it is handed a base (.github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs):
 # a branch's dispatch handed none would select by its own engine alone, where its merge group does not.
 # A pull request's base is the first parent of its merge commit, which the base step finds, and never
-# the event's base.sha (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
-check "a merge group: its base" "$(is "$(generate_step_of "$ci" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
+# the event's base.sha; a merge group's is main's commit under it, which the base step finds too, and
+# never the event's base_sha, the head of the group ahead
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+check "a merge group: main's commit under it, which the base step finds, not the event's base_sha, the head of the group ahead" \
+  "$(is "$(generate_step_of "$ci" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$merge_base")"
 check "a pull request: the first parent the base step finds, not the event's own base" \
   "$(is "$(generate_step_of "$ci" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$merge_base")"
 check "an approval's run (pull_request_review, large-pr-lanes.yaml's call): the same first parent" \
@@ -718,28 +731,48 @@ broken=$(copy_with "$work/no-schedule-key" ci.yaml "github.event_name == 'schedu
 check "a scheduled run then keys on its commit, the group a dispatch of main at that commit joins" \
   "$(is "$(concurrency_of "$broken" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-$old cancel-in-progress=false ")"
 
-echo "case: a generation step handed no merge base fails the branch and pull-request cases"
+echo "case: a generation step handed no merge base fails the branch, pull-request and merge-group cases"
 # The generation step's own line: the restore of the base's cached filters names the same
-# expression in its `if:` and its key.
+# expression in its `if:` and its key. The copy is a generation step that reads the merge group
+# event's own base_sha and no step's commit.
 broken=$(copy_with "$work/no-merge-base" ci-job-ci-filters.yaml \
-  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
+  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha }}')
-check "a pull request then hands the generation no base" \
+check "a release comparison on a branch then hands the generation no base" \
+  "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --base "$merge_base")" "filters-base=")"
+check "  nor does a pull request" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
-check "  while a merge group still hands its own" \
-  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
+check "  and a merge group hands it the head of the group ahead" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$group_ahead")"
+
+echo "case: a generation step that reads the merge group event's base first fails the merge-group case"
+# The copy is a generation step that reads the merge group event's own base_sha first.
+broken=$(copy_with "$work/group-event-base" ci-job-ci-filters.yaml \
+  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}')
+check "a merge group then hands the generation the head of the group ahead" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$group_ahead")"
+check "  while a release comparison on a branch still hands the merge base" \
+  "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --base "$merge_base")" "filters-base=$merge_base")"
+
+echo "case: a filter step that takes no base on a merge group fails the merge-group case"
+# paths-filter then reads the event's base_sha, the head of the group ahead.
+broken=$(copy_with "$work/filter-group-event-base" ci-job-ci-filters.yaml \
+  "github.event_name == 'merge_group' && steps.base.outputs.sha || ''" "''")
+check "a merge group's filter step is then handed no base" \
+  "$(is "$(filter_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "runs=true base= ref= ")"
 
 echo "case: a generation step that reads the pull request event's base fails the pull-request case"
 broken=$(copy_with "$work/event-base" ci-job-ci-filters.yaml \
-  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
-  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || steps.base.outputs.sha }}')
+  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+  'CI_FILTERS_BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}')
 check "a pull request then hands the generation the event's older base" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$event_base")"
 
+# The base step's condition as the workflow holds it, which the copies below change.
+base_if="if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}"
 echo "case: a base step that runs on no pull request fails the pull-request case"
-if broken=$(copy_with "$work/base-no-pull-request" ci-job-ci-filters.yaml \
-  "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}" \
-  "if: \${{ github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}"); then
+if broken=$(copy_with "$work/base-no-pull-request" ci-job-ci-filters.yaml "$base_if" "${base_if/"github.event_name == 'pull_request' || "/}"); then
   check "a pull request then hands the generation no base" \
     "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
 else
@@ -747,14 +780,17 @@ else
 fi
 
 echo "case: a base step that runs on no approval's run fails the approval case"
-if broken=$(copy_with "$work/base-no-review" ci-job-ci-filters.yaml \
-  "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}" \
-  "if: \${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}"); then
+if broken=$(copy_with "$work/base-no-review" ci-job-ci-filters.yaml "$base_if" "${base_if/"github.event_name == 'pull_request_review' || "/}"); then
   check "an approval's run then hands the generation no base" \
     "$(is "$(generate_step_of "$broken" --event pull_request_review --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
 else
   check "copy_with found base step if:" false
 fi
+
+echo "case: a base step that runs on no merge group fails the merge-group case"
+broken=$(copy_with "$work/base-no-merge-group" ci-job-ci-filters.yaml "$base_if" "${base_if/"github.event_name == 'merge_group' || "/}")
+check "a merge group then hands the generation no base" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=")"
 
 echo "case: a base step that runs on every dispatch fails the dispatch-of-main case"
 # edited-migrations-base.sh exits 2 on a dispatch of main that names no migration-base, which would
@@ -768,15 +804,21 @@ else
 fi
 
 echo "case: a generation step that starts before the base step is handed no merge base"
-base_step=$(cat <<'YAML'
+# The runner evaluates a step's env: when that step starts, over the outputs of the steps before it
+# alone. In this copy the base step comes after the generation step, so on a pull request and on a
+# merge group the generation starts while steps.base.outputs.sha is still unwritten, and is handed
+# no base, though the base step runs later. A reader that evaluated the env after every step had
+# run would hand it the merge base here as in ci-job-ci-filters.yaml's own order; this case fails
+# that reader.
+base_step=$(cat <<YAML
       # why: ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
+        $base_if
         timeout-minutes: 3
         run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          sha=\$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
 YAML
 )
 generate_run='        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
@@ -786,8 +828,8 @@ if broken=$(copy_with "$work/base-after-generation" ci-job-ci-filters.yaml "$bas
     "$(is "$(generate_step_of "$ci" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$merge_base")"
   check "the base step after the generation: a pull request hands it no base" \
     "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
-  check "  while a merge group, whose base no step writes, still hands its own" \
-    "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
+  check "  nor does a merge group" \
+    "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=")"
 else
   check "copy_with found base step block" false
 fi
@@ -833,9 +875,9 @@ check "a pull request: every step" \
 check "an approval's call: every step" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event pull_request_review)")" \
     "${limits_start}base|actions/cache/restore|${limits_generate}filter|$statement|sum adds up")"
-check "a merge group: all but the base step" \
+check "a merge group: every step" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event merge_group)")" \
-    "${limits_start}actions/cache/restore|${limits_generate}filter|$statement|sum adds up")"
+    "${limits_start}base|actions/cache/restore|${limits_generate}filter|$statement|sum adds up")"
 check "the release comparison: all but the paths filter and the statement" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old")")" \
     "${limits_start}base|actions/cache/restore|${limits_generate}sum adds up")"
@@ -2356,13 +2398,19 @@ PY
   [ -z "$out" ] || printf '%s\n' "$out"
 }
 
-echo "case: step inventory (--all-steps): every step and called job a merge group runs runs on a request, but lint's pull-request and merge-group steps"
-# The one literal exception list: lint's pull-request and merge-group steps (lint is no held-back
-# suite, and every pull-request push runs them).
-lint_exceptions=(
-  "lint/Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
-  "lint/Check every shell file the change adds or edits with ShellCheck at error severity"
-  "lint/Build the quality report"
+echo "case: step inventory (--all-steps): every step and called job a merge group runs runs on a request, but lint's pull-request and merge-group steps and tool-fallback's merge-group base"
+# The one literal exception list. Lint's pull-request and merge-group steps (lint is no held-back
+# suite, and every pull-request push runs them), with the step that finds main's commit under a
+# merge group for lint's two merge-group steps. And tool-fallback's step that finds main's commit
+# under a merge group: a request has no merge group, so its negative control installs from the
+# request's own head, github.sha, as every dispatch did before that step (tool-fallback is no
+# held-back suite either).
+step_exceptions=(
+  "lint/lint/Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
+  "lint/lint/Check every shell file the change adds or edits with ShellCheck at error severity"
+  "lint/lint/Build the quality report"
+  "lint/lint/Find main's commit under this merge group"
+  "tool-fallback/tool-fallback/Find main's commit under this merge group"
 )
 step_inv_unexpected=""
 step_inv_count=0
@@ -2376,16 +2424,14 @@ while IFS=$'\t' read -r jid closure; do
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     allowed=no
-    if [ "$jid" = lint ]; then
-      for ex in "${lint_exceptions[@]}"; do
-        [ "$item" != "$ex" ] || allowed=yes
-      done
-    fi
+    for ex in "${step_exceptions[@]}"; do
+      [ "$jid/$item" != "$ex" ] || allowed=yes
+    done
     [ "$allowed" = yes ] || step_inv_unexpected+="$jid:$item; "
   done <<<"$diff_out"
 done < <(yq_inventory_plan "$ci" "$repo/.github/wait-in-place-producers.yaml")
 check "checked all $step_inv_count requestable jobs with --all-steps" "$(is "$((step_inv_count >= 50))" 1)"
-check "zero steps or called jobs missed outside lint's exception list${step_inv_unexpected:+ ($step_inv_unexpected)}" \
+check "zero steps or called jobs missed outside the exception list${step_inv_unexpected:+ ($step_inv_unexpected)}" \
   "$(is "$step_inv_unexpected" "")"
 
 echo "case: --all-steps preservation and negative controls catch event, free-read, course, cancelled and step-gate skips"
