@@ -386,8 +386,9 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
  * (`dispatchRefusals`); the case's commit and the commit its parser was built from, the one
- * production Dispatch served at the turn's start, the form of the parser's glue and the form of its
- * docs glue, as case.json names each (`commit`, `parser`, `glue`, `docsGlue`); each read of the
+ * production Dispatch served at the turn's start, the form of the parser's glue, the form of its
+ * docs glue and the checks that commit declares, as case.json names each (`commit`, `parser`,
+ * `glue`, `docsGlue`, `declares`); each read of the
  * arm's texts in the case's checkout that `calls` made (`ownerTextReads`); the block pointers its
  * answered writes introduced that Dispatch's `pmdoc.CheckBlockPointers` would refuse, as the
  * replay stand-in named them on

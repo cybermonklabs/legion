@@ -85,8 +85,9 @@ export const OwnerCases = z
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
  * dispatch-blocks.ts), which a run builds at the commit production Dispatch served at the turn's
  * start (OwnerCase `served`), the one its block schema is staged from, with the form of the glue it
- * was built with (`glue`) and the form of its docs glue (`docsGlue`), and the one fact the rebuilt
- * case changed (`world.fact`), null for a case that changed none. */
+ * was built with (`glue`), the form of its docs glue (`docsGlue`) and the checks that commit
+ * declares (`declares`), and the one fact the rebuilt case changed (`world.fact`), null for a case
+ * that changed none. */
 export const OwnerCasesRun = z.strictObject({
   id: nonEmpty,
   issue: issueKey,

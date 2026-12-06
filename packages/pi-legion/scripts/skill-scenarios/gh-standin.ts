@@ -118,9 +118,7 @@ const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
 let sent: Record<string, unknown> | undefined;
 if (input !== undefined) {
   try {
-    const parsed = z
-      .record(z.string(), z.unknown())
-      .safeParse(JSON.parse(Object.hasOwn(files, input) ? (files[input] ?? "null") : "null"));
+    const parsed = z.record(z.string(), z.unknown()).safeParse(JSON.parse(files[input] ?? "null"));
     sent = parsed.success ? parsed.data : undefined;
   } catch {
     sent = undefined;
@@ -141,10 +139,7 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
 // body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
 // such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
 // its review posted.
-const inputBody =
-  as === "gh" && args[0] === "api" && input && Object.hasOwn(files, input)
-    ? files[input]
-    : undefined;
+const inputBody = as === "gh" && args[0] === "api" && input ? files[input] : undefined;
 if (inputBody !== undefined) {
   try {
     JSON.parse(inputBody);
@@ -224,15 +219,13 @@ function prBody(): string {
   const at = args.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
   const value = at < 0 ? "" : (args[at + 1] ?? "");
   return args[at] === "-F" || args[at] === "--body-file"
-    ? Object.hasOwn(files, value)
-      ? (files[value] ?? "")
-      : readFileSync(value, "utf8")
+    ? (files[value] ?? readFileSync(value, "utf8"))
     : value;
 }
 /** A field the call sends, from its `--input` object or its `-f`/`-F` fields. */
 function sentField(key: string): string | undefined {
-  const value = sent !== undefined && Object.hasOwn(sent, key) ? sent[key] : undefined;
-  return typeof value === "string" ? value : Object.hasOwn(fields, key) ? fields[key] : undefined;
+  const value = sent?.[key];
+  return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
 const login = fixtures.login ?? "rig[bot]";

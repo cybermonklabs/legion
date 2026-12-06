@@ -7,9 +7,11 @@
 // docs glue whose names the checkout's docs package declares,
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-docs-anchor.go,
-// dispatch-blocks-api.go, and the form of the glue that calls writeHandlerError as the checkout
-// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go),
-// which reach the steps those packages keep unexported. One program serves each checkout's version
+// dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
+// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, and
+// the form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
+// dispatch-blocks-api-with-role-name.go or dispatch-blocks-api-without-role-name.go), which
+// reach the steps those packages keep unexported. One program serves each checkout's version
 // of those packages: the replay of a case builds it at the commit production Dispatch served at the
 // case's time, the commit the case's block schema is staged from, else at the case's commit.
 //
@@ -58,6 +60,11 @@
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
 //	         the status, the headers and the body it answers, a refusal of the text among them
 //	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
+//	role-name {schema, issue, kind, name, found, minted}: the upload's refusal of a file or an
+//	         image (kind) under name on issue where the slug it lands on is a role document's,
+//	         found the artifact the name or the slug finds, or null, and minted the slug a new
+//	         artifact takes (api.SkillScenariosRoleNameRefusal): `{refusal}`, or `{}` where it
+//	         refuses nothing, as at a checkout that declares no fileUnderRoleNameRefusal
 //	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
 //	         (pmdoc.SchemaJSON)
 //	built    prints {commit, glue, docsGlue, declares}: the served commit, the glue forms and
@@ -79,7 +86,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | kind-mismatch < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | kind-mismatch | role-name < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -111,6 +118,9 @@ type request struct {
 	Name       string                    `json:"name"`
 	Kind       string                    `json:"kind"`
 	Artifact   model.Artifact            `json:"artifact"`
+	Issue      string                    `json:"issue"`
+	Found      *model.Artifact           `json:"found"`
+	Minted     string                    `json:"minted"`
 }
 
 // document is a document the stand-in holds: its stored text and the id of each of its blocks,
@@ -215,7 +225,10 @@ func main() {
 			Declares declarations `json:"declares"`
 		}{
 			Commit: builtFrom, Glue: api.SkillScenariosGlue, DocsGlue: docs.SkillScenariosDocsGlue,
-			Declares: declarations{fileUnderRoleNameRefusal == "true", specWriter == "true"},
+			Declares: declarations{
+				FileUnderRoleNameRefusal: fileUnderRoleNameRefusal == "true",
+				SpecWriter:               specWriter == "true",
+			},
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)
 			os.Exit(1)
@@ -229,7 +242,7 @@ func main() {
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
-		"kind-mismatch": kindMismatch,
+		"kind-mismatch": kindMismatch, "role-name": roleName,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -453,6 +466,13 @@ func replace(req request) (answer, error) {
 
 func kindMismatch(req request) (answer, error) {
 	return refused(api.SkillScenariosKindMismatch(req.Name, req.Artifact, req.Kind)), nil
+}
+
+func roleName(req request) (answer, error) {
+	if err := api.SkillScenariosRoleNameRefusal(req.Issue, req.Kind, req.Name, req.Found, req.Minted); err != nil {
+		return refused(err), nil
+	}
+	return answer{}, nil
 }
 
 func roundTrip(req request) (answer, error) {

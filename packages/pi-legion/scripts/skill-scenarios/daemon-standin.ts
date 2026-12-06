@@ -370,8 +370,8 @@ const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
  * owner walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
  * architect. An architect's answer names none. */
 function owedAnswer(): LegionOwed {
-  const phase = Object.hasOwn(STATE.issues, issue) ? (STATE.issues[issue]?.phase ?? "") : "";
-  const owes = Object.hasOwn(ROLE_FOR_PHASE, phase) && ROLE_FOR_PHASE[phase] === role;
+  const phase = STATE.issues[issue]?.phase ?? "";
+  const owes = ROLE_FOR_PHASE[phase] === role;
   return LegionOwedResponse.parse({
     owes,
     work: owes ? `the ${phase} phase of ${issue}` : "",

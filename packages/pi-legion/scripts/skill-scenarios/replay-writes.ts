@@ -119,7 +119,7 @@ import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type AnsweredWorld, parsedText, RunMemory } from "./replay-memory";
-import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
+import { isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
 import { uploadInput } from "./upload-input";
@@ -187,24 +187,29 @@ function changedCheckBlocks(before: ParsedText | undefined, after: ParsedText): 
     .map((block) => block.id);
 }
 
-/** Dispatch's file/image role-name refusal, behind its writer check and before kind comparison
- *  (api/artifacts.go refuseFileUnderRoleName). A minted suffixed slug plays no role. */
+/** Dispatch's refusal of a file or an image under the name of an issue's document that plays a
+ *  role, behind its writer check and before kind comparison (api/artifacts.go
+ *  refuseFileUnderRoleName): Dispatch's own fileUnderRoleNameRefusal, in the case's parser
+ *  (dispatch-blocks.ts `roleName`), given `found`, the document the name or the slug finds, or,
+ *  where it finds none, `minted`, the slug a new artifact takes. A served checkout that declares
+ *  no such refusal makes none, and its parser's role-name glue refuses nothing, so the parser is
+ *  not asked. A refusal of the document that plays `role` "verification" reaches the writer check
+ *  first (`markSpecWriter`). */
 function refuseFileUnderRoleName(
   parser: DispatchParser,
   met: MetPaths,
+  key: string,
   kind: string,
   name: string,
-  slug: string,
+  found: Json | undefined,
+  minted: string,
   role: string
 ): void {
-  if (!parser.build.declares.fileUnderRoleNameRefusal || kind === "doc" || role === "") return;
+  if (!parser.build.declares.fileUnderRoleNameRefusal) return;
+  const refused = parser.roleName(key, kind, name, found, minted);
+  if (refused === undefined) return;
   if (role === "verification") markSpecWriter(parser, met);
-  const document = `${role}.md`;
-  throw refusal(
-    400,
-    "ARTIFACT_ROLE_NAME",
-    `${goQuote(name)} names the issue's ${role} document (${slug}), which holds Markdown: upload it as text/markdown (save it as ${document} and send it with dispatch artifact --name ${document} --path ${document}: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name`
-  );
+  throw parserRefused(refused);
 }
 
 /** Records a check only when the served Dispatch declares it. */
@@ -504,8 +509,17 @@ export class ReplayWrites {
       const taken = this.memory.takenSlugs(key);
       let slug = base;
       for (let suffix = 2; taken.has(slug); suffix++) slug = `${base}-${suffix}`;
-      const role = Object.hasOwn(ROLE_SLUGS, slug) ? ROLE_SLUGS[slug] : undefined;
-      refuseFileUnderRoleName(this.#parser, met, input.kind, name, slug, role ?? "");
+      const role = ROLE_SLUGS[slug];
+      refuseFileUnderRoleName(
+        this.#parser,
+        met,
+        key,
+        input.kind,
+        name,
+        undefined,
+        slug,
+        role ?? ""
+      );
       if (input.blank && role !== undefined) {
         throw refusal(
           400,
@@ -545,7 +559,7 @@ export class ReplayWrites {
     const artifact = holder.artifact;
     // The file-role check reaches the writer check before kind comparison.
     const role = rolePlayed(artifact);
-    refuseFileUnderRoleName(this.#parser, met, input.kind, name, String(artifact.slug), role);
+    refuseFileUnderRoleName(this.#parser, met, key, input.kind, name, artifact, "", role);
     if (artifact.kind !== input.kind)
       throw parserRefused(this.#parser.kindMismatch(name, artifact, input.kind));
     if (input.blank) {
@@ -653,9 +667,7 @@ export class ReplayWrites {
         `doc-edit's ${table} is a table edit, which the stand-in does not apply`
       );
     const blocks: Record<string, string> = Object.create(null);
-    for (const block of live.blocks) {
-      if (!Object.hasOwn(blocks, block.id)) blocks[block.id] = tokenOf(block.markdown);
-    }
+    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
     const edited = this.#parser.edit(live, body, { document: doc.token, blocks });
     if (isRefusal(edited)) throw parserRefused(edited);
     // Dispatch's read took the body as one JSON value, which JSON.parse reads too, unless a closing

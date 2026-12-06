@@ -142,7 +142,12 @@ export function dispatchIssue(
   };
 }
 
-/** A test write's answer and the marks recorded beside it. */
+/** What a write's answer was: its outcome, its status and JSON body, whether the stand-in
+ *  answered it as Dispatch does (undefined for a write it answered as not captured), whether its
+ *  object is one the run or a captured read holds (false for a write answered as not captured) and
+ *  why not where not, the Idempotency-Key it named back, the one the write sent, the block pointers
+ *  it named that Dispatch would refuse, the check blocks it named as stored without the rule of a
+ *  check block's own attributes, and the refusal Dispatch's own code made that it named. */
 export type Sent = {
   outcome: WriteOutcome;
   status: number;
@@ -164,14 +169,14 @@ let sentWrites = 0;
 export async function send(
   writes: ReplayWrites,
   method: string,
-  path: string,
+  route: string,
   input: unknown
 ): Promise<Sent> {
   const encoded = input instanceof FormData ? new Response(input) : undefined;
   const sentKey = `key-${++sentWrites}`;
   const outcome = await writes.write({
     method,
-    url: new URL(path, "http://127.0.0.1"),
+    url: new URL(route, "http://127.0.0.1"),
     headers: new Headers({
       [IDEMPOTENCY_KEY_HEADER]: sentKey,
       "content-type": encoded?.headers.get("content-type") ?? "application/json",

@@ -57,9 +57,11 @@ const fresh = temporaryDirectories("skill-scenarios-owner-cases");
 /** The commit the planted runs' case.json names their case's commit and their Dispatch parser
  * built from, a parser built at the case's own commit. */
 const PARSER_COMMIT = "4fdfda006c95d028c13c2801a42d8f1cef3e5e31";
-/** The forms of the glue and of the docs glue the planted runs' parser was built with. */
+/** The forms of the glue and of the docs glue the planted runs' parser was built with, and the
+ * checks its commit declares. */
 const GLUE = "writeHandlerError(w, r, err)";
 const DOCS_GLUE = "SeedRendering and ReplacementRendering";
+const DECLARES = { fileUnderRoleNameRefusal: true, specWriter: true };
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
  * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
@@ -208,7 +210,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       parser: PARSER_COMMIT,
       glue: GLUE,
       docsGlue: DOCS_GLUE,
-      declares: { fileUnderRoleNameRefusal: true, specWriter: true },
+      declares: DECLARES,
     }),
     fact: planted.fact ?? null,
   });
@@ -1739,7 +1741,7 @@ describe("the cells", () => {
             parser: PARSER_COMMIT,
             glue: GLUE,
             docsGlue: DOCS_GLUE,
-            declares: { fileUnderRoleNameRefusal: true, specWriter: true },
+            declares: DECLARES,
             ownerTextReads: (records.ownerTextReads ?? none)(k),
             brokenPointers: (records.brokenPointers ?? none)(k),
             uncheckedFilings: (records.uncheckedFilings ?? (() => 0))(k),
@@ -2137,7 +2139,7 @@ describe("score.ts runs --run", () => {
       parser: PARSER_COMMIT,
       glue: GLUE,
       docsGlue: DOCS_GLUE,
-      declares: { fileUnderRoleNameRefusal: true, specWriter: true },
+      declares: DECLARES,
       ownerTextReads: [],
       brokenPointers: [],
       uncheckedFilings: 0,

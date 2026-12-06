@@ -1,18 +1,20 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { requestApproval } from "./approval-request";
 import { blockSchemaRead } from "./block-schema";
-import { DispatchBlocks, parserDeclarations } from "./dispatch-blocks";
-import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
+import { DispatchBlocks } from "./dispatch-blocks";
+import {
+  capturedAnswer,
+  dispatchIssue,
+  repositoryParser,
+  type Sent,
+  send,
+} from "./dispatch-fixtures";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type HeldDocument, parsedText, RunMemory } from "./replay-memory";
 import { isJson, type Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import { Refused, refusal } from "./write-route";
 
-const fresh = temporaryDirectories("skill-scenarios-write-contracts");
 const parser = repositoryParser();
 const schema = blockSchemaRead(parser.embeddedSchema());
 const at = "2026-01-01T00:00:00Z";
@@ -95,6 +97,18 @@ function upload(
     kind === "doc" ? "proof.md" : kind === "image" ? "proof.png" : "proof.bin"
   );
   return body;
+}
+
+/** Catches a role-name refusal worded by the stand-in rather than made by Dispatch's own code:
+ *  `answer` is 400 ARTIFACT_ROLE_NAME, and the write names that very refusal as the one
+ *  Dispatch's code made (`dispatchRefusal`, through the parser's fileUnderRoleNameRefusal). */
+function refusedByDispatch(answer: Sent): void {
+  expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+  expect(answer.dispatchRefusal).toEqual({
+    status: 400,
+    code: "ARTIFACT_ROLE_NAME",
+    error: String(answer.body.error),
+  });
 }
 
 // api/artifacts.go jsonUploadInput and multipartArtifactUpload trim with strings.TrimSpace.
@@ -496,7 +510,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
         `${issuePath}/artifacts`,
         upload(true, roleDocument.name, undefined, kind)
       );
-      expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+      refusedByDispatch(answer);
       expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
         role === "verification" ? ["spec-writer"] : []
       );
@@ -511,7 +525,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
         `${issuePath}/artifacts`,
         upload(true, roleDocument.name, undefined, kind)
       );
-      expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+      refusedByDispatch(answer);
       expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
         role === "verification" ? ["spec-writer"] : []
       );
@@ -601,12 +615,12 @@ for (const held of ["none", "name", "slug"] as const) {
       `${issuePath}/artifacts`,
       upload(true, "plan-md", undefined, "file")
     );
-    expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+    refusedByDispatch(answer);
     expect(writes.memory.advice(key)).toEqual(before);
   });
 }
 
-test("a file-role refusal uses the role even when its display name differs", async () => {
+test("a file-role refusal follows the role the document plays, not its display name", async () => {
   const named = {
     ...artifact,
     id: "quoted-role",
@@ -621,7 +635,10 @@ test("a file-role refusal uses the role even when its display name differs", asy
     `${issuePath}/artifacts`,
     upload(true, named.name, undefined, "file")
   );
-  expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+  refusedByDispatch(answer);
+  expect(answer.dispatchRefusal?.error).toContain(
+    "names the issue's verification document (verification-md)"
+  );
 });
 
 test("a new file-role refusal precedes the missing-document-token refusal", async () => {
@@ -629,7 +646,7 @@ test("a new file-role refusal precedes the missing-document-token refusal", asyn
   if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
   input.set("precondition", JSON.stringify({ document: `sha256:${"a".repeat(64)}` }));
   const answer = await send(replay(), "POST", `${issuePath}/artifacts`, input);
-  expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+  refusedByDispatch(answer);
   expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
     "spec-writer",
   ]);
@@ -738,20 +755,10 @@ for (const [fileRefusal, specWriter] of [
   [true, true],
 ]) {
   test(`uploads and spec-writer marks follow served declarations ${fileRefusal}/${specWriter}`, async () => {
-    const module = fresh();
-    const api = path.join(module, "internal", "dispatch", "api");
-    mkdirSync(api, { recursive: true });
-    writeFileSync(
-      path.join(api, "checks.go"),
-      `package api\n${fileRefusal ? "func fileUnderRoleNameRefusal() {}\n" : ""}${specWriter ? "func refuseSpecWriter() {}\n" : ""}`
-    );
-    const served = new DispatchBlocks(
-      parser.binary,
-      parser.commit,
-      parser.glue,
-      parser.docsGlue,
-      parserDeclarations(module)
-    );
+    const served = new DispatchBlocks(parser.binary, parser.commit, parser.glue, parser.docsGlue, {
+      fileUnderRoleNameRefusal: fileRefusal,
+      specWriter,
+    });
     const roleDocument = {
       ...artifact,
       id: "plan",
@@ -777,6 +784,9 @@ for (const [fileRefusal, specWriter] of [
           : held
             ? [400, "ARTIFACT_KIND_MISMATCH"]
             : [201, undefined]
+      );
+      expect(answer.dispatchRefusal?.code).toBe(
+        fileRefusal ? "ARTIFACT_ROLE_NAME" : held ? "ARTIFACT_KIND_MISMATCH" : undefined
       );
       if (!fileRefusal && !held) {
         expect(answer.body.artifact).toMatchObject({ kind: "file", slug: "plan-md" });

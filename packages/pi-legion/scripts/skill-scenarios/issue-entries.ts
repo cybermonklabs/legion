@@ -25,14 +25,12 @@ export function approvalDocuments(ask: Json | undefined): Json[] {
     : [];
 }
 
-/** Whether an open approval ask names any of these documents. */
-export function openApprovalNames(ask: Json, documents: readonly Json[]): boolean {
+/** Whether an open approval ask names a document of any of `artifactIds`. */
+export function openApprovalNames(ask: Json, artifactIds: readonly unknown[]): boolean {
   return (
     ask.kind === "approval" &&
     ask.state === "open" &&
-    approvalDocuments(ask).some((listed) =>
-      documents.some((document) => document.artifact_id === listed.artifact_id)
-    )
+    approvalDocuments(ask).some((listed) => artifactIds.includes(listed.artifact_id))
   );
 }
 

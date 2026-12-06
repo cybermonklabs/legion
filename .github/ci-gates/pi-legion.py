@@ -6,13 +6,15 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                f"daemon-pane.test.ts and daemon-standin.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="build",
                overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go"}),
     # The overlay names each Go file dispatch-blocks.ts's buildDispatchBlocks compiles into this
-    # tree's envoy module, at the path it places it (SOURCES, GLUE_PLACED, DOCS_GLUE_PLACED). The
-    # glue and the docs glue each have two forms at one path, and a build takes the form whose
-    # names the module's api and docs packages declare (glueForm, docsGlueForm): this tree's envoy
-    # declares writeHandlerError with the request and SeedRendering's four names, so a build in it
-    # takes dispatch-blocks-api-with-request.go and dispatch-blocks-docs-with-renderings.go, the
-    # two the overlay names. The other two forms, dispatch-blocks-api-without-request.go and
-    # dispatch-blocks-docs-without-renderings.go, build only against an older commit's envoy
+    # tree's envoy module, at the path it places it (SOURCES, GLUE_PLACED, DOCS_GLUE_PLACED,
+    # ROLE_NAME_GLUE_PLACED). The glue, the docs glue and the role-name glue each have two forms at
+    # one path, and a build takes the form whose names the module's api and docs packages declare
+    # (glueForm, docsGlueForm, parserDeclarations): this tree's envoy declares writeHandlerError
+    # with the request, SeedRendering's four names and fileUnderRoleNameRefusal, so a build in it
+    # takes dispatch-blocks-api-with-request.go, dispatch-blocks-docs-with-renderings.go and
+    # dispatch-blocks-api-with-role-name.go, the three the overlay names. The other three forms,
+    # dispatch-blocks-api-without-request.go, dispatch-blocks-docs-without-renderings.go and
+    # dispatch-blocks-api-without-role-name.go, build only against an older commit's envoy
     # module, a checkout of that commit of its own (a run's of the commit Dispatch served, and
     # rebuild.test.ts's of one such commit), whose packages are that commit's files and none of
     # this tree's, so no import of theirs reaches a file of this tree this closure would list.
@@ -27,6 +29,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                         f"{ENVOY}/internal/dispatch/docs/skill_scenarios_glue.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs-with-renderings.go",
                         f"{ENVOY}/internal/dispatch/api/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api.go",
                         f"{ENVOY}/internal/dispatch/api/skill_scenarios_glue.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api-with-request.go",
+                        f"{ENVOY}/internal/dispatch/api/skill_scenarios_role_name.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api-with-role-name.go",
                         f"{ENVOY}/internal/dispatch/routes/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-routes.go"}),
     script_run("packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
                'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',

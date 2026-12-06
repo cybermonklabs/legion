@@ -18,6 +18,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs-with-renderings.go", "the pi_legion gate's go build -overlay compiles it into the docs package, the docs glue's form this tree's envoy takes"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api.go", "the pi_legion gate's go build -overlay compiles it into the api package"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api-with-request.go", "the pi_legion gate's go build -overlay compiles it into the api package, the glue's form this tree's envoy takes"),
+    ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api-with-role-name.go", "the pi_legion gate's go build -overlay compiles it into the api package, the role-name glue's form this tree's envoy takes"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-routes.go", "the pi_legion gate's go build -overlay compiles it into the routes package"),
     (".github/scripts/check-ci-filters.sh", at("ci-filters", CHECK_STEP)),
     # Its go list closures, every command's and every self-starting test binary's of the

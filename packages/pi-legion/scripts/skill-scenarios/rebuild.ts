@@ -587,8 +587,9 @@ export function keptParsers(directory: string): CaseParser {
  * took it from (a build kept, SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming
  * both before the owner starts, a rig error, never a fall back to another commit's parser.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
- * as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the run answers too
- * (undefined for a case whose writes are not answered).
+ * as `glue`, the form of its docs glue as `docsGlue` and the checks that commit declares as
+ * `declares` (ParserBuilt), which the run answers too (undefined for a case whose writes are not
+ * answered).
  * A fault of the Dispatch stand-in's while it answers the owner, a call of the case's parser that
  * fails among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s
  * signal aborts) and fails the run naming the call and the error, a rig error, whatever the session

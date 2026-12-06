@@ -168,13 +168,13 @@ export class RunMemory {
 
   /** Whether the run or a captured read holds an open approval request naming a document. */
   hasOpenApprovalRequest(documents: readonly HeldDocument[]): boolean {
-    const named = documents.map((doc) => ({ artifact_id: doc.artifact.id }));
+    const ids = documents.map((doc) => doc.artifact.id);
     return (
       documents.some((doc) => doc.approval?.state === "awaiting") ||
       [
         ...this.#capturedApprovalAsks,
         ...[...this.#issues.values()].flatMap((state) => state.asks),
-      ].some((ask) => openApprovalNames(ask, named))
+      ].some((ask) => openApprovalNames(ask, ids))
     );
   }
 
@@ -200,7 +200,6 @@ export class RunMemory {
     return this.#issues.get(key)?.asks ?? [];
   }
 
-  /** Storing steps never count writes; each route counts its accepted write once. */
   fileIssue(key: string, filed: Json): void {
     this.#state(key).filed = filed;
   }
@@ -209,6 +208,7 @@ export class RunMemory {
     Object.assign(this.#state(key).patch, fields);
   }
 
+  /** Counts one accepted write; each route calls it once, storing methods never do. */
   countWrite(key: string): void {
     this.#state(key).writes++;
   }
@@ -564,8 +564,7 @@ export class RunMemory {
     actor: Json,
     primary = false
   ): HeldDocument {
-    const role =
-      !primary && kind === "doc" && Object.hasOwn(ROLE_SLUGS, slug) ? ROLE_SLUGS[slug] : undefined;
+    const role = !primary && kind === "doc" ? ROLE_SLUGS[slug] : undefined;
     const created = this.now();
     return {
       artifact: {
@@ -596,8 +595,7 @@ export class RunMemory {
   hold(doc: HeldDocument): void {
     this.store(doc);
     const role = text(doc.artifact.role);
-    const member =
-      role !== undefined && Object.hasOwn(ROLE_MEMBERS, role) ? ROLE_MEMBERS[role] : undefined;
+    const member = role === undefined ? undefined : ROLE_MEMBERS[role];
     if (member !== undefined) this.#state(doc.issueKey).patch[member] = String(doc.artifact.id);
   }
 
@@ -607,8 +605,7 @@ export class RunMemory {
    *  api/artifacts.go queueFileVersion): `named` where it stores a summary, its `size`, the bytes
    *  it stores (a text's markdown, a file's bytes), and a file's type, sha256 and token
    *  (model.FileVersionToken). A document's version carries no token, as Dispatch gives none
-   *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds.
-   */
+   *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds. */
   writeVersion(
     doc: HeldDocument,
     actor: Json,

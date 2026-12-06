@@ -122,18 +122,20 @@ export function capturedAskKnown(
   const all = [...paths];
   for (const path of all) {
     if (path === asks || path.startsWith(`${asks}?`)) {
-      if (capturedAskRows(path, captured(path)).some(held)) return true;
+      if (capturedAskRows(path, captured).some(held)) return true;
     }
     if (!/^\/api\/v1\/asks\/[^/?]+$/.test(path)) continue;
-    if (capturedAskRows(path, captured(path)).some(ofIssue)) return true;
+    if (capturedAskRows(path, captured).some(ofIssue)) return true;
   }
   return capturedEventObjects(all, captured, "ask").some(ofIssue);
 }
 
-/** Asks listed by an issue, an asks list (including threads), or an ask's own read. */
-function capturedAskRows(path: string, body: unknown): Json[] {
+/** Asks listed by an issue, an asks list (including threads), or an ask's own read: the route is
+ *  tested first, and only a read of one of those routes is looked up. */
+function capturedAskRows(path: string, captured: CapturedLookup): Json[] {
   const route = path.split("?")[0] ?? "";
   if (!/^\/api\/v1\/(?:issues\/[^/]+(?:\/asks)?|asks\/[^/]+)$/.test(route)) return [];
+  const body = captured(path);
   const listed = Array.isArray(body)
     ? body
     : isJson(body)
@@ -149,7 +151,7 @@ export function capturedApprovalAsks(paths: Iterable<string>, captured: Captured
     capturedEventObjects(all, captured, "ask").map((ask) => [String(ask.id), ask])
   );
   for (const path of all) {
-    for (const ask of capturedAskRows(path, captured(path))) {
+    for (const ask of capturedAskRows(path, captured)) {
       if (typeof ask.id === "string") asks.set(ask.id, ask);
     }
   }

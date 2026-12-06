@@ -70,27 +70,27 @@ export function artifactSlug(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** model.RoleDocumentSlugs: the role of an issue's document by its slug. */
-export const ROLE_SLUGS: Readonly<Record<string, string>> = {
+/** model.RoleDocumentSlugs: the role of an issue's document by its slug. It has no prototype, so
+ *  a slug such as `constructor` names no role. */
+export const ROLE_SLUGS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   "plan-md": "plan",
   "verification-md": "verification",
   "decisions-md": "decisions",
-};
+});
 
 /** The part `artifact`, an issue's document, plays beside the issue's spec, as documentPlays reads
  *  it (api/artifacts.go): its role, else, for one that carries none, the role its slug names
  *  (ROLE_SLUGS); "" for a document that plays none. */
 export function rolePlayed(artifact: Json): string {
-  const slug = text(artifact.slug) ?? "";
-  return text(artifact.role) || (Object.hasOwn(ROLE_SLUGS, slug) ? ROLE_SLUGS[slug] : "") || "";
+  return text(artifact.role) || ROLE_SLUGS[text(artifact.slug) ?? ""] || "";
 }
 
-/** The issue member naming each role's document. */
-export const ROLE_MEMBERS: Readonly<Record<string, string>> = {
+/** The issue member naming each role's document. It has no prototype, as ROLE_SLUGS has none. */
+export const ROLE_MEMBERS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   plan: "plan_artifact_id",
   verification: "verification_artifact_id",
   decisions: "decisions_artifact_id",
-};
+});
 
 /** The members of `model.Issue`, which a write of an issue answers (IssueDetails carries more). */
 export const ISSUE_MEMBERS = Object.keys(issueFields);

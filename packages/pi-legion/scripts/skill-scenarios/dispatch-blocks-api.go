@@ -5,9 +5,14 @@
 // with (SkillScenariosRefusal), through skillScenariosWriteHandlerError, which the form of the
 // glue that calls writeHandlerError as the checkout declares it defines
 // (dispatch-blocks-api-with-request.go, dispatch-blocks-api-without-request.go), added beside
-// this file, answers Dispatch's two round trips through their own handlers
-// (SkillScenariosRoundTrip), and answers the position a single comment read gives its anchor's
-// block through that read's own step (SkillScenariosAnchorPosition).
+// this file, makes the upload route's refusal of a different artifact kind
+// (SkillScenariosKindMismatch) and its refusal of a file under a role document's name
+// (SkillScenariosRoleNameRefusal), through skillScenariosFileUnderRoleNameRefusal, which the form
+// of the role-name glue the checkout's declarations choose defines
+// (dispatch-blocks-api-with-role-name.go, dispatch-blocks-api-without-role-name.go), answers
+// Dispatch's two round trips through their own handlers (SkillScenariosRoundTrip), and answers
+// the position a single comment read gives its anchor's block through that read's own step
+// (SkillScenariosAnchorPosition).
 
 package api
 
@@ -35,6 +40,15 @@ func SkillScenariosRefusal(err error) (int, []byte) {
 // SkillScenariosKindMismatch is the upload route's own refusal of a different artifact kind.
 func SkillScenariosKindMismatch(name string, artifact model.Artifact, kind string) error {
 	return artifactKindMismatch(name, artifact, kind)
+}
+
+// SkillScenariosRoleNameRefusal is the upload route's refusal of a file or an image (kind) it
+// stores under name on issue key where the slug it lands on is a role document's: found, the
+// artifact the name or the slug finds, or, where it finds none (nil), minted, the slug a new
+// artifact takes (skillScenariosFileUnderRoleNameRefusal, called by the role-name glue's form);
+// nil where the route refuses nothing.
+func SkillScenariosRoleNameRefusal(key, kind, name string, found *model.Artifact, minted string) error {
+	return skillScenariosFileUnderRoleNameRefusal(key, kind, name, found, minted)
 }
 
 // skillScenariosMarkdownRoundTrip and skillScenariosFileRoundTrip are the server's handlers of

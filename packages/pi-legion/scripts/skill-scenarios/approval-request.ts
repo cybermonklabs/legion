@@ -124,8 +124,9 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   // with this request's summary, none where it names none, and hands it back.
   let open: Json | undefined;
   let openDocuments: readonly Json[] = [];
+  const ids = documents.map((each) => each.artifact_id);
   for (const ask of memory.asks(doc.issueKey)) {
-    if (!openApprovalNames(ask, documents)) continue;
+    if (!openApprovalNames(ask, ids)) continue;
     open = ask;
     openDocuments = approvalDocuments(ask);
     break;
