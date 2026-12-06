@@ -241,10 +241,11 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication and keeps
-// none, and lists no parked labelled issue, so a person's approval prepared over it queues
-// nothing. Every fake of the client that no test drives through a message's document,
-// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication
-// or a person's handover by approval embeds it.
+// none, lists no parked labelled issue, so a person's approval prepared over it queues nothing,
+// and reads each page of an event log as holding no event, so the boot's catch-up of check states
+// over it applies nothing. Every fake of the client that no test drives through a message's
+// document, close-wait.md, the results read, the children's read, an ask's read, a role-holder
+// publication, a person's handover by approval or the catch-up of check states embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
@@ -286,6 +287,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
+}
+func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{Last: after}, nil
 }
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {

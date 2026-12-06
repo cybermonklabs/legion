@@ -179,12 +179,14 @@ type workflowRuntime struct {
 	// retry does not hold it again (holdForCatchUp). The boot alone writes it, from its one
 	// readiness goroutine.
 	caughtUp map[string]struct{}
-	// checkStatesCaughtUp names each issue the boot's catch-up of check states finished, caught up
-	// or passed over, so a retry of that catch-up resumes after it rather than reading its log
-	// again (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
-	checkStatesCaughtUp map[string]struct{}
-	// catchUpRootTimeout bounds each attempt of a boot catch-up of one issue, a root's or an
-	// issue's check states (readWithRetries); zero means bootTimeout. A test shortens it.
+	// checkStatesRead is how far the boot's catch-up of check states read each issue's log, and
+	// whether it finished the issue, caught up or passed over, so a retry of that catch-up reads on
+	// from the page it stopped at rather than from the issue's cursor, and passes over an issue it
+	// finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
+	checkStatesRead map[string]*checkStatesProgress
+	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
+	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
+	// test shortens it.
 	catchUpRootTimeout time.Duration
 	// catchUpRetryDelay is the wait between two reads of one issue Dispatch refused with an error
 	// it may stop giving; zero means catchUpRetryDelay's default. A test shortens it.

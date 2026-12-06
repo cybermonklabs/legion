@@ -254,16 +254,17 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 	return w.finishCatchUp(ctx, root, 0)
 }
 
-// readWithRetries runs read, a boot catch-up of the one issue key, under a deadline of its own for
-// each attempt (catchUpRootTimeout, bootTimeout when unset), reading Dispatch again for an error it
-// may stop giving, and says whether the catch-up passes over that issue. It returns only what makes
-// the boot's attempt fail: the boot's own end, Dispatch not answering at all, which the boot waits
-// out, or a TLS failure of Dispatch's transport (dispatch.TransportRefusal), which stops the start,
-// even beside a read of the issue Dispatch did not answer, as it does at every other boot probe of
-// Dispatch. Every other error is logged, naming the issue as what (`a root`), and passes over the
-// issue: after catchUpAttempts reads for an error Dispatch may stop giving on its own, an outage
-// (httpoutage.Is: a 5xx, a 408 or a 429), and at once for a credential refusal (401, 403), which
-// waits on an operator, or a coded 4xx, which waits on nothing at all.
+// readWithRetries runs read, a boot catch-up of the one issue key or of one page of its event log,
+// under a deadline of its own for each attempt (catchUpRootTimeout, bootTimeout when unset),
+// reading Dispatch again for an error it may stop giving, and says whether the catch-up passes
+// over that issue. It returns only what makes the boot's attempt fail: the boot's own end,
+// Dispatch not answering at all, which the boot waits out, or a TLS failure of Dispatch's
+// transport (dispatch.TransportRefusal), which stops the start, even beside a read of the issue
+// Dispatch did not answer, as it does at every other boot probe of Dispatch. Every other error is
+// logged, naming the issue as what (`a root`), and passes over the issue: after catchUpAttempts
+// reads for an error Dispatch may stop giving on its own, an outage (httpoutage.Is: a 5xx, a 408
+// or a 429), and at once for a credential refusal (401, 403), which waits on an operator, or a
+// coded 4xx, which waits on nothing at all.
 func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string, read func(context.Context) error) (bool, error) {
 	bound := w.catchUpRootTimeout
 	if bound == 0 {

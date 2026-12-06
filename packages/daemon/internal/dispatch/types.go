@@ -99,6 +99,10 @@ type Client interface {
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
+	// EventsPage is one page of the issue's event log after a sequence, as EventsAfter reads it a
+	// page at a time: the boot's catch-up of check states reads an issue's log page by page, so each
+	// page read and the applications of its events have a deadline of their own.
+	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)
 	// Ask reads one ask by its id (GET /api/v1/asks/{id}): its state and who resolved it (the
 	// type Ask).

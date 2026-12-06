@@ -477,6 +477,12 @@ func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64)
 	return events, nil
 }
 
+// EventsPage answers no event: no route of the API reads the log a page at a time, which only the
+// boot's catch-up of check states does.
+func (r *statusRecorder) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{Last: after}, nil
+}
+
 // statusEvent is one status change of an issue's Dispatch log: its sequence and its actor.
 type statusEvent struct {
 	seq      int64
