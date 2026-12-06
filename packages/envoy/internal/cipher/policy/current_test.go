@@ -241,6 +241,58 @@ func TestARereadThatConfirmsTheLiveAnswerCostsNoReload(t *testing.T) {
 	}
 }
 
+// describedOptions is Store with the ReadOptions of each Describe recorded.
+type describedOptions struct {
+	secretstore.Store
+	mu   sync.Mutex
+	seen []secretstore.ReadOptions
+}
+
+func (d *describedOptions) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, opts)
+	d.mu.Unlock()
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// take is the ReadOptions of every Describe since the last take.
+func (d *describedOptions) take() []secretstore.ReadOptions {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	seen := d.seen
+	d.seen = nil
+	return seen
+}
+
+// TestAnUnservedNamesRereadLetsTheStoreAnswerWithinItsReadLag pins the two rereads apart:
+// RefreshUnserved, the miss path's reread of a name a session asked for, asks the store's
+// Describe with WithinReadLag and merges what it answers as RefreshOne does; RefreshOne, the
+// reread that follows a write, never sets it, since its caller must see that write.
+func TestAnUnservedNamesRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
+	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+	described := &describedOptions{Store: store}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Put(policytest.Secret("NEW_KEY", "ada@example.com", policy.TierAgent, "v1"))
+	if lk, err := cur.RefreshUnserved(context.Background(), "NEW_KEY"); err != nil || !lk.Served {
+		t.Fatalf("RefreshUnserved(NEW_KEY) = %+v, %v; want served", lk, err)
+	}
+	if got := described.take(); len(got) != 1 || !got[0].WithinReadLag {
+		t.Errorf("RefreshUnserved asked Describe with %+v; want one Describe with WithinReadLag", got)
+	}
+	if _, served := cur.Get().Secrets["NEW_KEY"]; !served {
+		t.Error("RefreshUnserved did not merge NEW_KEY into the live policy")
+	}
+	if lk, err := cur.RefreshOne(context.Background(), "OLD_KEY"); err != nil || !lk.Served {
+		t.Fatalf("RefreshOne(OLD_KEY) = %+v, %v; want served", lk, err)
+	}
+	if got := described.take(); len(got) != 1 || got[0].WithinReadLag {
+		t.Errorf("RefreshOne asked Describe with %+v; want one Describe without WithinReadLag", got)
+	}
+}
+
 // TestARereadThatConfirmsAMaxGrantSecretCostsNoReload is the same for a secret with a max-grant
 // tag: a Secret compares equal to itself by value, so a reread that finds it unchanged anchors
 // nothing and the next reload describes nothing.

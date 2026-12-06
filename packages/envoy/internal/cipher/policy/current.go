@@ -338,21 +338,37 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // notification is the signal that a stored value has a new one even where this pod's own reread
 // failed. RefreshOne takes that set itself, so no caller reads what moved against another one.
 func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{})
+}
+
+// RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
+// serve, the requests miss path's reread: the same reread and merge, with the store let answer
+// what it kept within its read lag (secretstore.ReadOptions.WithinReadLag). Any session may ask
+// for such a name every few seconds, and a store that keeps to a request budget answers each of
+// these rereads from its last List rather than spend a request on it; a store with no read lag
+// asks its service as RefreshOne does. A write's reread is RefreshOne, which sees the write.
+func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{WithinReadLag: true})
+}
+
+// refresh is RefreshOne, its Describe asked with opts.
+func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
 	before := c.Get()
-	lk, err := c.refreshOne(ctx, name)
+	lk, err := c.refreshOne(ctx, name, opts)
 	lk.Moved = c.movedByReread(name, before)
 	return lk, err
 }
 
-// refreshOne is RefreshOne for a name CheckName passed, but for Moved.
-func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
+// refreshOne is RefreshOne for a name CheckName passed, but for Moved, its Describes asked with
+// opts.
+func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, err := c.rereadAndRead(ctx, read)
+	lk, err := c.rereadAndRead(ctx, read, opts)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -372,7 +388,7 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, err := c.rereadAndRead(ctx, name)
+		own, err := c.rereadAndRead(ctx, name, opts)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
@@ -392,8 +408,8 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 // rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
 // reread's Lookup once both are recorded; its error where the reread merged nothing; and
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
-func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, error) {
-	lk, reads, err := c.reread(ctx, name)
+func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -490,15 +506,15 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 	return names
 }
 
-// reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
-// base and the publish of a change, answering the reread's Lookup and the value read it calls for
-// (listOne), if any.
-func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, error) {
+// reread is RefreshOne up to its value read, under the writer lock: the reread, its Describe asked
+// with opts, its merge into base and the publish of a change, answering the reread's Lookup and
+// the value read it calls for (listOne), if any.
+func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
 	}
 	defer c.unlock()
-	lk, err := c.loader.LoadOne(ctx, name)
+	lk, err := c.loader.loadOne(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, nil, err
 	}

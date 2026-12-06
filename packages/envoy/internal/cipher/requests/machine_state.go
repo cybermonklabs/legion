@@ -181,6 +181,8 @@ const jtiRetentionMargin = time.Minute
 // left as it is because this bounds load rather than authority - a reread only moves a pod
 // toward the secret store's own truth, and grants nothing - so the cost of sharing it across
 // pods, a store read's worth of state in Postgres on every miss, buys nothing an operator needs.
+// A store whose every call spends from a budget the whole deployment shares answers these rereads
+// from what it last listed, within its read lag, and spends nothing on them (rereadMissing).
 var DefaultMissRereads = ratelimit.Limit{Every: 10 * time.Second, Burst: 10}
 
 // SecretDecision is how the policy decided one name of a request.
@@ -1291,13 +1293,17 @@ func decidedNames(decisions []SecretDecision) []string {
 
 // rereadMissing rereads each requested name the live set does not serve (a secret created
 // seconds ago is not in the listing yet), bounded per enrollment by MissRereads, and answers
-// the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
-// a free-text identifier, or one past Secrets Manager's name limit) stays unknown before it costs
-// a token or a line. A failed reread logs LoadFailedMessage and the name stays unknown — the
-// caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the caller went away, or its
-// deadline passed) is the request's failure, not Secrets Manager's: it logs nothing and answers
-// ctx's error, so a LoadFailedMessage line always reports the store's failure and never a client
-// that left. It runs before Create's transaction, so no Secrets Manager call holds a row lock.
+// the set to evaluate against. Each reread is policy.Current.RefreshUnserved, which lets the store
+// answer what it kept within its read lag: on a store that asks its service each time the name is
+// read now, and on one that keeps to a request budget (1Password's) from its last List, so a
+// secret created since is served from that store's next List. A name no secret can carry
+// (policy.Current.CheckName: a free-text identifier, or one past Secrets Manager's name limit)
+// stays unknown before it costs a token or a line. A failed reread logs LoadFailedMessage and the
+// name stays unknown — the caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the
+// caller went away, or its deadline passed) is the request's failure, not Secrets Manager's: it
+// logs nothing and answers ctx's error, so a LoadFailedMessage line always reports the store's
+// failure and never a client that left. It runs before Create's transaction, so no Secrets
+// Manager call holds a row lock.
 func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names []string, set *policy.Set) (*policy.Set, error) {
 	for _, name := range names {
 		if _, ok := set.Secrets[name]; ok {
@@ -1309,7 +1315,7 @@ func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names 
 		if !m.missRereadLimiter().Allow(enrollmentID) {
 			return set, nil
 		}
-		if _, err := m.Policy.RefreshOne(ctx, name); err != nil {
+		if _, err := m.Policy.RefreshUnserved(ctx, name); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}

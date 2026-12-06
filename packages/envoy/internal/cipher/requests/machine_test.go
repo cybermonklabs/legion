@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -599,6 +600,46 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	}
 	if got := count.Describes.Load(); got != 2 {
 		t.Fatalf("Describe calls = %d, want 2 (the burst); the third miss must skip the reread", got)
+	}
+}
+
+// optionsDescriber is Store with the ReadOptions of each Describe recorded.
+type optionsDescriber struct {
+	secretstore.Store
+	mu   sync.Mutex
+	seen []secretstore.ReadOptions
+}
+
+func (d *optionsDescriber) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, opts)
+	d.mu.Unlock()
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// TestAMissRereadLetsTheStoreAnswerWithinItsReadLag pins that the miss path rereads a name the
+// live policy does not serve through policy.Current.RefreshUnserved: its Describe carries
+// WithinReadLag, so a store that keeps to a request budget answers it from its last List rather
+// than spend a request on each session's ask (onepassword.Store.Describe), and a name created
+// since the last reload is still served from a store that asks its service.
+func TestAMissRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	described := &optionsDescriber{Store: fixtureStore(m)}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described, fixtureService), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Policy = cur
+	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
+	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	if err != nil || req.State != "granted" {
+		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
+	}
+	described.mu.Lock()
+	defer described.mu.Unlock()
+	if len(described.seen) != 1 || !described.seen[0].WithinReadLag {
+		t.Fatalf("the miss path asked Describe with %+v; want one Describe with WithinReadLag", described.seen)
 	}
 }
 

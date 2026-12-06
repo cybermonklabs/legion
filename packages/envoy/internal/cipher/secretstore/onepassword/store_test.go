@@ -224,6 +224,51 @@ func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 	}
 }
 
+// TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag: a Describe with WithinReadLag, the
+// miss path's reread, makes no call within ReadLag of the store's last List: a title that List did
+// not answer is ErrNotFound, one an item took since among them, and one it answered with no value
+// is that listing. Past ReadLag it lists the vault again and answers what the vault holds. Control:
+// a Describe without it, the reread that follows a write, asks the vault and answers the new item
+// at once.
+func TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag(t *testing.T) {
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
+	fake := &onepasswordtest.Fake{Now: at.Now}
+	client := &recordingClient{Client: fake}
+	store := onepassword.New(client, testVault, onepassword.Unlimited, at.Now)
+	pending := fake.Hold(onepassword.Item{Title: testPrefix + "pending-key", Cipher: owned()})
+	list(t, store, secretstore.ReadOptions{})
+	ctx := context.Background()
+	lagged := secretstore.ReadOptions{WithinReadLag: true}
+	created := fake.Hold(onepassword.Item{Title: testPrefix + "created-key", Credential: "v", Cipher: owned()})
+
+	at.Advance(onepassword.ReadLag - time.Second)
+	lists, gets := client.mark()
+	for _, title := range []string{testPrefix + "absent-key", created.Title} {
+		if ls, err := store.Describe(ctx, title, lagged); !errors.Is(err, secretstore.ErrNotFound) {
+			t.Errorf("Describe(%s) within ReadLag of a List that did not answer it = %+v, %v; want ErrNotFound", title, ls, err)
+		}
+	}
+	if ls, err := store.Describe(ctx, pending.Title, lagged); err != nil || ls.ID != pending.Title || ls.HasCurrentValue {
+		t.Errorf("Describe(%s) within ReadLag = %+v, %v; want its listing with no value", pending.Title, ls, err)
+	}
+	if n, got := client.since(lists, gets); n != 0 || len(got) != 0 {
+		t.Fatalf("Describes with WithinReadLag inside ReadLag made %d Lists and Gets %v; want no call", n, got)
+	}
+
+	if ls, err := store.Describe(ctx, created.Title, secretstore.ReadOptions{}); err != nil || !ls.HasCurrentValue {
+		t.Fatalf("Describe(%s) without WithinReadLag = %+v, %v; want the item the vault holds now", created.Title, ls, err)
+	}
+	if n, _ := client.since(lists, gets); n != 1 {
+		t.Fatalf("a Describe without WithinReadLag of a title the last List did not answer made %d Lists; want 1", n)
+	}
+
+	later := fake.Hold(onepassword.Item{Title: testPrefix + "later-key", Credential: "v", Cipher: owned()})
+	at.Advance(onepassword.ReadLag)
+	if ls, err := store.Describe(ctx, later.Title, lagged); err != nil || !ls.HasCurrentValue {
+		t.Fatalf("Describe(%s) with WithinReadLag past ReadLag = %+v, %v; want the item the vault holds now", later.Title, ls, err)
+	}
+}
+
 // TestATitleOutsideTheSlugRuleIsNeverServed: the prefix match is byte for byte, so a title that
 // differs from it only in case is not listed; a title under the prefix whose rest breaks the
 // policy's slug rule - capitals, a trailing space - is listed and refused as name-malformed; and

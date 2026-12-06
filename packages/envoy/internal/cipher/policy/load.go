@@ -544,12 +544,17 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
+	return l.loadOne(ctx, name, secretstore.ReadOptions{})
+}
+
+// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets WithinReadLag).
+func (l Loader) loadOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	slug, id, err := l.secretName(name)
 	if err != nil {
 		return Lookup{}, err
 	}
 	l.StoreReads.Inc(readDescribe)
-	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
+	ls, err := l.Store.Describe(ctx, id, opts)
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
 		return Lookup{Reason: ReasonAbsent}, nil

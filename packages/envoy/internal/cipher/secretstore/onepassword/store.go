@@ -27,14 +27,16 @@ func Source(vault, item string) string { return sourcePrefix + vault + "/" + ite
 // maxNameLength is the longest title the store serves a secret under.
 const maxNameLength = 255
 
-// ReadLag is how long a value read trusts the store's last List of the vault, the store's read lag
-// (secretstore.Store, beside ListLag): one policy reload, the five minutes cmd/cipherd reloads the
-// policy in (its policyRefresh), and a minute. Within it a read answers the item the store keeps,
-// with no call, while its UpdatedAt is the one that List answered; after it, the read lists the
-// vault again, and reads the item in full only when its UpdatedAt moved. A broker reloads within
-// it, so its value reads make no call of the daily budget; and an item that changes, or is
-// archived or deleted for good, is released as it was until that reload, which also drops or
-// refreshes the grant.
+// ReadLag is how long a value read, and a miss-path Describe
+// (secretstore.ReadOptions.WithinReadLag), trusts the store's last List of the vault, the store's
+// read lag (secretstore.Store, beside ListLag): one policy reload, the five minutes cmd/cipherd
+// reloads the policy in (its policyRefresh), and a minute. Within it a read answers the item the
+// store keeps, with no call, while its UpdatedAt is the one that List answered; after it, the
+// read lists the vault again, and reads the item in full only when its UpdatedAt moved. A broker
+// reloads within it, so its value reads, and its rereads of names it does not serve, make no call
+// of the daily budget; and an item that changes, or is archived or deleted for good, is released
+// as it was until that reload, which also drops or refreshes the grant, and an item made since is
+// served from it.
 //
 // What that means for revocation, in both cases, since the first is the one an operator counts
 // on and the second is the one that surprises:
@@ -94,8 +96,9 @@ func New(client Client, vault string, budget Budget, now func() time.Time) *Stor
 	return &Store{client: client, vault: vault, budget: budget, now: now, kept: map[string]Item{}, listed: map[string]Overview{}}
 }
 
-// ListLag is none: a Describe merges what it reads into what the next List answers, and the
-// vault's own List shows a write at once as far as is measured.
+// ListLag is none: the vault's own List shows a write at once as far as is measured, and a Describe
+// merges what it reads into what the next List answers, so no List answers older than a Describe
+// before it. A miss-path Describe may answer the last List itself, up to ReadLag old (Describe).
 func (*Store) ListLag() time.Duration { return 0 }
 
 // errNameRule is ValidName's refusal.
@@ -325,9 +328,21 @@ func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOp
 // Duplicates set, as List does, so the policy refuses it by that mark rather than as absent. An
 // item of the title that another writer makes after the store's last List is seen at the next
 // List. Where the budget holds it, it answers from the store's last result, as kept.
+//
+// With opts.WithinReadLag, the miss path's reread of a name the policy does not serve, it makes no
+// call within ReadLag of the store's last List, as Read makes none (describeKept): it answers
+// that List and the items the store keeps, so a title the List did not answer is ErrNotFound,
+// one an item took since among them, until the next reload's List or ReadLag. Any session may
+// ask for such a name every few seconds, and each reread would otherwise spend a request of the
+// whole deployment's daily budget (TestOneDayStaysInTheBudget).
 func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
+	if opts.WithinReadLag {
+		if ls, kept, err := s.describeKept(id, opts); kept {
+			return ls, err
+		}
+	}
 	wanted := func(o Overview) bool { return o.Title == id && o.State == StateActive }
 	var ids []string
 	s.mu.Lock()
@@ -373,6 +388,34 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.described(id, opts)
+}
+
+// describeKept answers the title id from the store's last List and the items it keeps, with no
+// call, and whether it could: only within ReadLag of that List, as Read trusts it (held), and only
+// where the store keeps every active item of the title at the UpdatedAt it knows, or later. The
+// caller holds s.refreshing.
+func (s *Store) describeKept(id string, opts secretstore.ReadOptions) (ls secretstore.Listing, kept bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listedAt.IsZero() || s.now().Sub(s.listedAt) >= ReadLag {
+		return secretstore.Listing{}, false, nil
+	}
+	for _, o := range s.listed {
+		if o = s.overview(o); o.Title != id || o.State != StateActive {
+			continue
+		}
+		if item, held := s.kept[o.ID]; !held || item.UpdatedAt.Before(o.UpdatedAt) {
+			return secretstore.Listing{}, false, nil
+		}
+	}
+	ls, err = s.described(id, opts)
+	return ls, true, err
+}
+
+// described is the listing of the title id among what the store knows (listings), or ErrNotFound.
+// The caller holds s.mu.
+func (s *Store) described(id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	listings := s.listings(func(title string) bool { return title == id }, opts)
 	if len(listings) == 0 {
 		return secretstore.Listing{}, fmt.Errorf("1Password vault %s holds no item %s: %w", s.vault, id, secretstore.ErrNotFound)

@@ -3,6 +3,7 @@ package onepassword_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -106,31 +107,56 @@ func (r *budgetRig) archive(t *testing.T, id string) {
 	}
 }
 
-// dayStep is one call of runDay: what it was, and how it went.
+// dayStep is one call of runDay: what it was, and how it went. spent is the requests of 1Password
+// the call made, which runDay counts for a session's ask alone.
 type dayStep struct {
 	what     string
 	listings []secretstore.Listing
 	value    string
 	want     string
 	err      error
+	spent    int
 }
 
-// runDay runs one day from the rig's clock, in 30-second steps, on two replicas: each reloads (a
+// The names sessions ask for all day without being served (runDay's enrollments): one no item
+// holds, one an item holds with no value yet, and one an item takes at noon (noonAt).
+const (
+	absentTitle  = testPrefix + "absent-key"
+	pendingTitle = testPrefix + "pending-key"
+	noonTitle    = testPrefix + "noon-key"
+)
+
+// noonAt is when in runDay's day an item takes noonTitle, off the 30-second steps of the day's
+// other events: 12:00:10.
+const noonAt = 12*60*60 + 10
+
+// runDay runs one day from the rig's clock, in 10-second steps, on two replicas: each reloads (a
 // List under testPrefix) every 5 minutes, the two 150 s apart, 288 times each; an item changes
 // every 2 hours, 12 times; every hour each replica rereads a name (a Describe), as every replica
 // does for one accepted reread, 24 rereads; and every 30 minutes one of them reads a value, 48
-// reads. check sees each call.
-func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, check func(dayStep)) {
+// reads. With enrollments above zero, the vault also holds pendingTitle with no value, an item
+// takes noonTitle at noonAt, and each of enrollments sessions asks every 10 seconds, all day,
+// for absentTitle, pendingTitle and noonTitle, enrollment e on replica e%2 once that replica has
+// made its first load, as a broker serves no session before it: each ask is the miss path's
+// reread, a Describe with WithinReadLag (policy.Current.RefreshUnserved), and its step counts
+// the requests it made. check sees each call.
+func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollments int, check func(dayStep)) {
 	t.Helper()
 	ctx := context.Background()
 	sources := map[string]string{}
-	for at := 0; at < 24*60*60; at += 30 {
+	var loaded [2]bool
+	if enrollments > 0 {
+		r.fake.Hold(onepassword.Item{Title: pendingTitle, Cipher: owned()})
+	}
+	for at := 0; at < 24*60*60; at += 10 {
 		switch {
+		case at%30 != 0:
 		case at%300 == 0 || at%300 == 150:
 			listings, err := replicas[at%300/150].List(ctx, testPrefix, secretstore.ReadOptions{})
 			for _, ls := range listings {
 				sources[ls.ID] = ls.Source
 			}
+			loaded[at%300/150] = true
 			check(dayStep{what: "list", listings: listings, err: err})
 		case (at-1020)%7200 == 0:
 			i := (at - 1020) / 7200 % len(r.ids)
@@ -148,35 +174,85 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, check f
 			value, err := replicas[k%2].Read(ctx, sources[r.titles[i]], secretstore.ReadOptions{})
 			check(dayStep{what: "read " + r.titles[i], value: value, want: item.Credential, err: err})
 		}
-		r.clock.Advance(30 * time.Second)
+		if enrollments > 0 && at == noonAt {
+			r.fake.Hold(onepassword.Item{Title: noonTitle, Credential: "noon-value", Cipher: owned()})
+		}
+		for e := range enrollments {
+			if !loaded[e%2] {
+				continue
+			}
+			for _, title := range []string{absentTitle, pendingTitle, noonTitle} {
+				before := r.fake.Requests()
+				ls, err := replicas[e%2].Describe(ctx, title, secretstore.ReadOptions{WithinReadLag: true})
+				check(dayStep{what: "ask " + title, listings: []secretstore.Listing{ls}, err: err, spent: r.fake.Requests() - before})
+			}
+		}
+		r.clock.Advance(10 * time.Second)
 	}
 }
 
-// TestOneDayStaysInTheBudget: two replicas over one vault and one count, at a
-// budget of 900, run a day of reloads every 5 minutes each, with item changes, rereads and value
-// reads: every call answers, every value read answers the item's current credential, no call
-// holds (the test fails at the first that does), the day ends with the count under 900, and the
-// count is every request the replicas made of 1Password.
+// TestOneDayStaysInTheBudget: two replicas over one vault and one count, at a budget of 900, run
+// a day of reloads every 5 minutes each, with item changes, rereads and value reads, and with
+// sessions of no enrollment, of 1 and of 20 asking every 10 seconds, all day, for names the
+// broker does not serve (runDay): every call answers, every value read answers the item's
+// current credential, no call holds (the test fails at the first that does), the day ends with
+// the count under 900, and the count is every request the replicas made of 1Password. Each ask
+// answers absentTitle as absent and pendingTitle with no value, makes no request, and from
+// ReadLag after noonAt on answers noonTitle with its value: the miss path spends nothing past the
+// reloads, however many enrollments ask, and a name created mid-day is served within the
+// store's read lag.
 func TestOneDayStaysInTheBudget(t *testing.T) {
-	r := newBudgetRig(t, 900)
-	r.runDay(t, [2]*onepassword.Store{r.replica(), r.replica()}, func(step dayStep) {
-		if step.err != nil {
-			t.Fatalf("%s: %v", step.what, step.err)
-		}
-		if step.value != step.want {
-			t.Fatalf("%s answered %q, want %q", step.what, step.value, step.want)
-		}
-		if held := r.log.Lines(heldLine); held != "" {
-			t.Fatalf("%s held, with the count at %d: %s", step.what, r.count(t), held)
-		}
-	})
-	count := r.count(t)
-	t.Logf("the day spent %d of the budget's 900 requests (the hold starts past 720): calls %v", count, r.fake.Calls())
-	if count >= 900 {
-		t.Errorf("the day spent %d requests, want fewer than 900", count)
-	}
-	if spent := r.fake.Requests(); count != spent {
-		t.Errorf("the count holds %d requests, and the replicas made %d of 1Password", count, spent)
+	for _, enrollments := range []int{0, 1, 20} {
+		t.Run(fmt.Sprintf("%d enrollments asking", enrollments), func(t *testing.T) {
+			r := newBudgetRig(t, 900)
+			start, asks, askSpent := r.clock.Now(), 0, 0
+			served := start.Add(noonAt*time.Second + onepassword.ReadLag)
+			r.runDay(t, [2]*onepassword.Store{r.replica(), r.replica()}, enrollments, func(step dayStep) {
+				if held := r.log.Lines(heldLine); held != "" {
+					t.Fatalf("%s held, with the count at %d: %s", step.what, r.count(t), held)
+				}
+				title, ask := strings.CutPrefix(step.what, "ask ")
+				if !ask {
+					if step.err != nil {
+						t.Fatalf("%s: %v", step.what, step.err)
+					}
+					if step.value != step.want {
+						t.Fatalf("%s answered %q, want %q", step.what, step.value, step.want)
+					}
+					return
+				}
+				asks, askSpent = asks+1, askSpent+step.spent
+				ls := step.listings[0]
+				switch now := r.clock.Now(); {
+				case title == pendingTitle:
+					if step.err != nil || ls.ID != pendingTitle || ls.HasCurrentValue {
+						t.Fatalf("at %s the ask for %s = %+v, %v; want it with no value", now.Format(time.TimeOnly), title, ls, step.err)
+					}
+				case title == absentTitle || now.Before(start.Add(noonAt*time.Second)):
+					if !errors.Is(step.err, secretstore.ErrNotFound) {
+						t.Fatalf("at %s the ask for %s = %+v, %v; want ErrNotFound, since no item holds it", now.Format(time.TimeOnly), title, ls, step.err)
+					}
+				case !now.Before(served):
+					if step.err != nil || ls.ID != noonTitle || !ls.HasCurrentValue {
+						t.Fatalf("at %s, %s after an item took %s at noon, the ask = %+v, %v; want it served within the store's read lag", now.Format(time.TimeOnly), now.Sub(start.Add(noonAt*time.Second)), title, ls, step.err)
+					}
+				}
+			})
+			count := r.count(t)
+			t.Logf("the day spent %d of the budget's 900 requests (the hold starts past 720), %d of them on %d asks: calls %v", count, askSpent, asks, r.fake.Calls())
+			if count >= 900 {
+				t.Errorf("the day spent %d requests, want fewer than 900", count)
+			}
+			if spent := r.fake.Requests(); count != spent {
+				t.Errorf("the count holds %d requests, and the replicas made %d of 1Password", count, spent)
+			}
+			if want := enrollments * 3 * (24*60*60/10 - 15); asks < want {
+				t.Errorf("%d asks reached the replicas, want at least %d", asks, want)
+			}
+			if askSpent != 0 {
+				t.Errorf("the asks for names the broker does not serve made %d requests of 1Password, want none past the reloads", askSpent)
+			}
+		})
 	}
 }
 
@@ -187,7 +263,7 @@ func TestOneDayStaysInTheBudget(t *testing.T) {
 func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	replicas := [2]*onepassword.Store{r.replica(), r.replica()}
-	r.runDay(t, replicas, func(step dayStep) {
+	r.runDay(t, replicas, 0, func(step dayStep) {
 		if step.err != nil {
 			t.Fatalf("%s: %v", step.what, step.err)
 		}
