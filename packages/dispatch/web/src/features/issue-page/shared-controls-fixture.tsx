@@ -15,7 +15,7 @@ import type {
   Priorities,
   PriorityRow,
 } from "../../api/types";
-import { PAGE_COLORS } from "../../theme/classes";
+import { PAGE_COLORS, THEME_COLORS, THEME_TINTS } from "../../theme/classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
@@ -150,8 +150,14 @@ export function splitToken(token: string): {
 
 /** Every utility that takes a colour after its property, and what follows the property. */
 const COLOUR_PROPERTY =
-  /^-?(?:text|bg|border(?:-[xytrblse])?|outline|ring(?:-offset)?|inset-ring|shadow|inset-shadow|drop-shadow|fill|stroke|decoration|divide|placeholder|caret|accent|from|via|to)-(.+)$/;
+  /^-?(?:text-shadow|text|bg|border(?:-[xytrblse])?|outline|ring(?:-offset)?|inset-ring|shadow|inset-shadow|drop-shadow|fill|stroke|decoration|divide|placeholder|caret|accent|from|via|to)-(.+)$/;
 const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
+
+/** Whether `name` is a token of the dashboard's palette (a `THEME_COLORS` role or a
+ *  `THEME_TINTS` tint). */
+export function isDashboardColour(name: string): boolean {
+  return Object.hasOwn(THEME_COLORS, name) || THEME_TINTS.some((tint) => tint === name);
+}
 
 /**
  * The colour a utility names, or `undefined` for a utility that names none.
@@ -160,13 +166,16 @@ const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
  * `border-page-line` and `border-2`, `ring-page-ink` and `ring-2`), so a utility names a colour
  * by what follows its property, an opacity (`/40`) dropped: a shade of a palette family
  * (`sky-700`), one of the keyword colours `white`, `black` and `transparent`, an arbitrary colour
- * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), or a token of the page's palette by its
- * own name (`page-ink`, `icon-rail`), which `PAGE_COLORS` must then hold, so a misspelt page
- * token is a colour and fails. Anything else after the same prefixes names no colour: a size
- * (`text-xs`, `border-2`, `ring-2`, `border-l-4`), a style (`border-dashed`, `outline-none`,
- * `text-left`, `shadow-lg`), an arbitrary value that is no colour (`text-[10px]`), and `current`
- * and `inherit`, which paint the element's own text colour rather than name one; that text
- * colour is a token of its own, read here too.
+ * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), a token of the dashboard's palette by
+ * its own name (a `THEME_COLORS` role such as `ink-muted`, `surface` or `danger`, or a
+ * `THEME_TINTS` tint such as `details-scrim`), which `PAGE_COLORS` never holds, so the issue page
+ * drawing one fails, or a token of the page's palette by its own name (`page-ink`, `icon-rail`),
+ * which `PAGE_COLORS` must then hold, so a misspelt page token is a colour and fails. Anything
+ * else after the same prefixes names no colour: a size (`text-xs`, `border-2`, `ring-2`,
+ * `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`, `shadow-lg`), an
+ * arbitrary value that is no colour (`text-[10px]`), and `current` and `inherit`, which paint the
+ * element's own text colour rather than name one; that text colour is a token of its own, read
+ * here too.
  */
 export function colourOf(utility: string): string | undefined {
   const named = COLOUR_PROPERTY.exec(utility)?.[1];
@@ -176,6 +185,7 @@ export function colourOf(utility: string): string | undefined {
     return name;
   }
   if (/^\[(?:#|rgba?\(|hsla?\(|oklch\(|oklab\(|color:|var\(--color-)/.test(name)) return name;
+  if (isDashboardColour(name)) return name;
   return /^(?:page|icon-rail)(?:-[a-z]+)*$/.test(name) ? name : undefined;
 }
 
