@@ -196,22 +196,27 @@ export function planWrite(generation: number, needs: boolean): PlanWrite {
 }
 
 /** The labels of the two lines below as the daemon declares them (workflow/effects.go's
- * `planTaskLabel` and `stepsLabel`), and the words the second ends with (standing.go's
- * `stepsLine`). */
+ * `planTaskLabel` and `stepsLabel`), and what the second names after the steps (standing.go's
+ * `stepsLine`): Legion's retro and merge, or, for a run that walks the retro beside the merge
+ * (main's since #6689, 967551192: every run that starts under that daemon, whose record takes the
+ * column's default, `run_retros.retro_beside_merge` true), its merge with its retro beside it. */
 export const TASK_LABEL = "Task";
 export const STEPS_LABEL = "Steps";
-export const STEPS_END = "then Legion's retro and merge.";
+export const STEPS_AFTER = "Legion's retro and merge";
+export const STEPS_AFTER_BESIDE_MERGE = "Legion's merge, with Legion's retro beside it";
 
 /** The two lines every task of the step `role` works opens its standing with, after the task's
  * continue line, for a run whose plan is stored (workflow/standing.go's `standingText` and
  * `stepsLine`, main's since #4611): ` Task: <task>. Step <i> of <n>: <step>.` and ` Steps: 1
- * <step>, 2 <step>, … then Legion's retro and merge.`, each step named as its plan writes it, at
- * its place among DEFAULT_STEPS (`placeOf`), each line with the space before it. Throws for a role
- * no step names. */
-export function standingLines(role: string): string {
+ * <step>, 2 <step>, … then Legion's retro and merge.`, or `… then Legion's merge, with Legion's
+ * retro beside it.` for a run that walks the retro beside the merge (`besideMerge`), each step
+ * named as its plan writes it, at its place among DEFAULT_STEPS (`placeOf`), each line with the
+ * space before it. Throws for a role no step names. */
+export function standingLines(role: string, besideMerge = false): string {
   const place = placeOf(role);
   const steps = DEFAULT_STEPS.map((step, index) => `${index + 1} ${step}`).join(", ");
-  return ` ${TASK_LABEL}: ${STEP_TASK}. Step ${place} of ${DEFAULT_STEPS.length}: ${DEFAULT_STEPS[place - 1]}. ${STEPS_LABEL}: ${steps} ${STEPS_END}`;
+  const after = besideMerge ? STEPS_AFTER_BESIDE_MERGE : STEPS_AFTER;
+  return ` ${TASK_LABEL}: ${STEP_TASK}. Step ${place} of ${DEFAULT_STEPS.length}: ${DEFAULT_STEPS[place - 1]}. ${STEPS_LABEL}: ${steps} then ${after}.`;
 }
 
 /** The fields of a step write as the daemon's executor sends them, in the order its body declares

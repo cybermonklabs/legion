@@ -957,8 +957,10 @@ plan_record_seed() {
 # ROLE's step with, for a run whose plan is stored, after the task's continue line
 # (packages/daemon/internal/workflow/standing.go's standingText, read off the label's source by
 # `bun daemon-pane.ts standing`): ` Task: default. Step <i> of 5: <step>. Steps: 1 planner, …, 5
-# acceptance:owner then Legion's retro and merge.`, each with the space before it, and nothing for
-# a label whose daemon writes none. It fails when the label's source is of no shape the rig reads.
+# acceptance:owner then Legion's retro and merge.`, or `… then Legion's merge, with Legion's retro
+# beside it.` for a daemon whose runs walk the retro beside the merge (main's since #6689), each
+# with the space before it, and nothing for a label whose daemon writes none. It fails when the
+# label's source is of no shape the rig reads.
 standing_lines() {
   bun "$here/daemon-pane.ts" standing "$co" "$1" ||
     fail "the lines the daemon of label checkout $co names the $1's step with could not be read (above)"
@@ -6446,7 +6448,8 @@ run_reviewer_text_findings() {
   # The lines the daemon's task names its task, the reviewer's step in it and every step with, for
   # a run whose plan is stored (standing_lines), placed where the daemon places them, before the
   # Handoff line: ` Task: default. Step 4 of 5: reviewer. Steps: 1 planner, …, 5 acceptance:owner
-  # then Legion's retro and merge.` The run's Dispatch holds that plan (plan_record_seed), so
+  # then Legion's retro and merge.`, or the merge with the retro beside it where the label's daemon
+  # walks that line (standing_lines). The run's Dispatch holds that plan (plan_record_seed), so
   # `dispatch steps` prints the same task's line with each step's state.
   standing=$(standing_lines reviewer) || exit 1
   # The architect's assignment, with the Handoff line the daemon's task names the predecessor's

@@ -65,7 +65,8 @@ import {
   STEP_TASK,
   STEP_WRITE_FIELDS,
   STEPS,
-  STEPS_END,
+  STEPS_AFTER,
+  STEPS_AFTER_BESIDE_MERGE,
   STEPS_LABEL,
   standingLines,
   TASK_LABEL,
@@ -1037,6 +1038,15 @@ export interface LabelShapes {
    * False for main's from #4488 until #4611, which reads a phase's step off `DefaultSteps` and
    * stores no plan, and for main `ff2a10ef`'s. */
   readonly namesStanding: boolean;
+  /** A run of the world walks the retro beside the merge, so its steps line ends `then Legion's
+   * merge, with Legion's retro beside it.` (`RETRO_BESIDE_MERGE`, main's since #6689, 967551192):
+   * a run's start writes its row of run_retros with the column's default, true since that
+   * release's migration 20261201090000, and the walk reads it with the run's plan (line.go's
+   * `walkLine`, standing.go's `stepsLine`). The world's issue is a run of the label's daemon that
+   * no write of an earlier release started, so it walks that line. False for main's from #4611
+   * until #6689, whose steps line ends `then Legion's retro and merge.`, and for every daemon
+   * that names no steps (`namesStanding` false). */
+  readonly retroBesideMerge: boolean;
   /** A completion that carries a rating of the plan (`planRating` with `planReason`) and does not
    * end the retro is refused 400 PLAN_RATING_UNEXPECTED, in the words `PLAN_RATING_UNEXPECTED`
    * restates, by the workflow past HANDOFF_NOT_NEW, its fact left unspent (workflow/plan.go's
@@ -1511,7 +1521,13 @@ const STEPS_OF_PHASE: readonly Marker[] = [
  * an end names (`endOfTransition`, through `placeOnWalk`). At main 7e75126f: steps.go:22, :45-61,
  * :105, :213 and :230-245, :434-439; line.go:54, :61, :65, :81, :103-122; workflow/plan.go:194 and
  * :202-203; plan/plan.go:30-33, :50, :116-122 and :163-166; record/plan.go:55-58 and :85;
- * config/stage3.go:123, :127 and :141-144; phase/phase.go:63. */
+ * config/stage3.go:123, :127 and :141-144; phase/phase.go:63. Main's #6689 (967551192) builds the
+ * line of a run whose record says it walks the retro beside the merge (line.go's `walkLine`,
+ * `RetroBesideMerge`, read from the run's row of run_retros) as the steps then the merge alone,
+ * and every other line as before, and its `LineSteps` answers the same steps on both lines: the
+ * line's merge, then a retro just before it, taken off. The two lines differ only past the last
+ * step of the task that merges, which no move of the world's stand-in reaches (it takes no issue
+ * past `accepting`), so the stand-in answers a daemon of #6689 as one before it, step for step. */
 const STEPS_ON_WALK: readonly Marker[] = [
   { file: STEPS_GO, text: "const defaultTask = plan.DefaultTask" },
   { file: PLAN_PACKAGE_GO, text: `const DefaultTask = "${STEP_TASK}"` },
@@ -1609,6 +1625,11 @@ const STEPS_ON_WALK: readonly Marker[] = [
         or: {
           file: LINE_GO,
           text: "\tsteps, merges := stored.Steps[task.Task], task.Task == merging\n\treturn Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,\n\t\tLine: record.Line(steps, merges), Merges: merges,",
+          // Main's #6689 puts the walk on its run's line in walkLine.
+          or: {
+            file: LINE_GO,
+            text: "func (w *Walk) walkLine(besideMerge bool) {\n\tw.RetroBesideMerge = besideMerge\n\tif w.Merges && besideMerge {\n\t\tw.Line = append(record.Line(w.Steps, false), phase.Merging)\n\t\treturn\n\t}\n\tw.Line = record.Line(w.Steps, w.Merges)\n}",
+          },
         },
       },
     },
@@ -1654,6 +1675,12 @@ const STEPS_ON_WALK: readonly Marker[] = [
       or: {
         file: RECORD_PLAN_GO,
         text: "\tif n := len(line); n >= 2 && line[n-2] == phase.Retro && line[n-1] == phase.Merging {\n\t\treturn line[:n-2]\n\t}\n\treturn line",
+        // Main's #6689 takes off the merge, then a retro just before it, so the line of the retro
+        // beside the merge answers the same steps.
+        or: {
+          file: RECORD_PLAN_GO,
+          text: "\tend := len(line)\n\tif end > 0 && line[end-1] == phase.Merging {\n\t\tend--\n\t}\n\tif end > 0 && line[end-1] == phase.Retro {\n\t\tend--\n\t}\n\treturn line[:end]",
+        },
       },
     },
   },
@@ -1730,11 +1757,51 @@ const NAMES_STANDING: readonly Marker[] = [
   {
     file: STANDING_GO,
     text: 'lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])\n\tlines += stepsLine(words)',
+    // Main's #6689 gives stepsLine the line the run walks.
+    or: {
+      file: STANDING_GO,
+      text: 'lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])\n\tlines += stepsLine(words, w.RetroBesideMerge)',
+    },
   },
   { file: STANDING_GO, text: 'named[i] = fmt.Sprintf("%d %s", i+1, word)' },
+];
+/** The end of the steps line of main's from #4611 until #6689: `then Legion's retro and merge.`
+ * alone. */
+const STEPS_END_RETRO_AND_MERGE: Marker = {
+  file: STANDING_GO,
+  text: `return fmt.Sprintf(" %s: %s then ${STEPS_AFTER}.", stepsLabel, strings.Join(named, ", "))`,
+};
+/** The steps line's two ends since #6689, told the line the run walks (standing.go's
+ * `stepsLine`). */
+const STEPS_END_BESIDE_MERGE: Marker = {
+  file: STANDING_GO,
+  text: `\tafter := "${STEPS_AFTER}"\n\tif besideMerge {\n\t\tafter = "${STEPS_AFTER_BESIDE_MERGE}"\n\t}\n\treturn fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)`,
+};
+/** What main's daemon from #4488 until #4611 holds in place of a steps line: it reads a phase's
+ * step off DefaultSteps and stores no plan. */
+const NO_STANDING_BEFORE_4611: Marker = {
+  file: STEPS_GO,
+  text: "\treturn stepIn(DefaultSteps(), p)\n}",
+};
+/** What main's daemon since #6689 (967551192) holds, where a run walks the retro beside the merge
+ * and its steps line says so: the steps line's two ends, told the line the run walks; the walk's
+ * read of that line from the run's row of run_retros with its plan (record/plan.go's `Plan`); and
+ * the row a run's start writes (run_retro.go's `MarkRunStarted`), which takes the column's
+ * default, true since the release's migration. */
+const RETRO_BESIDE_MERGE: readonly Marker[] = [
+  STEPS_END_BESIDE_MERGE,
+  { file: STANDING_GO, text: "lines += stepsLine(words, w.RetroBesideMerge)" },
   {
-    file: STANDING_GO,
-    text: `return fmt.Sprintf(" %s: %s ${STEPS_END}", stepsLabel, strings.Join(named, ", "))`,
+    file: RECORD_PLAN_GO,
+    text: "coalesce((select run_retros.retro_beside_merge from run_retros\n\t\t\twhere run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)",
+  },
+  {
+    file: "daemon/internal/record/run_retro.go",
+    text: "insert into run_retros (issue, generation, tree, started_at) values ($1, $2, $3, $4)",
+  },
+  {
+    file: "daemon/internal/store/migrations/20261201090000_run_retro_beside_merge.up.sql",
+    text: "alter table run_retros alter column retro_beside_merge set default true;",
   },
 ];
 /** The client's call of the plan's route (client.go's `PutPlan`) under the daemon's actor, as
@@ -2493,14 +2560,40 @@ export function labelShapes(checkout: string): LabelShapes {
     ]),
     ...plan,
     namesStanding: sourceShape(checkout, "the lines a step's task names its task and steps in", [
-      { name: "main's daemon since #4611", markers: NAMES_STANDING, value: true },
+      {
+        name: "main's daemon since #4611",
+        markers: [...NAMES_STANDING, { ...STEPS_END_RETRO_AND_MERGE, or: STEPS_END_BESIDE_MERGE }],
+        value: true,
+      },
       {
         name: "main's daemon from #4488 until #4611, which reads a phase's step off DefaultSteps and stores no plan",
-        markers: [{ file: STEPS_GO, text: "\treturn stepIn(DefaultSteps(), p)\n}" }],
+        markers: [NO_STANDING_BEFORE_4611],
         value: false,
       },
       {
         name: "main ff2a10ef's daemon, whose outbox kinds end at gated_steps_publish",
+        markers: [OUTBOX_WITHOUT_HOLDERS],
+        value: false,
+      },
+    ]),
+    retroBesideMerge: sourceShape(checkout, "the line a run of the world walks after its steps", [
+      {
+        name: "main's daemon since #6689, whose run walks the retro beside the merge",
+        markers: RETRO_BESIDE_MERGE,
+        value: true,
+      },
+      {
+        name: "main's daemon from #4611 until #6689, whose steps line ends with Legion's retro and merge",
+        markers: [STEPS_END_RETRO_AND_MERGE],
+        value: false,
+      },
+      {
+        name: "main's daemon from #4488 until #4611, which names no steps",
+        markers: [NO_STANDING_BEFORE_4611],
+        value: false,
+      },
+      {
+        name: "main ff2a10ef's daemon, which names no steps",
         markers: [OUTBOX_WITHOUT_HOLDERS],
         value: false,
       },
@@ -2557,12 +2650,14 @@ export function reviewRoundSentences(checkout: string, commit: string, entry: nu
 /** The two lines the daemon of `checkout` opens the standing of every task of the step `role`
  * works with, for a run whose plan is stored, after the task's continue line: its task, that step
  * in it and the task's steps, ` Task: default. Step <i> of 5: <step>. Steps: 1 planner, … then
- * Legion's retro and merge.` (standing.go's `standingText`, step-records.ts's `standingLines`).
- * "" for a daemon that writes none, main's before #4611 (`labelShapes`' `namesStanding`). Throws
- * for a source of no shape this reads, naming each marker and its file, and for a role no step
- * names. */
+ * Legion's retro and merge.`, or `… then Legion's merge, with Legion's retro beside it.` where a
+ * run of the world walks the retro beside the merge (standing.go's `standingText`,
+ * step-records.ts's `standingLines`, `labelShapes`' `retroBesideMerge`). "" for a daemon that
+ * writes none, main's before #4611 (`labelShapes`' `namesStanding`). Throws for a source of no
+ * shape this reads, naming each marker and its file, and for a role no step names. */
 export function labelStanding(checkout: string, role: string): string {
-  return labelShapes(checkout).namesStanding ? standingLines(role) : "";
+  const shapes = labelShapes(checkout);
+  return shapes.namesStanding ? standingLines(role, shapes.retroBesideMerge) : "";
 }
 
 /** `read()`, or an error naming `fact` of the daemon of `checkout` and why it could not be read. */

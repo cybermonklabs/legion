@@ -1848,6 +1848,10 @@ describe("the shapes of a label's daemon source", () => {
     "daemon/internal/phase/phase.go",
     // Main's since #4611 opens a step's task with its task and its steps for a stored plan.
     "daemon/internal/workflow/standing.go",
+    // Main's since #6689 walks the retro beside the merge for a run whose row of run_retros says
+    // so, which a run's start writes with the column's default.
+    "daemon/internal/record/run_retro.go",
+    "daemon/internal/store/migrations/20261201090000_run_retro_beside_merge.up.sql",
   ];
   const EFFECTS = "daemon/internal/workflow/effects.go";
   const ROUND_WORDS = "daemon/internal/reviewround/reviewround.go";
@@ -1921,6 +1925,7 @@ describe("the shapes of a label's daemon source", () => {
     writesPlan: true,
     recordsNeeds: true,
     namesStanding: true,
+    retroBesideMerge: false,
     refusesRating: true,
     nulRefusal: NUL_REFUSED,
     servesFixAttempts: false,
@@ -1940,6 +1945,7 @@ describe("the shapes of a label's daemon source", () => {
     writesPlan: false,
     recordsNeeds: false,
     namesStanding: false,
+    retroBesideMerge: false,
     refusesRating: false,
     nulRefusal: undefined,
     servesFixAttempts: true,
@@ -2205,6 +2211,61 @@ describe("the shapes of a label's daemon source", () => {
     );
   });
 
+  // A copy of this checkout's daemon edited into main's since #6689 (967551192), whose every run
+  // walks the retro beside the merge: its steps line told the line the run walks (standing.go's
+  // `stepsLine`), its plan read with that line from the run's row of run_retros (record/plan.go's
+  // `Plan`), and the migration that makes true the default of the row a run's start writes. With
+  // `defaultTrue` false the migration adds the column and leaves its default false.
+  const STANDING = "daemon/internal/workflow/standing.go";
+  const BESIDE_MERGE_MIGRATION =
+    "daemon/internal/store/migrations/20261201090000_run_retro_beside_merge.up.sql";
+  function besideMerge(defaultTrue = true): string {
+    const copy = copyWith(CHECKOUT, [
+      [
+        STANDING,
+        "func stepsLine(words []string) string {",
+        "func stepsLine(words []string, besideMerge bool) string {",
+      ],
+      [
+        STANDING,
+        '\treturn fmt.Sprintf(" %s: %s then Legion\'s retro and merge.", stepsLabel, strings.Join(named, ", "))',
+        '\tafter := "Legion\'s retro and merge"\n\tif besideMerge {\n\t\tafter = "Legion\'s merge, with Legion\'s retro beside it"\n\t}\n\treturn fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)',
+      ],
+      [STANDING, "stepsLine(words)", "stepsLine(words, w.RetroBesideMerge)"],
+      [
+        "daemon/internal/record/plan.go",
+        '"select "+planVersionColumns+` from issue_plans\n\t\twhere issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)))',
+        '"select "+planVersionColumns+`,\n\t\tcoalesce((select run_retros.retro_beside_merge from run_retros\n\t\t\twhere run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)\n\t\tfrom issue_plans where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)), &besideMerge)',
+      ],
+    ]);
+    const migration = path.join(copy, "packages", BESIDE_MERGE_MIGRATION);
+    mkdirSync(path.dirname(migration), { recursive: true });
+    writeFileSync(
+      migration,
+      "alter table run_retros add column retro_beside_merge boolean not null default false;\n" +
+        (defaultTrue
+          ? "alter table run_retros alter column retro_beside_merge set default true;\n"
+          : "")
+    );
+    return copy;
+  }
+
+  // Catches: a label of main since #6689 read as no shape, which refused all 14 world-health runs
+  // of round 53 at #2827's merged head before any agent started
+  // (dispatch://INFRA-764/comment/000df3e7-30ea-4d90-8e4e-529badd0e02d), or read as this
+  // checkout's, whose worker would be told `then Legion's retro and merge.` where production's is
+  // told the merge with the retro beside it; and a source that holds the new steps line without
+  // the default that makes a run walk it, read as either: it is refused, naming the reader.
+  test("main's daemon since #6689 names the merge with the retro beside it after a step's steps", () => {
+    expect(labelShapes(besideMerge())).toEqual({ ...MAIN, retroBesideMerge: true });
+    expect(labelStanding(besideMerge(), "reviewer")).toBe(
+      " Task: default. Step 4 of 5: reviewer. Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then Legion's merge, with Legion's retro beside it."
+    );
+    expect(() => labelShapes(besideMerge(false))).toThrow(
+      "is no shape of the line a run of the world walks after its steps this rig reads"
+    );
+  });
+
   // Catches: an older daemon's worker told a task and steps main `ff2a10ef`'s daemon never named.
   test.skipIf(olderHost === undefined)(
     "main ff2a10ef's daemon names no task and no step in a worker's task",
@@ -2217,7 +2278,6 @@ describe("the shapes of a label's daemon source", () => {
   // `standingLines` writes them, or that writes them for a run with no stored plan, read as this
   // checkout's or as a daemon that writes none: each is refused, naming the reader.
   test("a daemon source that names a step's task and steps otherwise than standingLines restates is of no shape", () => {
-    const STANDING = "daemon/internal/workflow/standing.go";
     for (const [file, marker, renamed] of [
       [EFFECTS, 'stepsLabel       = "Steps"', 'stepsLabel       = "Plan"'],
       [STANDING, '" Step %d of %d: %s."', '" Step %d/%d: %s."'],

@@ -1183,10 +1183,12 @@ run's one task at its first step, the default steps of an issue whose owner gave
 the standing of every task of a step with two lines after the task's continue line
 (`workflow/standing.go`'s `standingText` and `stepsLine`): `Task: default. Step 4 of 5:
 reviewer.` and `Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then
-Legion's retro and merge.` rig.sh reads them off the label's source (`standing_lines`, `bun
-daemon-pane.ts standing <checkout> <role>`, `labelShapes`' `namesStanding`, held to
-`step-records.ts`'s `standingLines` by marker), and a label whose daemon writes none (main's
-before #4611) gives none. The reviewer's task of `reviewer-text-findings` carries them where the
+Legion's retro and merge.` A daemon whose every run walks the retro beside the merge (main's since
+#6689) ends the second line `then Legion's merge, with Legion's retro beside it.` instead. rig.sh
+reads them off the label's source (`standing_lines`, `bun daemon-pane.ts standing <checkout>
+<role>`, `labelShapes`' `namesStanding` and `retroBesideMerge`, held to `step-records.ts`'s
+`standingLines` by marker), and a label whose daemon writes none (main's before #4611) gives
+none. The reviewer's task of `reviewer-text-findings` carries them where the
 daemon writes them, before the Handoff line; the implementer of `threads-closed`, at `Step 2 of 5:
 implementer.`, and its reviewer, at `Step 4 of 5: reviewer.`, each get its own as the last line of
 its prompt, after the message the rig relays, as the session that message reaches held them from
@@ -1478,7 +1480,12 @@ whose `enqueueAt` builds its row from the payload as it came. rig.sh's
 with nothing for a daemon of `ff2a10ef`'s shape. The two lines a step's task opens its standing
 with for a run whose plan is stored, `Task: <task>. Step <i> of <n>: <step>.` and `Steps: … then
 Legion's retro and merge.`, are main's since #4611, read by `planTaskLabel` and `stepsLabel` in
-`effects.go` and by `standingText`'s and `stepsLine`'s formats in `standing.go`; main's from #4488
+`effects.go` and by `standingText`'s and `stepsLine`'s formats in `standing.go`. The line a run
+walks after its steps is main's since #6689 where `stepsLine` is told it, the run's plan is read
+with its row of `run_retros` (`record/plan.go`'s `Plan`) and the migration
+`20261201090000_run_retro_beside_merge` makes true the default of the row a run's start writes
+(`run_retro.go`'s `MarkRunStarted`), so every run of the world walks the retro beside the merge;
+main's from #4611 until #6689 ends the line with the retro and the merge. Main's from #4488
 until #4611, which stores no plan, is read by `stepOf`'s read of `DefaultSteps`, and `ff2a10ef` by
 its outbox kinds. The plan each run carries out is written onto Dispatch by main's since #4488,
 read by the outbox's `plan_record` kind, the executor's and the client's write, the plan id's

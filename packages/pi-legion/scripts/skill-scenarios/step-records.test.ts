@@ -229,19 +229,27 @@ test("the plan of a world's run is the task default of the default steps, with n
 
 // The two lines the daemon opens a step's task's standing with for a run whose plan is stored
 // (workflow/standing.go's `standingText` and `stepsLine`, `Step %d of %d: %s.` and `%d %s` joined
-// by `, ` before ` then Legion's retro and merge.`), for the default steps, each step at its own
-// place: the reviewer's is the architect's ruling's `Task: default. Step 4 of 5: reviewer.`
-// (dispatch://INFRA-764/comment/b081a904-6561-4488-95b9-39775ef04e3a). Catches: a task that names
-// another place, another count of steps, a step by its role alone (`acceptance` for
-// `acceptance:owner`) or no end of the steps.
+// by `, ` before ` then Legion's retro and merge.`, or ` then Legion's merge, with Legion's retro
+// beside it.` for a run that walks the retro beside the merge, main's since #6689), for the
+// default steps, each step at its own place: the reviewer's is the architect's ruling's `Task:
+// default. Step 4 of 5: reviewer.` (dispatch://INFRA-764/comment/b081a904-6561-4488-95b9-39775ef04e3a).
+// Catches: a task that names another place, another count of steps, a step by its role alone
+// (`acceptance` for `acceptance:owner`), no end of the steps or the end of the other line.
 test("a step's task names its task, its step and every step, as the daemon's standing writes them", () => {
-  const steps =
-    " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then Legion's retro and merge.";
-  expect(standingLines("reviewer")).toBe(` Task: default. Step 4 of 5: reviewer.${steps}`);
-  expect(standingLines("implementer")).toBe(` Task: default. Step 2 of 5: implementer.${steps}`);
-  expect(standingLines("tester")).toBe(` Task: default. Step 3 of 5: tester.${steps}`);
+  const steps = " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then";
+  const retroAndMerge = `${steps} Legion's retro and merge.`;
+  expect(standingLines("reviewer")).toBe(` Task: default. Step 4 of 5: reviewer.${retroAndMerge}`);
+  expect(standingLines("implementer")).toBe(
+    ` Task: default. Step 2 of 5: implementer.${retroAndMerge}`
+  );
+  expect(standingLines("tester", false)).toBe(
+    ` Task: default. Step 3 of 5: tester.${retroAndMerge}`
+  );
   expect(standingLines("acceptance")).toBe(
-    ` Task: default. Step 5 of 5: acceptance:owner.${steps}`
+    ` Task: default. Step 5 of 5: acceptance:owner.${retroAndMerge}`
+  );
+  expect(standingLines("reviewer", true)).toBe(
+    ` Task: default. Step 4 of 5: reviewer.${steps} Legion's merge, with Legion's retro beside it.`
   );
   expect(() => standingLines("merger")).toThrow("no step of DEFAULT_STEPS is the merger's");
 });
