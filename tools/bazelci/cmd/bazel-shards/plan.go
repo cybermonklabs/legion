@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 // shardPlan is the file plan writes: the package doc says what each field is.
@@ -71,7 +73,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
 		return 2
 	}
-	file, err := readConfigurations(fromWorkingDirectory(*configs))
+	file, err := configurations.Read(fromWorkingDirectory(*configs))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
 		return 2
@@ -116,7 +118,7 @@ type planOptions struct {
 }
 
 // plan reads git, queries each configuration and splits the labels into the jobs' entries.
-func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
+func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
 	head, err := gitOutput(opts.root, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return nil, err
@@ -137,7 +139,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 	var total time.Duration
 	for i, c := range file.Configurations {
 		start := time.Now()
-		targets, err := d.query(c.expression())
+		targets, err := d.query(c.Expression())
 		took := time.Since(start)
 		total += took
 		if err != nil {
@@ -145,7 +147,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		}
 		var kept []string
 		manual := 0
-		named := c.namedLabels()
+		named := c.NamedLabels()
 		for _, t := range targets {
 			if t.Manual && !named[t.Label] {
 				manual++
@@ -156,12 +158,12 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		slices.Sort(kept)
 		kept = slices.Compact(kept)
 		if len(kept) == 0 {
-			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, c.expression())
+			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, c.Expression())
 		}
 		labelsOf[c.Name] = kept
 		flagsOf[c.Name] = slices.Clone(nonNil(c.Flags))
 		if c.Tag != "" {
-			filter, err := taggedFilter(opts.root, c.Tag, c.patterns())
+			filter, err := taggedFilter(opts.root, c.Tag, c.Patterns())
 			if err != nil {
 				return nil, fmt.Errorf("configuration %s: %v", c.Name, err)
 			}
@@ -172,7 +174,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 	p.QuerySeconds = total.Seconds()
 	fmt.Fprintf(log, "bazel-shards: the queries took %.1fs\n", total.Seconds())
 
-	byName := map[string]configuration{}
+	byName := map[string]configurations.Configuration{}
 	for _, c := range file.Configurations {
 		byName[c.Name] = c
 	}
@@ -222,7 +224,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		var e *entry
 		var names []string
 		for _, c := range file.Configurations {
-			if c.Job != "shard" && c.jobEntry() == job {
+			if c.Job != "shard" && jobEntry(c) == job {
 				if e == nil {
 					e = &entry{Entry: job, Architecture: c.Architecture, RunsOn: runners[c.Architecture]}
 				}

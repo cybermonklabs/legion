@@ -1,7 +1,9 @@
 # The cquery fixtures of bazel-tags' tests
 
-Each file is the standard output of one `bazel cquery` that bazel-tags runs, captured with Bazel 8.9.0 from the root of the checkout at the commit that added this directory.
-Every command takes the output flags `--output=jsonproto --transitions=lite --proto:output_rule_attrs=srcs --noproto:locations` (`cqueryFlags` in `cquery.go`); the commands below write them as `$OUT`.
+Each JSON file is a `bazel cquery` result captured with Bazel 8.9.0 from the commit that added this directory.
+The captures used `--output=jsonproto --transitions=lite --proto:output_rule_attrs=srcs --noproto:locations`, abbreviated as `$OUT` below.
+The live command also requests `tags` to exclude wildcard-only manual targets.
+The manual-target tests add that attribute to a captured rule without changing its sources or configured edges.
 
 - `runnerlog-top.json`: `bazel cquery --config=ci $OUT 'tests("//packages/envoy/internal/runnerlog:runnerlog_test")'`
 - `runnerlog-closure.json`: `bazel cquery --config=ci $OUT 'kind("rule", filter("^//", deps(tests("//packages/envoy/internal/runnerlog:runnerlog_test"))))'`
@@ -10,5 +12,10 @@ Every command takes the output flags `--output=jsonproto --transitions=lite --pr
 - `vet-top.json`: `bazel cquery --config=ci $OUT 'tests("//packages/envoy:go_vet_darwin")'`
 
 The closure of `//packages/envoy:go_vet_darwin` is the 354 filegroups of its tree and no Go rule (3 MB of output), so the tests answer its closure query with `vet-top.json`, the rule the walk starts from.
+
+The CLI test runs the command against a temporary repository.
+Its Bazel child serves these captures, while `go work`, `go list` and all default configuration reads run normally.
+Set `BAZEL_TAGS_CLI` to an absolute command path to exercise a separately built binary.
+Without that variable, the test calls the same `main` entry point in a copy of its test binary.
 
 To capture one again, run its command and replace the file; a change to Bazel's output that the tests no longer read fails them.

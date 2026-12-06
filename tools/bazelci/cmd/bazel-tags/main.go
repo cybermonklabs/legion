@@ -4,13 +4,13 @@
 // required target and configuration that compile it. It prints each file that no required target
 // compiles, one a line with its constraint, and exits 1 when it printed one.
 //
-// A required target is a target of a unit of ci.yaml's jobs (bazel/bazel-select.sh units). A
-// file compiles in one in two ways:
-//   - Bazel compiles it: it is a src of a go_library, go_test, go_binary or go_source that the
-//     unit's targets reach, in the configuration of each bazel-test step that runs the unit (its
-//     --config flags on its runner's platform, and a transition's tags), and the constraint
-//     holds there. `bazel cquery` of the unit's targets says which rules those are, in which
-//     configuration; a go_srcs (bazel/go/srcs.bzl), which compiles nothing, ends the walk.
+// A required target belongs to a full configuration of .github/ci/configurations.json.
+// The inventory includes every merge-group configuration, including suites held back on PRs.
+// A file compiles in a required target in one of two ways:
+//   - Bazel compiles it as a source of a go_library, go_test, go_binary or go_source.
+//     cquery supplies configured edges, platforms, tags and transitions. A go_srcs ends the walk
+//     because it holds sources without compiling them. Manual targets count only where the
+//     configuration names them, or a requested target depends on them.
 //   - The target's own command compiles it with the host go: a cross build, a go vet, a build
 //     with more tags, which hostgo.json beside this file lists; `go list -deps` of each entry's
 //     packages under its platform and tag sets says which files that is, and the Darwin vets'
@@ -18,13 +18,14 @@
 //
 // Usage, from the root of the checkout:
 //
-//	bazel-tags [-root <the root of the checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-units <file>] [-hostgo <file>]
+//	bazel-tags [-root <checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-configurations <file>] [-hostgo <file>]
 //
 // -without leaves out a target's hostgo.json entries, so a run can show the files only that
 // target compiles (without the three go_vet_darwin targets, a file only a Darwin vet compiles is
 // printed). -list writes every file, tab-separated: its path, its constraint
-// (`-` for none), and the unit, target and configuration that compile it, or NONE. Exit codes: 0
-// every file compiles, 1 it printed a file, 2 it could not answer.
+// (`-` for none), and the configuration name, target and compile context, or NONE.
+// -configurations overrides .github/ci/configurations.json under -root.
+// Exit codes: 0 every file compiles, 1 it printed a file, 2 it could not answer.
 package main
 
 import (
@@ -37,21 +38,22 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 func main() {
 	os.Exit(runWith(os.Args[1:], os.Stdout, os.Stderr, sources{}))
 }
 
-// sources is where the run reads the repository's modules, the units, Bazel's graph, the host
-// go's answers and hostgo.json; each field left nil reads the checkout itself.
+// sources holds the repository and tool reads. A nil field reads the checkout itself.
 type sources struct {
-	modules func() ([]string, error)
-	units   func() (unitsFile, error)
-	cquery  func(flags []string, expr string) (*cqueryOutput, error)
-	tagSets func(module, goos, goarch string) ([][]string, error)
-	goList  func(e hostGoEntry, goos, goarch string, tags []string) ([]string, error)
-	hostGo  []hostGoEntry
+	modules        func() ([]string, error)
+	configurations func() (*configurations.File, error)
+	cquery         func(startupFlags, flags []string, expr string) (*cqueryOutput, error)
+	tagSets        func(module, goos, goarch string) ([][]string, error)
+	goList         func(e hostGoEntry, goos, goarch string, tags []string) ([]string, error)
+	hostGo         []hostGoEntry
 }
 
 // goContext is what decides whether a compile takes a file: the platform, cgo, tags and race.
@@ -93,7 +95,7 @@ func (c goContext) buildContext() build.Context {
 
 // coverage is what compiles a file: a required target in a configuration.
 type coverage struct {
-	Unit, Target, Config string
+	Configuration, Target, Config string
 }
 
 func runWith(args []string, stdout, stderr io.Writer, src sources) int {
@@ -111,7 +113,7 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 		return nil
 	})
 	listPath := flags.String("list", "", "write every file, its constraint and what compiles it to this file")
-	unitsPath := flags.String("units", "", "read the units from this output of bazel/bazel-select.sh units rather than running it")
+	configurationsPath := flags.String("configurations", "", "read this configuration file (default: .github/ci/configurations.json under -root)")
 	bazel := flags.String("bazel", "bazel", "the Bazel command")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -131,7 +133,7 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 		return 2
 	}
 	defer os.RemoveAll(scratch)
-	src = src.withDefaults(absRoot, scratch, *bazel, *unitsPath)
+	src = src.withDefaults(absRoot, scratch, *bazel, *configurationsPath)
 	if src.hostGo == nil {
 		file := *hostGoFile
 		if file == "" {
@@ -164,21 +166,21 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 	return 0
 }
 
-func (s sources) withDefaults(root, scratch, bazel, unitsPath string) sources {
+func (s sources) withDefaults(root, scratch, bazel, configurationsPath string) sources {
 	if s.modules == nil {
 		s.modules = func() ([]string, error) { return workModules(root) }
 	}
-	if s.units == nil {
-		s.units = func() (unitsFile, error) {
-			if unitsPath == "" {
-				return readUnits(root)
+	if s.configurations == nil {
+		s.configurations = func() (*configurations.File, error) {
+			if configurationsPath == "" {
+				configurationsPath = filepath.Join(root, ".github", "ci", "configurations.json")
 			}
-			return readUnitsFile(unitsPath)
+			return configurations.Read(configurationsPath)
 		}
 	}
 	if s.cquery == nil {
-		s.cquery = func(flags []string, expr string) (*cqueryOutput, error) {
-			return runCquery(bazel, root, scratch, flags, expr)
+		s.cquery = func(startupFlags, flags []string, expr string) (*cqueryOutput, error) {
+			return runCquery(bazel, root, scratch, startupFlags, flags, expr)
 		}
 	}
 	if s.tagSets == nil {
@@ -221,7 +223,7 @@ func (r inventoryResult) listing() string {
 	var b strings.Builder
 	for _, f := range r.files {
 		if c := r.covers[f.Path]; c != nil {
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", f.Path, constraintText(f.Constraint), c.Unit, c.Target, c.Config)
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", f.Path, constraintText(f.Constraint), c.Configuration, c.Target, c.Config)
 		} else {
 			fmt.Fprintf(&b, "%s\t%s\tNONE\n", f.Path, constraintText(f.Constraint))
 		}
@@ -250,16 +252,16 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 		}
 	}
 
-	units, err := src.units()
+	configs, err := src.configurations()
 	if err != nil {
 		return result, err
 	}
-	runs, err := unitRuns(units)
+	runs, err := configurationRuns(configs)
 	if err != nil {
 		return result, err
 	}
 	// The runs whose top targets hold each label, for the host go entries.
-	holders := map[string][]unitRun{}
+	holders := map[string][]configurationRun{}
 	matched := map[string]bool{}
 	match := func(file string, ctx goContext) (bool, error) {
 		if !known[file] {
@@ -279,20 +281,25 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 		return ok, nil
 	}
 	for i, run := range runs {
-		fmt.Fprintf(progress, "bazel-tags: [%d/%d] %s, bazel %s %s on %s/%s\n", i+1, len(runs), run.Unit, run.Command, run.flagText(), run.GOOS, run.GOARCH)
-		top, err := src.cquery(run.Flags, run.topExpression())
+		flags := run.queryFlags()
+		flagText := strings.Join(flags, " ")
+		fmt.Fprintf(progress, "bazel-tags: [%d/%d] %s, bazel %s %s on %s/%s\n", i+1, len(runs), run.Name, run.Command, flagText, run.GOOS, run.GOARCH)
+		top, err := src.cquery(run.StartupFlags, flags, run.Expression())
 		if err != nil {
+			return result, err
+		}
+		if err := top.keepRequired(run.Configuration); err != nil {
 			return result, err
 		}
 		for _, label := range top.topLabels() {
 			holders[label] = append(holders[label], run)
 		}
-		closure, err := src.cquery(run.Flags, run.closureExpression())
+		closure, err := src.cquery(run.StartupFlags, flags, run.closureExpression())
 		if err != nil {
 			return result, err
 		}
 		err = compiledByBazel(run, top, closure, match, func(file, target string, ctx goContext) {
-			cover(file, coverage{Unit: run.Unit, Target: target, Config: ctx.String() + " (" + run.flagText() + ")"})
+			cover(file, coverage{Configuration: run.Name, Target: target, Config: ctx.String() + " (" + flagText + ")"})
 		})
 		if err != nil {
 			return result, err
@@ -309,7 +316,7 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 	for _, e := range entries {
 		held := holders[e.Target]
 		if len(held) == 0 {
-			return result, fmt.Errorf("hostgo.json names %s, which no unit's bazel-test step runs, so it is no required target", e.Target)
+			return result, fmt.Errorf("hostgo.json names %s, which no required configuration requests", e.Target)
 		}
 		platforms := map[[2]string]string{}
 		for _, run := range held {
@@ -321,13 +328,12 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 				goarch = run.GOARCH
 			}
 			if _, ok := platforms[[2]string{goos, goarch}]; !ok {
-				platforms[[2]string{goos, goarch}] = run.Unit
+				platforms[[2]string{goos, goarch}] = run.Name
 			}
 		}
-		// In sorted order, so the progress lines and the unit -list credits a file that two
-		// platforms list to are the same on every run.
+		// Sort platforms so progress and the configuration credited by -list stay deterministic.
 		for _, platform := range slices.SortedFunc(maps.Keys(platforms), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
-			unit := platforms[platform]
+			configuration := platforms[platform]
 			goos, goarch := platform[0], platform[1]
 			sets := e.Tags
 			if e.TagsFrom != "" {
@@ -355,7 +361,7 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 					if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 						continue
 					}
-					cover(filepath.ToSlash(rel), coverage{Unit: unit, Target: e.Target, Config: config})
+					cover(filepath.ToSlash(rel), coverage{Configuration: configuration, Target: e.Target, Config: config})
 				}
 			}
 		}

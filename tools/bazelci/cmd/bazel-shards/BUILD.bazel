@@ -13,6 +13,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",
     visibility = ["//visibility:private"],
+    deps = ["//tools/bazelci/configurations"],
 )
 
 go_binary(
@@ -30,4 +31,5 @@ go_test(
         "tagged_test.go",
     ],
     embed = [":bazel-shards_lib"],
+    deps = ["//tools/bazelci/configurations"],
 )
