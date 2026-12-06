@@ -1,4 +1,4 @@
-// Command bazel-tags is R16's inventory (dispatch://INFRA-7803/spec#b-rc-build-tags): it lists
+// Command bazel-tags is the inventory of the Go files the required targets compile: it lists
 // each Go file of the modules the root go.work uses, outside testdata and the paths Gazelle
 // excludes and without `//go:build ignore`, with its build constraint, and names for each a
 // required target and configuration that compile it. It prints each file that no required target
@@ -20,8 +20,9 @@
 //
 //	bazel-tags [-root <the root of the checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-units <file>] [-hostgo <file>]
 //
-// -without leaves out a target's hostgo.json entries (c-build-tags' control takes the three
-// go_vet_darwin targets out). -list writes every file, tab-separated: its path, its constraint
+// -without leaves out a target's hostgo.json entries, so a run can show the files only that
+// target compiles (without the three go_vet_darwin targets, a file only a Darwin vet compiles is
+// printed). -list writes every file, tab-separated: its path, its constraint
 // (`-` for none), and the unit, target and configuration that compile it, or NONE. Exit codes: 0
 // every file compiles, 1 it printed a file, 2 it could not answer.
 package main

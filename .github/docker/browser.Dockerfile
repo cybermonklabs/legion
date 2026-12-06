@@ -61,10 +61,12 @@ ARG PG_MAJOR=18
 # The SHA-256 of that repository's armored signing key, checked below before apt reads one index
 # signed by it: apt trusts every package the key signs, so a rotated or re-exported key has to
 # fail this build and be read by a person rather than be trusted as served. It is the same key,
-# from the same URL, that packages/daemon/docker/worker.Dockerfile fetches, and this value is
-# that file's own ARG PGDG_KEY_SHA256 copied across; its header records which key it stands for,
-# RSA-4096 B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian
-# Repository".
+# from the same URL, that packages/daemon/docker/worker.Dockerfile fetches, and this value repeats
+# the digest of the pgdg-key row of .github/ci-tools.yaml, whose comment records which key it
+# stands for, RSA-4096 B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian
+# Repository"; tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow holds it to that row. This
+# build reads no row: the hash of its recipe decides when it is built, and a value passed in from
+# the row would leave that hash as it was.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 # The uid GitHub's ubuntu-24.04 runner runs as, and the uid that owns $GITHUB_WORKSPACE and
 # every bind mount a `container:` job gets. `initdb` refuses to run as root, so the job runs the

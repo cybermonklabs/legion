@@ -389,32 +389,36 @@ ci_tools_field() {
 
 # ci_tools_github_pin <row>: that row's tool as mise's github backend and the worker image's build
 # name it, github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
-# `mirror_from` and `url` that is a GitHub release-asset address, at the row's version (the
-# release tag is `v` and that version). tools/bazelci/pins reads JJ_TOOL, GH_STACK_TOOL and
-# OMP_TOOL from the same rows, so a row that moves to another fork moves every reader, with two
-# differences: it reads one named field of each row (jj's mirror_from, gh-stack's url, omp's
-# primary) rather than the first of the three that is a release-asset address, and it refuses an
-# address whose tag is not `v` and the row's version.
+# `mirror_from` and `url`, in that order, that is a GitHub release-asset address, at the row's
+# version. That address's tag must be `v` and the version. tools/bazelci/pins's githubTool reads
+# the worker image's JJ_TOOL, GH_STACK_TOOL and OMP_TOOL by this same rule.
 ci_tools_github_pin() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_github_pin takes a row, and this call gave $#"
     return 1
   fi
-  local row=$1 key value repository='' version
+  local row=$1 key value field version
+  local -A address=()
   ci_tools__row "$row" || return 1
   while IFS=$'\t' read -r key value; do
-    case $key in primary | mirror_from | url) ;; *) continue ;; esac
-    if [[ $value =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/download/ ]]; then
-      repository=${BASH_REMATCH[1]}
-      break
-    fi
+    case $key in primary | mirror_from | url) address[$key]=$value ;; esac
   done <<<"$ci_tools__row_fields"
-  if [ -z "$repository" ]; then
-    ci_tools__error "$row: this row names no GitHub release asset in its primary, mirror_from or url, so it has no github:<owner>/<repo>@<version> pin"
+  ci_tools__read version "$row" version || return 1
+  if [ -z "$version" ]; then
+    ci_tools__error "$row: this row carries no version, so it has no github:<owner>/<repo>@<version> pin"
     return 1
   fi
-  ci_tools__read version "$row" version || return 1
-  printf 'github:%s@%s\n' "$repository" "$version"
+  for field in primary mirror_from url; do
+    [[ ${address[$field]:-} =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/download/([^/]+)/[^/]+$ ]] || continue
+    if [ "${BASH_REMATCH[2]}" != "v$version" ]; then
+      ci_tools__error "$row: this row's $field names the tag ${BASH_REMATCH[2]}, and the row's version is $version, whose tag is v$version"
+      return 1
+    fi
+    printf 'github:%s@%s\n' "${BASH_REMATCH[1]}" "$version"
+    return 0
+  done
+  ci_tools__error "$row: this row names no GitHub release asset in its primary, mirror_from or url, so it has no github:<owner>/<repo>@<version> pin"
+  return 1
 }
 
 ci_tools_check_quint_pairing() {

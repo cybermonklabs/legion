@@ -125,9 +125,9 @@ def _copy(rctx, root, path):
     """Copies a file of the workspace into the repository, byte for byte, and watches it."""
     rctx.file(path, rctx.read(root.get_child(path)), executable = False, legacy_utf8 = False)
 
-# The fields of a manifest that bun install and Bun's module resolution read, in the order
-# install_fields.json holds them. tools/bazelci/cmd/bun-manifest-fields writes each workspace's
-# package_fields.json from the same list, and its test holds the two lists equal.
+# The fields of a manifest that bun install, Bun's module resolution and its bundler read, in the
+# order install_fields.json holds them. tools/bazelci/cmd/bun-manifest-fields writes each
+# workspace's package_fields.json from the same list, and its test holds the two lists equal.
 _MANIFEST_FIELDS = [
     "name",
     "version",
@@ -138,6 +138,9 @@ _MANIFEST_FIELDS = [
     "devDependencies",
     "optionalDependencies",
     "peerDependencies",
+    "peerDependenciesMeta",
+    "bundleDependencies",
+    "bundledDependencies",
     "overrides",
     "resolutions",
     "patchedDependencies",
@@ -145,9 +148,11 @@ _MANIFEST_FIELDS = [
     "type",
     "main",
     "module",
+    "browser",
     "types",
     "exports",
     "imports",
+    "sideEffects",
     "bin",
 ]
 

@@ -96,9 +96,12 @@ func TestBuildArgsRefusesAPinItCannotRead(t *testing.T) {
 		"a release address of another tag": {func(in *Inputs) {
 			in.CITools = strings.Replace(in.CITools, "download/v1.2.3-fork.4/", "download/v1.2.3-fork.3/", 1)
 		}, "names the tag v1.2.3-fork.3, and the row's version is 1.2.3-fork.4"},
-		"an address that is no release asset": {func(in *Inputs) {
+		"a first release address of another tag": {func(in *Inputs) {
+			in.CITools = strings.Replace(in.CITools, "    primary: \"\"\n    primary_digest: 3333", "    primary: https://github.com/example/jj/releases/download/v0.1.0-fork.0/jj.tar.gz\n    primary_digest: 3333", 1)
+		}, "the jj row's primary names the tag v0.1.0-fork.0, and the row's version is 0.1.0-fork.1"},
+		"no address that is a release asset": {func(in *Inputs) {
 			in.CITools = strings.Replace(in.CITools, "https://github.com/github/gh-stack/releases/download/v0.1.0/linux-amd64", "https://example.com/gh-stack", 1)
-		}, "no https://github.com/<owner>/<repo>/releases/download/<tag>/<asset> address"},
+		}, "the gh-stack row names no GitHub release asset in its primary, mirror_from or url"},
 		"a value of two words": {func(in *Inputs) {
 			in.CITools = strings.Replace(in.CITools, "version: leak-check-v1", "version: leak check", 1)
 		}, `LEAK_CHECK_TAG would be "leak check"`},
@@ -123,10 +126,29 @@ func TestBuildArgsRefusesAPinItCannotRead(t *testing.T) {
 	}
 }
 
+// A github:<owner>/<repo>@<version> pin is read from the first GitHub release-asset address among
+// the row's primary, mirror_from and url, in that order, which is the rule ci_tools_github_pin of
+// .github/scripts/ci-tools.sh reads it by: a jj row whose primary names a fork's asset builds that
+// fork, as .github/actions/install-jj installs it, whatever its mirror_from names.
+func TestBuildArgsReadAGithubPinFromTheFirstReleaseAsset(t *testing.T) {
+	in := fixtureInputs(t)
+	in.CITools = strings.Replace(in.CITools, "    primary: \"\"\n    primary_digest: 3333", "    primary: https://github.com/fork/jj/releases/download/v0.1.0-fork.1/jj.tar.gz\n    primary_digest: 3333", 1)
+	args, err := BuildArgs(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range args {
+		if arg.Name == "JJ_TOOL" && arg.Value != "github:fork/jj@0.1.0-fork.1" {
+			t.Errorf("JJ_TOOL = %s, want github:fork/jj@0.1.0-fork.1, the repository of the row's primary", arg.Value)
+		}
+	}
+}
+
 // The tree's own pins make the build arguments, one for each ARG of worker.Dockerfile that comes
-// before its first FROM and has no default, and for no other name: every build that passes them
-// sets each pin the image shares with CI, and none the Dockerfile does not declare.
-func TestBuildArgsOfTheTreeAreTheDockerfilesArgsWithNoDefault(t *testing.T) {
+// before its first FROM and has no default or is one of OutsideReadArgs, and for no other name:
+// every build that passes them sets each pin the image shares with CI, and none the Dockerfile
+// does not declare.
+func TestBuildArgsOfTheTreeAreTheDockerfilesPins(t *testing.T) {
 	in, err := ReadInputs(root)
 	if err != nil {
 		t.Fatal(err)
@@ -141,14 +163,14 @@ func TestBuildArgsOfTheTreeAreTheDockerfilesArgsWithNoDefault(t *testing.T) {
 	}
 	var declared []string
 	for _, arg := range DockerfileArgs(readTree(t, DockerfilePath)) {
-		if arg.Global && !arg.HasDefault {
+		if arg.Global && (!arg.HasDefault || slices.Contains(OutsideReadArgs, arg.Name)) {
 			declared = append(declared, arg.Name)
 		}
 	}
 	slices.Sort(passed)
 	slices.Sort(declared)
 	if !slices.Equal(passed, declared) {
-		t.Errorf("bazel-pins build-args passes %v, and %s declares %v above its first FROM with no default", passed, DockerfilePath, declared)
+		t.Errorf("bazel-pins build-args passes %v, and %s declares %v above its first FROM with no default or as one of %v", passed, DockerfilePath, declared, OutsideReadArgs)
 	}
 }
 
@@ -195,13 +217,13 @@ const ompPinPath = ".omp-pin"
 
 // .omp-pin repeats the omp row of .github/ci-tools.yaml for the readers of the Oh My Pi pin outside
 // this repository (the deployment repository's pin checks, its pin bump and two of its scripts),
-// which read the file at a Legion commit, until they read the row (dispatch://INFRA-7803); no
-// reader in this repository reads it. Its one line is the pin the worker image's OMP_TOOL is,
-// github:<owner>/<repo>@<version> of the repository the row's primary names at the row's version,
-// so a bump of the row that leaves the file at the old build fails here.
+// which read the file at a Legion commit, until they read the row; no reader in this repository
+// reads it. Its one line is the pin the worker image's OMP_TOOL is, the row's
+// github:<owner>/<repo>@<version> as githubTool reads it, so a bump of the row that leaves the file
+// at the old build fails here.
 func TestOmpPinFileNamesTheOmpRow(t *testing.T) {
 	r := reader{rows: ParseRows(readTree(t, CIToolsPath))}
-	pin := r.githubTool("omp", "primary")
+	pin := r.githubTool("omp")
 	if r.err != nil {
 		t.Fatal(r.err)
 	}

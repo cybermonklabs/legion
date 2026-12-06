@@ -1,5 +1,5 @@
-// Command bazel-pins prints the worker image's build arguments from the one place each pin lives
-// (R17 of dispatch://INFRA-7803/spec), one `--build-arg NAME=value` line each:
+// Command bazel-pins prints the worker image's build arguments from the one place each pin lives,
+// one `--build-arg NAME=value` line each:
 //
 //	bazel-pins build-args [-root <the repository's root>]
 //

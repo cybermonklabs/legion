@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,6 +10,11 @@ import (
 	"strings"
 	"testing"
 )
+
+// treeRoot is the repository's root, from this package's directory: go test runs a test there, and
+// Bazel runs it in the same directory of its runfiles tree, which holds the files the go_test's
+// data names.
+var treeRoot = filepath.Join("..", "..", "..", "..")
 
 // writeFile writes text to name under dir and returns its path.
 func writeFile(t *testing.T, dir, name, text string) string {
@@ -246,7 +252,7 @@ func TestUsage(t *testing.T) {
 // since a repository rule runs no built tool: the two lists must be one.
 func TestTheFieldsAreBunInstallsFields(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bazel", "bun", "repositories.bzl"))
+	data, err := os.ReadFile(filepath.Join(treeRoot, "bazel", "bun", "repositories.bzl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,5 +266,92 @@ func TestTheFieldsAreBunInstallsFields(t *testing.T) {
 	}
 	if !slices.Equal(listed, fields) {
 		t.Fatalf("bazel/bun/repositories.bzl's _MANIFEST_FIELDS is %q, and this command writes %q", listed, fields)
+	}
+}
+
+// Bun's bundler reads a linked workspace's sideEffects (a module it does not list leaves a bundle
+// that uses none of the module's exports, and under `false` every module does) and its browser
+// map, and the install reads peerDependenciesMeta and bundleDependencies (or its other spelling,
+// bundledDependencies): the field file keeps each, so a change to one moves it.
+func TestKeepsTheFieldsTheBundlerAndTheInstallRead(t *testing.T) {
+	t.Parallel()
+	manifest := `{
+  "name": "@legion/proof-editor",
+  "scripts": {"build": "bun build"},
+  "sideEffects": ["./src/lib.css"],
+  "browser": {"./src/node.ts": "./src/browser.ts"},
+  "peerDependencies": {"react": "^19"},
+  "peerDependenciesMeta": {"react": {"optional": true}},
+  "bundleDependencies": ["yjs"],
+  "bundledDependencies": ["y-protocols"]
+}`
+	got := fieldsOf(t, manifest)
+	for _, field := range []string{"sideEffects", "browser", "peerDependenciesMeta", "bundleDependencies", "bundledDependencies"} {
+		if !strings.Contains(got, `"`+field+`": `) {
+			t.Errorf("field %s is missing from:\n%s", field, got)
+		}
+	}
+	for _, change := range [][2]string{
+		{`["./src/lib.css"]`, `false`},
+		{`"./src/browser.ts"`, `false`},
+		{`{"optional": true}`, `{"optional": false}`},
+		{`["yjs"]`, `true`},
+		{`["y-protocols"]`, `[]`},
+	} {
+		if moved := fieldsOf(t, strings.Replace(manifest, change[0], change[1], 1)); moved == got {
+			t.Errorf("a change from %s to %s left the field file as it was:\n%s", change[0], change[1], moved)
+		}
+	}
+}
+
+// droppedFields are the top-level fields of a manifest that the field file leaves out, each with
+// what reads it: neither bun install, nor Bun's module resolution, nor its bundler reads one of
+// them in a workspace the manifest is not the one of.
+var droppedFields = map[string]string{
+	"//":          "a note, which nothing reads",
+	"description": "the registry's text for the package, which a publish alone reads",
+	"license":     "the registry's license of the package, which a publish alone reads",
+	"repository":  "the registry's link to the source, which a publish alone reads",
+	"private":     "the refusal of a publish of the package, which a publish alone reads",
+	"files":       "what a pack ships, which a pack of this workspace reads; WHOLE_MANIFEST_READS of .github/scripts/ci-bazel-jobs.test.sh names each target that packs another workspace",
+	"scripts":     "what `bun run` runs in this workspace, whose own targets hold its manifest whole; the install runs none (--ignore-scripts), and WHOLE_MANIFEST_READS names each target that runs another workspace's",
+	"omp":         "Oh My Pi's plugin manifest, which Oh My Pi reads of a plugin it loads; WHOLE_MANIFEST_READS names each target that packs another workspace's plugin",
+}
+
+// Every top-level field of the root manifest and of each workspace manifest it lists is kept
+// (fields) or dropped with its reader (droppedFields): a field a manifest gains fails here until
+// it joins one of the two lists, so leaving a field out of the key of every Bun target outside
+// its workspace is a decision.
+func TestEveryWorkspaceManifestFieldIsKeptOrDropped(t *testing.T) {
+	t.Parallel()
+	root, err := readObject(filepath.Join(treeRoot, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workspaces []string
+	if err := json.Unmarshal(root["workspaces"], &workspaces); err != nil || len(workspaces) == 0 {
+		t.Fatalf("the root package.json lists no workspaces: %v", err)
+	}
+	manifests := []string{"package.json"}
+	for _, workspace := range workspaces {
+		manifests = append(manifests, workspace+"/package.json")
+	}
+	for _, manifest := range manifests {
+		object, err := readObject(filepath.Join(treeRoot, filepath.FromSlash(manifest)))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		for field := range object {
+			if !slices.Contains(fields, field) && droppedFields[field] == "" {
+				t.Errorf("%s: its field %q is neither kept nor dropped: add it to fields here and to _MANIFEST_FIELDS of bazel/bun/repositories.bzl where bun install, Bun's module resolution or its bundler reads it, and to this test's droppedFields, with what reads it, where none of them does",
+					manifest, field)
+			}
+		}
+	}
+	for field := range droppedFields {
+		if slices.Contains(fields, field) {
+			t.Errorf("%q is both kept and dropped", field)
+		}
 	}
 }

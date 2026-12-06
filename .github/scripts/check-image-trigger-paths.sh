@@ -659,7 +659,7 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
             path,
             "that job's pins step runs `bazel-pins build-args` and hands each NAME=value line it "
             "prints to the build as a build argument: the pins the image shares with CI, which "
-            "worker.Dockerfile declares with no default (R17 of dispatch://INFRA-7803/spec). "
+            "worker.Dockerfile declares with no default or with a default that repeats its row. "
             f"{what} So this file's bytes decide the tools the image ships as surely as a COPY "
             "of it would, while the Docker build itself never reads it.",
         )

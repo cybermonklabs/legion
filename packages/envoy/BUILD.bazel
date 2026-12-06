@@ -661,8 +661,8 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips): the vets of the files no CI platform builds (spec R16; the
-# inventory is tools/bazelci/cmd/bazel-tags, whose hostgo.json lists both). The windows vet
+# Job envoy-go (unit envoy-go/skips): the vets of the files no CI platform builds (the inventory of
+# those files is tools/bazelci/cmd/bazel-tags, whose hostgo.json lists both). The windows vet
 # compiles the files of `!unix` and of `!linux && !darwin` in these packages, and internal/cmdtest's
 # through cmd/spec-check's tests (cmdtest's own tests read syscall.Stat_t, which windows lacks).
 # The freebsd vet compiles cmd/cipher's secret_prompt_other_test.go; a windows vet of cmd/cipher

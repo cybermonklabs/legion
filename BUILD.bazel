@@ -407,7 +407,8 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
-# and the step targets of //.github/ci/jobs, whose steps read the same files.
+# the step targets of //.github/ci/jobs, whose steps read the same files, and tools/bazelci/pins's
+# test, which holds the browser image's PGDG_KEY_SHA256 to the pgdg-key row.
 # keep
 exports_files(
     [
@@ -435,6 +436,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
     ],
 )
 

@@ -252,6 +252,14 @@ release` reuses a published release and publishes a draft one, and `tag` accepts
 tag on this commit. Otherwise it bumps from the newest pi-envoy-v* tag over the paths
 $PI_ENVOY_VERSION_ARGS names (the workflow's `env:` says why each is there).
 
+## Why the Envoy plugin's manifest names the packed bundle
+
+The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts (dev
+sessions) load the source without a build. The published tarball ships only the
+self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
+omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job commits
+a version, so the committed manifest keeps whatever it last held.
+
 ## What the Envoy plugin's changelog step renders
 
 This release's own changelog entries, which publish writes into the GitHub release's body.

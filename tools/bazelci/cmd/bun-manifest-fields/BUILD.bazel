@@ -16,6 +16,11 @@ go_binary(
 go_test(
     name = "bun-manifest-fields_test",
     srcs = ["main_test.go"],
-    data = ["//bazel/bun:repositories.bzl"],  # keep
+    data = [
+        # The field list's twin, and the root manifest with every workspace manifest it lists,
+        # whose top-level fields the test holds to the fields kept and dropped.
+        "//:bun_frozen_install_inputs",  # keep
+        "//bazel/bun:repositories.bzl",  # keep
+    ],
     embed = [":bun-manifest-fields_lib"],
 )

@@ -6,8 +6,10 @@ body: |-
   uv, Bazelisk, Bazel, Oh My Pi, gh, gh-stack, Node, the PostgreSQL apt key, the leak check's tag
   and GNU tar) now has its pin in one place: its row of `.github/ci-tools.yaml`, `.bun-version`,
   or `go.work` and `MODULE.bazel.lock` for Go. `packages/daemon/docker/worker.Dockerfile` declares
-  those `ARG`s with no default, so a build of it outside this repository's workflows passes the
-  lines `go run ./tools/bazelci/cmd/bazel-pins build-args` prints, and a build without them fails.
+  those `ARG`s with no default but `JJ_TOOL`, `NODE_VERSION` and `NODE_SHA256`, whose defaults
+  repeat their rows for readers outside this repository, so a build of it outside this
+  repository's workflows passes the lines `go run ./tools/bazelci/cmd/bazel-pins build-args`
+  prints, and a build without them fails.
   `.claude-code-pin` is gone, and the `claude-code` row holds its pin. The `omp` row holds the Oh
   My Pi pin, and `.omp-pin` repeats it, still the one line `github:<owner>/oh-my-pi@<version>`,
   for readers outside this repository until they read the row; nothing in this repository reads

@@ -92,7 +92,7 @@ jobs:
       BAZEL_TARGETS_3: >-
         //packages/envoy/cmd/dispatch:dispatch
         //packages/envoy/cmd/listener:listener
-      # The compile-only targets of spec R16: tests built under a transition to the race detector
+      # The compile-only targets: tests built under a transition to the race detector
       # and not run, for the race_enabled_test.go files no race unit compiles (bazel-tags, the
       # inventory, is tools/bazelci/cmd/bazel-tags). Each is tagged manual, and envoy-go's legs
       # subtract it.

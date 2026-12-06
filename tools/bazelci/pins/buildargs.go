@@ -3,7 +3,6 @@ package pins
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,13 +78,12 @@ const goSDKFact = "@@rules_go+//go:extensions.bzl%go_sdk"
 //   - BUN_VERSION: .bun-version.
 //   - MISE_VERSION and MISE_SHA256: the mise row's version, with the `v` of the release tag the
 //     Dockerfile's address takes, and its digest.
-//   - JJ_TOOL and JJ_SHA256: github:<owner>/<repo>@<version> of the jj row (the repository is
-//     the one its mirror_from names) and its primary_digest, the archive's.
+//   - JJ_TOOL and JJ_SHA256: github:<owner>/<repo>@<version> of the jj row (githubTool says which
+//     address names the repository) and its primary_digest, the archive's.
 //   - GH_TOOL and GH_SHA256: gh@<version> of the gh row, and its digest.
-//   - GH_STACK_TOOL and GH_STACK_SHA256: github:<owner>/<repo>@<version> of the gh-stack row (the
-//     repository its url names), and its digest.
-//   - OMP_TOOL and OMP_SHA256: github:<owner>/<repo>@<version> of the omp row (the repository its
-//     primary names), and its digest.
+//   - GH_STACK_TOOL and GH_STACK_SHA256: github:<owner>/<repo>@<version> of the gh-stack row, and
+//     its digest.
+//   - OMP_TOOL and OMP_SHA256: github:<owner>/<repo>@<version> of the omp row, and its digest.
 //   - BAZELISK_VERSION, BAZELISK_SHA256, BAZEL_VERSION and BAZEL_SHA256: the bazelisk and bazel
 //     rows.
 //   - LEAK_CHECK_TAG: the leak-check row's version.
@@ -110,10 +108,10 @@ func BuildArgs(in Inputs) ([]BuildArg, error) {
 		{"BUN_VERSION", bun},
 		{"MISE_VERSION", "v" + r.field("mise", "version")},
 		{"MISE_SHA256", r.digest("mise", "digest")},
-		{"JJ_TOOL", r.githubTool("jj", "mirror_from")},
+		{"JJ_TOOL", r.githubTool("jj")},
 		{"GH_TOOL", "gh@" + r.field("gh", "version")},
-		{"GH_STACK_TOOL", r.githubTool("gh-stack", "url")},
-		{"OMP_TOOL", r.githubTool("omp", "primary")},
+		{"GH_STACK_TOOL", r.githubTool("gh-stack")},
+		{"OMP_TOOL", r.githubTool("omp")},
 		{"OMP_SHA256", r.digest("omp", "digest")},
 		{"JJ_SHA256", r.digest("jj", "primary_digest")},
 		{"GH_SHA256", r.digest("gh", "digest")},
@@ -178,23 +176,32 @@ func (r *reader) digest(row, field string) string {
 	return value
 }
 
-// githubTool is the github:<owner>/<repo>@<version> pin of a row whose field is the address of
-// one of its release assets, tagged `v` and the row's version: the shape the Dockerfile's tools
-// stage reads its pins in, as mise's github backend does.
-func (r *reader) githubTool(row, field string) string {
-	address := r.field(row, field)
+// githubAddressFields are the fields of a row that githubTool reads a release asset's address
+// from, in the order it reads them.
+var githubAddressFields = []string{"primary", "mirror_from", "url"}
+
+// githubTool is a row's github:<owner>/<repo>@<version> pin, the shape the Dockerfile's tools
+// stage reads its pins in, as mise's github backend does: the repository of the first of the row's
+// primary, mirror_from and url that is a GitHub release-asset address, at the row's version. That
+// address's tag must be `v` and the version. ci_tools_github_pin of .github/scripts/ci-tools.sh
+// reads a row by this same rule.
+func (r *reader) githubTool(row string) string {
 	version := r.field(row, "version")
-	if address == "" || version == "" {
+	if version == "" {
 		return ""
 	}
-	match := releaseAsset.FindStringSubmatch(address)
-	if match == nil {
-		return r.fail("%s: the %s row's %s is %s, which is no https://github.com/<owner>/<repo>/releases/download/<tag>/<asset> address", CIToolsPath, row, field, address)
+	found, _ := rowNamed(r.rows, row)
+	for _, field := range githubAddressFields {
+		match := releaseAsset.FindStringSubmatch(found.Fields[field])
+		if match == nil {
+			continue
+		}
+		if match[3] != "v"+version {
+			return r.fail("%s:%d: the %s row's %s names the tag %s, and the row's version is %s, whose tag is v%s", CIToolsPath, found.Line, row, field, match[3], version, version)
+		}
+		return "github:" + match[1] + "/" + match[2] + "@" + version
 	}
-	if tag, err := url.PathUnescape(match[3]); err != nil || tag != "v"+version {
-		return r.fail("%s: the %s row's %s names the tag %s, and the row's version is %s, whose tag is v%s", CIToolsPath, row, field, match[3], version, version)
-	}
-	return "github:" + match[1] + "/" + match[2] + "@" + version
+	return r.fail("%s:%d: the %s row names no GitHub release asset in its primary, mirror_from or url, so it has no github:<owner>/<repo>@<version> pin", CIToolsPath, found.Line, row)
 }
 
 // goPin reads go.work's Go release and the SHA-256 of its linux-amd64 archive from the lock.

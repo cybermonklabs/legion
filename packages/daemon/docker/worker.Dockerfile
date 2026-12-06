@@ -113,9 +113,9 @@
 # with --pod-safety), which names no model, provider or route.
 
 # THE PINS THIS IMAGE SHARES WITH CI. Each tool the image and a CI job both use has its version,
-# its address and its digest in one place (R17 of dispatch://INFRA-7803/spec): its row of
-# .github/ci-tools.yaml, go.work's `go` line with MODULE.bazel.lock's Go SDK, or .bun-version.
-# Each ARG below with no default is one of those pins. Every build of this image passes them:
+# its address and its digest in one place: its row of .github/ci-tools.yaml, go.work's `go` line
+# with MODULE.bazel.lock's Go SDK, or .bun-version. Each ARG below with no default is one of those
+# pins. Every build of this image passes them:
 # .github/workflows/worker-image.yaml (which release.yaml calls) and //packages/daemon:worker_image
 # hand docker the `--build-arg NAME=value` lines `bazel-pins build-args`
 # (tools/bazelci/cmd/bazel-pins) prints from those places, so a pin moves in its place alone and
@@ -123,7 +123,11 @@
 # first stage that checks one. An ARG here that keeps a default is a pin of this image alone, which
 # no CI job installs, and its default is its one place; tools/bazelci/pins's
 # TestNoWorkerArgHoldsAPinOfARow fails on a default here that holds a pin a row or MODULE.bazel
-# names.
+# names. JJ_TOOL, NODE_VERSION and NODE_SHA256 are the exceptions, tools/bazelci/pins's
+# OutsideReadArgs: readers outside this repository parse their `ARG NAME=value` lines, so each
+# keeps a default that repeats its row's value, as `bazel-pins build-args` prints it, until those
+# readers read the rows. Every build still passes all three, and
+# TestOutsideReadDefaultsAreTheirBuildArgs holds each default to its row.
 # Bun: the version .bun-version pins.
 ARG BUN_VERSION
 # mise: the mise row's version as the release tag names it (v<version>), and its digest, the
@@ -138,7 +142,7 @@ ARG MISE_SHA256
 # it at /opt/legion/gh-extensions/gh-stack, and the shim links it into gh's extension directory
 # under each role's data home (podsafety.EnsureGhExtensions), where gh reads extensions and
 # nowhere else.
-ARG JJ_TOOL
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
 ARG GH_TOOL
 ARG GH_STACK_TOOL
 ARG OMP_TOOL
@@ -181,8 +185,8 @@ ARG GOPLS_VERSION=0.23.0
 ARG UV_VERSION
 ARG UV_SHA256
 # Node 24 LTS: the node row.
-ARG NODE_VERSION
-ARG NODE_SHA256
+ARG NODE_VERSION=24.22.1
+ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
 # Chromium for Testing is pinned separately from Debian's chromium package because it carries the
 # Chrome Root Store revision that distrusts the compromised emSign root. Its SHA-256 is for
 # chrome-linux64.zip from Chrome for Testing's public release archive. It is a pin of this image

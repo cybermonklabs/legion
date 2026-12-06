@@ -82,9 +82,11 @@
 #      the -aarch64 clause below.
 #      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
-#      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
-#      default and each build passes the values `bazel-pins build-args` reads here, so no copy of
-#      a row's version or digest is left for this gate to hold equal to it.
+#      My Pi, bazelisk and Bazel from these rows too: each build passes the values
+#      `bazel-pins build-args` reads here. The copies of a row's value that files keep — the
+#      worker image's JJ_TOOL, NODE_VERSION and NODE_SHA256 defaults and .omp-pin, for readers
+#      outside this repository, and the browser image's PGDG_KEY_SHA256, which its build reads —
+#      are held equal to their rows by tools/bazelci/pins's tests, not by this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on

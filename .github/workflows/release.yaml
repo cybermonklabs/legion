@@ -49,8 +49,7 @@ on:
       # the worker image, which reads both (worker_image below).
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below), and the pins its build passes,
-      # which bazel-pins reads from the manifest and the lock.
+      # The worker image's remaining inputs (worker_image below), its pins' sources among them.
       - ".github/ci-tools.yaml"
       - "MODULE.bazel.lock"
       - "tools/bazelci/pins/**"
@@ -361,14 +360,10 @@ jobs:
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
 
+      # why: .github/ci-notes/release.md#why-the-envoy-plugins-manifest-names-the-packed-bundle
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
         run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
           jq '.omp.extensions = ["dist/envoy.js"]' \
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json

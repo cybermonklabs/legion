@@ -214,7 +214,7 @@ jobs:
       # internal/runtime/sandbox's uv link-mode test installs a wheel with the uv the worker image
       # ships, and refuses on GitHub Actions without one (.github/actions/install-uv). The action
       # takes that uv from the `uv` row of .github/ci-tools.yaml, the row the image's build takes
-      # its UV_VERSION and UV_SHA256 from; main's #3280 moved the address and the checksum there.
+      # its UV_VERSION and UV_SHA256 from, which holds the address and the checksum.
       - uses: ./.github/actions/install-uv
 
       # The NATS tests of the plain step's packages (internal/admit, internal/natsauth,

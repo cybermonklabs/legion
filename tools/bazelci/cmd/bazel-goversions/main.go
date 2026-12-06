@@ -1,4 +1,4 @@
-// Command bazel-goversions is R19's comparison (dispatch://INFRA-7803/spec#b-rc-go-versions): for
+// Command bazel-goversions compares the Go module versions of each Go recipe with Bazel's: for
 // each recipe that builds a Go binary a release or an image ships, it lists the module versions the
 // recipe's build selects (`go list -deps` of the recipe's packages, with its GOWORK, GOFLAGS,
 // CGO_ENABLED and GOOS) and the version Bazel resolves for each (`bazel mod show_repo` of the

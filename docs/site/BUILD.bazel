@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")
 
@@ -20,6 +20,22 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
     ],
+)
+
+# Job docs (unit docs/docs): the skills generator's test (`bun test` of
+# generators/test/legion-skills.test.ts), which runs generators/legion-skills.ts over skills trees
+# of its own: the generator reads the files //skills:skill_files globs and no other. It imports
+# node: and bun: alone.
+bun_test(
+    name = "bun_test",
+    srcs = ["generators/test/legion-skills.test.ts"],
+    data = [
+        "generators/legion-skills.ts",
+        "repo-paths.ts",
+        "//.github/scripts:repo-paths.sh",
+    ],
+    install = False,
+    script = None,
 )
 
 # Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job

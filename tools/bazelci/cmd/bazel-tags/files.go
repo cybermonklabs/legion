@@ -14,8 +14,8 @@ import (
 	"strings"
 )
 
-// goFile is one Go file R16 covers: a file of a module of the root go.work, outside testdata
-// and the paths Gazelle excludes, whose constraint is not `ignore`.
+// goFile is one Go file the inventory covers: a file of a module of the root go.work, outside
+// testdata and the paths Gazelle excludes, whose constraint is not `ignore`.
 type goFile struct {
 	Path       string // slash path from the repository root
 	Constraint string // its //go:build expression, "" for none; its name's _GOOS/_GOARCH is in Path
@@ -47,7 +47,7 @@ func workModules(root string) ([]string, error) {
 	return dirs, nil
 }
 
-// listFiles is every file R16 covers in the modules.
+// listFiles is every file the inventory covers in the modules.
 func listFiles(root string, modules []string) ([]goFile, error) {
 	excl := newExcluder(root)
 	var files []goFile

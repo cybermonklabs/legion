@@ -1,9 +1,8 @@
 // Package pins reads the pins of the tools that the worker image and a CI job both use, from the
-// one place each lives (R17 of dispatch://INFRA-7803/spec): a row of .github/ci-tools.yaml, or
-// go.work's `go` line with MODULE.bazel.lock's Go SDK for Go, and .bun-version for Bun. It makes
-// the worker image's build arguments from them (BuildArgs, which `bazel-pins build-args` prints),
-// and lists each ARG default of packages/daemon/docker/worker.Dockerfile that still holds such a
-// pin (Inventory).
+// one place each lives: a row of .github/ci-tools.yaml, or go.work's `go` line with
+// MODULE.bazel.lock's Go SDK for Go, and .bun-version for Bun. It makes the worker image's build
+// arguments from them (BuildArgs, which `bazel-pins build-args` prints), and lists each ARG
+// default of packages/daemon/docker/worker.Dockerfile that still holds such a pin (Inventory).
 package pins
 
 import "strings"
@@ -11,8 +10,9 @@ import "strings"
 // Row is one row of .github/ci-tools.yaml: a `  - name: <name>` line and the indented
 // `key: value` lines under it.
 //
-// ParseRows reads the rows line by line, as bazel/bun/repositories.bzl's _tool_row does, so the
-// repository rules (ci_tool, bun_toolchain) and bazel-pins take a row the same way.
+// ParseRows reads the rows line by line, as bazel/bun/repositories.bzl's _tool_row does, so
+// bun_toolchain, the repository rule that reads the bun rows with _tool_row, and bazel-pins take a
+// row the same way.
 // testdata/rows.yaml and testdata/rows.golden.json are the one golden both readers are held to:
 // TestRowsGolden here and //bazel/bun:tool_row_test there.
 type Row struct {

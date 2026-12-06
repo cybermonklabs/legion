@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// The drill file of c-build-tags' second control: no tag set meets its constraint, so not even
+// A drill file no configuration compiles: no tag set meets its constraint, so not even
 // the Darwin vet, which runs under every tag the module names, compiles it.
 const neverBuilt = "//go:build cachedrillneverbuilt && !cachedrillneverbuilt\n\npackage runnerlog\n"
 
@@ -162,8 +162,8 @@ func TestTagsPrintsNothingWhenEveryFileCompiles(t *testing.T) {
 	}
 }
 
-// A plain tag no configuration sets is compiled by the Darwin vet under every tag; without that
-// entry (c-build-tags' first control) the file is printed.
+// A plain tag no configuration sets is compiled by the Darwin vet under every tag; with that entry
+// left out (-without) the file is printed.
 func TestTagsCountsTheDarwinVetAndLeavesOutANamedEntry(t *testing.T) {
 	root := fixtureRepo(t, map[string]string{drill: plainTag})
 	src := fixtureSources(t, root, fixtureUnits, runnerlogQueries, []string{"--config=ci"})
@@ -266,8 +266,8 @@ func TestTagsTakesAnEntrysPlatformsInSortedOrder(t *testing.T) {
 	}
 }
 
-// The committed hostgo.json reads, and names each target the plan lists and the two cross vets
-// packages/envoy/BUILD.bazel adds for R16.
+// The committed hostgo.json reads, and names each host go target the required jobs run, the two
+// cross vets of packages/envoy/BUILD.bazel among them.
 func TestTheHostGoListReads(t *testing.T) {
 	entries, err := readHostGo("hostgo.json")
 	if err != nil {

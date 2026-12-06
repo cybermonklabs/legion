@@ -67,13 +67,15 @@ jobs:
       # The database the screenshots' Dispatch boots on (the postgres service below), which the
       # site's target reads through --test_env.
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
-      # screenshots, a unit of their own so the uploads of what the build writes, and the
-      # private-names job's download and check, run where it ran. docs-pages.yaml's call passes no
-      # ci-ok-changes, lists no unit, and builds both targets whole (the last Bazel step below).
+      # ci.yaml's docs job: the typecheck and the skills generator's test with the job's step
+      # files, and the site's build and screenshots, a unit of their own so the uploads of what
+      # the build writes, and the private-names job's download and check, run where it ran.
+      # docs-pages.yaml's call passes no ci-ok-changes, lists no unit, and builds the typecheck
+      # and the site whole (the last Bazel step below).
       BAZEL_UNIT: docs/docs
       BAZEL_TARGETS: >-
         //docs/site:typecheck
+        //docs/site:bun_test
         //.github/ci/jobs:docs_steps
       BAZEL_UNIT_2: docs/site
       BAZEL_TARGETS_2: //docs/site:build

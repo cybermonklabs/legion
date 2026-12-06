@@ -174,8 +174,8 @@
 #       `jj` row of .github/ci-tools.yaml pins, which is where
 #       .github/actions/install-jj reads an installed jj from, and prints the path and the
 #       file's sha256. That directory is derived from the row, github:<owner>/<repo>@<version>
-#       of the repository its mirror_from names, as that action derives the spec it installs,
-#       rather than written here, so a row that moves to another fork moves the seed with it.
+#       as ci_tools_github_pin reads it, as that action derives the spec it installs, rather
+#       than written here, so a row that moves to another fork moves the seed with it.
 #       Measured in this issue's pod: with
 #       `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file of
 #       mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0

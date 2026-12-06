@@ -263,7 +263,7 @@ go_test_part(
 )
 
 # Job envoy-go-build (unit envoy-go-build/compile-only): pmdoc's tests built with the race detector
-# and not run, so race_enabled_test.go compiles in a required target (spec R16): no race unit runs
+# and not run, so race_enabled_test.go compiles in a required target: no race unit runs
 # this package. A build target, tagged manual: envoy-go's legs leave it out of the tests they run.
 # keep
 go_test_part(

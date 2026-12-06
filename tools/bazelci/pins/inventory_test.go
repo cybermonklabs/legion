@@ -3,6 +3,7 @@ package pins
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,20 +22,90 @@ func readTree(t *testing.T, path string) string {
 	return string(data)
 }
 
-// The inventory of R17: no ARG of the worker image's Dockerfile defaults a pin of a tool whose pin
-// lives in a row of .github/ci-tools.yaml or in MODULE.bazel. Each such ARG takes its value from
-// the build, which reads it from that place (`bazel-pins build-args`), so a pin moves in one place.
+// No ARG of the worker image's Dockerfile defaults a pin of a tool whose pin lives in a row of
+// .github/ci-tools.yaml or in MODULE.bazel, but the ARGs of OutsideReadArgs. Each such ARG takes
+// its value from the build, which reads it from that place (`bazel-pins build-args`), so a pin
+// moves in one place.
 func TestNoWorkerArgHoldsAPinOfARow(t *testing.T) {
-	findings := Inventory(readTree(t, DockerfilePath), readTree(t, CIToolsPath), readTree(t, ModulePath))
-	if len(findings) == 0 {
-		return
+	var lines []string
+	for _, finding := range Inventory(readTree(t, DockerfilePath), readTree(t, CIToolsPath), readTree(t, ModulePath)) {
+		if !slices.Contains(OutsideReadArgs, finding.Arg.Name) {
+			lines = append(lines, finding.String())
+		}
 	}
-	lines := make([]string, len(findings))
-	for i, finding := range findings {
-		lines[i] = finding.String()
+	if len(lines) > 0 {
+		t.Errorf("%d ARG defaults of %s hold a pin that a pin source holds; drop each default, and pass the value with bazel-pins build-args:\n%s",
+			len(lines), DockerfilePath, strings.Join(lines, "\n"))
 	}
-	t.Errorf("%d ARG defaults of %s hold a pin that a pin source holds; drop each default, and pass the value with bazel-pins build-args:\n%s",
-		len(findings), DockerfilePath, strings.Join(lines, "\n"))
+}
+
+// Each ARG of OutsideReadArgs keeps a default above the Dockerfile's first FROM, and that default
+// is the value `bazel-pins build-args` passes for it: a bump of its row that leaves the default at
+// the old value fails here, naming the row.
+func TestOutsideReadDefaultsAreTheirBuildArgs(t *testing.T) {
+	in, err := ReadInputs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := BuildArgs(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed := map[string]string{}
+	for _, arg := range args {
+		passed[arg.Name] = arg.Value
+	}
+	declared := map[string]Arg{}
+	for _, arg := range DockerfileArgs(readTree(t, DockerfilePath)) {
+		if arg.Global {
+			declared[arg.Name] = arg
+		}
+	}
+	rows := ParseRows(in.CITools)
+	module := readTree(t, ModulePath)
+	for _, name := range OutsideReadArgs {
+		_, source, _ := pinSource(name, rows, module)
+		value, ok := passed[name]
+		if !ok {
+			t.Errorf("bazel-pins build-args passes no %s, which readers outside this repository parse out of %s", name, DockerfilePath)
+			continue
+		}
+		arg, ok := declared[name]
+		switch {
+		case !ok:
+			t.Errorf("%s declares no ARG %s above its first FROM, which readers outside this repository parse: declare it with the default %s, from %s",
+				DockerfilePath, name, value, source)
+		case !arg.HasDefault || arg.Default != value:
+			t.Errorf("%s:%d: ARG %s defaults to %q, and bazel-pins build-args passes %s=%s from %s: write that value as the default, which readers outside this repository parse",
+				DockerfilePath, arg.Line, name, arg.Default, name, value, source)
+		}
+	}
+}
+
+// browserDockerfilePath is the browser image's Dockerfile, from the repository's root.
+const browserDockerfilePath = ".github/docker/browser.Dockerfile"
+
+// The browser image checks the apt.postgresql.org key the worker image checks, against the
+// default of its own ARG PGDG_KEY_SHA256, and that default is the pgdg-key row's digest. It is no
+// build argument: .github/workflows/browser-image.yaml builds and pushes only when the hash of
+// the recipe (.github/scripts/ci_images.py's recipe_sha256: the Dockerfile, its context directory
+// and the workflow) moves, so a value passed in from the row would leave that hash, and the image
+// the row's consumers pin, as they were.
+func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
+	row, ok := rowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
+	if !ok || row.Fields["digest"] == "" {
+		t.Fatalf("%s holds no pgdg-key row with a digest", CIToolsPath)
+	}
+	var found []Arg
+	for _, arg := range DockerfileArgs(readTree(t, browserDockerfilePath)) {
+		if arg.Name == "PGDG_KEY_SHA256" {
+			found = append(found, arg)
+		}
+	}
+	if len(found) != 1 || found[0].Default != row.Fields["digest"] {
+		t.Errorf("%s declares ARG PGDG_KEY_SHA256 as %+v, and the pgdg-key row of %s (line %d) holds the digest %s: write that digest as the one ARG's default",
+			browserDockerfilePath, found, CIToolsPath, row.Line, row.Fields["digest"])
+	}
 }
 
 // The inventory reads a tool from an ARG's name, and a row or MODULE.bazel names it.
