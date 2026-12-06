@@ -101,7 +101,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
 			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
-		Recovery: bindRecoveryRoute(recoveryHandle[statusChangeRecovery]{server: s, resumes: true}, s.patchIssueV2, s.replayStatusChange, s.refuseStatusChangeKey).
+		Recovery: bindRecoveryRoute(recoveryHandle[statusChangeRecovery]{server: s, repeat: replayResumes}, s.patchIssueV2, s.replayStatusChange, s.refuseStatusChangeKey).
 			onlyWhen(patchIssueHasStatusChange),
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},

@@ -15,18 +15,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recoveryPoint is the state a keyed message, broadcast, comment or status change commits with
-// its write. The route's writer and readers use the same T, fixed by bindRecoveryRoute.
+// recoveryPoint is the state a keyed message, broadcast, comment, upload or status change commits
+// with its write. The route's writer and readers use the same T, fixed by bindRecoveryRoute.
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery
 }
 
 // recoveryHandle owns the stored shape of T. The route binding supplies it to the writer and
 // uses it to decode the point before calling the route's replay or refusal code.
 type recoveryHandle[T recoveryPoint] struct {
-	server  *server
-	resumes bool
+	server *server
+	repeat recoveryReplay
 }
+
+// recoveryReplay is how a repeat of a route that keeps a recovery point is answered. One value
+// holds the choice, so no handle both resumes and replays a kept answer: a route that resumes is
+// handed no kept answer (answerHeldKey).
+type recoveryReplay int
+
+const (
+	// replayFromPoint answers from the point: whatever the write still owes put on its way, then
+	// what it made read again as it stands now. A write that delivers to sessions answers so.
+	replayFromPoint recoveryReplay = iota
+	// replayKeptAnswer answers with the success the key kept, as a keyed answer is replayed
+	// (replayStoredAnswer), with its status, headers and successor values, and reads the point
+	// only when no kept success remains. An upload, which owes nothing once it commits, answers so.
+	replayKeptAnswer
+	// replayResumes takes over a key whose holder is gone before its point's mark, as a new
+	// attempt that runs the steps the point does not hold (keyedRoute.resumes): the status
+	// change, whose steps each commit.
+	replayResumes
+)
 
 // recoveryRoute keeps the handler and keyed callbacks together once their point type is erased.
 type recoveryRoute struct {
@@ -47,16 +66,19 @@ func bindRecoveryRoute[T recoveryPoint](
 	replay func(http.ResponseWriter, *http.Request, T, []byte),
 	refuse func(http.ResponseWriter, *http.Request, error, *T, error),
 ) recoveryRoute {
-	keyed := keyedRoute{
-		resumes: handle.resumes,
-		replay: func(w http.ResponseWriter, r *http.Request, raw json.RawMessage, stored []byte) {
-			point, err := handle.decode(raw)
-			if err != nil {
-				handle.server.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
-				return
-			}
-			replay(w, r, point, stored)
-		},
+	var keyed keyedRoute
+	keyed.resumes = handle.repeat == replayResumes
+	keyed.replay = func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if handle.repeat == replayKeptAnswer && stored != nil {
+			handle.server.replayStoredAnswer(w, r, keyed, held, false)
+			return
+		}
+		point, err := handle.decode(held.recovery)
+		if err != nil {
+			handle.server.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
+			return
+		}
+		replay(w, r, point, stored)
 	}
 	if refuse != nil {
 		keyed.refuse = func(w http.ResponseWriter, r *http.Request, err error, raw json.RawMessage) {

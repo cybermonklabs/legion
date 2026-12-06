@@ -89,6 +89,8 @@ import (
 //     whose mentions deliver it. Their first answer shows deliveries the repeat must report as they
 //     stand now. A delivery a dead process owed is made once whether anyone asks again or not: the
 //     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
+//   - An upload keeps its artifact id and version number in its recovery point. A repeat
+//     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
 //   - A write made of steps that each commit in a transaction of their own, the status change
 //     (status_change.go), keeps its progress as its recovery point instead: each step adds what it
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
@@ -169,11 +171,13 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 // it puts on its way whatever the write still owes, then answers what the write made as it stands
 // now, with the status the route's write answers - a stale success, in
 // Google AIP-155's words, never a second write. The status change's replay answers what its steps
-// stored instead, each issue as its step's write answered it (replayStatusChange). stored is the
-// first answer's body, or nil in five cases: when the first request never answered, when it
-// answered a refusal, when it answered more than a key keeps (storedSuccess), when a delete ended
-// the success it answered (answerEndedByDelete), and on a route that resumes (answerHeldKey).
-type keyedReplay func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte)
+// stored instead, each issue as its step's write answered it (replayStatusChange). held is the
+// key's row, including its recovery point and the metadata needed to replay a kept answer
+// (replayKeptAnswer). stored is the first answer's body, or nil in five cases: when the first
+// request never answered, when it answered a refusal, when it answered more than a key keeps
+// (storedSuccess), when a delete ended the success it answered (answerEndedByDelete), and on a
+// route that resumes (answerHeldKey).
+type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 // keyedRoute is what the keyed layer knows of a keyed route. For a route that commits a recovery
 // point, bindRecoveryRoute supplies its keyedReplay and whether a repeat resumes the route's write
@@ -1119,8 +1123,8 @@ func (s *server) claimRequestKey(
 // refusal.
 //
 // A recovery replay answers what the write made as it stands now and keeps beside it the
-// replayKeptMembers of the stored answer (writeRefreshed). An answer a delete ended
-// (answerEndedByDelete) lends it none of them: the replay is handed no stored answer, as when
+// replayKeptMembers of the stored answer (writeRefreshed), or, for an upload, the stored answer
+// whole. An answer a delete ended (answerEndedByDelete) is not passed to the replay, as when
 // the first request never answered. The status change's replay, on the one route that resumes,
 // answers what its steps stored instead, each issue as its step's write answered it
 // (replayStatusChange), and is handed no stored answer.
@@ -1151,7 +1155,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.replay(w, r, held.recovery, stored)
+		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case keyInFlight:
@@ -1294,9 +1298,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // header its handler set, and its body; on /api/v1, with the Link the first answer carried, from
 // the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
-// order and no stored value reaches the client. held is keyAnswered, so its status is set. An
-// answer the key did not keep, and one a delete ended (ended, answerEndedByDelete), is answered
-// ANSWER_NOT_KEPT under the first answer's status instead, saying which of the two it is and
+// order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
+// success a route that replays its kept answer passes, replayKeptAnswer). An answer the key did not keep, and one a delete ended
+// (ended, answerEndedByDelete), is answered ANSWER_NOT_KEPT under the first answer's status instead,
+// saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that
 // wrote ran, and its caller reads what it wrote to see the answer, where one that wrote nothing
 // can be sent again under a new key and answered afresh. A client takes a replayed 2xx reading

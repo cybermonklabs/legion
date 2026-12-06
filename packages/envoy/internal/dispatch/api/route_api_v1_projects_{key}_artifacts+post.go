@@ -9,9 +9,11 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/projects/{key}/artifacts",
 	Auth:        authAny,
 	Description: "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are.",
-	Handler:     (*server).uploadProjectArtifact,
-	Successor:   successorIs(http.MethodPost, "/projects/{key}/artifacts"),
-	WriteClass:  scopeProject,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifact, s.replayUpload(replayBodyV1), nil)
+	},
+	Successor:  successorIs(http.MethodPost, "/projects/{key}/artifacts"),
+	WriteClass: scopeProject,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true,
