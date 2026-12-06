@@ -507,9 +507,9 @@ var askEventKinds = func() map[string]bool {
 
 // postBodyEventKinds is the kind of post each event kind's payload is about: the kind whose
 // table the payload's `id` names, and whose own body the payload carries under `body`. They are
-// what attachPostMarks marks: every other kind of either post carries no body of its own. The
-// receipts carry no text of the post at all (comment.delivery, message.delivery, message.accepted,
-// whose payload names the message under message_id and holds no text of it), and a delete event
+// what attachPostMarks marks: every other kind of either post carries no body of its own.
+// Receipts carry no text of the post (comment.delivery, message.delivery, message.accepted and
+// message.withdrawn). The message receipts name the message under message_id. A delete event
 // (comment.deleted, message.deleted) is built from the post with its body cleared and carries no
 // text of the post a reply answers either (deleteEventReplyBlock). The other events of a reply
 // also carry the text of the post it answers, which the event log keeps (reply_body and
