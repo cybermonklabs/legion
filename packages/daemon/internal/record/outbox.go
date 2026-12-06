@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -2086,14 +2086,15 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // workspace").
 //
 // ReadScope is the scope of the read the release's workspace check made before the teardown, in
-// the words the daemon's lines name a read's scope by (internal/daemon's readScope):
-// ReadScopeAllHeads for the pod's launcher's read of every head of the disk, which a release of a
-// pod a project's pause holds or one of its stops covers makes (IssueWorkspaceCheck.AllHeads, R7
-// of dispatch://INFRA-6576), and ReadScopeOrdinary for the read of the work under working copies
-// and bookmarks. The teardown names it in its line, with the pod and what the read found. "" is a
-// release whose check read no disk (the release of a pod no claim owns whose Sandbox keeps the
-// volume), and on an idle release's row one the release before wrote, whose check made the
-// ordinary read. A release before this field refuses a row that carries it
+// the words the daemon's lines name a read's scope by (shimwire.ReadScope):
+// shimwire.ReadScopeAllHeads for the pod's launcher's read of every head of the disk, which a
+// release of a pod a project's pause holds or one of its stops covers makes
+// (IssueWorkspaceCheck.AllHeads), and shimwire.ReadScopeOrdinary for the read of the work under
+// working copies and bookmarks. The teardown names it in its line, with the pod and what the read
+// found. "" is a release whose check read no disk (the release of a pod no claim owns whose Sandbox
+// keeps the volume), and on an idle release's row one the release before wrote, whose check made
+// the ordinary read. No row carries shimwire.ReadScopeUnrecorded, which is only a word of the
+// teardown's line. A release before this field refuses a row that carries it
 // (DisallowUnknownFields), so the way back of 20261205195710_pause_stop_pod takes the key off each
 // queued issue_release row; the release before then names no scope.
 type IssueRelease struct {
@@ -2103,17 +2104,6 @@ type IssueRelease struct {
 	PodUID         string `json:"podUid,omitempty"`
 	ReadScope      string `json:"readScope,omitempty"`
 }
-
-// The scopes of the read before a release's teardown (IssueRelease.ReadScope), in the words the
-// lines that name a read use (runtime.ReadAttrs).
-const (
-	ReadScopeAllHeads = runtime.ReadScopeAllHeads
-	ReadScopeOrdinary = runtime.ReadScopeOrdinary
-	// ReadScopeUnrecorded is no scope a row carries: it is how the teardown's line names the scope
-	// of a row that binds a pod and names no scope, which the release before ReadScope wrote over
-	// its launcher's read (internal/daemon's teardownScope).
-	ReadScopeUnrecorded = "unrecorded"
-)
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
@@ -3803,9 +3793,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
 		}
-		if value.ReadScope != "" && value.ReadScope != ReadScopeAllHeads && value.ReadScope != ReadScopeOrdinary {
+		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
 			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
-				ReadScopeAllHeads, ReadScopeOrdinary, value.ReadScope)
+				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {

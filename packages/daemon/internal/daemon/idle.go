@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -34,8 +35,9 @@ const idleTickInterval = time.Minute
 // that Sandbox holds, or that the runtime cannot say (runtime.IssuePodReader), and whether the
 // runtime keeps the issue's volume for its next pod (runtime.IssueVolumeReader). It is the one
 // test of whether a runtime runs a pod per issue, so every rule that asks it gives one answer: the
-// idle pass and its release (attachIdleRelease, outbox.issueSandboxName), whether an issue holds
-// its workspace (workspaceHeldBy) and the rename pass's live-pod rules (bootKeep, podEndKeep).
+// idle pass and its release (attachIdleRelease, outbox.issueSandboxName), the issue's live pod
+// (livePod), whether an issue holds its workspace (workspaceHeldBy) and the rename pass's live-pod
+// rules (bootKeep, podEndKeep).
 // The Kubernetes runtime implements it; a runtime that runs no pods implements none of it, and the
 // daemon then releases nothing, which is also what `runtime: tmux` wants.
 type issuePods interface {
@@ -337,7 +339,7 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	repositoryDrifted := image != runtime.PodImageUnread && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID := w.runningPod(issue)
+	podUID := livePod(w.idleRuntime, issue)
 	owed := w.owedPauseStops(issue, podUID)
 	// The release's line and the wake of its lane are hooks of the mark's commit, so a mark whose
 	// reply is lost and that the store says committed still says so and still wakes its lane, and
@@ -506,7 +508,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var waiting []claim.Role
 	var heldFor string
 	var byOperator, byController []string
-	podUID := w.runningPod(issue)
+	podUID := livePod(w.idleRuntime, issue)
 	owed := w.owedPauseStops(issue, podUID)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
 	// pass counts the release from what Transact answers, never from a hook, so a hook the watcher
@@ -702,7 +704,7 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID := w.runningPod(issue)
+	podUID := livePod(w.idleRuntime, issue)
 	var closed, gone bool
 	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -766,12 +768,18 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 	return nil
 }
 
-// runningPod is the uid of the pod the runtime holds for issue now, read before a pass's
-// transaction as the pod's image is, and "" where the runtime cannot say
-// (runtime.IssuePodReader). The rules read it against a decline's own (pods.IdleView.PodUID): a
-// decline taken in another pod ends, since that pod's disk went with it.
-func (w *workflowRuntime) runningPod(issue string) string {
-	pod, read := w.idleRuntime.IssuePod(issue)
+// livePod is the uid of the pod rt holds for issue now, and "" where rt runs no pod per issue
+// (issuePods) or cannot say which pod the issue's Sandbox holds (runtime.IssuePodReader). The idle
+// passes read it before their transaction, as the pod's image is, against a decline's own pod
+// (pods.IdleView.PodUID): a decline taken in another pod ends, since that pod's disk went with it.
+// A release's check reads it for a role's read, which names no pod (outbox.checkRead), and the
+// release's teardown for a release whose check bound none (outbox.releaseIssue).
+func livePod(rt any, issue string) string {
+	podRuntime, ok := rt.(issuePods)
+	if !ok {
+		return ""
+	}
+	pod, read := podRuntime.IssuePod(issue)
 	if !read {
 		return ""
 	}
@@ -1084,7 +1092,7 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 		}
 	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: check.PodUID, ReadScope: readScope(check.AllHeads)}, false); err != nil {
+		TreeGeneration: view.Root.Generation, PodUID: check.PodUID, ReadScope: shimwire.ReadScope(check.AllHeads)}, false); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
 	mark.Rows = rows.rows
@@ -1253,7 +1261,7 @@ func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now 
 	if decision.Read {
 		check := launcherCheck(view)
 		check.AllHeads = view.PauseHeld || view.PauseStopCovers()
-		pod, scope = check.PodUID, readScope(check.AllHeads)
+		pod, scope = check.PodUID, shimwire.ReadScope(check.AllHeads)
 		if err := rows.add(check, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}

@@ -20,6 +20,32 @@ import (
 // reason keeps readable.
 const MaxAnswerErrorBytes = 4 << 10
 
+// The scopes of a read of an issue's workspace, as the lines that name a read call them
+// (internal/runtime's ReadAttrs) and as a release's teardown row records the scope of the read
+// before it (internal/record's IssueRelease.ReadScope): ReadScopeAllHeads for the pod's launcher's
+// read of every head of the disk (WorkspaceWork.AllHeads), and ReadScopeOrdinary for the read of
+// the work under working copies and bookmarks. ReadScope is the one step from AllHeads to the
+// scope.
+//
+// ReadScopeUnrecorded is no read's scope and no row's value: it is only the word a release's
+// teardown logs for the scope of a row that binds a pod and names no scope, which a release older
+// than the row's scope field wrote over its launcher's read (internal/daemon's teardownScope). A
+// row's validation refuses it, and nothing reads it as the read of every head.
+const (
+	ReadScopeAllHeads   = "allHeads"
+	ReadScopeOrdinary   = "ordinary"
+	ReadScopeUnrecorded = "unrecorded"
+)
+
+// ReadScope is the scope of a read of an issue's workspace: ReadScopeAllHeads where it read every
+// head of the disk (allHeads), else ReadScopeOrdinary. It never answers ReadScopeUnrecorded.
+func ReadScope(allHeads bool) string {
+	if allHeads {
+		return ReadScopeAllHeads
+	}
+	return ReadScopeOrdinary
+}
+
 // CutAnswerError is reason as a one-line answer carries it: with any credential a URL in it names
 // taken out (redact.URLCredentials), all of it when it is at most MaxAnswerErrorBytes, and otherwise
 // its first and its last half of that bound, each cut where a UTF-8 character starts, with a line

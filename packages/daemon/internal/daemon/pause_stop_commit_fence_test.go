@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -75,7 +76,7 @@ func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheReleas
 			}
 			var teardown record.IssueRelease
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
-			if teardown.PodUID != "" || teardown.ReadScope != record.ReadScopeOrdinary {
+			if teardown.PodUID != "" || teardown.ReadScope != shimwire.ReadScopeOrdinary {
 				t.Fatalf("the marked teardown = %+v, want one bound to no pod after the ordinary read: no stop covered P at the pass", teardown)
 			}
 
@@ -85,7 +86,7 @@ func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheReleas
 				t.Fatal("no commit of the release reached the store, so the stop never landed between the views and the commit")
 			}
 			if c.keeps {
-				rig.wantCancelledAfterCheck(t, logs, watch, record.ReadScopeOrdinary, idleRigIdleCancel)
+				rig.wantCancelledAfterCheck(t, logs, watch, shimwire.ReadScopeOrdinary, idleRigIdleCancel)
 				rig.wantNextIdlePassReadsEveryHead(t)
 				return
 			}
@@ -98,7 +99,7 @@ func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheReleas
 			if lines := loggedMessages(t, logs.String(), pauseStoppedAfterCheckLine); len(lines) != 0 {
 				t.Errorf("the teardown logged %+v, want no cancel: no stop covers P", lines)
 			}
-			if released := loggedMessages(t, logs.String(), idleRigIdleTeardown); len(released) != 1 || released[0]["workspaceReadScope"] != record.ReadScopeOrdinary {
+			if released := loggedMessages(t, logs.String(), idleRigIdleTeardown); len(released) != 1 || released[0]["workspaceReadScope"] != shimwire.ReadScopeOrdinary {
 				t.Errorf("the release was logged %+v, want once, naming the ordinary read", released)
 			}
 		})
@@ -264,7 +265,7 @@ func TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod(t *testing.T) {
 			rig.w.releaseIdlePods(ctx)
 			var teardown record.IssueRelease
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
-			if want := map[bool]string{false: record.ReadScopeOrdinary, true: record.ReadScopeAllHeads}[everyHead]; teardown.ReadScope != want {
+			if want := map[bool]string{false: shimwire.ReadScopeOrdinary, true: shimwire.ReadScopeAllHeads}[everyHead]; teardown.ReadScope != want {
 				t.Fatalf("the marked teardown = %+v, want the scope %s", teardown, want)
 			}
 			holdTeardownBack(t, rig)

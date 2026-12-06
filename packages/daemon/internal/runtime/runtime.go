@@ -782,28 +782,15 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
-// The scopes of a read of an issue's workspace, as the lines that name a read call them (ReadAttrs)
-// and as a release's teardown row records the scope of the read before it
-// (record.IssueRelease.ReadScope): the pod's launcher's read of every head of the disk
-// (PodWorkspaceReader's allHeads), and the read of the work under working copies and bookmarks.
-const (
-	ReadScopeAllHeads = "allHeads"
-	ReadScopeOrdinary = "ordinary"
-)
-
 // ReadAttrs is a read of an issue's workspace as the lines of an act after it name it: what it
 // found (workspaceRead: "found work", "found no work" or "failed"), who made it (by: the role, or
-// "launcher" for the pod's launcher), its scope (ReadScopeAllHeads where allHeads, else
-// ReadScopeOrdinary) and the pod it read, then the working-copy commit, whether it held a change,
-// the first work commits and how many there are in all, or the error it failed with. The update
-// round's lines and the release's (internal/daemon's workspaceRead.attrs) and a launch's own
-// (internal/runtime/sandbox's launchRead.attrs) name a read by it, so each names a read in the same
-// words.
+// "launcher" for the pod's launcher), its scope (shimwire.ReadScope of allHeads) and the pod it
+// read, then the working-copy commit, whether it held a change, the first work commits and how
+// many there are in all, or the error it failed with. The update round's lines and the release's
+// (internal/daemon's workspaceRead.attrs) and a launch's own (internal/runtime/sandbox's
+// launchRead.attrs) name a read by it, so each names a read in the same words.
 func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
-	scope := ReadScopeOrdinary
-	if allHeads {
-		scope = ReadScopeAllHeads
-	}
+	scope := shimwire.ReadScope(allHeads)
 	if err != nil {
 		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
 			"workspaceReadError", err.Error()}

@@ -83,8 +83,9 @@ const (
 	ReleaseCausePaused
 	// ReleaseCausePauseStopped: a stop of a project's pause covers the pod the release's teardown
 	// takes, and the release's workspace check did not read every head of that pod's disk clean.
-	// Only the commit decides it, reading the stops in its own transaction (CommitIssueRelease's
-	// PauseStopFence), so a stop whose record committed before the commit cancels the release.
+	// Only the commit decides it, reading the stops in its own transaction and the stops the
+	// claims' machines owe the store (CommitIssueRelease's PauseStopFence), so a stop whose record
+	// committed before the commit, or whose record a machine still owes, cancels the release.
 	ReleaseCausePauseStopped
 )
 
@@ -540,17 +541,18 @@ func (s *Store) IssueRelease(ctx context.Context, project string, release IssueR
 // (RecordPodRelease), after which the runtime is not asked again (ReleaseDecision.PodTaken).
 //
 // Before it commits, it reads the stops of the project's pauses itself, in the same transaction
-// (fence, PauseStopFence: the pod the teardown takes, and whether the release's workspace check
-// read every head of that pod's disk clean), and a stop that covers the pod cancels the release
-// with ReleaseCausePauseStopped, where every other read would let it act (R7 of
-// dispatch://INFRA-6576). The transaction locks the mark `for update` right after the serializer,
-// before it reads it, and takes the issue's pause lock only after that, just before the read of
-// the stops: a pause's stop takes the mark `for share` and then that lock
-// (internal/daemon's projectPause.stopTx), so the two never wait on each other in a cycle. A stop
-// whose transaction committed before this read cancels the release; a stop that holds the mark
-// first is waited for and then read; and a stop that comes after the mark was locked waits for the
-// commit and finds the release committed, which it cannot undo. A mark already committed or
-// recorded acts whatever the stops say, since the runtime may have taken the pod.
+// (fence, PauseStopFence: the pod the teardown takes, whether the release's workspace check read
+// every head of that pod's disk clean, and the stops the claims' machines owe the store), and a
+// stop that covers the pod, a stopped row or an owed stop alike, cancels the release with
+// ReleaseCausePauseStopped and commits nothing, where every other read would let it act. The
+// transaction locks the mark `for update` right after the serializer, before it reads it, and
+// takes the issue's pause lock only after that, just before the read of the stops: a pause's stop
+// takes the mark `for share` and then that lock (internal/daemon's projectPause.stopTx), so the
+// two never wait on each other in a cycle. A stop whose transaction committed before this read
+// cancels the release; a stop that holds the mark first is waited for and then read; and a stop
+// that comes after the mark was locked waits for the commit and finds the release committed, which
+// it cannot undo. A mark already committed or recorded acts whatever the stops say, since the
+// runtime may have taken the pod.
 func (s *Store) CommitIssueRelease(ctx context.Context, project string, release IssueReleased, fence PauseStopFence, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, &fence)
 }
@@ -701,9 +703,9 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return nil
 		}
 		// The stops of the project's pauses, read here, in the commit's own transaction, after the
-		// mark's lock and the issue's pause lock (PauseStopFence): a stop that covers the pod over a
-		// check that did not read every head of its disk clean cancels the release, which then
-		// commits nothing (CommitIssueRelease).
+		// mark's lock and the issue's pause lock, beside the stops the claims' machines owe
+		// (PauseStopFence): a stop that covers the pod over a check that did not read every head of
+		// its disk clean cancels the release, which then commits nothing (CommitIssueRelease).
 		stopped, err := commit.refusesTx(ctx, tx, project, release.Issue)
 		if err != nil {
 			return err

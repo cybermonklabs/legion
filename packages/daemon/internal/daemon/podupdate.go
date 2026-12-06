@@ -802,7 +802,7 @@ func stillOwed(logged []int64, owed []supervise.PauseStop) []int64 {
 // that waits on the pod (waitingStartDrift), or kept open. A round that only a waiting start or
 // claim would open, nothing of the drift breaking, opens only where no decline of the pod holds it
 // back (podKeepStands). A round over drift that breaks a pod a stop of a project's pause covers
-// opens only where the issue's decline of that pod does not stand (stoppedPodKeptBy).
+// opens only where the issue's decline of that pod does not stand (podDeclineStands).
 //
 // The sweep decides the end of a round once (dispatch://INFRA-4109 R6). Every end it makes is
 // posted to the round's members and kept as the issue's ended round (endPodUpdates,
@@ -1043,7 +1043,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// (roundClock.stopCovers): such a pod goes only over a clean read of every head of its disk
 	// whatever the drift (roundKeeps), so while the issue's decline of that pod stands — until a live
 	// claim of the issue starts a turn, a claim's process is started again, the claims record another
-	// pod, or, for a read that could not be made, the retry time passes (stoppedPodKeptBy,
+	// pod, or, for a read that could not be made, the retry time passes (podDeclineStands,
 	// pods.IdleDecline.Stands) — the sweep opens no round over it (below), which would ask the pod's
 	// ready roles again and read the same work again at every sweep (R7 of dispatch://INFRA-6576). A
 	// decline that cannot be read opens nothing at that sweep, as for a waiting start (above). The
@@ -1103,10 +1103,10 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	// No round opens over a pod a stop of a project's pause covers while the issue's decline of that
-	// pod stands (stoppedPodKeptBy, the comment above says why). A pause's hold that keeps the pod is
+	// pod stands (podDeclineStands, the comment above says why). A pause's hold that keeps the pod is
 	// the opening's own to name (openPodUpdateUnderLimits), so the decline is not read then.
 	if drift.reasons.Breaks() && !clock.held() && clock.stopCovers(pod) {
-		declined, stands, err := s.stoppedPodKeptBy(ctx, issue, pod, group, clock.now)
+		declined, stands, err := s.podDeclineStands(ctx, issue, pod, group, clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens this sweep over this pod, in which a project's pause stopped a role",
@@ -1144,7 +1144,7 @@ const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk sinc
 
 // stoppedPodKeptOpensNoRoundLine is the line the sweep writes at each sweep in which it opens no
 // round over a pod a stop of a project's pause covers while the issue's decline of that pod stands
-// (stoppedPodKeptBy, logStoppedPodKept).
+// (podDeclineStands, logStoppedPodKept).
 const stoppedPodKeptOpensNoRoundLine = "supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a live claim of the issue starts a turn, a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes"
 
 // logStoppedPodKept writes why the sweep opens no round over pod, which a stop of a project's
@@ -2439,17 +2439,6 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 	return read
 }
 
-// readScope is the scope of a read as a release's teardown row records it
-// (record.IssueRelease.ReadScope) and as the lines that name a read name it (runtime.ReadAttrs):
-// record.ReadScopeAllHeads for the launcher's read of every head of the disk,
-// record.ReadScopeOrdinary for the read of the work under working copies and bookmarks.
-func readScope(allHeads bool) string {
-	if allHeads {
-		return record.ReadScopeAllHeads
-	}
-	return record.ReadScopeOrdinary
-}
-
 // attrs is the read as the lines of the act after it name it (replacePodForRound, keepPodForRound,
 // roundReplaced, roundPodEndsAtLaunch, the finish after a restart, the release's check): who made
 // it, the role or the pod's launcher, its scope and the pod it read (R7 of dispatch://INFRA-6576),
@@ -3326,7 +3315,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 //   - no stop covers the pod, where no stop the machines owe and no stopped row of the store, of
 //     any pause, ended or open, names it or names no pod (pauseStopPods);
 //   - where a stop covers the pod, keep the pod now, with no read, while the issue's decline of the
-//     pod stands (stoppedPodKeptBy, over the claims as their machines publish them now,
+//     pod stands (podDeclineStands, over the claims as their machines publish them now,
 //     machinesGroup): a read of the pod's disk found work that origin lacks or could not be made,
 //     and nothing that can change what a read finds has happened since. A launch's keep over the
 //     read of every head writes that decline (recordPauseStopKept), as a round's keep does, so a
@@ -3359,7 +3348,7 @@ func (s *supervision) pauseStopCovers(ctx context.Context, token claim.Token, is
 	if !stops[issue].Covers(podUID) {
 		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopNone}, nil
 	}
-	declined, stands, err := s.stoppedPodKeptBy(ctx, issue, podUID, s.machinesGroup(issue), s.plan.clock.Now())
+	declined, stands, err := s.podDeclineStands(ctx, issue, podUID, s.machinesGroup(issue), s.plan.clock.Now())
 	if err != nil {
 		return runtime.PauseStopAnswer{}, fmt.Errorf("read the decline of %s's pod %s: %w", issue, podUID, err)
 	}

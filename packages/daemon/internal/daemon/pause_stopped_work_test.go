@@ -394,7 +394,7 @@ func TestARoundKeepsAPodAPauseStoppedARoleInAfterEveryStoppedRoleRanAgain(t *tes
 
 // After (a)'s keep of P under a drift that breaks it, the issue's decline of P stands, so the
 // sweeps open no round over P and ask no role again, and each says why: the round would only read
-// the same work again (stoppedPodKeptBy). Once a live claim of the issue starts a turn, which can
+// the same work again (podDeclineStands). Once a live claim of the issue starts a turn, which can
 // push the work, the decline no longer stands: the next sweep opens the round again, asks the
 // tester, and the round's read of every head keeps P again over the same commit.
 //
@@ -538,7 +538,7 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 	rig.wantStoppedPodKept("found work", "launcher, every head")
 
 	// A turn of the tester pushes the commit, which ends the keep's decline, so the next sweep
-	// opens the round over P again (stoppedPodKeptBy).
+	// opens the round over P again (podDeclineStands).
 	rig.turnOf(tester)
 	disk.push(podUpdatePod)
 	rig.answeredRoundEnds(tester, podUpdateRound)

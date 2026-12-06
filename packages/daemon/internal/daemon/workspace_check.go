@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -92,7 +93,7 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 		// answer is evidence of that pod alone, which no pass decided, so it declines nothing and
 		// lets nothing through, and the release is cancelled for the next pass to decide afresh.
 		r.log.Info("outbox: the launcher read another pod than the one the release was marked over; the read is discarded and the release cancelled",
-			"issue", row.Issue, "markedPod", payload.PodUID, "readPod", work.PodUID, "workspaceReadScope", readScope(payload.AllHeads))
+			"issue", row.Issue, "markedPod", payload.PodUID, "readPod", work.PodUID, "workspaceReadScope", shimwire.ReadScope(payload.AllHeads))
 		hold, why := releaseHold(store.ReleaseCauseOvertaken)
 		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
 	}
@@ -122,23 +123,9 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 func (r *outbox) checkRead(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) workspaceRead {
 	read := workspaceRead{pod: readPod(payload, work), at: readAt, work: work, err: failed, allHeads: payload.AllHeads}
 	if !payload.Launcher {
-		read.role, read.pod = payload.Role, r.livePod(issue)
+		read.role, read.pod = payload.Role, livePod(r.supervisor.deps.Runtime, issue)
 	}
 	return read
-}
-
-// livePod is the uid of the pod the runtime holds for issue now, and "" where it cannot say
-// (issuePods).
-func (r *outbox) livePod(issue string) string {
-	podRuntime, ok := r.supervisor.deps.Runtime.(issuePods)
-	if !ok {
-		return ""
-	}
-	pod, read := podRuntime.IssuePod(issue)
-	if !read {
-		return ""
-	}
-	return pod
 }
 
 // readIssueWorkspace is the workspace check's one read, and the error of a read that could not be

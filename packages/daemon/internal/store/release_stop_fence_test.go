@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -126,33 +127,73 @@ func TestTheCommitOfAReleaseReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 	for _, tc := range fenceCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
-			ctx := context.Background()
-			release := committableRelease(t, st)
-			tc.stop(t, st)
-
-			decision, err := st.CommitIssueRelease(ctx, "legion", release, tc.fence, record.OutOfWorkflow)
-			if err != nil {
-				t.Fatalf("CommitIssueRelease: %v", err)
-			}
-			if !tc.refused {
-				if decision.Act != ReleaseActs || !decision.Committed || !releaseCommitted(t, st) {
-					t.Fatalf("the commit = %s for %s (committed %t, mark committed %t); want it to act and commit: no stop it reads covers %s",
-						decision.Act, decision.Cause, decision.Committed, releaseCommitted(t, st), fencedPod)
-				}
-				return
-			}
-			if decision.Act != ReleaseCancel || decision.Cause != ReleaseCausePauseStopped || decision.Committed || releaseCommitted(t, st) {
-				t.Fatalf("the commit = %s for %s (committed %t, mark committed %t); want a cancel for %s that commits nothing",
-					decision.Act, decision.Cause, decision.Committed, releaseCommitted(t, st), ReleaseCausePauseStopped)
-			}
-			if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now().UTC()}); err != nil {
-				t.Fatalf("the cancel of the release the stop cancelled: %v", err)
-			}
-			if releaseMarked(t, st) {
-				t.Error("the cancel left the mark, want it cleared")
-			}
+			wantCommitFenced(t, tc)
 		})
+	}
+}
+
+// owedFenceCases are the stops the claims' machines owe the store, with no row of them in the
+// store, as the teardown hands them to its commit (PauseStopFence.Owed): an owed stop that names
+// the act's pod, or names no pod, refuses the act over any read but the clean read of every head,
+// as a stopped row does; an owed stop of another pod refuses nothing; and the clean read of every
+// head lets the act go over an owed stop of its pod.
+var owedFenceCases = []fenceCase{
+	{name: "an owed stop of the pod", stop: func(*testing.T, *Store) {},
+		fence: PauseStopFence{Pod: fencedPod, Owed: pods.PauseStopPods{}.With(fencedPod)}, refused: true},
+	{name: "an owed stop that names no pod", stop: func(*testing.T, *Store) {},
+		fence: PauseStopFence{Pod: fencedPod, Owed: pods.PauseStopPods{}.With("")}, refused: true},
+	{name: "control: an owed stop of another pod", stop: func(*testing.T, *Store) {},
+		fence: PauseStopFence{Pod: fencedPod, Owed: pods.PauseStopPods{}.With(fencedOtherPod)}},
+	{name: "control: an owed stop of the pod over the clean read of every head", stop: func(*testing.T, *Store) {},
+		fence: PauseStopFence{Pod: fencedPod, AllHeadsClean: true, Owed: pods.PauseStopPods{}.With(fencedPod)}},
+}
+
+// The teardown's commit (CommitIssueRelease) is the one decision over the stops the claims'
+// machines owe as well, which no row records: an owed stop that covers the pod the teardown takes,
+// over a check that did not read every head clean, cancels the release with
+// ReleaseCausePauseStopped and commits nothing, exactly as a stopped row does, so a cancel of the
+// mark still goes through; over the clean read of every head, or of another pod, it acts and
+// commits.
+func TestTheCommitOfAReleaseReadsTheStopsTheClaimsMachinesOweAsItReadsAStoppedRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range owedFenceCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantCommitFenced(t, tc)
+		})
+	}
+}
+
+// wantCommitFenced holds the teardown's commit of committableRelease, over tc's stop and with tc's
+// fence, to tc's answer: refused, a cancel for ReleaseCausePauseStopped that commits nothing and
+// leaves a mark the cancel then clears; otherwise an act that commits the release.
+func wantCommitFenced(t *testing.T, tc fenceCase) {
+	t.Helper()
+	st := migratedStore(t)
+	ctx := context.Background()
+	release := committableRelease(t, st)
+	tc.stop(t, st)
+
+	decision, err := st.CommitIssueRelease(ctx, "legion", release, tc.fence, record.OutOfWorkflow)
+	if err != nil {
+		t.Fatalf("CommitIssueRelease: %v", err)
+	}
+	if !tc.refused {
+		if decision.Act != ReleaseActs || !decision.Committed || !releaseCommitted(t, st) {
+			t.Fatalf("the commit = %s for %s (committed %t, mark committed %t); want it to act and commit: no stop it reads covers %s",
+				decision.Act, decision.Cause, decision.Committed, releaseCommitted(t, st), fencedPod)
+		}
+		return
+	}
+	if decision.Act != ReleaseCancel || decision.Cause != ReleaseCausePauseStopped || decision.Committed || releaseCommitted(t, st) {
+		t.Fatalf("the commit = %s for %s (committed %t, mark committed %t); want a cancel for %s that commits nothing",
+			decision.Act, decision.Cause, decision.Committed, releaseCommitted(t, st), ReleaseCausePauseStopped)
+	}
+	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now().UTC()}); err != nil {
+		t.Fatalf("the cancel of the release the stop cancelled: %v", err)
+	}
+	if releaseMarked(t, st) {
+		t.Error("the cancel left the mark, want it cleared")
 	}
 }
 

@@ -76,7 +76,7 @@ const (
 // so can later breaking drift, except over a held pod a waiting launch needs whose
 // keep the controller was told of, while that keep stands
 // (podHolds.keptForWaitingLaunch), and over a pod a stop of a project's pause covers,
-// while the issue's decline of that pod stands (stoppedPodKeptBy); that round's own
+// while the issue's decline of that pod stands (podDeclineStands); that round's own
 // read decides whether the pod can go. Whether the keep holds back a round for a
 // start or a claim that waits on the pod is podKeepStands' to say. The idle release
 // reads the same row as its own
@@ -112,48 +112,49 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // rolesDrift): a round over drift that breaks nothing, whose read would keep a pod that holds work
 // (roundKeeps). The decline holds that round back where both are so:
 //
-//   - the decline still stands for pod (pods.IdleDecline.Stands, which says what ends one): a
-//     round opened before it ends would ask every role again, and its read would find the same
-//     work;
+//   - the decline still stands for pod (podDeclineStands, pods.IdleDecline.Stands, which says what
+//     ends one): a round opened before it ends would ask every role again, and its read would find
+//     the same work;
 //   - the decline's last read began at since or after it (pods.IdleDecline.CheckedSince), where
 //     since is when the oldest wait on the pod began (waitBegan): a read made before every such
 //     wait began was made for nothing that waits now, and no round has asked the roles to push
 //     for these waits, so the round opens, and its own read keeps the pod again or replaces it.
 //
-// The decline is the one row of the issue (store.Store.IdleDeclineOf), whoever wrote it: an
-// earlier round's keep of the pod (recordPodKept), the idle release's own decline of it, or the
-// close of a left pod. No row is no keep. A round over drift that breaks the pod is held back by a
-// decline only where a stop of a project's pause covers the pod (stoppedPodKeptBy), and never
-// asks this; nor does a round the project's controller asks for (requestPodUpdate). group is the
-// issue's claims as the sweep read them (podUpdateGroups, which leaves the retired out: they run
-// nothing that could change the workspace).
+// The decline is the issue's one row, as podDeclineStands reads it. A round over drift that breaks
+// the pod is held back by a decline only where a stop of a project's pause covers the pod, where
+// the decline that stands is enough (podDeclineStands), and never asks this; nor does a round the
+// project's controller asks for (requestPodUpdate). group is the issue's claims as the sweep read
+// them (podUpdateGroups, which leaves the retired out: they run nothing that could change the
+// workspace).
 func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (bool, error) {
-	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
+	declined, stands, err := s.podDeclineStands(ctx, issue, pod, group, now)
 	if err != nil {
 		return false, err
 	}
-	return declined.Stands(declineView(issue, pod, group), now) && declined.CheckedSince(since), nil
+	return stands && declined.CheckedSince(since), nil
 }
 
-// stoppedPodKeptBy is the issue's decline on record (store.Store.IdleDeclineOf) and whether it holds
-// back at now the round over a drift that breaks pod, the issue's pod, where a stop of a project's
-// pause covers that pod (roundClock.stopCovers, reconcileIssuePodUpdate): the decline still stands
-// for that pod (pods.IdleDecline.Stands over declineView, which reads a decline of another pod as
-// none, as it reads a decline that names no pod as one of this pod). Such a pod is replaced only
-// over a clean read of every head of its disk (roundKeeps), so a round opened while the decline
-// that read wrote stands would ask the pod's ready roles again and read the same work again, at
-// every sweep. The decline stands until the first of what Stands reads: a live claim of the issue
-// starts a turn after the decline's last read, a claim's process is started again after it (a
-// start row above the decline's), the claims record another pod than the one the decline read, or,
-// for a read that could not be made, pods.DeclineUnreadRetry passes after it. Each of them can
-// change what a read would find, so the round opens again then, and its own read keeps the pod
-// again or replaces it.
-// The decline is the issue's one row, whoever wrote it, as podKeepStands reads it; no row is no
-// keep. A launch's own keep of such a pod over the read of every head writes that row too
-// (recordPauseStopKept), and the launch's next reading of the stops reads it here as well
+// podDeclineStands is the one reader of the issue's decline on record (store.Store.IdleDeclineOf)
+// for pod, the issue's pod: the decline, and whether it stands for that pod at now
+// (pods.IdleDecline.Stands over declineView, which reads a decline of another pod as none, as it
+// reads a decline that names no pod as one of this pod). It stands until the first of what Stands
+// reads: a live claim of the issue starts a turn after the decline's last read, a claim's process
+// is started again after it (a start row above the decline's), the claims record another pod than
+// the one the decline read, or, for a read that could not be made, pods.DeclineUnreadRetry passes
+// after it. Each of them can change what a read of the pod's disk would find.
+//
+// The decline is the issue's one row, whoever wrote it: an earlier round's keep of the pod
+// (recordPodKept), a launch's keep of a pod a stop of a project's pause covers
+// (recordPauseStopKept), the idle release's own decline of it, or the close of a left pod. No row
+// is no keep. Three rules read it: podKeepStands, for the round that only a start or a claim that
+// waits on the pod would open; the sweep, which opens no round over drift that breaks a pod a stop
+// of a project's pause covers while the decline stands (reconcileIssuePodUpdate), since such a pod
+// goes only over a clean read of every head of its disk (roundKeeps) and a round opened then would
+// ask the pod's ready roles again and read the same work again at every sweep; and a launch's
+// reading of the stops over such a pod, which keeps the pod with no read while the decline stands
 // (pauseStopCovers). group is the issue's claims as the caller read them: the sweep's
 // (podUpdateGroups), or, for a launch, as their machines publish them now (machinesGroup).
-func (s *supervision) stoppedPodKeptBy(ctx context.Context, issue, pod string, group []supervise.Claim, now time.Time) (pods.IdleDecline, bool, error) {
+func (s *supervision) podDeclineStands(ctx context.Context, issue, pod string, group []supervise.Claim, now time.Time) (pods.IdleDecline, bool, error) {
 	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
 	if err != nil {
 		return pods.IdleDecline{}, false, err
@@ -171,7 +172,7 @@ func (s *supervision) stoppedPodKeptBy(ctx context.Context, issue, pod string, g
 // record (machinesGroup), show running with a start no later than it (keptMoment), since such a
 // turn can change the workspace after the read. No role is told: the work may be a stopped role's,
 // and the daemon starts no role to push it. The launch's next reading of the stops reads that
-// decline (stoppedPodKeptBy, pauseStopCovers) and keeps the pod with no read while it stands, so a
+// decline (podDeclineStands, pauseStopCovers) and keeps the pod with no read while it stands, so a
 // launch that waits for the pod's update round reads the disk again only once a live claim of the
 // issue starts a turn, a claim's process is started again, the issue has another pod, or, for a
 // read that could not be made, the retry time passes. The round's sweep and the idle release read

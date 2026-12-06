@@ -500,6 +500,44 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 	})
 }
 
+// The teardown's line for a pod the release's launcher read and that is gone names the scope of the
+// release's check as the teardown reads it once for each of its lines (teardownScope), as its line
+// for a pause's stop does, and not the row's own field. The pass marks the release of the pod no
+// claim owns over pod-a, whose launcher reads it clean, and pod-b then takes its place
+// (afterPodRead). The teardown row is written back as a release before the row kept its scope wrote
+// it: it binds pod-a and names no scope. The teardown takes nothing, and its one line names pod-a
+// and the scope shimwire.ReadScopeUnrecorded, where the row's own scope is empty.
+func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig, _ := noRoleRig(t, false)
+	var logs syncBuffer
+	rig.runner.log = jsonLogger(&logs)
+	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
+	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
+	rig.rt.mu.Lock()
+	rig.rt.afterPodRead = func() { rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b") }
+	rig.rt.mu.Unlock()
+	rig.w.releaseUnownedPods(ctx)
+	stripped, err := rig.pool.Exec(ctx, `update outbox set payload = payload - 'readScope'
+		where issue = $1 and kind = 'issue_release' and payload ? 'readScope'`, rig.issue.Key)
+	if err != nil || stripped.RowsAffected() != 1 {
+		t.Fatalf("write the teardown row back with no scope = %v rows, %v; want the one row the pass queued", stripped.RowsAffected(), err)
+	}
+	if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" {
+		t.Fatalf("the teardown row takes pod %q (queued %t), want a queued teardown of pod-a, the pod the pass read", pod, queued)
+	}
+	rig.drain(t)
+	if _, suspended := rig.rt.reads(); suspended != 0 {
+		t.Fatalf("the teardown took %d pods, want none: the clean read was of pod-a, and the runtime holds pod-b", suspended)
+	}
+	lines := loggedMessages(t, logs.String(), idleRigReadPodGone)
+	if len(lines) != 1 || lines[0]["readPod"] != "pod-a" || lines[0]["workspaceReadScope"] != shimwire.ReadScopeUnrecorded {
+		t.Fatalf("the teardown logged %v, want one line %q naming pod-a and the scope %s: the row binds pod-a and names no scope",
+			lines, idleRigReadPodGone, shimwire.ReadScopeUnrecorded)
+	}
+}
+
 // A pod kept for the work its launcher found is read again once a claim of the issue was started
 // after that read, or ran a turn after it (the Legion reviewer's point 2 on R6): the role's
 // process can have pushed the work. Here the planner comes back into the same pod, pushes, and

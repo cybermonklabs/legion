@@ -335,27 +335,36 @@ func issuePauseStopPodsTx(ctx context.Context, tx pgx.Tx, project, issue string)
 //
 // Pod is the uid of the pod the act takes, "" where it takes none, which no stop covers.
 // AllHeadsClean is whether the act was decided over the pod's launcher's read of every head of
-// Pod's disk that found nothing origin lacks: R7 lets a pod a stop covers go over that read, so
-// the fence then reads nothing. Any other read is refused where a stop covers the pod: a row that
+// Pod's disk that found nothing origin lacks: a pod a stop covers may go over that read, so the
+// fence then reads nothing. Any other read is refused where a stop covers the pod: a row that
 // ended `stopped` naming Pod, or naming no pod yet (NULL), which covers whatever pod the issue
-// has (pods.PauseStopPods.Covers).
+// has (pods.PauseStopPods.Covers), or a stop in Owed that covers Pod. Owed are the stops the
+// machines of the issue's claims owe the store, whose rows did not land, as the daemon read them on
+// the machines' published views before the write: no row of them is there to read, so the write
+// refuses its act over a stop of them as over a stopped row, after the same lock. A replacement's
+// record carries none.
 type PauseStopFence struct {
 	Pod           string
 	AllHeadsClean bool
+	Owed          pods.PauseStopPods
 }
 
 // refusesTx is whether f refuses its act, read through tx: it takes issue's pause lock
-// (LockIssueForPause) and reads whether a stop of project's pauses that stopped a role of issue
-// covers f.Pod (issuePauseStopPodsTx). It takes no lock and reads nothing where f has nothing to
-// read: no pod, or a clean read of every head. project is the project token, as the act's write
-// holds it. A write that also holds the issue's release mark takes the mark first, in the order a
-// pause's stop takes the two (internal/daemon's projectPause.stopTx).
+// (LockIssueForPause) and then answers whether a stop f.Owed holds covers f.Pod, else whether a
+// stop of project's pauses that stopped a role of issue covers it (issuePauseStopPodsTx). It takes
+// no lock and reads nothing where f has nothing to read: no pod, or a clean read of every head.
+// project is the project token, as the act's write holds it. A write that also holds the issue's
+// release mark takes the mark first, in the order a pause's stop takes the two (internal/daemon's
+// projectPause.stopTx).
 func (f PauseStopFence) refusesTx(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	if f.Pod == "" || f.AllHeadsClean {
 		return false, nil
 	}
 	if err := LockIssueForPause(ctx, tx, issue); err != nil {
 		return false, err
+	}
+	if f.Owed.Covers(f.Pod) {
+		return true, nil
 	}
 	stops, err := issuePauseStopPodsTx(ctx, tx, project, issue)
 	if err != nil {

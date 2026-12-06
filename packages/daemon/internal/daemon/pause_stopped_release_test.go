@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -141,7 +142,7 @@ func (r *idleRig) wantEveryHeadMarked(t *testing.T) {
 	}
 	var teardown record.IssueRelease
 	r.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
-	if teardown.PodUID != stoppedReleasePod || teardown.ReadScope != record.ReadScopeAllHeads {
+	if teardown.PodUID != stoppedReleasePod || teardown.ReadScope != shimwire.ReadScopeAllHeads {
 		t.Errorf("the marked teardown = %+v, want it to take P or nothing, after the read of every head", teardown)
 	}
 }
@@ -377,13 +378,13 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
 			if wired {
 				if !check.Launcher || !check.AllHeads || check.PodUID != stoppedReleasePod || teardown.PodUID != stoppedReleasePod ||
-					teardown.ReadScope != record.ReadScopeAllHeads {
+					teardown.ReadScope != shimwire.ReadScopeAllHeads {
 					t.Errorf("the marked check = %+v and teardown = %+v, want the launcher's read of every head of P and a teardown of P alone",
 						check, teardown)
 				}
 				return
 			}
-			if check.Launcher || check.AllHeads || check.Role == "" || teardown.PodUID != "" || teardown.ReadScope != record.ReadScopeOrdinary {
+			if check.Launcher || check.AllHeads || check.Role == "" || teardown.PodUID != "" || teardown.ReadScope != shimwire.ReadScopeOrdinary {
 				t.Errorf("control: the marked check = %+v and teardown = %+v, want a role's ordinary read and a teardown bound to no pod",
 					check, teardown)
 			}
@@ -593,7 +594,7 @@ func TestAPauseStopAfterTheIdleReleasesCheckCancelsItsTeardown(t *testing.T) {
 			var teardown record.IssueRelease
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
 			if check.Launcher || check.AllHeads || check.Role != claim.RoleImplementer || teardown.PodUID != "" ||
-				teardown.ReadScope != record.ReadScopeOrdinary {
+				teardown.ReadScope != shimwire.ReadScopeOrdinary {
 				t.Fatalf("the marked check = %+v and teardown = %+v, want the implementer's ordinary read and a teardown bound to no pod: no stop covered P at the pass",
 					check, teardown)
 			}
@@ -611,12 +612,12 @@ func TestAPauseStopAfterTheIdleReleasesCheckCancelsItsTeardown(t *testing.T) {
 					t.Errorf("the teardown logged %+v, want no cancel: no stop covers P", lines)
 				}
 				released := loggedMessages(t, logs.String(), idleRigIdleTeardown)
-				if len(released) != 1 || released[0]["workspaceReadScope"] != record.ReadScopeOrdinary {
+				if len(released) != 1 || released[0]["workspaceReadScope"] != shimwire.ReadScopeOrdinary {
 					t.Errorf("the release was logged %+v, want once, naming the ordinary read", released)
 				}
 				return
 			}
-			rig.wantCancelledAfterCheck(t, logs, watch, record.ReadScopeOrdinary, idleRigIdleCancel)
+			rig.wantCancelledAfterCheck(t, logs, watch, shimwire.ReadScopeOrdinary, idleRigIdleCancel)
 			rig.wantNextIdlePassReadsEveryHead(t)
 		})
 	}
@@ -645,7 +646,7 @@ func TestAPauseStopAfterTheUnownedReleasesCheckCancelsItsTeardown(t *testing.T) 
 	var teardown record.IssueRelease
 	rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
 	if !check.Launcher || check.AllHeads || check.PodUID != stoppedReleasePod || teardown.PodUID != stoppedReleasePod ||
-		teardown.ReadScope != record.ReadScopeOrdinary {
+		teardown.ReadScope != shimwire.ReadScopeOrdinary {
 		t.Fatalf("the marked check = %+v and teardown = %+v, want the launcher's ordinary read of P and a teardown of P alone: no stop covered P at the pass",
 			check, teardown)
 	}
@@ -655,7 +656,7 @@ func TestAPauseStopAfterTheUnownedReleasesCheckCancelsItsTeardown(t *testing.T) 
 	if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || reads[0].AllHeads {
 		t.Fatalf("the launcher's reads of P's workspace = %+v, want its one ordinary read", reads)
 	}
-	rig.wantCancelledAfterCheck(t, logs, watch, record.ReadScopeOrdinary, idleRigUnownedCancel)
+	rig.wantCancelledAfterCheck(t, logs, watch, shimwire.ReadScopeOrdinary, idleRigUnownedCancel)
 
 	queued = rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) })
 	if want := []string{"issue_bundle", "issue_release"}; !slices.Equal(queued, want) {

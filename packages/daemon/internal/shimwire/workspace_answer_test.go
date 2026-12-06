@@ -44,3 +44,14 @@ func TestEveryReaderAnswersAWorkspaceReadAlike(t *testing.T) {
 		t.Fatalf("the answer to a read of %d commits = %+v, want all counted and %d listed", len(work), read, MaxWorkspaceWorkCommits)
 	}
 }
+
+// A read's scope has one step from AllHeads (ReadScope): the read of every head where it read every
+// head, and the ordinary read otherwise.
+func TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead(t *testing.T) {
+	t.Parallel()
+	for allHeads, want := range map[bool]string{true: ReadScopeAllHeads, false: ReadScopeOrdinary} {
+		if got := ReadScope(allHeads); got != want {
+			t.Errorf("ReadScope(%t) = %q, want %q", allHeads, got, want)
+		}
+	}
+}
