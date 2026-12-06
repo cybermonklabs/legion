@@ -180,21 +180,16 @@ func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Cl
 }
 
 // completingTask is the task of stored, the plan of issue's run, whose step a completion from claim
-// c completes: the task record.ClaimTaskOf names from the work the completion is of
-// (completingWork) and rows, the issue's phases rows; where nothing names one, the plan's one task;
-// and else the task that merges (record.StoredPlan.MergingTask), whose work a row raised before the
-// plan is of. ok is false where none of these is a task of stored: the completion is of no step of
-// the plan. Each role of an issue works on one claim, which two tasks' steps of that role share, so
-// neither the claim's token nor its agent's name says which step completes.
+// c completes: the task record.CompletionTaskOf names from the work the completion is of
+// (completingWork) and rows, the issue's phases rows, the one rule the workflow's handoff reads too
+// (workflow's completionScope): the task record.ClaimTaskOf names, else, for the role's own claim,
+// the plan's one task, else the task that merges where the plan holds at most one merge, whose work
+// a row raised before the plan is of. ok is false where none of these is a task of stored: the
+// completion is of no step of the plan, a keyed agent's claim that names no task and whose agent
+// runs no step among them. Each role of an issue works on one claim, which two tasks' steps of that
+// role share, so neither the claim's token nor its agent's name says which step completes.
 func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, c supervise.Claim) (record.PlanTask, bool) {
-	task, named := record.ClaimTaskOf(issue, stored, rows, completingWork(c))
-	if !named {
-		task, named = stored.OneTask()
-	}
-	if !named {
-		merging, _ := stored.MergingTask()
-		task, named = record.TaskOf(merging)
-	}
+	task, named := record.CompletionTaskOf(issue, stored, rows, completingWork(c))
 	if !named {
 		return record.PlanTask{}, false
 	}

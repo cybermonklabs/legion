@@ -74,7 +74,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
 	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, task: pr.Task}}
-	if worker, held := e.mergeForwardWorker(issue, at, record.MergeForwardHold); held && worker != asker {
+	if worker, held := e.mergeForwardWorker(issue, *pr, at, record.MergeForwardHold); held && worker != asker {
 		steps[worker] = record.MergeForwardHold
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, task: pr.Task})
 	}
@@ -172,12 +172,12 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands
-// at keeps waiting, and whether there is one: that worker (record.MergeForwardWorker: at step the
-// role of the running step of the task issue is a copy for, else of the first one no hold holds,
-// record.Issue.WorkerAt, never another task's held step of another role) where
-// record.MergeForwardHolds holds it, the one statement of the
+// at keeps waiting, and whether there is one: that worker (prWorker: at step the role of the
+// running step of pr's task, the task whose branch pr is on, record.Issue.WorkerOf, never another
+// task's step at the same phase) where record.MergeForwardHolds holds it, the one statement of the
 // rule (dispatch://INFRA-2746 R1), which the owed route (api's owedBy) and the idle view
-// (record.FillIdleClaims) read too. So the implementer's ask of implementing holds nobody, and
+// (record.FillIdleClaims) read too; a run with no plan rows, whose pull request is no task's, reads
+// record.MergeForwardHoldsNoPlanRows. So the implementer's ask of implementing holds nobody, and
 // neither does the merger's ask, each owed only in its role's own phase. A worker that starts
 // there while the merge is owed is held (holdStartedWorker), and one that works there when the
 // ask is made is held by the ask itself (mergeForward), so it is the one rule of which worker a
@@ -185,11 +185,30 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 // it holds is one the owed route tells it owes no completion.
 func heldWorker(issue record.Issue, pr record.PullRequest) (claim.Role, bool) {
 	at := record.StandsAt(issue)
-	worker, _ := record.MergeForwardWorker(record.MergeForwardHold, issue, at)
-	if !record.MergeForwardHolds(&pr, issue, at, worker) {
+	worker, _ := prWorker(record.MergeForwardHold, issue, pr, at)
+	var held bool
+	if task, named := record.TaskOf(pr.Task); named {
+		held = record.MergeForwardHolds(&pr, issue, task, at, worker)
+	} else {
+		held = record.MergeForwardHoldsNoPlanRows(&pr, at, worker)
+	}
+	if !held {
 		return "", false
 	}
 	return worker, true
+}
+
+// prWorker is the worker of the phase at that step of a merge forward of pr reaches, and whether it
+// reaches it: the worker of the step there of pr's task, the task whose branch pr is on
+// (record.PullRequest.Task, record.MergeForwardWorker), and for a run with no plan rows, whose pull
+// request is no task's, the worker of its one step (record.MergeForwardWorkerNoPlanRows). issue is
+// the issue or a copy of it read for one task, either of which holds every running step of the
+// issue (record.Issue.Running).
+func prWorker(step record.MergeForwardStep, issue record.Issue, pr record.PullRequest, at phase.Phase) (claim.Role, bool) {
+	if task, named := record.TaskOf(pr.Task); named {
+		return record.MergeForwardWorker(step, issue, task, at)
+	}
+	return record.MergeForwardWorkerNoPlanRows(step, at)
 }
 
 // withdrawnBy says whether an ask of asker ends the record's open ask: the merger asked where the
@@ -359,14 +378,11 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // step works (agentTask, record.ClaimTaskOf, on stored, the plan of issue's run: the plan of the
 // scope of the task its caller sends, and claimReady's one read), not that of the task that merges,
 // read as its row alone among each task's (record.Store.TaskPullRequestRows), since nothing here
-// writes it back.
+// writes it back. Only the worker the hold of that pull request reaches is held, the worker of its
+// task's step (prWorker), so role is held only where it is that worker; a role no hold reaches at
+// all (record.MergeForwardReaches) reads nothing.
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, workers *stepWorkers) error {
-	if !record.InWorkflow(issue) {
-		return nil
-	}
-	// Only the worker a hold of the phase reaches can be held, which the issue alone says, so the
-	// pull request is read for that worker alone.
-	if worker, reaches := e.mergeForwardWorker(issue, record.StandsAt(issue), record.MergeForwardHold); !reaches || worker != role {
+	if !record.InWorkflow(issue) || !record.MergeForwardReaches(record.MergeForwardHold, role) {
 		return nil
 	}
 	task, err := e.workerTask(ctx, tx, issue, stored, role, workers)
@@ -377,7 +393,14 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return err
 	}
-	return e.holdStartedWorker(ctx, tx, issue, pullRequestOfTaskIn(prs, task), workers)
+	pr := pullRequestOfTaskIn(prs, task)
+	if pr == nil {
+		return nil
+	}
+	if worker, reaches := e.mergeForwardWorker(issue, *pr, record.StandsAt(issue), record.MergeForwardHold); !reaches || worker != role {
+		return nil
+	}
+	return e.holdStartedWorker(ctx, tx, issue, pr, workers)
 }
 
 // workerTask is the task whose pull request a reader of role's worker on issue reads: the task
@@ -849,7 +872,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	}
 	at := record.StandsAt(issue)
 	var recipients []roleRecipient
-	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded)
+	worker, told := e.mergeForwardWorker(issue, *pr, at, record.MergeForwardLanded)
 	if told && record.MergeForwardOwedAt(*asked, at) {
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, task: pr.Task})
 	}
@@ -875,8 +898,8 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 }
 
 // mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's
-// message of step reaches (record.MergeForwardWorker: at step, the role of the running step), and
-// false where none does: a phase whose role is told nothing, and a step whose role the engine's
+// message of step about pr reaches (prWorker: at step, the role of the running step of pr's task),
+// and false where none does: a phase whose role is told nothing, and a step whose role the engine's
 // deployment no longer defines (lostRole). Such a role's task is stopped (stopLostRole), and the
 // owner's next version of the plan, or a person who defines the role again and sets the root back
 // to todo, starts it again; so a hold or a landed message to the role is no work of the issue's,
@@ -885,8 +908,8 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 // ask is made (mergeForward) and at each start (holdSentWorker, and holdStartedWorker through the
 // same lostRole, which the hold decision reads: holdOf), and its landed (mergeForwardLanded). A
 // row of such a message already queued ends undelivered (leftMergeForwardAt).
-func (e *Engine) mergeForwardWorker(issue record.Issue, at phase.Phase, step record.MergeForwardStep) (claim.Role, bool) {
-	worker, reaches := record.MergeForwardWorker(step, issue, at)
+func (e *Engine) mergeForwardWorker(issue record.Issue, pr record.PullRequest, at phase.Phase, step record.MergeForwardStep) (claim.Role, bool) {
+	worker, reaches := prWorker(step, issue, pr, at)
 	if !reaches || lostRole(worker, e.cfg.Deployment) {
 		return "", false
 	}
@@ -1166,8 +1189,9 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // forward is asked in the phase the completion reports or before the move that started that phase,
 // and the hold reaches the role that completes it (record.MergeForwardWorker) - since that hold
 // tells the role not to complete at that head (record.MergeForwardHold). At step that role is the
-// role of the running step (record.Issue.WorkerAt), the one mergeForwardLanded tells at the landing,
-// whichever role of the deployment the hold first reached. Then the refusal names the head the
+// role of the running step of the pull request's task (record.Issue.WorkerOf), the one
+// mergeForwardLanded tells at the landing, whichever role of the deployment the hold first reached.
+// Then the refusal names the head the
 // pull request stands at, says its merge forward is asked and has not landed, and tells the role
 // to wait for the daemon's landed message (record.MergeForwardLanded) and do the phase's work at
 // the head that message names (mergedForwardFence.Wait). That wait is told only to a role the

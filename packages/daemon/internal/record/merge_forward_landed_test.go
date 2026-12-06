@@ -15,10 +15,22 @@ import (
 // the landed term alone: the ask records the head its merge left (MergeForward.Landed), and the
 // pull request stands again at the head the ask was made of, not at that landed head, as a head
 // that came back leaves it. Such an ask holds no role, in the phase it was made in and, in
-// merging, whoever it asked.
+// merging, whoever it asked. Outside step the hold reaches the phase's own role whatever task the
+// pull request is of, so each row holds alike for a pull request of a task (MergeForwardHolds) and
+// for that of a run with no plan rows (MergeForwardHoldsNoPlanRows).
 func TestMergeForwardHoldsNoRoleOnceItLandedThoughThePullRequestStandsAgainAtItsHead(t *testing.T) {
 	const head, landed = "c0de", "d00d"
 	roles := append([]claim.Role{claim.RoleController}, claim.Roles...)
+	task, _ := TaskOf("a")
+	holds := func(pr *PullRequest, at phase.Phase, role claim.Role) bool {
+		t.Helper()
+		got := MergeForwardHolds(pr, Issue{}, task, at, role)
+		if noPlan := MergeForwardHoldsNoPlanRows(pr, at, role); noPlan != got {
+			t.Errorf("an ask holds the %s in %s = %t for a pull request of task a and %t for that of a run with no plan rows, want one answer",
+				role, at, got, noPlan)
+		}
+		return got
+	}
 	for _, c := range []struct {
 		name string
 		// in is the phase the ask was made in, at the phase the issue stands in, and asked the
@@ -37,13 +49,13 @@ func TestMergeForwardHoldsNoRoleOnceItLandedThoughThePullRequestStandsAgainAtIts
 		// Before it lands, the ask holds the worker of the phase the issue stands in and no other
 		// role, so the landed rows below test the landed term and not a shape the hold never reaches.
 		for _, role := range roles {
-			if got, want := MergeForwardHolds(pullRequest, Issue{}, c.at, role), role == phase.RoleFor(c.at); got != want {
+			if got, want := holds(pullRequest, c.at, role), role == phase.RoleFor(c.at); got != want {
 				t.Fatalf("%s, not landed, holds the %s in %s = %t, want %t", c.name, role, c.at, got, want)
 			}
 		}
 		pullRequest.MergeForward.Landed = landed
 		for _, role := range roles {
-			if MergeForwardHolds(pullRequest, Issue{}, c.at, role) {
+			if holds(pullRequest, c.at, role) {
 				t.Errorf("%s that landed at %s holds the %s in %s while the pull request stands again at %s, want no hold",
 					c.name, landed, role, c.at, head)
 			}

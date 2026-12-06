@@ -141,7 +141,7 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 	returnsFromChildren(t, pool, engine, cwParent)
 
 	assertWalksAt(t, pool, engine, cwParent, phase.Step, stepPlace(2))
-	if got := issueOf(t, pool, engine, cwParent).WorkerAt(phase.Step); got != deploymentChecker {
+	if got := workerOfTaskA(issueOf(t, pool, engine, cwParent), phase.Step); got != deploymentChecker {
 		t.Fatalf("the running role after the return = %q, want the checker", got)
 	}
 	starts := roleStartsOf(t, pool, cwParent, deploymentChecker)

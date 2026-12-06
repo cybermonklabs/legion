@@ -254,16 +254,16 @@ func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// The owed route's merge-forward term reads the worker of the completing task's own step (a copy
-// of the issue for that task, record.Issue.WorkerAt), whose pull request the ask is on: at step,
-// with the implementer's ask open on task b's pull request, the linter of b's step owes nothing
-// whether task a's checker step beside it runs, is held or is stopped, and so does a checker of b's
-// step beside a's held checker step; once the ask lands, b's linter owes its step; and the checker
-// of a plan of one task held by the ask owes nothing, as before.
+// The owed route's merge-forward term reads the worker of the completing task's own step
+// (record.MergeForwardHolds with that task, record.Issue.WorkerOf), whose pull request the ask is
+// on: at step, with the implementer's ask open on task b's pull request, the linter of b's step owes
+// nothing whether task a's checker step beside it runs, is held or is stopped, and so does a
+// checker of b's step beside a's held checker step; once the ask lands, b's linter owes its step;
+// and the checker of a plan of one task held by the ask owes nothing.
 //
-// The fault it catches is the term read on the issue itself (its control: owedBy at 7dbe43ec, under
-// which the hold reaches the first step of the phase that takes work, a's checker, and b's linter is
-// told it owes its step while its own pull request's merge forward holds it).
+// The fault it catches is the term read on the issue itself: a hold that reaches the first step of
+// the phase that takes work, a's checker, under which b's linter is told it owes its step while its
+// own pull request's merge forward holds it.
 func TestOwedReadsTheMergeForwardOfTheCompletingTasksOwnStep(t *testing.T) {
 	const head = "c0de"
 	atStep := record.TaskPlace{Kind: record.PlaceStep, Position: 1}

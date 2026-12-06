@@ -89,6 +89,46 @@ func ClaimTaskOf(issue Issue, stored *StoredPlan, rows []PhaseRow, work ClaimWor
 	return held, held.id != ""
 }
 
+// CompletionTaskOf is the task of stored, the plan of issue's run, whose step a completion of the
+// claim whose work is work completes, and false where the completion is of no step of stored. It
+// is the one rule the completion route (api's completingTask) and the workflow's handoff
+// (workflow's completionScope, for a completion that names no task) read, so the route never names
+// a task the handoff would refuse to move, nor the other way round. It is the task ClaimTaskOf
+// names from work; where nothing names one, for a completion of the role's own claim
+// (ClaimWork.RolesOwnClaim), the plan's one task (StoredPlan.OneTask), else the task that merges
+// (StoredPlan.MergingTask) where the plan holds at most one task that merges (StoredPlan.Merging),
+// whose work a row raised before the plan is of. A keyed agent's claim whose work names no task and
+// whose agent runs no step completes no step: the plan's one task's step is the role's own claim's,
+// not that agent's. Nor does the role's own claim that names none while several tasks merge. A nil
+// stored, a run with no plan rows, names no task: its caller reads the issue itself.
+func CompletionTaskOf(issue Issue, stored *StoredPlan, rows []PhaseRow, work ClaimWork) (TaskID, bool) {
+	if task, named := ClaimTaskOf(issue, stored, rows, work); named {
+		return task, true
+	}
+	if stored == nil || !work.RolesOwnClaim() {
+		return TaskID{}, false
+	}
+	if task, named := stored.OneTask(); named {
+		return task, true
+	}
+	if len(stored.Merging()) > 1 {
+		return TaskID{}, false
+	}
+	merging, _ := stored.MergingTask()
+	return TaskOf(merging)
+}
+
+// RolesOwnClaim says whether work's token is its role's own claim (claim.NewToken): a token that
+// ends in the role's own name, or no token, as a fact built without its claim names its role alone;
+// a token that names another agent is the claim of an agent of a key, which no release writes yet.
+// It reads the token alone, as ClaimTaskOf's third source does: a record whose key is no issue key
+// (claim.IsIssueKey refuses it, as it refuses the keys the admit tests write) builds no claim token
+// (claim.AgentToken refuses its key), so a fact of it names its role alone, its role's own claim.
+func (w ClaimWork) RolesOwnClaim() bool {
+	_, agent, named := w.Token.Cut()
+	return !named || agent == claim.Agent(w.Role)
+}
+
 // taskOfPlan is the TaskID of id where stored holds a task of that id, and false otherwise, for ""
 // among them.
 func taskOfPlan(stored *StoredPlan, id string) (TaskID, bool) {

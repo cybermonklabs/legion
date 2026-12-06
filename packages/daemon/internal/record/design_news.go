@@ -40,12 +40,16 @@ const (
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience
-	// Agent is the agent whose record a holder row is: the name of the agent of a step of the issue
-	// in the issue's generation (RunningStep.Agent). It is "" for the architect's row, and for the
-	// issue's own holder record: the record of a step of the key owner, whose agent has no name on
-	// the issue, and the record store migration 20261201070351_design_news_agents keeps for an issue
-	// whose phase no agent holds. A holder agent with no row of its own reads and writes the issue's
-	// record (ToldRow; the SQL function design_news_recipient) until its entry writes it one.
+	// Agent is the agent whose record a holder row is: the name of the claim the agent of a step of
+	// the issue runs on in the issue's generation (RunningStep.ToldAgent), so the agent named for
+	// its role and an agent of that role with no name (NameAgents), one claim and one session, keep
+	// one record. It is "" for the architect's row, and for the issue's own holder record: the
+	// record of a step of the key owner, whose agent has no name on the issue, and the record store
+	// migration 20261201070351_design_news_agents keeps for an issue whose phase no agent holds. No
+	// release has run two agents of one role on one issue (plan.Supported takes a plan of one task),
+	// so a row of agent "" a release before wrote is the issue's own too, never a second agent's of
+	// a role. A holder agent with no row of its own reads and writes the issue's record (ToldRow;
+	// the SQL function design_news_recipient) until its entry writes it one.
 	Agent claim.Agent
 	// Session is the session of the agent's claim its record was written for, "" where none was
 	// known then; the first final credit of that agent names the session its turn ran in. An entry
@@ -326,9 +330,9 @@ const (
 	UntoldHeldBack UntoldReason = "held-back"
 )
 
-// MemberNews is what one agent of a step of a member is owed (Agent, as RunningStep.Agent names
-// it, "" for the issue's own record): the items its record has not taken, none where its record
-// owes the opening alone (OwedNews).
+// MemberNews is what one agent of a step of a member is owed (Agent, the record that agent reads
+// as RunningStep.ToldAgent names it, "" for the issue's own record): the items its record has not
+// taken, none where its record owes the opening alone (OwedNews).
 type MemberNews struct {
 	Issue string
 	Agent claim.Agent
@@ -389,15 +393,16 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     criteria the tree root alone, since its checks are the root's to prove;
 //   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
 //     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
-//     is named for: the role phase.RoleFor names, or at step a running step there (Issue.WorkerAt:
-//     the role the plan names): not awaiting_person, verifying, done, held or awaiting_children,
-//     which a restart or the return from the children moves back into its phase, and not
-//     admitted, which RoleFor names the tree's architect for and which comes before any working
-//     phase of the member, so its first phase's holder takes its baseline at that phase's start
-//     (workflow's Engine.enter); an agent of a running step is weighed on that step instead of the
-//     member's held: it holds no news where that step's own hold holds it (Issue.HoldsStep), and
-//     takes it where none does, so a task's retro beside another task's hold is told while the
-//     member stands held, and a held step beside another task's step of the member's phase is not;
+//     is named for: the role phase.RoleFor names, or at step a running step there
+//     (Issue.IssueWorkerAt: the role the plan names): not awaiting_person, verifying, done, held or
+//     awaiting_children, which a restart or the return from the children moves back into its
+//     phase, and not admitted, which RoleFor names the tree's architect for and which comes before
+//     any working phase of the member, so its first phase's holder takes its baseline at that
+//     phase's start (workflow's Engine.enter); an agent of a running step is weighed on that step
+//     instead of the member's held: it holds no news where that step's own hold holds it
+//     (Issue.HoldsStep), and takes it where none does, so a task's retro beside another task's hold
+//     is told while the member stands held, and a held step beside another task's step of the
+//     member's phase is not;
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work
 //     never moves back.
@@ -494,18 +499,20 @@ type newsRecord struct {
 }
 
 // newsRecords is each record OwedNews weighs member on: the own record (ToldRow) of the agent of
-// each of member's running steps (Issue.Running, RunningStep.Agent), each agent once, in task id
-// order, with that step, a held step's and an architect's step's among them, so a member held or in
-// accepting is named by the record of the agent of the step it holds; and, for a member that runs no
-// step, every holder record of the issue folded into one (foldedTold), under the issue's own record's
-// agent (""), which says why it is owed nothing (untold): each credit raised the record of the agent
-// it went to, and each write of the opening reached the record of the agent it was written for, so
-// no one of them holds what the issue took.
+// each of member's running steps (Issue.Running, RunningStep.ToldAgent: the record of the claim its
+// act runs on), each record once, in task id order, with the first step that reads it, a held
+// step's and an architect's step's among them, so a member held or in accepting is named by the
+// record of the agent of the step it holds; and, for a member that runs no step, every holder
+// record of the issue folded into one (foldedTold), under the issue's own record's agent (""),
+// which says why it is owed nothing (untold): each credit raised the record of the agent it went
+// to, and each write of the opening reached the record of the agent it was written for, so no one
+// of them holds what the issue took.
 func newsRecords(told []DesignTold, member Issue) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
-		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.Agent }) {
-			records = append(records, newsRecord{agent: step.Agent, told: ToldRow(told, member.Key, AudienceHolder, step.Agent), step: step, runs: true})
+		agent := step.ToldAgent()
+		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == agent }) {
+			records = append(records, newsRecord{agent: agent, told: ToldRow(told, member.Key, AudienceHolder, agent), step: step, runs: true})
 		}
 	}
 	if len(records) == 0 {
@@ -576,7 +583,7 @@ func untold(member Issue, weighed newsRecord, merged, heldBack, owes, other bool
 		return UntoldHeld
 	case member.Phase == phase.AwaitingChildren:
 		return UntoldAwaitingChildren
-	case heldBack || !weighed.runs && member.WorkerAt(member.Phase) == "":
+	case heldBack || !weighed.runs && member.IssueWorkerAt(member.Phase) == "":
 		return UntoldHeldBack
 	}
 	return ""

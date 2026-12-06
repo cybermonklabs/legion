@@ -41,6 +41,13 @@ func withDeployment(engine *Engine) *Engine {
 // deploymentEngine is returnEngine under a deployment that defines the roles these tests name.
 func deploymentEngine() *Engine { return withDeployment(returnEngine()) }
 
+// workerOfTaskA is the role that works the step of task a, the one task these tests' plans hold,
+// at at on issue (record.Issue.WorkerOf).
+func workerOfTaskA(issue record.Issue, at phase.Phase) claim.Role {
+	a, _ := record.TaskOf("a")
+	return issue.WorkerOf(a, at)
+}
+
 // checkerAtStep2 is LEGION-208 at step 2 of `implementer checker`, the checker's step.
 func checkerAtStep2(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
@@ -121,7 +128,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-			if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != tc.role {
+			if got := workerOfTaskA(issueOf(t, pool, engine, root.Key), phase.Step); got != tc.role {
 				t.Fatalf("the running role = %q, want %s", got, tc.role)
 			}
 			if starts := roleStartsOf(t, pool, root.Key, tc.role); len(starts) != 1 || starts[0].Phase != phase.Step {
@@ -236,7 +243,8 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 // b's own step (Walk.endingRole), not the checker's, whose step, a's, runs first in task id order.
 //
 // The fault it catches is the role read from the running steps of the copy read for b, which keeps
-// every task's (its control: startAgent naming the claim of issue.WorkerAt(at), the checker's).
+// every task's: a start that names the claim of the first step at the phase in task id order, the
+// checker's.
 func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -312,7 +320,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 
 		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-		if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != "linter" {
+		if got := workerOfTaskA(issueOf(t, pool, engine, root.Key), phase.Step); got != "linter" {
 			t.Fatalf("the running role = %q, want linter", got)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, "linter"); len(starts) != 1 {
@@ -323,7 +331,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 			Verdict: "pass", HandoffVersion: 1}
 		applyFacts(t, pool, engine)("checker-late", fact)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-		if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != "linter" {
+		if got := workerOfTaskA(issueOf(t, pool, engine, root.Key), phase.Step); got != "linter" {
 			t.Fatalf("after the checker's late completion the running role = %q, want linter", got)
 		}
 
@@ -774,7 +782,7 @@ func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *test
 }
 
 // The owner's stop_task of a task at a step of a role the deployment defines names that role, the
-// one the plan gives the step (record.Issue.WorkerAt), where the phase step names none: at step 2 of
+// one the plan gives the step (StoppedStepRole), where the phase step names none: at step 2 of
 // `implementer checker`, the issue is held from step, the checker's process is stopped
 // (step_stop), and the task-stopped notice names the checker.
 func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {

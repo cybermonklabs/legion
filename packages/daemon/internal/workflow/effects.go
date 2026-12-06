@@ -74,8 +74,8 @@ func phaseFinishedBy(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 // holds one exported name for the rule again rather than two a new caller could pick between.
 // Until then this name has callers of its own inside this module and its tests, each of which
 // reads the same table as a caller of phase.RoleFor, since that is the one definition and this
-// forwards to it. A reader that holds the issue reads the role that works it at a phase with the
-// issue instead (record.Issue.WorkerAt).
+// forwards to it. A reader that holds the issue reads the role that works a task's step at a phase
+// with the issue instead (record.Issue.WorkerOf).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
@@ -1571,9 +1571,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 			return 0, "", err
 		}
 	}
+	// The record of the step's agent is the record of the claim its act runs on (toldAgentOf), so
+	// an agent of the role with no name reads and writes the record of the agent named for its role.
 	agent := claim.Agent(role)
 	if place, placed := w.placeIn(record.StandsAt(issue)); placed {
-		agent = agentOf(w, place)
+		agent = toldAgentOf(w, place)
 	}
 	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
 		return 0, "", err

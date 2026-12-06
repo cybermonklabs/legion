@@ -373,13 +373,13 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // merger's work as well, but it moves nothing: it is no merge of the root, which stays in merging
 // (merged, transition), so the sentence says what the merge's notice says of a root
 // (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that
-// a person closes the root. Otherwise it turns on the role that works the root at that phase
-// (record.Issue.WorkerAt: phase.RoleFor's role, and at step the role of the root's running step
-// that its plan names): the worker of a step a worker works is started by the daemon — by that
-// promotion where the carry put the root there, by the transition that moved it where it moved on
-// — admitted and accepting are the architect's own phases, and a phase no role works, which is
-// held or a wait on a person, starts no worker until the architect retries it or the person
-// answers.
+// a person closes the root. Otherwise it turns on the role that works the root as a whole at that
+// phase (record.Issue.IssueWorkerAt: phase.RoleFor's role, and at step the role of the root's
+// running step whose work goes on, which its plan names): the worker of a step a worker works is
+// started by the daemon — by that promotion where the carry put the root there, by the transition
+// that moved it where it moved on — admitted and accepting are the architect's own phases, and a
+// phase no role works, which is held or a wait on a person, starts no worker until the architect
+// retries it or the person answers.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	gate := ", and that hand-over brought no design gate"
 	if start.GateCarried {
@@ -400,7 +400,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 			"verifying, where it waits for its checks and the rest of its tree before the daemon closes it.")
 		return
 	}
-	switch start.Root.WorkerAt(start.Root.Phase) {
+	switch start.Root.IssueWorkerAt(start.Root.Phase) {
 	case claim.RoleArchitect:
 		task.WriteString(" That phase is your own, so the daemon starts no worker for it.")
 	case "":

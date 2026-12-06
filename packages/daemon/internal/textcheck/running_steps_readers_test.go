@@ -17,16 +17,17 @@ import (
 )
 
 // runningStepsReaders is every non-test reader of an issue's running steps in the daemon: each
-// function that reads record.Issue's Running, or calls its RunningAt, RunsAt, RolesAt, WorkerAt,
-// StepOf or FirstOpenStep, or internal/workflow's OpenStepsOf or OpenRoleSteps, with how many
-// times it does and the behaviour tests that hold what it does with what it reads. An issue of
-// several tasks has several running steps, so each reader decides which of them it reads: all of
-// them (a resume path reaches each running step's claim, OpenStepsOf), the ones at one phase
-// (RunningAt), or the one of one task (StepOf), which the claim's work names
-// (record.ClaimTaskOf). A reader of one role for the issue, record.Issue.StepRole,
-// record.Issue.RoleAt or internal/workflow's OpenPhaseRole, would read one step of several, and so
-// would a reader of the step of a role's agent name, record.Issue.StepOfAgent: a read of any of
-// those names fails the test.
+// function that reads record.Issue's Running, or calls its RunningAt, RunsAt, RolesAt, WorkerOf,
+// IssueWorkerAt, StepOf or FirstOpenStep, or internal/workflow's OpenStepsOf or OpenRoleSteps,
+// with how many times it does and the behaviour tests that hold what it does with what it reads.
+// An issue of several tasks has several running steps, so each reader decides which of them it
+// reads: all of them (a resume path reaches each running step's claim, OpenStepsOf), the ones at
+// one phase (RunningAt), or the one of one task (StepOf, WorkerOf), which the claim's work names
+// (record.ClaimTaskOf) or the pull request's branch does (record.PullRequest.Task). A reader of one
+// role for the issue, record.Issue.StepRole, record.Issue.RoleAt or internal/workflow's
+// OpenPhaseRole, would read one step of several, and so would a reader of the step of a role's
+// agent name, record.Issue.StepOfAgent, and a reader of the first step at a phase for a task's
+// question, record.Issue.WorkerAt: a read of any of those names fails the test.
 //
 // A reader this list does not hold fails the test, so a new one is decided, and named with the test
 // that holds it, rather than reading one step of several by chance.
@@ -88,11 +89,17 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
 		"TestAWaitByDesignIsNeverToldAsAStall", "TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
-	// The step at a phase of the task a copy is read for, else the first one no hold holds.
-	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
-		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
-		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven", "TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep",
-		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
+	// The role of one task's running step at a phase, and the phase's own role where that task runs
+	// no step there.
+	{file: "internal/record/record.go", fn: "Issue.WorkerOf"}: {calls: 1, tests: []string{
+		"TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep", "TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep",
+		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout", "TestOwedReadsTheMergeForwardOfTheCompletingTasksOwnStep"}},
+	// The role that works the issue as a whole at a phase: its first step there no hold holds, else
+	// its first, for a reader that tells of the issue (the state, the root architect's start, the
+	// news of a member that runs no step).
+	{file: "internal/record/record.go", fn: "Issue.IssueWorkerAt"}: {calls: 1, tests: []string{
+		"TestAnIssueAtAdmittedRunsNoStep", "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven",
+		"TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep", "TestTheArchitectTaskOfEachShape"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	// A held holder is stopped only where none of its steps takes work.
@@ -198,7 +205,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would
 // declare each: a read of any of them fails the test.
 var goneRunningReaders = map[string][]string{
-	modulePath + "/internal/record":   {"StepRole", "RoleAt", "StepOfAgent"},
+	modulePath + "/internal/record":   {"StepRole", "RoleAt", "StepOfAgent", "WorkerAt"},
 	modulePath + "/internal/workflow": {"OpenPhaseRole"},
 }
 
@@ -357,9 +364,9 @@ func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
 }
 
 // readOfRunningSteps is what node reads of an issue's running steps: "running" for a selection of
-// record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerAt, StepOf or FirstOpenStep, or a use
-// of internal/workflow's OpenStepsOf or OpenRoleSteps; the name of a gone reader
-// (goneRunningReaders) for a selection or a use of one of those; and "" for anything else.
+// record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerOf, IssueWorkerAt, StepOf or
+// FirstOpenStep, or a use of internal/workflow's OpenStepsOf or OpenRoleSteps; the name of a gone
+// reader (goneRunningReaders) for a selection or a use of one of those; and "" for anything else.
 func readOfRunningSteps(info *types.Info, node ast.Node) string {
 	switch read := node.(type) {
 	case *ast.SelectorExpr:
@@ -368,7 +375,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 			return ""
 		}
 		switch name := read.Sel.Name; name {
-		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOf", "FirstOpenStep":
+		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerOf", "IssueWorkerAt", "StepOf", "FirstOpenStep":
 			return "running"
 		default:
 			if isGoneReader(modulePath+"/internal/record", name) {

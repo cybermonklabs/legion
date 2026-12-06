@@ -46,6 +46,24 @@ func (s RunningStep) Claim() (ActClaim, bool) {
 	return ActClaim{name: claim.Agent(s.Role)}, true
 }
 
+// ToldAgent is the agent whose record of the approved design s's agent reads and writes
+// (DesignTold.Agent): for an act a worker's claim runs, the name of that claim (Claim), so the agent
+// named for its role and an agent of that role with no name (NameAgents), which run on the role's
+// one claim and in its one session, take one record, and no step of a worker reads or writes the
+// issue's own record (agent "") as its own, which a step of the key owner and a member that runs
+// no step read; and for an act no worker's claim runs, the architect's acceptance, the name its
+// agent carries (RunningStep.Agent): none for a step of the key owner, whose record is the issue's
+// own, and the architect's for a run with no plan rows (PlaceAgent). For a step of a plan of one
+// task and of a run with no plan rows it is the step's agent's name: NameAgents names each
+// worker's agent there for its role, and such a run names its one step's agent for the role of its
+// phase.
+func (s RunningStep) ToldAgent() claim.Agent {
+	if act, ok := s.Claim(); ok {
+		return act.name
+	}
+	return s.Agent
+}
+
 // PlaceClaim is the claim the act at place of a task runs on (ActClaim), where step is the plan
 // step whose agent works place (planned; false where none does: a merge, and the retro of a task
 // with no step of the type implementation): the act read as an issue's running steps read the act

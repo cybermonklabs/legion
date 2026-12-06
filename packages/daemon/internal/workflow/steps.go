@@ -430,6 +430,20 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	return record.PlaceAgent(step, planned, at)
 }
 
+// toldAgentOf is the agent whose record of the approved design the act at place on w reads and
+// writes (record.RunningStep.ToldAgent): the name of the claim it runs on (waitClaimOf), so the
+// agent named for its role and an agent of that role with no name (record.NameAgents), which run on
+// the role's one claim and in its one session, take one record, and no worker's act writes the
+// issue's own record (agent ""); and where it runs on no worker's claim, the name of the agent of
+// the place (agentOf): "" for a step of the key owner, whose record is the issue's own, and for a
+// run with no plan rows the role of its phase, its role's own claim.
+func toldAgentOf(w Walk, place record.TaskPlace) claim.Agent {
+	if act, ok := waitClaimOf(&w, place); ok {
+		return claim.Agent(act.String())
+	}
+	return agentOf(w, place)
+}
+
 // stepOf is the plan step of steps, a task's steps by place from 1, whose agent works place, and
 // whether steps hold one: the step at the place of a step (record.StepAt), and for the retro the
 // task's last step of the type implementation, which runs it, as the read of an issue's running
@@ -449,20 +463,22 @@ func stepOf(steps []record.PlanStep, place record.TaskPlace) (record.PlanStep, b
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what
-// agent, that step's agent, took of the approved design by the fresh agent's rule
-// (record.Store.BaselineAgentTold): a phase worker's entry (enter) and the start of an accepting
-// step, whose architect holds the issue in the holder form (startStandingStep). token is the claim
-// of the step's agent, "" where none is named (a record key that is no issue key). The agent's
-// record stays where it was written for the session that claim records now, or for none: an agent
-// that comes back to its task keeps what it took, and is owed what its own record lacks. Otherwise
-// the agent is fresh, and its record is written from what the agent of its task's step that ran
-// last before it took.
+// agent, the record of that step's agent (toldAgentOf: the claim its act runs on), took of the
+// approved design by the fresh agent's rule (record.Store.BaselineAgentTold): a phase worker's
+// entry (enter) and the start of an accepting step, whose architect holds the issue in the holder
+// form (startStandingStep). token is the claim of the step's agent, "" where none is named (a
+// record key that is no issue key). The agent's record stays where it was written for the session
+// that claim records now, or for none: an agent that comes back to its task keeps what it took, and
+// is owed what its own record lacks; so does a step of an agent of a role with no name, which runs
+// in the session of the agent named for its role, on the role's one claim. Otherwise the agent is
+// fresh, and its record is written from what the agent of its task's step that ran last before it
+// took.
 //
 // The session is the one token's claim records (record.Store.ClaimSession). A step of the key
 // owner names no agent of the issue, so its record, the issue's own (record.DesignTold.Agent ""),
 // names no session. The agent before it is read from the task's step records of the issue's
-// generation (record.Store.StepRuns): the agent of the place whose latest start came last, among
-// the places another agent works.
+// generation (record.Store.StepRuns): the record's agent of the place whose latest start came last,
+// among the places another record's agent works.
 func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, agent claim.Agent, token claim.Token) error {
 	told := record.ToldAgent{Name: agent}
 	if token != "" && told.Name != "" {
@@ -483,7 +499,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 			if run.Place.Task != w.Task || run.Generation != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
 				continue
 			}
-			if ran := agentOf(w, record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}); ran != told.Name {
+			if ran := toldAgentOf(w, record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}); ran != told.Name {
 				before, last = ran, run.StartedAt
 			}
 		}
@@ -500,7 +516,14 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (StartStepRecord). The architect of an accepting step holds the issue in the holder form, so the
 // start of that step writes the record of its agent by the fresh agent's rule, as a phase worker's
 // entry does (baselineTold): the architect's news of the issue is weighed on that record and raises
-// it alone.
+// it alone. That record's agent (toldAgentOf) is the name of the agent of the accepting place
+// (agentOf) for every plan, whatever name its step carries: the act at accepting is the architect's
+// (record.RunningOf's role at accepting, phase.RoleFor), which runs on no worker's claim
+// (record.RunningStep.Claim answers false for the architect, so waitClaimOf does too), so toldAgentOf
+// reads agentOf there, "" for the key owner's step and the architect's own name for a run with no
+// plan rows. An agent with no name at an accepting step reads agentOf there too, so the two readings
+// never differ at this site and no test can tell them apart; toldAgentOf is read so every writer of
+// an entry's record reads one rule.
 func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
 	if err != nil {
@@ -508,7 +531,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	}
 	if step.at == phase.Accepting {
 		place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
-		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), agent); err != nil {
+		if err := e.baselineTold(ctx, tx, s.issue, s.walk, toldAgentOf(s.walk, place), agent); err != nil {
 			return err
 		}
 	}

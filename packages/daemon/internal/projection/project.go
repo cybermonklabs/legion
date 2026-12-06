@@ -378,11 +378,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		reviewer := tasks[issue.Key].row(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
-		// the issue's running step at its phase (record.Issue.WorkerAt), the first in task id
-		// order, and of the phase itself where no step runs at it (phase.RoleFor): so a root carries
-		// them as a child does, the architect at admitted and accepting, a phase role for each phase
-		// of Legion's after, and at step the role of the running step; a phase no role works carries
+		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one that
+		// works the issue as a whole at its phase (record.Issue.IssueWorkerAt): the role of its first
+		// running step there that no hold holds, else of its first one there, in task id order, and
+		// the phase's own role where no step runs at it (phase.RoleFor). The state carries one role
+		// for the issue, so where two tasks' steps of two roles of the deployment run at step it
+		// shows the role of the step whose work goes on, and no one task's. So a root carries them
+		// as a child does, the architect at admitted and accepting, a phase role for each phase of
+		// Legion's after, and at step the role of a running step; a phase no role works carries
 		// neither, where no row would be read and a difference written for one would never close. No
 		// row of a role the issue has moved past is read either, since that role keeps its entry and
 		// is sent nothing.
@@ -393,7 +396,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// every start of the role runs on. Neither reads one task's step for the role: the admission
 		// pass weighs each step's own row (admit's holderRow), which only an entry of each task, a
 		// change of the state's contract, would show.
-		role := issue.WorkerAt(issue.Phase)
+		role := issue.IssueWorkerAt(issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
 			token, err := record.RoleStepsClaim(projectToken, issue, role, rows)
 			if err != nil {

@@ -1315,23 +1315,37 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 	return roles
 }
 
-// WorkerAt is the role that works the issue at p: the role of the running step there of the task
-// a copy of the issue is read for (ViewTask), else of the first running step there that no hold holds
+// WorkerOf is the role that works task's step at p: the role of task's running step there, held or
+// not, and phase.RoleFor's role of p where task runs no step there (StepOf: a stopped task, a task
+// whose step waits for its agent and a done one run none). Outside step that is phase.RoleFor's
+// role of p whatever the task, since a running step at any other phase is that phase's role's
+// (RunningStep.Role); at step, where every role the deployment defines runs as the one phase, it is
+// the role the plan names for task's step there, and none where task runs no step there. So a
+// merge forward of the pull request of one task (MergeForwardWorker) reaches that task's own step,
+// never another task's step at the same phase that comes first in task id order. The zero TaskID
+// names no task and runs no step: it answers phase.RoleFor's role of p.
+func (i Issue) WorkerOf(task TaskID, p phase.Phase) claim.Role {
+	if step, runs := i.StepOf(task); runs && step.Phase == p {
+		return step.Role
+	}
+	return phase.RoleFor(p)
+}
+
+// IssueWorkerAt is the role that works the issue as a whole at p, for a reader that tells of the
+// issue and of no one task's step: the role of the first running step there that no hold holds
 // (HoldsStep), else of the first one there, held, in task id order, and phase.RoleFor's role of p
-// where no step runs there. So a merge forward held for the pull request of one task (MergeForwardWorker,
-// on that task's copy) reaches that task's own step, and on the issue itself the step whose work goes
-// on, never another task's held step of another role before it; an issue whose every step at p is
-// held, a held issue of one task among them, is worked by its first, as before tasks. Outside step
-// that is phase.RoleFor's role of p either way, since a running step at any other phase is that
-// phase's role's (RunningStep.Role), and at step it is the role of the step the plan names, or none.
-func (i Issue) WorkerAt(p phase.Phase) claim.Role {
+// where no step runs there. Outside step that is phase.RoleFor's role of p, whichever step it
+// reads, since a running step at any other phase is that phase's role's (RunningStep.Role); at
+// step, where two tasks' steps of two roles of the deployment can run, it is the role of the step
+// whose work goes on, never another task's held step of another role before it, and none where no
+// step runs there. Its readers ask about the issue: the state's display of the role of the issue's
+// phase (projection's Project), the root architect's start (workflow's writeCarriedPhase) and the
+// news of a member that runs no step (untold). A reader of one task's step reads WorkerOf.
+func (i Issue) IssueWorkerAt(p phase.Phase) claim.Role {
 	var first, open claim.Role
 	for _, step := range i.Running {
-		switch {
-		case step.Phase != p:
+		if step.Phase != p {
 			continue
-		case i.ViewTask != "" && step.Task == i.ViewTask:
-			return step.Role
 		}
 		if first == "" {
 			first = step.Role
@@ -5191,7 +5205,9 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // the entry the role's one claim is compared with, and whether the row that entry raised records a
 // completion (entryRow, PhaseRow.Completed), zero and false where the role has no row; whether a
 // merge forward of the pull request of the issue's task that merges holds the role
-// (MergeForwardHolds, whose worker at step is the role of the running step there); and whether that
+// (MergeForwardHolds, whose worker at step is the role of that task's running step there, the task
+// whose branch the pull request is on, PullRequest.Task; MergeForwardHoldsNoPlanRows for a run with
+// no plan rows, whose pull request is no task's); and whether that
 // pull request is merged while issue stands in merging (MergedInMerging): the merge of an issue is
 // the work of the task that merges, and a merged pull request of another of its tasks finishes no
 // merging. Those are the facts the idle release's reminder hold reads beside each claim
@@ -5215,10 +5231,19 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, cl
 		return err
 	}
 	merged := MergedInMerging(pr, issue.Phase)
+	var task TaskID
+	named := false
+	if pr != nil {
+		task, named = TaskOf(pr.Task)
+	}
 	for i := range claims {
 		entry := RoleEntryNow(rows, claims[i].Role)
 		claims[i].RowEntry, claims[i].RowCompleted = entry, entryRow(rows, claims[i].Role, entry).Completed()
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, issue.Phase, claims[i].Role)
+		if named {
+			claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, task, issue.Phase, claims[i].Role)
+		} else {
+			claims[i].MergeForwardHeld = MergeForwardHoldsNoPlanRows(pr, issue.Phase, claims[i].Role)
+		}
 		claims[i].MergedInMerging = merged
 	}
 	return nil

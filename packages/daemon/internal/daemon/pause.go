@@ -253,10 +253,12 @@ type pauseStopMade struct {
 // stopTx is stopped's transaction. The backstop it arms matches c to an open step by its role
 // alone, and no held or stopped task's claim is armed for another task's step by that: each role of
 // an issue works on one claim (a start resolves the role's own token,
-// record.SuperviseRequest.ClaimOf), which two tasks' steps of the role share, so a claim of an open
-// step's role works that step, while a claim whose failure held its task has failed and a stopped
-// task's is suspended by its step_stop, both gone (supervise.Claim.Gone), and a pause stops no gone
-// claim.
+// record.SuperviseRequest.ClaimOf), which two tasks' steps of the role share one act at a time, so
+// a claim of an open step's role works that step. A claim whose failure held its task has failed,
+// and a stop of one task suspends no claim another task's step holds (workflow's stopTask): the
+// claim a stopped task's step ran on is that other step's, live, or, where no other task's step
+// holds it, suspended by the stop's step_stop; a failed or suspended claim is gone
+// (supervise.Claim.Gone), and a pause stops no gone claim.
 func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, stop supervise.PauseStop, at time.Time) (pauseStopMade, error) {
 	var made pauseStopMade
 	if err := p.pods.LockReleaseMark(ctx, tx, c.Issue); err != nil {

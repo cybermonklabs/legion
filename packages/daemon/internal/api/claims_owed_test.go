@@ -825,17 +825,18 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
 	Phase: phase.Step, Agent: "checker"}}
 
-// At step a merge forward holds the role of the running step (record.MergeForwardHolds, which
-// reads the step's role from the issue), so the checker the implementer's ask holds at its step
-// owes nothing while that merge has not landed, as a tester held in testing owes nothing; once the
-// ask lands, the checker owes its step again. The fault is a hold that names the worker from the
-// phase alone: at step that names no role, so the held checker would be told it owes its step.
+// At step a merge forward holds the role of the running step of the position's task, a, whose pull
+// request the ask is on (record.MergeForwardHolds, which reads the step's role from the issue), so
+// the checker the implementer's ask holds at its step owes nothing while that merge has not landed,
+// as a tester held in testing owes nothing; once the ask lands, the checker owes its step again.
+// The fault is a hold that names the worker from the phase alone: at step that names no role, so
+// the held checker would be told it owes its step.
 func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing.T) {
 	const head = "c0de"
-	pr := &record.PullRequest{State: record.PullRequestOpen, Number: 42, HeadSHA: head,
+	pr := &record.PullRequest{Task: "a", State: record.PullRequestOpen, Number: 42, HeadSHA: head,
 		MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}
 	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1},
-		pullRequest: pr}
+		task: "a", pullRequest: pr}
 	checker := supervise.Claim{Role: "checker", ServingGeneration: 1}
 	if got := owedBy(checker, position, ""); got.Owes || got.Work != "" {
 		t.Errorf("the checker held at its step by the implementer's merge forward owes %+v, want nothing", got)

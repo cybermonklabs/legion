@@ -34,8 +34,9 @@ import (
 // with its session kept (the op step_stop, whose source is the daemon's, said as its reason), on
 // the role of that step read on the task's copy (StoppedStepRole) and the claim of the agent that
 // works it (stoppedStepClaim), except for accepting, whose architect is the owner itself and runs
-// no process of Legion's for the step, and a phase no role works. The task's state is the caller's
-// to have read: a task done or left is no task to stop
+// no process of Legion's for the step, a phase no role works, and a claim another task's step holds
+// (stopLeavesClaim): a stop of one task suspends no claim that another task's step runs on. The
+// task's state is the caller's to have read: a task done or left is no task to stop
 // (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
@@ -52,6 +53,9 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 	}
 	from := record.StandsAt(s.issue)
+	// Whether the task's step waited for its agent (record.StepWaitAgent), read before the stop
+	// ends that wait: such a step's act never ran on its claim (stopLeavesClaim).
+	waited := s.walk.Wait == record.StepWaitAgent
 	if step, ok := standingStep(s.walk, s.issue); ok {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return nil, err
@@ -98,6 +102,9 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
+	if left, err := e.stopLeavesClaim(ctx, tx, s, written, waited); err != nil || left {
+		return nil, err
+	}
 	stops, err := e.stoppedStepClaim(ctx, tx, s, role)
 	if err != nil {
 		return nil, err
@@ -106,14 +113,61 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		Generation: issue.Generation, Reason: said})
 }
 
+// stopLeavesClaim says whether the stop of s's task leaves the claim its step runs on to another
+// task's step, so the stop suspends nothing: a stop of one task suspends no claim that another
+// task's step holds. One claim serves each role of an issue, and the agent named for its role and
+// an agent of that role with no name (record.NameAgents) run their steps on the role's one claim
+// (record.ActClaim), one act at a time (waitForAgent). On the claim of the act at the place of s's
+// task (waitClaimOf), with written the issue as the stop left it:
+//
+//   - Another task's step runs on the claim: s's task's step waited for its agent (waited,
+//     record.StepWaitAgent), so its act never ran there and the claim's process works the other
+//     step's act; or another task's running step occupies the claim beside s's (claimBusyIn over
+//     the running steps the stop left, which hold no step of the stopped task), held or not, which
+//     only a run from before one act at a time per claim holds. The stop leaves the claim to that
+//     step and suspends nothing. What the stopped task alone had queued goes undelivered where it
+//     is run, since a stopped task runs no step: its start (record.Issue.HoldsStart, the outbox's
+//     start) and its delivery (record.PhaseHolds).
+//   - Another task's step waits for the claim: s's task's act ran on it, and its process works
+//     that act still, so the stop suspends the claim (step_stop) to end it, and the fact's settle
+//     hands the claim to the step that waited longest (handOn), whose start is queued after the
+//     step_stop and resumes the claim the daemon's own suspension holds (a suspension the daemon
+//     made holds no start, supervise's SuspendSource.Holds). The outbox runs the issue's supervise
+//     rows on its lifecycle lane one at a time, and a step_stop that runs after a newer start, as a
+//     retried one can, acts no more (StopActs), so the waiting step gets the claim with its own task
+//     and keeps it in either order, and no suspension outlives the stop. A stop that suspended
+//     nothing would leave the stopped task's turn running on the claim, working a stopped task's
+//     act, with the waiting step's task queued behind it.
+//   - No other task's step uses the claim: the stop suspends it, the claim of s's task's step
+//     alone, as it does for a plan of one task.
+//
+// A run with no plan rows, whose one task is s's, and an act of the key owner, which runs on no
+// worker's claim, leave no claim to another task's step.
+func (e *Engine) stopLeavesClaim(ctx context.Context, tx pgx.Tx, s TaskScope, written record.Issue, waited bool) (bool, error) {
+	act, keyed := waitClaimOf(&s.walk, s.walk.Place)
+	if !keyed {
+		return false, nil
+	}
+	if waited {
+		return true, nil
+	}
+	running, err := e.store.RunningSteps(ctx, tx, written)
+	if err != nil {
+		return false, err
+	}
+	_, busy := claimBusyIn(running, written, s.plan, act, s.walk.Task)
+	return busy, nil
+}
+
 // stoppedStepClaim is the claim the step_stop of s's stopped task names beside role, the role of
-// its step (StoppedStepRole): the claim of the agent that works that task's step, read from role's
-// phases row at the task's own place (phaseRowIn, record.StepClaim), named only where it is not
-// role's own token (record.SuperviseClaimNamed). So a stop of a task whose step a keyed agent works
-// on the claim of another role reaches that claim, and a stop of a task whose step the role's own
-// claim works names none, as it did. The row is the task's own, never the role's latest row of
-// any task, which can be another task's step of the same role. s is the stopped task's copy,
-// which stands held for its stop from the phase of its place.
+// its step (StoppedStepRole), where the stop suspends a claim at all (stopLeavesClaim): the claim
+// of the agent that works that task's step, read from role's phases row at the task's own place
+// (phaseRowIn, record.StepClaim), named only where it is not role's own token
+// (record.SuperviseClaimNamed). So a stop of a task whose step a keyed agent works on the claim of
+// another role reaches that claim, and a stop of a task whose step the role's own claim works
+// names none. The row is the task's own, never the role's latest row of any task, which can be
+// another task's step of the same role. s is the stopped task's copy, which stands held for its
+// stop from the phase of its place.
 func (e *Engine) stoppedStepClaim(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(s.issue.Project)
 	if err != nil {

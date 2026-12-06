@@ -19,15 +19,19 @@ import (
 //     implementer's step while the issue stands held from implementing, and a's held agent is owed
 //     nothing beside b at its retro while the issue stands in retro, whose news no holder of a's step
 //     takes.
-//   - The role that works a phase (Issue.WorkerAt) is that of the copy's own task's step there, else
-//     of the first step there no hold holds, not a's held step of another role.
+//   - The role that works a task's step at a phase (Issue.WorkerOf) is that task's own step's role
+//     there, held or not, whatever other task runs a step of another role at the same phase before
+//     it in task id order, and the phase's own role where the task runs no step there; the role that
+//     works the issue as a whole (Issue.IssueWorkerAt) is that of its first step there no hold
+//     holds, not a's held step of another role.
 //
 // b's own work goes on in each, and a plan of one task goes as it did.
 //
 // The fault it catches is each reader judging an agent by the issue's standing or by the first step
-// at a phase (its controls: untold and Issue.WorkerAt at 7dbe43ec, under which b's agent beside a's
-// hold from implementing is told nothing, a's held agent at its retro is owed the news, and the
-// worker at step is a's held designer).
+// at a phase: untold reading the issue's hold for every agent, under which b's agent beside a's
+// hold from implementing is told nothing and a's held agent at its retro is owed the news; and a
+// reader of a task's worker that picks the first step at the phase no hold holds, in task id
+// order, under which the worker of b's linter's step beside a's checker's step is a's checker.
 func TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep(t *testing.T) {
 	t.Parallel()
 	retro := func(task string, held bool, agent string) pods.RunningRow {
@@ -86,36 +90,57 @@ func TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep(t *testing.T
 
 	t.Run("the worker of a phase", func(t *testing.T) {
 		t.Parallel()
-		standing := func(at phase.Phase, hold *Hold, view string, rows ...pods.RunningRow) Issue {
+		standing := func(at phase.Phase, hold *Hold, rows ...pods.RunningRow) Issue {
 			issue := Issue{Key: "LEGION-208", Phase: at, Hold: hold, Generation: 3}
 			issue.Running = RunningOf(issue, true, rows)
-			issue.ViewTask = view
 			return issue
 		}
+		heldBeside := standing(phase.Step, nil, step("a", "designer", true, ""), step("b", "auditor", false, ""))
+		bothRun := standing(phase.Step, nil, step("a", "checker", false, ""), step("b", "linter", false, ""))
+		stoppedBeside := standing(phase.Step, nil, step("b", "auditor", false, ""))
+		oneHeld := standing(phase.Held, &Hold{From: phase.Step}, step("a", "designer", true, ""))
 		for _, tc := range []struct {
 			name  string
 			issue Issue
-			at    phase.Phase
-			want  claim.Role
+			// of is the task Issue.WorkerOf is asked for, "" for Issue.IssueWorkerAt.
+			of   string
+			at   phase.Phase
+			want claim.Role
 		}{
-			{"a held at a designer's step beside b at an auditor's step: the issue itself is worked by b's auditor",
-				standing(phase.Step, nil, "", step("a", "designer", true, ""), step("b", "auditor", false, "")), phase.Step, "auditor"},
-			{"a held at a designer's step beside b at an auditor's step: b's copy is worked by b's auditor",
-				standing(phase.Step, nil, "b", step("a", "designer", true, ""), step("b", "auditor", false, "")), phase.Step, "auditor"},
-			{"a held at a designer's step beside b at an auditor's step: a's own copy is worked by a's designer",
-				standing(phase.Step, nil, "a", step("a", "designer", true, ""), step("b", "auditor", false, "")), phase.Step, "designer"},
-			{"b's own: a stopped at a designer's step beside b at an auditor's step: b's auditor",
-				standing(phase.Step, nil, "", step("b", "auditor", false, "")), phase.Step, "auditor"},
-			{"a plan of one task held at a designer's step: its designer, as before",
-				standing(phase.Held, &Hold{From: phase.Step}, "", step("a", "designer", true, "")), phase.Step, "designer"},
-			{"a phase no step runs at: its own role, as before",
-				standing(phase.Step, nil, "", step("b", "auditor", false, "")), phase.Testing, claim.RoleTester},
+			{"a held at a designer's step beside b at an auditor's step: b's step is worked by b's auditor",
+				heldBeside, "b", phase.Step, "auditor"},
+			{"a held at a designer's step beside b at an auditor's step: a's step is worked by a's designer",
+				heldBeside, "a", phase.Step, "designer"},
+			{"a held at a designer's step beside b at an auditor's step: the issue is worked by b's auditor",
+				heldBeside, "", phase.Step, "auditor"},
+			{"a at a checker's step beside b at a linter's step: b's step is worked by b's linter",
+				bothRun, "b", phase.Step, "linter"},
+			{"a at a checker's step beside b at a linter's step: a's step is worked by a's checker",
+				bothRun, "a", phase.Step, "checker"},
+			{"a at a checker's step beside b at a linter's step: the issue is worked by a's checker, the first in task id order",
+				bothRun, "", phase.Step, "checker"},
+			{"a stopped at a designer's step beside b at an auditor's step: a runs no step, so no role works its step at step",
+				stoppedBeside, "a", phase.Step, ""},
+			{"a stopped at a designer's step beside b at an auditor's step: b's step is worked by b's auditor",
+				stoppedBeside, "b", phase.Step, "auditor"},
+			{"a plan of one task held at a designer's step: its step is worked by its designer",
+				oneHeld, "a", phase.Step, "designer"},
+			{"a plan of one task held at a designer's step: the issue is worked by its designer",
+				oneHeld, "", phase.Step, "designer"},
+			{"a phase b runs no step at: b's step there is worked by the phase's own role",
+				stoppedBeside, "b", phase.Testing, claim.RoleTester},
+			{"a phase no step runs at: the issue there is worked by the phase's own role",
+				stoppedBeside, "", phase.Testing, claim.RoleTester},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				if got := tc.issue.WorkerAt(tc.at); got != tc.want {
-					t.Fatalf("WorkerAt(%s) of the issue (view of %q) with the running steps %+v = %q, want %q",
-						tc.at, tc.issue.ViewTask, tc.issue.Running, got, tc.want)
+				got := tc.issue.IssueWorkerAt(tc.at)
+				if task, named := TaskOf(tc.of); named {
+					got = tc.issue.WorkerOf(task, tc.at)
+				}
+				if got != tc.want {
+					t.Fatalf("the worker at %s of task %q of the issue with the running steps %+v = %q, want %q",
+						tc.at, tc.of, tc.issue.Running, got, tc.want)
 				}
 			})
 		}

@@ -47,8 +47,9 @@ import (
 //     other task keeps the root standing in its retro or its merge (dispatchIssue).
 //   - A merge-forward message of a stopped task's pull request is judged on that task's own copy and
 //     ends undelivered (lateMergeForwardView, leftMergeForwardAt).
-//   - The worker a merge forward holds at step is the pull request's task's own, else the first one
-//     no hold holds (heldWorker, record.Issue.WorkerAt), not a's held step of another role.
+//   - The worker a merge forward holds at step is the pull request's task's own (heldWorker,
+//     record.Issue.WorkerOf over record.PullRequest.Task), held or not, never another task's step
+//     before it in task id order, and of a run with no plan rows the role of its phase.
 //
 // b's own work goes on in each, and a plan of one task, or a run with no plan rows, goes as it did.
 //
@@ -568,36 +569,43 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 		step := func(task, role string, held bool) pods.RunningRow {
 			return pods.RunningRow{Task: task, Held: held, Kind: record.PlaceStep, Position: 1, Role: role, At: 1}
 		}
-		standing := func(at phase.Phase, hold *record.Hold, view string, rows ...pods.RunningRow) record.Issue {
+		standing := func(at phase.Phase, hold *record.Hold, rows ...pods.RunningRow) record.Issue {
 			issue := strandedIssue(key, key, at)
 			issue.Hold = hold
 			issue.Running = record.RunningOf(issue, true, rows)
-			issue.ViewTask = view
 			return issue
 		}
-		pr := record.PullRequest{Issue: key, State: record.PullRequestOpen, Number: 45, HeadSHA: "head-b",
-			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing}}
+		noPlanRows := strandedIssue(key, key, phase.Testing)
+		noPlanRows.Running = record.RunningOf(noPlanRows, false, nil)
+		pullRequestOf := func(task string) record.PullRequest {
+			return record.PullRequest{Issue: key, Task: task, State: record.PullRequestOpen, Number: 45, HeadSHA: "head-b",
+				MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing}}
+		}
 		for _, tc := range []struct {
 			name  string
 			issue record.Issue
-			want  claim.Role
+			// task is the task whose branch the pull request is on, "" for a run with no plan rows.
+			task string
+			want claim.Role
 		}{
-			{"a held at a designer's step beside b at an auditor's step: the issue itself holds b's auditor",
-				standing(phase.Step, nil, "", step("a", "designer", true), step("b", "auditor", false)), "auditor"},
-			{"a held at a designer's step beside b at an auditor's step: b's copy holds b's auditor",
-				standing(phase.Step, nil, "b", step("a", "designer", true), step("b", "auditor", false)), "auditor"},
-			{"a held at a designer's step beside b at an auditor's step: a's own copy holds a's designer",
-				standing(phase.Step, nil, "a", step("a", "designer", true), step("b", "auditor", false)), "designer"},
-			{"b's own: a stopped at a designer's step beside b at an auditor's step holds b's auditor",
-				standing(phase.Step, nil, "", step("b", "auditor", false)), "auditor"},
-			{"a plan of one task held at a designer's step holds its designer, as before",
-				standing(phase.Held, &record.Hold{From: phase.Step}, "", step("a", "designer", true)), "designer"},
+			{"a held at a designer's step beside b at an auditor's step: b's pull request holds b's auditor",
+				standing(phase.Step, nil, step("a", "designer", true), step("b", "auditor", false)), "b", "auditor"},
+			{"a held at a designer's step beside b at an auditor's step: a's pull request holds a's designer",
+				standing(phase.Step, nil, step("a", "designer", true), step("b", "auditor", false)), "a", "designer"},
+			{"a at a checker's step beside b at a linter's step: b's pull request holds b's linter, not a's checker",
+				standing(phase.Step, nil, step("a", "checker", false), step("b", "linter", false)), "b", "linter"},
+			{"a stopped at a designer's step beside b at an auditor's step: b's pull request holds b's auditor",
+				standing(phase.Step, nil, step("b", "auditor", false)), "b", "auditor"},
+			{"a plan of one task held at a designer's step: its pull request holds its designer",
+				standing(phase.Held, &record.Hold{From: phase.Step}, step("a", "designer", true)), "a", "designer"},
+			{"a run with no plan rows in testing: its pull request holds its tester",
+				noPlanRows, "", claim.RoleTester},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				if got, held := heldWorker(tc.issue, pr); !held || got != tc.want {
-					t.Fatalf("the worker the merge forward holds of %s (view of %q) with the running steps %+v = %q (held %t), want %q",
-						key, tc.issue.ViewTask, tc.issue.Running, got, held, tc.want)
+				if got, held := heldWorker(tc.issue, pullRequestOf(tc.task)); !held || got != tc.want {
+					t.Fatalf("the worker the merge forward of task %q's pull request holds of %s with the running steps %+v = %q (held %t), want %q",
+						tc.task, key, tc.issue.Running, got, held, tc.want)
 				}
 			})
 		}

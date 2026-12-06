@@ -63,9 +63,9 @@ func TestACompletionOfTheRolesOwnClaimIsOfTheTaskItsEntryRuns(t *testing.T) {
 // planner's step, is read on task default.
 //
 // The fault it catches is the fallback to a plan's one task read only for a record whose key is an
-// issue key (its control: ownClaim answering false where claim.IsIssueKey refuses the issue's key,
-// under which the completion is read on no task, and the handoff refuses it as of no step of the
-// plan, HANDOFF_NOT_CURRENT_PHASE).
+// issue key: a test of the role's own claim (record.ClaimWork.RolesOwnClaim) that answers false
+// where claim.IsIssueKey refuses the issue's key, under which the completion is read on no task,
+// and the handoff refuses it as of no step of the plan, HANDOFF_NOT_CURRENT_PHASE.
 func TestACompletionOfARecordWhoseKeyIsNoIssueKeyIsOfItsPlansOneTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

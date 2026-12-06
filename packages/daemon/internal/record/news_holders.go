@@ -65,15 +65,15 @@ type NewsHolder struct {
 }
 
 // PhaseHolder is the holder of agent's step of member where a phase worker holds it: in the
-// project whose token is project, the claim of the role of member's running step whose agent is
-// agent (Issue.Running, RunningStep.Agent), one of the steps that take work (Issue.TakesWork: not
-// held, not the architect's), with that step's phase, task and place. An agent that runs no such
-// step, accepting, which the owning architect holds (NewsClaims.HolderOf), and a token that cannot
-// be built name none.
+// project whose token is project, the claim of the role of member's running step whose record is
+// agent's (Issue.Running, RunningStep.ToldAgent: the record of the claim its act runs on), one of
+// the steps that take work (Issue.TakesWork: not held, not the architect's), with that step's
+// phase, task and place. An agent that runs no such step, accepting, which the owning architect
+// holds (NewsClaims.HolderOf), and a token that cannot be built name none.
 func PhaseHolder(project string, member Issue, agent claim.Agent) (NewsHolder, bool) {
 	running := member.Running
 	at := slices.IndexFunc(running, func(step RunningStep) bool {
-		return member.TakesWork(step) && step.Agent == agent
+		return member.TakesWork(step) && step.ToldAgent() == agent
 	})
 	if at < 0 {
 		return NewsHolder{}, false
@@ -201,17 +201,17 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 
 // HoldsRecord says whether token's claim holds the step of an agent of member whose record is the
 // one a delivery names (agent, DeliveryNewsItem.Agent: the record ToldRow answers for that step's
-// agent over told, the agent's own, or the issue's own, "", where it has none), as HolderOf names
-// that step's holder. The daemon's send tells a holder's item or opening only while its reader
-// holds such a step: the record says what that step's agent took, and a claim that holds no step
-// whose agent reads it is told nothing of it.
+// agent over told, RunningStep.ToldAgent's own, or the issue's own, "", where it has none), as
+// HolderOf names that step's holder. The daemon's send tells a holder's item or opening only while
+// its reader holds such a step: the record says what that step's agent took, and a claim that holds
+// no step whose agent reads it is told nothing of it.
 func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, member Issue, told []DesignTold,
 	agent claim.Agent, token claim.Token) (bool, error) {
 	for _, step := range member.Running {
-		if ToldRow(told, member.Key, AudienceHolder, step.Agent).Agent != agent {
+		if ToldRow(told, member.Key, AudienceHolder, step.ToldAgent()).Agent != agent {
 			continue
 		}
-		holder, held, err := c.HolderOf(ctx, tx, records, member, step.Agent)
+		holder, held, err := c.HolderOf(ctx, tx, records, member, step.ToldAgent())
 		if err != nil {
 			return false, err
 		}
