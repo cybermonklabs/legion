@@ -742,15 +742,16 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 }
 
 // handDeletion is the move's control: the daemon stopped, every Sandbox of the first cluster
-// deleted by hand with no release, and the daemon restarted on the second cluster's configuration.
-// A move made so is charged a launch failure or a death, and loses the unpushed commit the release
-// would have asked its role to push.
+// deleted by hand with no release, and the daemon restarted on the second cluster's configuration
+// once each deleted pod and its processes are gone, as a person's foreground delete waits for them
+// (deleteEverySandboxByHand). A move made so is charged a launch failure or a death, and loses the
+// unpushed commit the release would have asked its role to push.
 func (m *projectMove) handDeletion(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "hand")
 	before := m.claimsNow()
 	r.stopDaemon()
-	if deleted := r.kube.deleteEverySandbox(); len(deleted) == 0 {
+	if deleted := r.deleteEverySandboxByHand(r.kube); len(deleted) == 0 {
 		t.Fatal("the first cluster held no Sandbox to delete by hand")
 	}
 	r.aimAt(r.second)

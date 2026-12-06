@@ -281,6 +281,29 @@ func (r *idleWakeRig) stopLaunchers(cluster *issueSandboxAPI, issue idleRigIssue
 	r.pods.podGone(cluster.prefix, issue.pod)
 }
 
+// deleteEverySandboxByHand deletes every Sandbox of cluster as a person's `kubectl delete
+// sandboxes --all` does (issueSandboxAPI.deleteEverySandbox), and returns the names it deleted
+// only when the pod of each is gone and no process of that pod runs. kubectl waits for a
+// foreground delete, which deletes the pods before their Sandboxes, and the end of a pod ends its
+// processes. A daemon restarted before then finds the role processes of a deleted pod still
+// running. Each one dials the new daemon again and holds its claim's stream at the generation that
+// the claim records. The claim's relaunch in another cluster is then refused
+// (stream.Listener.register, "already bound to a live stream"), its process exits, and each such
+// exit charges a launch failure, until the launch budget is spent and the claim fails.
+func (r *idleWakeRig) deleteEverySandboxByHand(cluster *issueSandboxAPI) []string {
+	r.t.Helper()
+	deleted := cluster.deleteEverySandbox()
+	idleRigEventually(r.t, "the pod of each Sandbox deleted by hand gone, and no process of it running", func() bool {
+		for _, name := range deleted {
+			if cluster.pod(name) || r.pods.runs(cluster.prefix, name) {
+				return false
+			}
+		}
+		return true
+	})
+	return deleted
+}
+
 // onAnotherAccount has the pod of the Sandbox name read as running on the Kubernetes service
 // account account, as a pod made before an operator changed the account issue pods run as: the
 // pod's spec names account, which the pod update sweep reads as drift that breaks the pod

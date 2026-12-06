@@ -59,6 +59,9 @@ type idleRigPods struct {
 	// clusters may each hold a pod of one name, since a pod is named for its claim and not for
 	// where it runs.
 	running map[string]*idleRigPodProcesses
+	// stopping is each pod whose stop (podGone) has taken it out of running and still waits for its
+	// launchers to end, and with them the role processes they started (runs).
+	stopping map[string]bool
 	// logs is every launcher's own log, for a failure to name what the pod did.
 	logs *syncBuffer
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
@@ -130,7 +133,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
-		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
+		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
 		dirRoot: root, workspace: located.Dir}
 	t.Cleanup(p.stopAll)
@@ -271,6 +274,9 @@ func (p *idleRigPods) stop(key string) {
 	p.mu.Lock()
 	processes, live := p.running[key]
 	delete(p.running, key)
+	if live {
+		p.stopping[key] = true
+	}
 	_, pod, _ := strings.Cut(key, "/")
 	gh := p.ghDirs[pod]
 	delete(p.ghDirs, pod)
@@ -281,10 +287,23 @@ func (p *idleRigPods) stop(key string) {
 		for _, dir := range processes.dirs {
 			_ = os.RemoveAll(dir)
 		}
+		p.mu.Lock()
+		delete(p.stopping, key)
+		p.mu.Unlock()
 	}
 	for _, dir := range gh {
 		_ = os.RemoveAll(dir)
 	}
+}
+
+// runs is whether a process of the cluster's pod may still run: its launchers are live, or the
+// stop that the pod's end began (podGone) still waits for them to end.
+func (p *idleRigPods) runs(cluster, pod string) bool {
+	key := idleRigPodKey(cluster, pod)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, live := p.running[key]
+	return live || p.stopping[key]
 }
 
 func (p *idleRigPods) stopAll() {
