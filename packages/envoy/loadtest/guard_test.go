@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,7 +36,7 @@ func isolatePG(t *testing.T) {
 func testStack() *stackFile {
 	return &stackFile{
 		Name: "loadtest-abc", DispatchToken: "agent-secret", ListenerToken: "listener-secret",
-		Ports: stackPorts{Postgres: 15432, Proxy: 15433, ProxyStats: 15434, NATS: 14222, NATSMonitor: 18222, Listener: 19120, Dispatch: 18777, Pprof: 16061, Metrics: 16062},
+		Ports: stackPorts{Postgres: 15432, Proxy: 15433, ProxyStats: 15434, NATS: 14222, NATSMonitor: 18222, Listener: 19120, Dispatch: 18777, Pprof: 16061},
 		PIDs:  stackPIDs{Postgres: 11, Dispatch: 12},
 	}
 }
@@ -65,12 +66,12 @@ func TestGuardRefusesAFlagThatDiffersFromTheStack(t *testing.T) {
 
 func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	isolatePG(t)
-	e, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777/", metrics: "http://127.0.0.1:16062/"}, testStack())
+	e, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777/", metrics: "http://127.0.0.1:18777/"}, testStack())
 	if err != nil {
 		t.Fatalf("a flag equal to the stack's value was refused: %v", err)
 	}
 	if e.dispatch != "http://127.0.0.1:18777" || e.pg != "postgres://postgres@127.0.0.1:15432/dispatch?sslmode=disable" ||
-		e.listenerToken != "listener-secret" || e.natsServerName != "loadtest-abc" || e.metrics != "http://127.0.0.1:16062" {
+		e.listenerToken != "listener-secret" || e.natsServerName != "loadtest-abc" || e.metrics != "http://127.0.0.1:18777" {
 		t.Fatalf("endpoints %+v do not come from the stack", e)
 	}
 	if e.pids["postgres"] != 11 || e.pids["dispatch"] != 12 {
@@ -81,6 +82,27 @@ func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	}
 	if e.proxyStats != "http://127.0.0.1:15434" {
 		t.Fatalf("proxy stats %q, want the stack's proxy_stats port", e.proxyStats)
+	}
+}
+
+// The server serves /metrics on its API port (cmd/dispatch's dispatchHandler), so a step with no
+// -metrics scrapes the stack's Dispatch API, where the lock timers are; a stack.json written
+// before keeps a metrics port that nothing reads.
+func TestTheStacksMetricsAreDispatchsOwnPort(t *testing.T) {
+	isolatePG(t)
+	e, err := resolveEndpoints(endpointFlags{}, testStack())
+	if err != nil {
+		t.Fatalf("the stack's own endpoints were refused: %v", err)
+	}
+	if e.metrics != "http://127.0.0.1:18777" || e.metrics != e.dispatch {
+		t.Fatalf("the default -metrics is %q, want the stack's Dispatch API %q", e.metrics, e.dispatch)
+	}
+	var st stackFile
+	if err := json.Unmarshal([]byte(`{"ports": {"dispatch": 18777, "metrics": 16062}}`), &st); err != nil {
+		t.Fatalf("a stack.json that still holds the metrics port does not parse: %v", err)
+	}
+	if st.Ports.Dispatch != 18777 {
+		t.Fatalf("a stack.json that still holds the metrics port reads dispatch %d, want 18777", st.Ports.Dispatch)
 	}
 }
 

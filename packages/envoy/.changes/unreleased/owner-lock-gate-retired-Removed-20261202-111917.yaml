@@ -19,4 +19,4 @@ body: |-
   than rolling back farther.
 time: 2026-12-02T11:19:17Z
 custom:
-    Issue: owner-lock-gate-retired
+    Issue: pr6825

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -163,7 +164,8 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		t.Fatalf("begin the queue lock's holder: %v", err)
 	}
 	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(context.Background(), conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+	queueLock, queueArgs := advisorystore.LockConditionalEditQueue(artifactID).SQL()
+	if _, err := holder.Exec(context.Background(), queueLock, queueArgs...); err != nil {
 		t.Fatalf("hold the document's conditional edit queue lock: %v", err)
 	}
 

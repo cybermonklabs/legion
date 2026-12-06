@@ -300,6 +300,28 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Rollback(r.ctx))
 			r.counts(&IssueRank, 1, 0)
 		}},
+		{"closing a multi-row owner try records unread grants", func(r timerTest) {
+			tx := r.tx()
+			rows, err := OwnerLocks(Tried, []string{"issue:ACME-1", "project:ACME"}).Query(r.ctx, tx)
+			must(r.t, err)
+			rows.Close()
+			must(r.t, rows.Err())
+			r.counts(&OwnerIssue, 1, 0)
+			r.counts(&OwnerProject, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&OwnerIssue, 1, 1)
+			r.counts(&OwnerProject, 1, 1)
+		}},
+		{"closing a multi-row rank try records unread grants", func(r timerTest) {
+			tx := r.tx()
+			rows, err := TryLockIssueRanks([]string{"ACME", "OTHER"}).Query(r.ctx, tx)
+			must(r.t, err)
+			rows.Close()
+			must(r.t, rows.Err())
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)
@@ -331,6 +353,24 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, conn.Close(r.ctx))
 			ReportClosed(conn)
 			r.counts(&DocumentRoom, 1, 1)
+		}},
+		{"a transaction whose connection the pool destroys ends its hold", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockIssueRank("ACME"))
+			r.counts(&IssueRank, 1, 0)
+			// A rollback on an ended context fails before it is sent, so the connection still reads
+			// as in a transaction and no tracer callback ends the hold; pgx then closes the
+			// connection, and the pool destroys it at its release.
+			ended, cancel := context.WithCancel(r.ctx)
+			cancel()
+			if err := tx.Rollback(ended); err == nil {
+				r.t.Fatal("a rollback on an ended context succeeded")
+			}
+			testwait.Until(r.t, "the hold of a destroyed connection", func() (int, bool) {
+				count, _ := r.samples(&IssueRank, holdMetric)
+				return count, count == 1
+			})
+			r.counts(&IssueRank, 1, 1)
 		}},
 		{"test-hook hold ends only at listener close", func(r timerTest) {
 			conn := r.conn().Hijack()

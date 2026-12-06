@@ -161,9 +161,12 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	defer release()
 
 	trips := 0
+	// locks tracks the opening pipeline's take of the room's lock; every other batch send queues
+	// none, and Batch.Send passes a batch with no tracked take through as it is.
+	var locks advisorystore.Batch
 	send := func(ctx context.Context, batch *pgx.Batch) error {
 		trips++
-		return conn.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, conn, batch).Close()
 	}
 	open := false
 	// land lands credit and the credits of given (UpdateCredit.landed, which lands a credit once).
@@ -208,7 +211,6 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 
 	opening := &pgx.Batch{}
-	var locks advisorystore.Batch
 	locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session))
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
@@ -218,8 +220,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	// session-level lock outlives the implicit transaction a later statement's error rolls back,
 	// so finish runs.
 	open = true
-	trips++
-	if err := locks.Send(ctx, conn, opening).Close(); err != nil {
+	if err := send(ctx, opening); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}

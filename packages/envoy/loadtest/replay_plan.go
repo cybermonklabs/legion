@@ -677,6 +677,15 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		}
 	}
 	pl.p.Counts.Actions = len(pl.p.Actions)
+	if o.writes != nil {
+		// The model follows every logged write, including excluded ones, but only
+		// selected actions need their starting texts read from the running build.
+		needed := make(map[string]bool)
+		for _, action := range pl.p.Actions {
+			needed[action.Doc] = true
+		}
+		maps.DeleteFunc(pl.p.BaseDocs, func(id, _ string) bool { return !needed[id] })
+	}
 	return pl.p, nil
 }
 

@@ -118,17 +118,10 @@ type BlockIndexTick struct {
 	// (migration 0122's trigger) and the version this tick would have indexed, or its own
 	// artifact's created_at where it holds no markdown version at all. Zero where none is owed.
 	//
-	// Nothing dates the debt itself. document_block_versions is (artifact_id, version) and no
-	// more (migration 0121), and neither the trigger nor rebuild-refs writes a time when it
-	// sets the version back to null, so the age is measured from the write that owed the index
-	// rather than from the mark. The two differ only where a rebuild marks a document long
-	// after its last version, and then the debt reads older than it is, which is the safe
-	// direction for a backlog nobody is watching. The smallest change that would date the mark
-	// itself: an `owed_at timestamptz not null default now()` column on
-	// document_block_versions, written wherever the version goes back to null, with a partial
-	// index on it where version is null, which would also make the oldest debt one index
-	// lookup instead of a probe for each owed row. That needs a migration and its census file
-	// (store/README.md), which this change does not.
+	// create_owed_at dates a new spec's deferred index, but other index debt still has
+	// no general owed-at timestamp. This backlog age uses the version's time (or the
+	// artifact's), so rebuilding a long-unchanged document makes it read older than
+	// the rebuild's mark. The created-spec lag histogram uses create_owed_at instead.
 	//
 	// A document that holds no markdown version is owed an index for ever: indexOwedDocument
 	// passes over it, so nothing settles its mark. Its age is therefore true and keeps
@@ -1267,7 +1260,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		// New block-link tuples read the same settlement id as their rows, without changing the
 		// event that caused the graph write. Both statements follow the append in this batch.
 		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, document.id, version, versionAt, stamp)
+		stampVersionEvent(b, document.id, version, versionAt, stamp, createOwedAt != nil)
 		return nil
 	}); err != nil {
 		return false, false, err
@@ -1343,15 +1336,16 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 	return eventID, nil
 }
 
-// stampVersionEvent fills the reference stamps left empty by the pass. It keeps older rows'
-// stamps and dates. For a first indexing, eventID is graphstore.LatestEvent, the id supplied by
-// the event queued in this batch; for a re-index, it is the event that recorded the version.
-func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
+// stampVersionEvent fills stamps left empty by the pass. A created spec's unpaid
+// first index also advances rows an older build stamped before it could clear the
+// create debt. Other re-indexes preserve existing stamps, and every path keeps dates.
+// LatestEvent names the settlement queued in this batch; otherwise use the version event.
+func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64, settleCreate bool) {
 	if eventID == graphstore.NoEvent {
 		return
 	}
-	source := "$3"
-	blockArgs, refArgs := []any{artifactID, version}, []any{artifactID, versionAt}
+	source := "$4"
+	blockArgs, refArgs := []any{artifactID, version, settleCreate}, []any{artifactID, versionAt, settleCreate}
 	if eventID == graphstore.LatestEvent {
 		source = store.LatestEventID
 	} else {
@@ -1360,10 +1354,10 @@ func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, vers
 	}
 	b.Queue(fmt.Sprintf("stamp the block mentions of version %d of %s", version, artifactID), `
 		update block_refs set source_seq = `+source+`
-		where artifact_id = $1 and created_version = $2 and source_seq is null
+		where artifact_id = $1 and created_version = $2 and (source_seq is null or $3)
 	`, blockArgs...)
 	b.Queue(fmt.Sprintf("stamp the references of version %d of %s", version, artifactID), `
 		update refs set source_seq = `+source+`
-		where from_kind = 'artifact' and from_id = $1 and source_seq is null and created_at = $2
+		where from_kind = 'artifact' and from_id = $1 and (source_seq is null and created_at = $2 or $3)
 	`, refArgs...)
 }

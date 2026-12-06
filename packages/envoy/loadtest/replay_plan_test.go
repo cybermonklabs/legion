@@ -1010,6 +1010,33 @@ func TestReplayWriteSelection(t *testing.T) {
 	}
 }
 
+func TestReplayWriteSelectionReadsNoBaseTextForExcludedWrites(t *testing.T) {
+	o := rpOptions()
+	o.writes = map[string]bool{rkIssueCreate: true}
+	b := rpBundle(t, rpState(), []string{
+		rpEvent(1, evCommentCreated, "ACME-1", rpSession, time.Second, map[string]any{
+			"id": "C2", "body": "An excluded anchored comment.",
+			"anchor": map[string]any{"artifact_id": "D1", "quote": "The quick brown fox jumps over the lazy dog today."},
+		}),
+		rpEvent(2, evIssueCreated, "ACME-3", rpSession, 2*time.Second,
+			map[string]any{"title": "three", "primary_artifact_id": "D3"}),
+	}, nil)
+	p, err := planReplay(b, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.BaseDocs) != 0 || p.Counts.WriteActions != 1 || p.Counts.WritesByKind[rkIssueCreate] != 1 {
+		t.Fatalf("create-only plan needs base texts %v, writes %+v; want only the create", p.BaseDocs, p.Counts.WritesByKind)
+	}
+	rr, base := rpBaseTextRun(t, o, b, p, rpDocText)
+	if err := rr.readBaseTexts(t.Context(), newAPI(base, "tok", 2)); err != nil {
+		t.Fatalf("create-only replay tried to read an excluded write's base text: %v", err)
+	}
+	if rr.baseDocs != nil {
+		t.Fatalf("create-only replay performed a base-text pass: %+v", rr.baseDocs)
+	}
+}
+
 func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 	cases := map[string][]string{
 		"-replay-inputs":   {},

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	neturl "net/url"
 	"slices"
@@ -2236,5 +2237,55 @@ func TestCensusOnAMigratedDatabaseHasNothingPending(t *testing.T) {
 	out := reportText(report)
 	if report.Refused() || len(report.Pending) != 0 || !strings.Contains(out, "no pending migration") || !strings.HasSuffix(strings.TrimSpace(out), "census: ok") {
 		t.Errorf("report:\n%s", out)
+	}
+}
+
+// Dropping the database first must remove role-owned objects even when another
+// role's view would prevent DROP OWNED from removing them.
+func TestDropRoleAfterTestDatabaseLeavesNoRoleWhenDropOwnedIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	admin := adminDatabaseURL(t)
+	checkDatabase := testdb.DatabaseOn(t, admin.String(), "", "dispatch_role_cleanup_check")
+	var role string
+	t.Cleanup(func() {
+		if role == "" {
+			return
+		}
+		conn, err := pgx.Connect(ctx, checkDatabase)
+		if err != nil {
+			t.Errorf("connect to check role cleanup: %v", err)
+			return
+		}
+		defer conn.Close(ctx)
+		var left bool
+		if err := conn.QueryRow(ctx, `select exists (select from pg_roles where rolname = $1)`, role).Scan(&left); err != nil {
+			t.Errorf("look for the cleaned role: %v", err)
+		} else if left {
+			t.Errorf("role %s outlived its test database", role)
+			if _, err := conn.Exec(ctx, "drop role "+role); err != nil {
+				t.Errorf("remove the role left by the test: %v", err)
+			}
+		}
+	})
+	database, _ := migratedToOne(t)
+	role = "cleanup_" + randomDatabaseSuffix(t)
+	if _, err := database.Pool.Exec(ctx, "create role "+role); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, role) })
+	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
+		grant %[1]s to current_user with inherit true;
+		grant create on schema public to %[1]s;
+		set role %[1]s;
+		create table public.cleanup_role_owned (id int);
+		reset role;
+		create view public.cleanup_role_dependent as select id from public.cleanup_role_owned;`, role)); err != nil {
+		t.Fatalf("leave a dependent view over the role's table: %v", err)
+	}
+	_, err := database.Pool.Exec(ctx, "drop owned by "+role)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "2BP01" {
+		t.Fatalf("DROP OWNED answered %v, want dependent_objects_still_exist", err)
 	}
 }

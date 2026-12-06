@@ -174,7 +174,7 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (userIssueState, model.Event, error) {
 	// The read phase holds no transaction id (INFRA-636). The issue's project is read first and
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
-	// take (projectOwner, events' lockEventOwner), and a route that waited for that lock holding
+	// take (projectOwner, store.QueueOwnerRow), and a route that waited for that lock holding
 	// an id - which the row's `select ... for update` assigned before anything was judged - holds
 	// back every reader's snapshot for as long as it waits. A key no issue row holds is the error
 	// the insert's foreign key raised when that insert came first, and is answered as it was.
@@ -647,8 +647,6 @@ const (
 	// marksBesideTheInbox holds it beside the other writes that take it so.
 	marksBesideTheInbox
 )
-
-const personMarksLockNamespace = advisorystore.PersonMarksNamespace
 
 // lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
 // canonical login, as the first lock of a transaction that writes more than one of one

@@ -522,8 +522,8 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //     lockArtifactOwner (docs/service.go), as it does for every other writer above: the advisory
 //     lock, taken before the read phase reads what the write phase writes, and so before any
 //     row of the store is taken. The owner's row is taken later, in the write phase, where an
-//     event the writer appends takes it; while an earlier build, which serialises on the row,
-//     is in the fleet, the row is taken right after the advisory lock (store.LockOwners);
+//     event the writer appends takes it. Protocol-0 builds, which serialised on the row,
+//     are refused at dashboard publish and process registration;
 //  2. a node's graph_nodes row is written before any projection row whose foreign key names it
 //     (document_blocks, block_refs and comments, migration 20261109022248), so the write that
 //     makes a node and the write that points at it never meet in the opposite order;
@@ -533,7 +533,7 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //     (graphstore's queueNodes), so two such writes cannot each hold what the other waits for;
 //  5. a writer under the revision fence (R23 of this change: the version write, the
 //     block index reconciliation tick and the backfill) takes the document's owner lock, through
-//     lockArtifactOwner or events.LockOwnerRows, then the document's document_block_versions row
+//     lockArtifactOwner or store.LockOwnerRows, then the document's document_block_versions row
 //     `for no key update` (indexOwedDocument, refs' queueStand, graphcensus's
 //     lockBlockDocuments, and a document settlement's lockSettlementFence, which takes it before
 //     the asks the settlement opens are followed), before it writes a node, a tuple or a

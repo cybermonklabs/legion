@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,17 +26,27 @@ const rankLaneWaitBound = 20 * time.Second
 
 var boardRankStatement = regexp.MustCompile(`pg_advisory_xact_lock\(hashtext\(`)
 
-func previousIsThisRankBuild(t *testing.T, build previousBuild) bool {
+// rankLaneOwnerFirst measures the running build's order, independently of its commit.
+// A PATCH stopped at the rank lock already holds the moved issue's owner lock only
+// when it takes owners first. The probe commits before the paired-move fixture starts.
+func rankLaneOwnerFirst(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, application, project, moved, after string) bool {
 	t.Helper()
-	// The previous build's COMMIT comes from build-dispatch-build.sh. The current
-	// server from cmdtest.Build is unstamped, so read the checkout it was built from.
-	out, err := exec.CommandContext(testwait.Context(t), "git", "rev-parse", "HEAD").CombinedOutput()
-	if err != nil {
-		t.Fatalf("read this checkout's commit: %v: %s", err, out)
+	holder := rankLaneHolder(t, ctx, database)
+	if _, err := rankorder.Lock(ctx, holder, rankorder.Board(project)); err != nil {
+		t.Fatal(err)
 	}
-	current := strings.TrimSpace(string(out))
-	t.Logf("previous build commit %s; current checkout commit %s", build.commit, current)
-	return build.commit == current
+	answer := crossBuildWrite{process, http.MethodPatch, "/api/v1/issues/" + moved, fmt.Sprintf(`{"rank":{"after":%q}}`, after)}.send()
+	pid, _ := queuedBackend(t, database, holder, application, boardRankStatement, rankLaneWaitBound)
+	if !rankLaneHasBoardLock(t, ctx, database, pid, project, false) {
+		t.Fatal("rank-order probe is not waiting on the board rank lock")
+	}
+	ownerFirst := rankLaneHasOwner(t, ctx, database, pid, store.IssueOwner(moved), true)
+	t.Logf("%s PATCH holds its issue owner lock before the board rank lock: %t", application, ownerFirst)
+	releaseRankLaneHolder(t, ctx, holder)
+	if got := answerWithin(t, answer, answerBound, "rank-order probe"); got.status != http.StatusOK {
+		t.Fatalf("rank-order probe answered %s, want 200", got)
+	}
+	return ownerFirst
 }
 
 func rankLaneHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
@@ -159,12 +168,14 @@ func rankLaneBoard(t *testing.T, ctx context.Context, database *store.Store, pro
 	return cards
 }
 
-func seedRankLane(t *testing.T, server *dispatchProcess, project string) [4]string {
+func seedRankLane(t *testing.T, server *dispatchProcess, database *store.Store, project string) [4]string {
 	t.Helper()
 	server.createProject(t, project, "Rank order")
 	var keys [4]string
 	for i := range keys {
-		keys[i], _ = server.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
+		var spec string
+		keys[i], spec = server.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
+		waitForCreatedSpecIndexed(t, database, spec)
 		if want := fmt.Sprintf("%s-%d", project, i+1); keys[i] != want {
 			t.Fatalf("seeded issue %s, want %s", keys[i], want)
 		}
@@ -174,13 +185,18 @@ func seedRankLane(t *testing.T, server *dispatchProcess, project string) [4]stri
 
 func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing.T) {
 	builds := newTwoBuilds(t)
-	same := previousIsThisRankBuild(t, builds.build)
 	previous := builds.startNamed(t, true, previousApplication)
 	current := builds.startNamed(t, false, currentApplication)
 	database := builds.database
 	ctx := testwait.Context(t)
+	probeProject := uniqueProjectKey(t, "ORDER")
+	probe := seedRankLane(t, current, database, probeProject)
+	if !rankLaneOwnerFirst(t, ctx, database, current, currentApplication, probeProject, probe[0], probe[1]) {
+		t.Fatal("current PATCH takes the rank lock before its issue owner lock")
+	}
+	ownerFirst := rankLaneOwnerFirst(t, ctx, database, previous, previousApplication, probeProject, probe[1], probe[0])
 	project := uniqueProjectKey(t, "RANK")
-	keys := seedRankLane(t, current, project)
+	keys := seedRankLane(t, current, database, project)
 	a, b, c, d := keys[0], keys[1], keys[2], keys[3]
 	before := rankLaneBoard(t, ctx, database, project)
 	if len(before) != len(keys) {
@@ -196,12 +212,12 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 	if !rankLaneHasOwner(t, ctx, database, oldPID, store.IssueOwner(b), false) {
 		t.Fatalf("previous PATCH is not waiting on %s's owner lock", b)
 	}
-	if held := rankLaneHasBoardLock(t, ctx, database, oldPID, project, true); held != !same {
-		t.Errorf("previous PATCH holds the board rank lock while waiting on %s: %t, want %t", b, held, !same)
+	if held := rankLaneHasBoardLock(t, ctx, database, oldPID, project, true); held != !ownerFirst {
+		t.Errorf("previous PATCH holds the board rank lock while waiting on %s: %t, want %t from its lock-order probe", b, held, !ownerFirst)
 	}
 	second := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + b, fmt.Sprintf(`{"rank":{"after":%q}}`, d)}.send()
 	currentPID := rankLaneWaiter(t, ctx, database, currentApplication, "current PATCH to wait behind the previous PATCH or the test holder", second, oldPID, holder.Conn().PgConn().PID())
-	if same && !rankLaneHasOwner(t, ctx, database, currentPID, store.IssueOwner(b), false) {
+	if ownerFirst && !rankLaneHasOwner(t, ctx, database, currentPID, store.IssueOwner(b), false) {
 		t.Errorf("current PATCH did not queue on %s's owner lock", b)
 	}
 	releaseRankLaneHolder(t, ctx, holder)
@@ -212,8 +228,8 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 	if len(after) != len(keys) {
 		t.Fatalf("board after both moves = %+v, want %d cards", after, len(keys))
 	}
-	firstMoved := requireRankLaneMove(t, ctx, database, previous, same, before[0], after, firstAnswer)
-	secondMoved := requireRankLaneMove(t, ctx, database, current, same, before[1], after, secondAnswer)
+	firstMoved := requireRankLaneMove(t, ctx, database, previous, ownerFirst, before[0], after, firstAnswer)
+	secondMoved := requireRankLaneMove(t, ctx, database, current, ownerFirst, before[1], after, secondAnswer)
 	for _, card := range before[2:] {
 		if !slices.Contains(after, card) {
 			t.Errorf("unmoved card changed: before %+v, board after %+v", card, after)
@@ -241,7 +257,7 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 	}
 }
 
-func requireRankLaneMove(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, same bool, before rankLaneCard, after []rankLaneCard, answer httpAnswer) bool {
+func requireRankLaneMove(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, sameOrder bool, before rankLaneCard, after []rankLaneCard, answer httpAnswer) bool {
 	t.Helper()
 	index := slices.IndexFunc(after, func(card rankLaneCard) bool { return card.Key == before.Key })
 	if index < 0 {
@@ -264,8 +280,8 @@ func requireRankLaneMove(t *testing.T, ctx context.Context, database *store.Stor
 		}
 		return true
 	case http.StatusInternalServerError:
-		if same {
-			t.Errorf("same-build PATCH of %s answered %s, want 200", before.Key, answer)
+		if sameOrder {
+			t.Errorf("PATCH of %s with owner-first builds answered %s, want 200", before.Key, answer)
 		}
 		testwait.Eventually(t, "PATCH of "+before.Key+" to log SQLSTATE 40P01 for its 500", func() bool {
 			return strings.Contains(process.Output.String(), "40P01")
@@ -294,13 +310,14 @@ func TestALastReleaseCreateAndARankMoveNamingItsKeyAndAReadMarkAllFinish(t *test
 		{"neighbour", fmt.Sprintf(`{"rank":{"after":%q}}`, rankLaneNew), "RANK_INPUT", "rank neighbor does not exist", false},
 		{"parent", fmt.Sprintf(`{"parent":%q,"rank":{"after":%q}}`, rankLaneNew, rankLaneLast), "PARENT_INPUT", fmt.Sprintf("parent issue %s not found", rankLaneNew), false},
 		{"first read then create", fmt.Sprintf(`{"rank":{"after":%q}}`, rankLaneNew), "RANK_INPUT", "rank neighbor does not exist", true},
+		{"parent without rank", fmt.Sprintf(`{"parent":%q}`, rankLaneNew), "PARENT_INPUT", fmt.Sprintf("parent issue %s not found", rankLaneNew), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			builds := newTwoBuilds(t)
 			previous := builds.startNamed(t, true, previousApplication)
 			current := builds.startNamed(t, false, currentApplication)
 			database, ctx := builds.database, testwait.Context(t)
-			seedRankLane(t, current, rankLaneProject)
+			seedRankLane(t, current, database, rankLaneProject)
 			before := rankLaneBoard(t, ctx, database, rankLaneProject)
 			create := crossBuildWrite{previous, http.MethodPost, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"New board card","force":true}`, rankLaneProject)}
 			move := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + rankLaneMoved, row.body}

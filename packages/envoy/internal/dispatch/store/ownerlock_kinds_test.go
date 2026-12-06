@@ -6,10 +6,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
+
+var ownerLockStatement, _ = advisorystore.OwnerLocks(advisorystore.Exclusive, nil).SQL()
 
 // ownerLockTrace records the keys of each owner-lock statement, grouped by round trip.
 type ownerLockTrace struct {
@@ -17,7 +21,7 @@ type ownerLockTrace struct {
 }
 
 func (tr *ownerLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if q.SQL == OwnerLockStatement {
+	if q.SQL == ownerLockStatement {
 		tr.trips = append(tr.trips, [][]string{q.Args[1].([]string)})
 	}
 	return ctx
@@ -28,7 +32,7 @@ func (*ownerLockTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 func (tr *ownerLockTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	var statements [][]string
 	for _, q := range data.Batch.QueuedQueries {
-		if q.SQL == OwnerLockStatement {
+		if q.SQL == ownerLockStatement {
 			statements = append(statements, q.Arguments[1].([]string))
 		}
 	}
@@ -46,10 +50,12 @@ func TestLockOwnersTakesEachKindInItsOwnStatement(t *testing.T) {
 	t.Parallel()
 	s, owners := openOwnerLockStore(t)
 	ctx := testwait.Context(t)
-	// storetest.Traced also reopens the pool with a tracer, but imports package store.
+	// storetest.Traced also reopens the pool with a tracer, but imports package store. The
+	// test's tracer runs after the store's own chain, so the registry's tracer still times and
+	// records each take (the dispatch-lock-order job runs this test).
 	tr := &ownerLockTrace{}
 	config := s.Pool.Config()
-	config.ConnConfig.Tracer = tr
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tr)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)

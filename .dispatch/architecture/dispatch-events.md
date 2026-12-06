@@ -19,7 +19,7 @@ So nothing is read back in Go between the statements, and the whole append goes 
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
 `Broker.Append` is the same statements sent at once as a batch of their own.
 `LockOwners` takes the locks of several owners up front, one statement per kind in document, issue, project order (`store.LockOwners`).
-Each statement sorts and deduplicates its own keys by hash.
+Each statement sorts and deduplicates its own keys by hash, so two transactions never take shared owners in opposite orders.
 
 `message.withdrawn` is a receipt with no message body.
 It names the message, attempt, stopped session, original target and turn.

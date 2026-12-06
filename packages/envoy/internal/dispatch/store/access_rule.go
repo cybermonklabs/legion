@@ -43,14 +43,6 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
 
-// SessionOwnerLock names the advisory lock, one per person by login, that orders a session's tie
-// to that person (access.TieSession, which takes it shared) with a change that takes a project
-// from them (RecordReachedProjects, which takes it exclusive): a tie committed first is one the
-// change reads, and a tie written after waits for the change to commit, so the request it was
-// written for reads what the person sees after the change. The switch to private's trigger takes
-// no such lock.
-const SessionOwnerLock = advisorystore.SessionOwnerName
-
 // RecordReachedProjects writes, in tx, a pair (session, project) in session_reached_projects for
 // every session tied to one of people (session_owners) and every project of keys that person does
 // not see as tx left it (PersonSeesProjectSQL; a person no people row holds reads as a full member,
@@ -64,10 +56,10 @@ const SessionOwnerLock = advisorystore.SessionOwnerName
 // the project, so the content rule reads each pair as a project the session acted in
 // (access.SessionContentClause); nothing removes one.
 //
-// It first takes each person's SessionOwnerLock, exclusive, in login order
-// (advisorystore.LockSessionOwners), so two changes that lock the same people never wait on each other
-// in a cycle; it is the last advisory lock its callers take. A pair is written only where no row
-// holds it, as session_projects' are.
+// It first takes each person's session-owner lock (advisorystore.SessionOwner), exclusive, in login
+// order (advisorystore.LockSessionOwners), so two changes that lock the same people never wait on
+// each other in a cycle; it is the last advisory lock its callers take. A pair is written only
+// where no row holds it, as session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil

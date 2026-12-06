@@ -79,7 +79,6 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// See advisorystore for the key.
 const registryLock = advisorystore.ProcessRegistryKey
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
@@ -199,10 +198,10 @@ const selectEarlierLegionIntake = `
 
 // EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
 // fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// PruneAge of the database's now().
+// store.OwnerLockLegacyWindow of the database's now(), the registry's normal prune age.
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	var earlier bool
-	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, PruneAge.Seconds()).Scan(&earlier); err != nil {
+	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
 	}
 	return earlier, nil

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +22,10 @@ const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 // owner's writers on its advisory lock (LockOwner) and takes the owner's row only in its
 // write phase. Both inserts refuse a build whose row reads the column's default, 0.
 const OwnerLockProtocol = 1
+
+// OwnerLockLegacyWindow remains the fixed ten-minute compatibility window read by
+// processes.EarlierLegionIntake, independently of the registry's testable prune interval.
+const OwnerLockLegacyWindow = 10 * time.Minute
 
 type OwnerKind string
 
@@ -247,15 +253,8 @@ func (o OwnerRows) Add(issue, artifact string) {
 // LockOwnerRows takes the advisory locks of these rows' owners. A row that disappeared
 // or changed owner is no error: callers re-read the row under the lock before they write.
 func LockOwnerRows(ctx context.Context, tx pgx.Tx, owners OwnerRows) error {
-	locks := make([]Owner, 0, len(owners))
-	for owner := range owners {
-		locks = append(locks, owner)
-	}
-	slices.SortFunc(locks, func(a, b Owner) int {
-		if byKind := cmp.Compare(a.Kind, b.Kind); byKind != 0 {
-			return byKind
-		}
-		return cmp.Compare(a.Key, b.Key)
+	locks := slices.SortedFunc(maps.Keys(owners), func(a, b Owner) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key))
 	})
 	if err := LockOwners(ctx, tx, locks...); err != nil {
 		return fmt.Errorf("lock the owners of %d rows: %w", len(locks), err)
@@ -305,15 +304,6 @@ func lockKeys(owners []Owner) []string {
 	}
 	return keys
 }
-
-// OwnersLockShared is the statement LockOwnersShared runs, exported so a test can watch for a
-// session waiting on it in pg_stat_activity (api/inbox_dismiss_race_test.go).
-const OwnersLockShared = advisorystore.OwnersLockShared
-
-// OwnerLockStatement is the statement LockOwner and LockOwners run in a read phase, for one owner
-// or several of one kind, exported so a test can find a session waiting on it in pg_stat_activity
-// (cmd/dispatch/shutdown_test.go).
-const OwnerLockStatement = advisorystore.OwnerLockStatement
 
 // LockOwnersShared takes the locks of every owner in owners in shared mode. A shared lock
 // conflicts with LockOwner's exclusive one exactly as `for share` conflicted with the

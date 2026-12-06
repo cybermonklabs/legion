@@ -31,12 +31,7 @@ type trackedLeases interface {
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-// See advisorystore for the namespaces and session statements of loop leases.
 const leaseNamespace = advisorystore.LeaseNamespace
-const (
-	takeLease = advisorystore.DutyLeaseSQL
-	freeLease = advisorystore.DutyLeaseUnlock
-)
 
 // LeaseReader is what LeaseHeld reads through: the shared pool, or a transaction its caller
 // already holds. It is named here, as Leases is and for the same reason, so this package depends
@@ -328,6 +323,8 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		if err := detached.Close(closeCtx); err != nil {
 			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
 		}
+		// A hijacked session leaves the pool, so its BeforeClose never ends the lease's hold.
+		advisorystore.ReportClosed(detached)
 	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.

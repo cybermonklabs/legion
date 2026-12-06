@@ -518,7 +518,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// while the PATCH waits on other owners. Remember the result until validation,
 		// even if the issue comes into existence by then.
 		var missingParent bool
-		if input.Rank != nil && parent != nil {
+		if parent != nil {
 			var parentExists bool
 			if err := tx.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, parent).Scan(&parentExists); err != nil {
 				return issueWriteResult{}, err
@@ -872,8 +872,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 				return issueWriteResult{}, err
 			}
 		}
-		// Rank is the last new advisory lock. Every equal-run owner is already held. Equal-path
-		// tries never wait here: contention abandons the complete attempt before a separate wait.
+		// Rank is the last new advisory lock of these statements; deferred triggers may take
+		// priority-members at COMMIT. Every equal-run owner is already held. Equal-path tries
+		// never wait here: contention abandons the complete attempt before a separate wait.
 		// A changed placement also abandons the attempt, but alone spends the placement limit.
 		var heldRank rankorder.Held
 		var rankMove rankorder.Move

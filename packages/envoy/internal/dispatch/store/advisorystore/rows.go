@@ -74,8 +74,11 @@ func pair(first, second KeyPart) Key     { return Key{First: first, Second: seco
 type Statement struct {
 	Mode  Mode
 	Scope Scope
-	SQL   string
+	sql   string
 }
+
+// SQL returns the canonical registry statement text without constructing a take.
+func (s Statement) SQL() string { return s.sql }
 
 // Row describes a distinct key family. Use the typed take constructors rather than forming
 // parameters from Key. Rows with ReachedBy are SQL-only; they have no Go take or timer.
@@ -91,36 +94,36 @@ type Row struct {
 	ReachedBy     string
 	KeyCapturedAt string // empty for keys captured at the registry's original base
 	Statements    []Statement
-	UnlockSQL     string
+	unlockSQL     string
 }
 
 const (
-	OwnerLockNamespace            int32 = 0x4F574E52
-	PersonMarksNamespace          int32 = 0x4D41524B
-	TestHookNamespace             int32 = 0x484F4F4B
-	ConditionalEditQueueNamespace int32 = 0x51554555
-	ProjectCopiesNamespace        int32 = 0x434F5059
-	LeaseNamespace                int32 = 0x4C4F4F50
-	RepoRenameNamespace           int32 = 0x524E414D
-	MergeWindowPostNamespace      int32 = 0x4d575254
-	DecisionStepKey               int64 = 0x4444454349534E53
-	DecisionRestoreKey            int64 = 0x44524553544F5245
-	FilesBackfillKey              int64 = 0x4c45_4749_4f4e_3532
-	ProcessRegistryKey            int64 = 0x4450524F43524547
-	BuildAnnounceKey              int64 = 0x44414E4E4F554E43
-	ObservationsLockKey           int32 = 6901
-	MigrationKey                  int64 = 8150001
-	SessionOwnerName                    = "dispatch-session-owner"
-	DashboardAssetsName                 = "dispatch-dashboard-assets"
+	OwnerLockNamespace             int32 = 0x4F574E52
+	PersonMarksNamespace           int32 = 0x4D41524B
+	TestHookNamespace              int32 = 0x484F4F4B
+	ConditionalEditQueueNamespace  int32 = 0x51554555
+	ProjectCopiesNamespace         int32 = 0x434F5059
+	LeaseNamespace                 int32 = 0x4C4F4F50
+	RepoRenameNamespace            int32 = 0x524E414D
+	MergeWindowPostBudgetNamespace int32 = 0x4d575254
+	DecisionStepKey                int64 = 0x4444454349534E53
+	DecisionRestoreKey             int64 = 0x44524553544F5245
+	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
+	ProcessRegistryKey             int64 = 0x4450524F43524547
+	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
+	ObservationsLockKey            int32 = 6901
+	MigrationKey                   int64 = 8150001
+	SessionOwnerName                     = "dispatch-session-owner"
+	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
 
 const (
 	// The last two arguments remain in the SQL signature for the previous release.
-	OwnerLockStatement         = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
-	OwnersLockShared           = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
-	OwnersTryLock              = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
-	OwnerWriteLock             = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	SessionOwnerSharedFragment = `select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))`
+	ownerLockStatement         = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLockShared           = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
+	ownersTryLock              = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownerWriteLock             = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
+	sessionOwnerSharedFragment = `select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))`
 	sessionOwnersHead          = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerName + `'), hashtext(lost.login)))
 	from (select distinct tied.login `
 	sessionOwnersTail = `
@@ -153,8 +156,8 @@ const (
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
 	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
-	ConditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
-	ProjectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
+	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
+	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
 	decisionStepTry          = `select pg_try_advisory_lock($1)`
 	decisionStepUnlock       = `select pg_advisory_unlock($1)`
@@ -163,9 +166,9 @@ const (
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
-	DutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
-	DutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
-	SearchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
+	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
+	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
 	filesBackfillUnlock      = `select pg_advisory_unlock($1)`
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
@@ -174,13 +177,12 @@ const (
 	repoRenameSQL            = `select pg_advisory_xact_lock($1, 0)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
-	DeliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
-	DeliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
+	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
+	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
-)
-
-const (
+	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
+	// relation pr(number) that the statement around it binds.
 	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 	pullRequestLinkReadSQL  = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
 	pullRequestLinkReadsSQL = `
@@ -188,6 +190,13 @@ const (
 	from (select distinct ` + pullRequestLinkReadKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
+	// priorityMembersSQL calls the function that spells the lock's key, priority_members_lock
+	// (migration 20261203101732), as every recompute and fill batch takes it, exclusive.
+	priorityMembersSQL = `select public.priority_members_lock()`
+	// priorityMembersSharedSQL calls priority_members_lock_shared (migration 20261206010100), which
+	// takes the same key shared, as the triggers of 20261206010101 and events_session_title take it,
+	// in a transaction that no immediate twin trigger marked to take it exclusive.
+	priorityMembersSharedSQL = `select public.priority_members_lock_shared()`
 )
 
 const (
@@ -200,7 +209,7 @@ func ownerRow(kind, guards string) Row {
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
 		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: guards, ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, OwnerLockStatement}, {Shared, Transaction, OwnersLockShared}, {Tried, Transaction, OwnersTryLock}, {Exclusive, Transaction, OwnerWriteLock}},
+		Statements: []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
 	}
 }
 
@@ -212,7 +221,7 @@ var (
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, SessionOwnerSharedFragment}},
+		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerSharedFragment}},
 	}
 	MachineLoginApprovals = Row{
 		Name: "machine-login-approvals", Key: single(KeyPart{Form: ExtendedHashInput, Text: "machine_login_approvals:", Transform: LowerBTrim}),
@@ -292,25 +301,25 @@ var (
 	ConditionalEditQueue = Row{
 		Name: "conditional-edit-queue", Key: pair(literal(int64(ConditionalEditQueueNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Admission to a document's conditional edit queue.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, ConditionalEditQueueSQL}},
+		Statements: []Statement{{Exclusive, Transaction, conditionalEditQueueSQL}},
 	}
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Copies of asks and their source mappings in a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, ProjectCopiesSQL}},
+		Statements: []Statement{{Exclusive, Transaction, projectCopiesSQL}},
 	}
 	DecisionStep = Row{
 		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
 		Guards:     "Phases one and two of the decisions data migration.",
 		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
-		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, UnlockSQL: decisionStepUnlock,
+		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
 	DecisionRestore = Row{
 		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
 		Guards:        "Phase three of the decisions data migration: the restore and the conversion.",
 		Why:           "Only one process runs a pass of phase three at a time, and it holds this key instead of the step's own, so no booting process waits behind it.",
 		KeyCapturedAt: "e8ab7618",
-		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, UnlockSQL: decisionStepUnlock,
+		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -320,25 +329,25 @@ var (
 	DocumentRoom = Row{
 		Name: "document-room", Key: single(hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: PerEntity,
 		Guards: "Durable document room writes, checkpoint and settlement ordering.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}}, UnlockSQL: documentRoomUnlock,
+		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}}, unlockSQL: documentRoomUnlock,
 	}
 	DutyLease = Row{
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session, Extent: PerEntity,
 		Guards: "One pass of a named background duty, including work done outside transactions.",
 		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
-		Statements: []Statement{{Tried, Session, DutyLeaseSQL}}, UnlockSQL: DutyLeaseUnlock,
+		Statements: []Statement{{Tried, Session, dutyLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
 	}
 	SearchCoverageCounts = Row{
 		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:     "Search coverage count folds, recounts and fills.",
 		Why:        "A fold must not add to a base row a concurrent recount or fill replaces, including across two builds serving during a rollout.",
-		Statements: []Statement{{Exclusive, Transaction, SearchCoverageCountsSQL}},
+		Statements: []Statement{{Exclusive, Transaction, searchCoverageCountsSQL}},
 	}
 	FilesBackfill = Row{
 		Name: "files-backfill", Key: single(literal(FilesBackfillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:     "A backfill-files or restore pass over file versions.",
 		Why:        "Two passes would move or restore the same rows; the guard spans the whole pass and is released if the process dies.",
-		Statements: []Statement{{Tried, Session, filesBackfillSQL}}, UnlockSQL: filesBackfillUnlock,
+		Statements: []Statement{{Tried, Session, filesBackfillSQL}}, unlockSQL: filesBackfillUnlock,
 	}
 	PriorityRank = Row{
 		Name: "priority-rank", Key: single(hashName("priority-rank")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -368,13 +377,13 @@ var (
 		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
-		Statements: []Statement{{Tried, Session, migrationSQL}}, UnlockSQL: migrationUnlock,
+		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
 		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		Statements: []Statement{{Exclusive, Transaction, DeliveryChangeLogSQL}},
+		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -393,28 +402,25 @@ var (
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(KeyPart{Form: ExtendedHashInput, Text: "pull-request-link-read:", Transform: LowerRepoAndPullNumber}),
 		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's head write against parking its owed link read, even when one of the rows does not exist.",
-		Why:           "The head writer and the park must read after the other commits. The park takes distinct keys in hash order before locking any owed row.",
+		Guards:        "A pull request's owed link read against the write of its head: the head write and the park of owed link reads each take it before they read the owed row, so one commits before the other reads it.",
 		ChanceMeeting: chance64,
-		KeyCapturedAt: "0983ec2c6",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}},
+		KeyCapturedAt: "7481eb71",
+		// The head write takes one pull request's key; the park takes those of several in key order.
+		Statements: []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}},
 	}
 	MergeWindowPostBudget = Row{
-		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostNamespace)), hashInput("")),
-		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The rolling check-write budget for one GitHub App installation.",
-		Why:           "Repositories and write tokens can share an installation. Each reservation counts attempts and claims a slot in one transaction before HTTP.",
+		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rolling budget of the merge window's check-run posts of one GitHub installation: a reservation counts the installation's recent attempts and records its own in one transaction.",
 		ChanceMeeting: chance32,
-		KeyCapturedAt: "0983ec2c6",
+		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
 	PriorityMembers = Row{
-		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)),
-		Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Priority membership recomputes from deferred triggers and the boot fill.",
-		Why:           "A parent change and an advances change can affect the same membership. Each recompute must read after the preceding writer commits.",
-		ReachedBy:     "public.priority_members_lock, called by the trigger's recompute and the boot fill, and public.priority_members_lock_shared, called by the triggers that write one issue's fields",
-		KeyCapturedAt: "3dbd603c",
+		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Every write of priority_members and issue_resolved. Each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the three boot fills (store.FillPriorityMembers, store.FillPriorityMembersFields, store.FillIssueResolved) takes it exclusive before it reads a source row. The three deferred triggers on issues of migration 20261206010101 (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete), which update or delete one issue's rows, take it shared through priority_members_trigger_lock and priority_members_lock_shared, and events_session_title takes it the same way before it upserts the session's row of session_titles; priority_members_lock_shared takes it exclusive in a transaction an immediate twin trigger marked (dispatch.priority_members_exclusive, migration 20261206010000).",
+		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100). The three triggers of migration 20261206010101 take it shared because each writes only the rows of the one issue whose issues row the write that fired it holds, so appends that commit at once do not wait for each other on it, only for a recompute or a fill batch; events_session_title takes it as they do, so that no transaction holds a session's title row while it waits for the lock. A transaction whose later trigger takes it exclusive is marked by an immediate twin and takes it exclusive from its first take, so no shared hold is raised to exclusive, which two such transactions would deadlock on (cmd/dispatch/README.md, \"Database migrations\").",
+		KeyCapturedAt: "dd5508d2",
+		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}, {Shared, Transaction, priorityMembersSharedSQL}},
 	}
 )
 

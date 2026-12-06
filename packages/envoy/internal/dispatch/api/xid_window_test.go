@@ -606,7 +606,7 @@ func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
 	})
-	report := tracer.MeasureFromStatement(t, database.Pool, store.OwnerLockStatement, func() {
+	report := tracer.MeasureFromStatement(t, database.Pool, storetest.OwnerLockStatement, func() {
 		response = sessionRequest(t, marked, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Large spec under the project owner lock", "spec": spec, "force": true,
 			"actor": sessionActor(),

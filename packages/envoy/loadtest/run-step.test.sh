@@ -42,10 +42,10 @@
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
 # run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a
+# replay step passes --writes to loadgen as -replay-writes and a non-replay step refuses it; (s) a
 # --before-window script that exits 1 stops the step after reset and before loadgen run (which it
 # never calls), stopping dispatch and failing naming the script, while one that exits 0 lets
-# loadgen run follow; (s) a replay step passes --writes to loadgen as -replay-writes and a
-# non-replay step refuses it.
+# loadgen run follow.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -587,7 +587,7 @@ generator_step gen-no-quota "$no_cgroup"
   generator_fail "a step beside LOADTEST_SERVER_CPUS=0 with no CPU quota pinned its generator"
 printf 'PASS: beside the server list under a CPU quota, an unset or auto generator list is the list auto gives, and loadgen run gets it; with no quota an unset list stays unset\n'
 
-# (r) --before-window runs after reset and before loadgen run: exiting 1 stops Dispatch and fails
+# (s) --before-window runs after reset and before loadgen run: exiting 1 stops Dispatch and fails
 # the step naming the script without calling loadgen run; exiting 0 lets loadgen run follow.
 mkdir -p "${relay_root}/bin"
 printf '{"migration":1,"migrations":[1],"build_commit":"abc123"}\n' >"${relay_root}/seed.meta.json"

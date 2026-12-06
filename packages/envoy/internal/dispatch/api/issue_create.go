@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
 
@@ -432,11 +433,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels})
 	var number int
 	var artifactID string
-	var provenSessions bool
+	var provenSessions, private bool
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text, proven_sessions from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID, &provenSessions); err != nil {
+		select next_number, gen_random_uuid()::text, proven_sessions, visibility = 'private' from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID, &provenSessions, &private); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	// Visibility can change after the scoped caller's pooled check. Read it again under
+	// the project owner lock that access.SetVisibility takes.
+	if callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
 		return
 	}
 	// If a same-project architect needed proven_sessions to be off, honor a change
@@ -467,6 +474,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The queued document writes run after the artifact's insert. An issue created
 	// without a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
+	// No other transaction can hold the new issue's owner lock, or the lock of its spec, which the
+	// issue owns, or the room of that spec, whose id the read above made (gen_random_uuid): the
+	// lock-order recorder takes their takes as classes of their own.
+	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
 	// The spec's row and its node are dated with one time read from the database's clock under
 	// the project's owner lock this create holds (graphstore.StatementTime), as every create of a
 	// document dates them. It is read here, in the read phase, so it holds no transaction id.
