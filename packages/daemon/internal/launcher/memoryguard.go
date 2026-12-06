@@ -114,8 +114,11 @@ const maxWaitingMemoryKills = 32
 // drains a role, and controllerSessionDrain in the single-role form, whose launcher drains the one
 // generation itself.
 // A kill of a process in a role is reported to that role's manager, which sends it on that role's
-// connection (queueMemoryKill). In the roles-dir form a kill of a process in no role has the
-// watch's own line and nothing else; in the single-role form every process is the controller's, so
+// connection (queueMemoryKill). The guard makes one exception: it sends no report for a process
+// of a CodeGraph warm-up set (memoryguard.Class.WarmUp), whatever rule ended it. The role did not
+// start that process; the ended line records its end. The guest watch ignores the mark. In the
+// roles-dir form a kill of a process in no role has the watch's own line and nothing else. In the
+// single-role form every process is the controller's, whose classifier marks no warm-up set, so
 // every kill is reported to its one manager.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
@@ -230,6 +233,19 @@ const (
 // shim starts it during the agent's session load (warmCodegraph, internal/shim), its end ends no
 // session, and the next start runs it again or finds the index its last build left.
 //
+// It marks each CodeGraph warm-up and every process under it as a set of its own
+// (memoryguard.Class.WarmUp, the warm-up's own pid), each pid once: two warm-ups can
+// run at once, the reviewer's shim warming the reviewer's own clone while the other roles' shims
+// warm the issue's workspace, and one shim starts one for each working copy it adopts besides. At
+// a reading at or above its mark the guard ends a set whose processes hold the floor before every
+// other process its order of ends ranks, the whole set in one batch, and it sends the role no
+// report of the end of any process of a set, whatever rule ended it, since the role did not start
+// the warm-up. A process under a warm-up that outlives it is the role-init's
+// child at the next scan and of no set there; the guard keeps the mark it read until the process
+// exits, so its end still sends no report. It marks nothing else: not the agent, the secrets
+// renewer or the working copy's adoption, not a `codegraph` command the agent runs, which is the
+// role's work as any command is, and no process it spares.
+//
 // A process is the role's whose role-init is its ancestor by the parent chain, else the role's
 // whose role-init shares its PID namespace where that namespace is not the launcher's own, else no
 // role's. The ancestor comes first because a process can make a PID namespace of its own inside a
@@ -334,6 +350,8 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	byInit := make(map[int]string, len(inits))
 	byNamespace := make(map[string]string, len(inits))
+	// The CodeGraph warm-ups, each a direct child of a role's shim, each the first of its set.
+	var warmUps []int
 	for _, ri := range inits {
 		init, ok := t.Get(ri.pid)
 		if !ok {
@@ -354,6 +372,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		for _, agent := range t.Children(shim.PID) {
 			session[agent.PID] = true
 			if codegraphWarmUp(agent) {
+				warmUps = append(warmUps, agent.PID)
 				continue
 			}
 			protectAgent(t, agent, protected)
@@ -363,6 +382,26 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		}
 	}
 
+	// Mark each warm-up's subtree once per pid, as protectTrees does: pid reuse between reads can
+	// make the links a loop. A loop through a protected ancestor must not mark the agent or shim.
+	var sets map[int]int
+	if len(warmUps) > 0 {
+		sets = make(map[int]int)
+		var under []int
+		for _, warmUp := range warmUps {
+			under = append(under[:0], warmUp)
+			for next := 0; next < len(under); next++ {
+				pid := under[next]
+				if sets[pid] != 0 || protected[pid] {
+					continue
+				}
+				sets[pid] = warmUp
+				for _, child := range t.Children(pid) {
+					under = append(under, child.PID)
+				}
+			}
+		}
+	}
 	processes := t.Processes()
 	classes := make(map[int]memoryguard.Class, len(processes))
 	for _, p := range processes {
@@ -370,7 +409,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		if !found {
 			role = byNamespace[p.PIDNamespace]
 		}
-		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID], Agent: agents[p.PID]}); class != (memoryguard.Class{}) {
+		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID], Agent: agents[p.PID], WarmUp: sets[p.PID]}); class != (memoryguard.Class{}) {
 			classes[p.PID] = class
 		}
 	}
@@ -565,16 +604,16 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 }
 
 // codegraphWarmUp is whether p, a direct child of a role's shim, is the CodeGraph warm-up rather
-// than the agent: the image's `codegraph` command (runCodegraph, internal/workspace), a shell
-// script that execs its bundled node on lib/dist/bin/codegraph.js, so the warm-up reads as that
-// script under its shell until the exec (argument 1 is the script, or argument 0 where it runs as
-// itself) and as node on codegraph.js after it. Each is matched by a whole base name, `codegraph`
-// or `codegraph.js`, never by a part of one, so an agent whose arguments name the CodeGraph plugin
-// (`pi-codegraph`) is not taken for the warm-up. `codegraph.js` counts only in a process whose
-// argument 0 is node: the script's exec puts it after node's own flags (argument 4 at
-// /opt/codegraph/bin/codegraph's exec), so no place in the arguments tells it, and an agent's
-// command line holds words a deployment writes, its role's model after `--model` among them,
-// which may end in `/codegraph.js`.
+// than the agent, and so the first of a set of its own: the image's `codegraph`
+// command (runCodegraph, internal/workspace), a shell script that execs its bundled node on
+// lib/dist/bin/codegraph.js, so the warm-up reads as that script under its shell until the exec
+// (argument 1 is the script, or argument 0 where it runs as itself) and as node on codegraph.js
+// after it. Each is matched by a whole base name, `codegraph` or `codegraph.js`, never by a part
+// of one, so an agent whose arguments name the CodeGraph plugin (`pi-codegraph`) is not taken for
+// the warm-up. `codegraph.js` counts only in a process whose argument 0 is node: the script's exec
+// puts it after node's own flags (argument 4 at /opt/codegraph/bin/codegraph's exec), so no place
+// in the arguments tells it, and an agent's command line holds words a deployment writes, its
+// role's model after `--model` among them, which may end in `/codegraph.js`.
 func codegraphWarmUp(p *memoryguard.Process) bool {
 	node := filepath.Base(argument(p, 0)) == "node"
 	for i, arg := range p.Args {
