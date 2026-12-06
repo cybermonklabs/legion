@@ -10,7 +10,7 @@ DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
 DISPATCH_UI_PROGRAMS = at("dispatch-ui-harness", "Check every TypeScript file is a root of exactly one program", DISPATCH_UI_FILE)
-CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
+CENSUS = at("dispatch-ui", "Check the web package's guides, scripts and list parts")
 SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
 CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
