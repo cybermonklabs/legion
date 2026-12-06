@@ -68,7 +68,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { splitDatabaseUrl } from "../../../dispatch/e2e/pg-url";
+import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { runFields } from "./run-names";
 
 export interface Term {
