@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestTreeWaits(t *testing.T) {
@@ -63,7 +65,7 @@ esac
 `,
 			}
 			for name, script := range clients {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+				if err := testexec.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -125,7 +127,7 @@ case "$3" in
   *) exit 1 ;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte(client), 0700); err != nil {
+			if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte(client), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
