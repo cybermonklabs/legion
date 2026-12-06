@@ -948,8 +948,8 @@ The look's task names each check of the issue whose `when` is `after_merge` or `
 and that names no `ci_check`, and the checking role runs each of them at each look.
 A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the
 newest merge.
-A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the
-live system runs, which holds the merge.
+A check whose `subject` is `production` or `graph` is recorded at the commit `dispatch results`
+names as its program's deploy: the build that the live system runs, which holds the merge.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
 of the change, never from the implementer: the tester qualifies.
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit
