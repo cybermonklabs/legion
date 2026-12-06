@@ -1886,6 +1886,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
+	call("EventsPage", true, func() error { _, err := client.EventsPage(ctx, issueKey, 0); return err })
 	call("MessageBodiesSince", true, func() error { _, err := client.MessageBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })

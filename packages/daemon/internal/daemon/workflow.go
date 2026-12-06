@@ -71,6 +71,8 @@ type workflowRuntime struct {
 	dispatch  dispatch.Client
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
+	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -136,6 +138,8 @@ type workflowRuntime struct {
 	// while it proves no transaction waits on it (INFRA-3169), and a test whose runtime opens no
 	// consumers and whose launch or backfill hears a repository (hearsNothing).
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
+	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
+	setRankProjects func(context.Context, []string) error
 	outbox          *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
@@ -179,12 +183,14 @@ type workflowRuntime struct {
 	// retry does not hold it again (holdForCatchUp). The boot alone writes it, from its one
 	// readiness goroutine.
 	caughtUp map[string]struct{}
-	// checkStatesCaughtUp names each issue the boot's catch-up of check states finished, caught up
-	// or passed over, so a retry of that catch-up resumes after it rather than reading its log
-	// again (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
-	checkStatesCaughtUp map[string]struct{}
-	// catchUpRootTimeout bounds each attempt of a boot catch-up of one issue, a root's or an
-	// issue's check states (readWithRetries); zero means bootTimeout. A test shortens it.
+	// checkStatesRead is how far the boot's catch-up of check states read each issue's log, and
+	// whether it finished the issue, caught up or passed over, so a retry of that catch-up reads on
+	// from the page it stopped at rather than from the issue's cursor, and passes over an issue it
+	// finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
+	checkStatesRead map[string]*checkStatesProgress
+	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
+	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
+	// test shortens it.
 	catchUpRootTimeout time.Duration
 	// catchUpRetryDelay is the wait between two reads of one issue Dispatch refused with an error
 	// it may stop giving; zero means catchUpRetryDelay's default. A test shortens it.
@@ -232,6 +238,7 @@ type workflowRuntime struct {
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
 	// admission pass.
 	lingerWake *lingerWake
+	rankWake   chan struct{}
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
@@ -954,6 +961,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
+	w.useRankWake()
 	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
@@ -989,13 +997,24 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	if cfg.DispatchTokenBroker {
-		w.putProjectController = client.PutProjectController
+		w.putProjectController, w.controllerP0 = client.PutProjectController, cfg.ControllerP0
 		st.PublishProjectController(projectID, w.enqueueProjectController)
 		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
 		}
 	}
 	return w, nil
+}
+
+// useRankWake lets a committed admission ask wake the reader without blocking the pass.
+func (w *workflowRuntime) useRankWake() {
+	w.rankWake = make(chan struct{}, 1)
+	w.admission.UseRankReads(func() {
+		select {
+		case w.rankWake <- struct{}{}:
+		default:
+		}
+	})
 }
 
 // recordBoot writes this boot's daemon_boot row and its marker (store.Store.RecordWorkflowBoot),
@@ -1112,7 +1131,7 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 // The same pass over the gates it holds queues one pending-basis seed (record.PendingBasisSeed)
 // for each step of the project that waits, closed, on an ancestor's approval request
 // (record.DesignGate.PendingOnBasis), whatever phase its root stands in, since the boot's catch-up
-// reads no root in a phase of its tree (catchesUp) and the ancestor's events may have come while
+// reads no root in a phase of its tree (record.CatchesUp) and the ancestor's events may have come while
 // the daemon was down or been dropped: each seed reads Dispatch's state of the ancestor's document
 // and issue (readBasis), which the workflow judges by its one verdict (workflow's judgeBasisRead),
 // so the person's approval of the version opens the step and a changes request, a newer version,
@@ -1761,6 +1780,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
+		RankWatch:  w.admission.RankWatch,
 	})
 	if err != nil {
 		conn.Close()
@@ -2525,8 +2545,12 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				return err
 			}
 		}
+		reconcile := w.admission.Reconcile
+		if !boot {
+			reconcile = w.admission.Recover
+		}
 		var err error
-		if refused, err = w.admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+		if refused, err = reconcile(ctx, tx, listed, target, position); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
@@ -2737,7 +2761,7 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, tools map[string]string, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, tools, controllerLaunched, w.log)
-	runner.putProjectController = w.putProjectController
+	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
 }
 
@@ -3316,6 +3340,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	}
 	group.Go(func() error {
 		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readDeliveryRank(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {

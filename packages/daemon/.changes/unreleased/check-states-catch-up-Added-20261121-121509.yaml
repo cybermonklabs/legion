@@ -4,9 +4,12 @@ body: |-
     roots that run or wait on a person and before the durable consumers start, a boot probe named
     `catch up the check states the daemon missed` reads the Dispatch event log of every issue the
     workflow records that is not done and does not linger, after the issue's cursor
-    `issues.check_states_seq`, applies each state event in it through the live decoder and the
-    workflow, and raises the cursor to the last sequence it read, or to just below a state event
-    that failed to apply, so the next boot reads that event again. Migration
+    `issues.check_states_seq`, a page of 200 events at a time, applies each state event in it
+    through the live decoder and the workflow, and after each page raises the cursor to the page's
+    last sequence, or to just below a state event that failed to apply, so the next boot reads that
+    event again. Each page and its applications have a deadline of their own, the 30 seconds a root
+    has, and a retry of the probe reads on from the page it stopped at, so a log too long for one
+    deadline is still read to its end. Migration
     `20261206060718_check_states_seq` adds the cursor, 0 on every issue, so the first boot of this
     release reads each such log from the start, and a state Dispatch published while the daemon was
     down, or while a release that took the event as no fact ran, is held. The catch-up applies each

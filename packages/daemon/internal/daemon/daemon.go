@@ -81,9 +81,10 @@ const (
 	// this bound a connection the database takes and never answers would hold the attempt that long.
 	storeOpenAttempt = 10 * time.Second
 	// catchUpAttemptBound bounds one attempt of each of the boot's catch-ups, of the roots that run
-	// or wait on a person and of check states. Each root or issue has bootTimeout of its own and the
-	// ones finished survive a retry, so this bound is no budget for the work, only the end of an
-	// attempt that would otherwise never return.
+	// or wait on a person and of check states. Each root, and each page of an issue's log the
+	// catch-up of check states reads, has bootTimeout of its own, and what finished survives a
+	// retry, so this bound is no budget for the work, only the end of an attempt that would
+	// otherwise never return.
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
@@ -931,12 +932,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
 		// every issue the workflow records that is not done and does not linger, after the issue's
-		// cursor, and applies the check.state_changed events it finds (catchUpCheckStates), so the
-		// daemon holds a state Dispatch published while it was down. It bounds each issue as the
-		// roots' catch-up does and keeps across retries the issues it finished. It runs before the
-		// durable consumers start, as the roots' catch-up does: they exist from before the listing,
-		// so a state event Dispatch publishes while this reads is theirs to deliver after it, and an
-		// event both apply changes nothing the second time.
+		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
+		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
+		// retry reads on from the page it stopped at. It runs before the durable consumers start, as
+		// the roots' catch-up does: they exist from before the listing, so a state event Dispatch
+		// publishes while this reads is theirs to deliver after it, and an event both apply changes
+		// nothing the second time.
 		if err == nil {
 			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
 				readinessAttempt(workflow.catchUpCheckStates, catchUpAttemptBound, dispatch.Unreachable))
@@ -2705,8 +2707,9 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-		roleOf:   cfg.RoleOf,
-		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:          cfg.RoleOf,
+		rolePromptFiles: cfg.RolePromptFiles,
+		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
@@ -4461,7 +4464,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// outbox row, read here in the snapshot every other durable fact of this state is read from.
 	//
 	// The two are read before the projection and handed to it, so the state's `wakesWaiting` and
-	// each claim view's own `wake` are set from one list. Each read is of this one snapshot.
+	// each claim view's own `wake` are set from one list, the state taking the part of it the
+	// pacing holds (api.PacedWakes): a launch held out of the pacing for its claim's failed launches
+	// is on that claim's view alone. Each read is of this one snapshot.
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
 	if err != nil {
 		return api.State{}, nil, err

@@ -7,7 +7,6 @@ import {
   LEGION_PLAN_REASON_MAX,
   LegionInstant,
   type LegionIssue,
-  type LegionPhase,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
   legionPlanReasonRules,
@@ -19,7 +18,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import type { HandoffReport } from "./handoff-record";
+import type { HandoffReporter } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -456,6 +455,7 @@ export function legionToolDescription(host: {
     "A phase you left with no record, or with an implement record naming no head, reports that commit too. " +
     "This call refuses, posting nothing, a phase you work with no record or a Dispatch that does not answer. " +
     "In implementing it refuses an implement record naming no head, an implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`. " +
+    "Once the daemon records the issue's pull request merged and GitHub deleted `legion/<issue>`, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "While the issue stands in testing it refuses a `test` record naming no head (TESTED_HEAD_REQUIRED). Each refusal names the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
@@ -549,9 +549,10 @@ export interface PhaseOpRuntime {
    * that left phase has none or the implementer's left record names no head. Throws naming the
    * remedy when the phase the role works has no handoff record or Dispatch does not answer.
    * In implementing it throws if the implementer's record names no head or its workspace's
-   * commit is not pushed or does not match the record. In testing it throws if the tester's
-   * `test` record names no head (TESTED_HEAD_REQUIRED). */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
+   * commit is not pushed (save at the merged head of a branch GitHub deleted, `HandoffReporter`)
+   * or does not match the record. In testing it throws if the tester's `test` record names no
+   * head (TESTED_HEAD_REQUIRED). */
+  readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
    * throw leaves the head out of the signal, which is still sent, and the throw's message goes
@@ -1051,9 +1052,8 @@ async function completeHandoff(
       ...rating,
     });
   }
-  // The record and the commit are found before the grant is minted. The phase is the issue
-  // record's, the role the claim's.
-  const report = await runtime.handoffReport(record.phase, claim.role);
+  // The record and the commit are found before the grant is minted.
+  const report = await runtime.handoffReport(record.phase, claim.role, record.pullRequest);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),
     summary: args.summary,
