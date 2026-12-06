@@ -276,7 +276,7 @@ const UNREAD_CHECK: OwedCheck = { reminds: false };
  * steered, starting a turn, and nothing returned. Oh My Pi's `pi.sendMessage` resolves only once
  * the turn it starts ends, and reports a failed send itself
  * (`extensibility/extensions/types.ts:2270-2289` and `extensions/loader.ts:408-415` of Oh My Pi
- * at `v18.18.6-sami.20261204-164134`). The runner awaits what the sender returns before it tells
+ * at `v18.18.6-sami.20261205-220237`). The runner awaits what the sender returns before it tells
  * the architect, so a sender that handed that promise on would hold the notice at the threshold
  * until the reminder's own turn had reset the count.
  */
