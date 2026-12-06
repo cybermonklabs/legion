@@ -41,7 +41,7 @@ func openRecorder(t *testing.T, open string) string {
 	} {
 		t.Setenv(key, value)
 	}
-	filename, err := filepath.Abs("../../../../.github/actions/api-record/recorder.cjs")
+	filename, err := filepath.Abs("../../../.github/actions/api-record/recorder.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func floorMicros(ns int64) string {
 // read itself, rather than the transport's own reading, falls after that release.
 type heldObservation struct {
 	before, seen, header, releasedStart, releasedResponse int64
-	headerWall, releasedWall                               time.Time
+	headerWall, releasedWall                              time.Time
 }
 
 type upstreamMarks struct {

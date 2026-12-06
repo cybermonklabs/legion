@@ -1,4 +1,4 @@
-// Package apirecord observes the quality report's GitHub API requests through the job's
+// Package apirecord observes a tools program's GitHub API requests through the job's
 // recorder CLI. It does not replace the real transport, read bodies, or change requests,
 // responses or transport errors. Credentials reach the recorder only on standard input.
 // Each observer process runs under the request's context: a caller's cancellation or deadline

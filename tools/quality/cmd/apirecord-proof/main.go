@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/apirecord"
+	"github.com/sjawhar/legion/tools/internal/apirecord"
 	"github.com/sjawhar/legion/tools/quality/internal/busy"
 )
 

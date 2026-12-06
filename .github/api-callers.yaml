@@ -115,7 +115,7 @@ templates:
     <<: *base
     client: go
     recorder: action
-    route: tools/quality/internal/apirecord recording RoundTripper
+    route: tools/internal/apirecord recording RoundTripper
     evidence: "`tools/quality/cmd/quality/report.go#newReport`"
     research_rows: [36]
   codeql: &codeql

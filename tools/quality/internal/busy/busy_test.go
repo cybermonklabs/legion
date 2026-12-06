@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/apirecord"
+	"github.com/sjawhar/legion/tools/internal/apirecord"
 )
 
 type fakeJob struct {

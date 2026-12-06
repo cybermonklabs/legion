@@ -17,7 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/apirecord"
+	"github.com/sjawhar/legion/tools/internal/apirecord"
 	"github.com/sjawhar/legion/tools/quality/internal/busy"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
