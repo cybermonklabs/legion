@@ -999,9 +999,9 @@ export default function legionExtension(pi: PiApi): void {
   //   `session_stop` below, it sets its mark in this map, which names its run, so that the run's
   //   `agent_end` sends nothing. Where that pass hands the host the phase reminder as its
   //   continuation and the host then runs no turn on it (it takes no continuation, or takes it
-  //   and the hidden turn starts no run, `:7310-7327`), the run's terminal `agent_end` still finds
-  //   the mark, and the phase reminder's own `agent_end` handler, below, arms the next reminder
-  //   and reports its wake (`continuationDropped`).
+  //   and the hidden turn starts no run, `agent-session.ts:8868-8887`), the run's terminal
+  //   `agent_end` still finds the mark, and the phase reminder's own `agent_end` handler, below,
+  //   arms the next reminder and reports its wake (`continuationDropped`).
   // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
   //   waiting for, is reported at its `agent_end`, below (`endClosedTurn`). The pinned host runs
   //   the pass at terminal ends (`STOP_CONTINUATION` in `agent-session.ts`), including a reply
