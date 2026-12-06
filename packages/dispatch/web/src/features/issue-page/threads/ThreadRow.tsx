@@ -250,7 +250,7 @@ export function ThreadRow({
         reader,
         recipient:
           record.kind === "message" && record.root.target !== null
-            ? recipientActor(agents, record.root.target)
+            ? recipientActor(agents, record.root.target, record.authors)
             : undefined,
       }),
     [agents, issueKey, naming, reader, record]

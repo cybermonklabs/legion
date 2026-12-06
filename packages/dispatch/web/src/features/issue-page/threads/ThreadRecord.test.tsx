@@ -8,8 +8,9 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 import {
   BODY,
@@ -44,6 +45,7 @@ import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { agentsQuery } from "../../refs/agent-registry";
 import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { NoTooltips } from "../NoTooltips";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -52,6 +54,8 @@ import {
   wordsIn,
 } from "../page-words";
 import { publishedNames } from "../projection-fixture";
+import { AppProviders } from "../slots/stage-fixtures";
+import agentsBody from "./fixtures/agents-registry.json";
 import approvalBody from "./fixtures/asks-approval.json";
 import decisionsBody from "./fixtures/asks-decision-block.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -62,10 +66,12 @@ import deletedBody from "./fixtures/comments-orphaned-deleted.json";
 import resolvedBody from "./fixtures/comments-resolved.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import messagesNoneBody from "./fixtures/messages-none.json";
 import noteBody from "./fixtures/messages-note.json";
 import repliesBody from "./fixtures/replies-limit-200.json";
 import { recordPageQuery } from "./record-reads";
 import { drawOpenedRecord } from "./record-test-fixture";
+import { ThreadRow } from "./ThreadRow";
 import { capturedRecord } from "./thread-fixtures";
 import { routePagesQuery } from "./thread-reads";
 import {
@@ -1807,6 +1813,83 @@ test("MSG-1: a role target has the same whole live name in the head, source and 
     expect(list).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    list.mockRestore();
+  }
+});
+
+test("MSG-1, AG-2: a session target the registry does not list keeps its stamped reply name in the row, head, source and To line until a live title replaces it, with no new registry read, and a reply still goes to that target", async () => {
+  const between = (messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
+  if (between === undefined) throw new Error("The capture holds no thread between agents.");
+  const record = capturedRecord(between);
+  // The thread's target is `session:threads-planner`. The captured registry lists other sessions
+  // alone, so the target's name is the title stamped on its own reply in the thread.
+  const registry = agentsBody.map((entry) => plannerAgent(entry));
+  expect(registry.some((agent) => agent.session_id === "threads-planner")).toBe(false);
+  const client = signedInAsReader(newQueryClient());
+  client.setQueryData(agentsQuery().queryKey, registry);
+  const list = spyOn(api, "listAgents");
+  const create = spyOn(api, "createMessage").mockReturnValue(new Promise<never>(() => {}));
+  const row = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <ol>
+            <ThreadRow
+              href={threadsAt(record.id)}
+              issueKey={KEY}
+              mark={undefined}
+              record={record}
+            />
+          </ol>
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  const view = drawOpenedRecord(record, { client });
+  const expectName = (name: string) => {
+    expect(row.container.querySelector("[data-thread-kind]")?.textContent).toBe(
+      `Message to ${name}`
+    );
+    expect(view.container.querySelector("[data-thread-kind]")?.textContent).toBe(
+      `Message to ${name}`
+    );
+    expect(view.container.querySelector("[data-thread-source]")).toHaveTextContent(
+      `${THREADS_WORDS.source_to} ${name}`
+    );
+    expect(box("foot")).toHaveTextContent(`To ${name}`);
+  };
+  try {
+    expectName("Planner (threads)");
+    expect(view.container).not.toHaveTextContent(CONTROL_LABELS.unnamed_author);
+    const live = plannerAgent({ roles: [], session_id: "threads-planner", title: "Planner live" });
+    await act(async () => {
+      client.setQueryData(agentsQuery().queryKey, [...registry, live]);
+    });
+    expectName("Planner live");
+    await act(async () => {
+      client.setQueryData(agentsQuery().queryKey, registry);
+    });
+    expectName("Planner (threads)");
+    expect(list).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    await user.type(replyField("foot"), "Read the stamped name.");
+    await user.click(
+      within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+    );
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.slice(0, 2) as unknown[]).toEqual([
+      KEY,
+      {
+        body: "Read the stamped name.",
+        delivery: "aside",
+        in_reply_to: "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
+        target: "session:threads-planner",
+      },
+    ]);
+  } finally {
+    view.unmount();
+    row.unmount();
+    create.mockRestore();
     list.mockRestore();
   }
 });

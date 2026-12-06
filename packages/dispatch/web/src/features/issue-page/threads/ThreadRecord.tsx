@@ -47,7 +47,12 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { MessageRecipient, RecordAuthor, recipientActor } from "./message-recipient";
+import {
+  MessageRecipient,
+  type RecipientNames,
+  RecordAuthor,
+  recipientActor,
+} from "./message-recipient";
 import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
 import { type RecordPage, recordEarlierPage, recordPageQuery } from "./record-reads";
@@ -257,7 +262,7 @@ export function OpenedRecord({
     project: issue.project,
     recipient:
       record.kind === "message" && record.root.target !== null
-        ? recipientActor(agents, record.root.target)
+        ? recipientActor(agents, record.root.target, record.authors)
         : undefined,
   });
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
@@ -335,7 +340,10 @@ export function OpenedRecord({
         };
   const registry = useAgentRegistry(false);
   const target = record.kind === "message" ? messageThread(record, thread) : undefined;
-  const recipient = target === undefined ? undefined : recipientActor(agents, target.target);
+  // The head, the source and each box's To line name the recipient from the same held authors.
+  const recipientNames: RecipientNames = { authors: record.authors };
+  const recipient =
+    target === undefined ? undefined : recipientActor(agents, target.target, record.authors);
   const link = nodeLink(record, issue.key);
   const leave = () => setOpen(undefined);
   const layout = threadLayout<Post>({ collapse: true, order, replies: record.replies, unread });
@@ -345,7 +353,7 @@ export function OpenedRecord({
     target === undefined ? undefined : (
       <>
         <span {...pageChrome}> {THREADS_WORDS.source_to} </span>
-        <MessageRecipient target={target.target} />
+        <MessageRecipient names={recipientNames} target={target.target} />
         {recipient === undefined ? null : (
           <span {...pageChrome}>
             {" · "}
@@ -412,6 +420,7 @@ export function OpenedRecord({
           label={CONTROL_LABELS.reply}
           onLeave={leave}
           onSent={leave}
+          recipientNames={recipientNames}
           sendKey={["threads-message", record.id, post.id]}
         />
       ) : (
@@ -473,6 +482,7 @@ export function OpenedRecord({
             address={{ inReplyTo: record.root.id, thread: target }}
             issueKey={issue.key}
             label={CONTROL_LABELS.reply}
+            recipientNames={recipientNames}
             sendKey={["threads-message", record.id, "foot"]}
           />
         ) : (

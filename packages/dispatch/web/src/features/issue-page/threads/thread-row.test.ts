@@ -71,6 +71,15 @@ test("ROW-1, U1: the row uses the resolved role holder's whole name and keeps th
   ).toBe("Message to The current live title");
 });
 
+test("ROW-1, U1: an explicit session target is named from the record's complete authors where no held write is its own", () => {
+  const shown = record("a92a5f53");
+  // A page row holds the newest replies alone, and names every author of its thread: here the
+  // target's own reply is among those authors and not among the writes the row holds.
+  const held = shown.writes.filter((write) => write.author.id !== "threads-planner");
+  expect(held).toHaveLength(shown.writes.length - 1);
+  expect(threadRow({ ...shown, writes: held }, names).kind).toBe("Message to Planner (threads)");
+});
+
 test("ROW-2: approvals say Changes requested or Approved, not the ask head's Answered", () => {
   expect(threadRow(approval, names).state).toBe("Changes requested");
   if (approval.kind !== "ask" || approval.root.answer === null)

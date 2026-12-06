@@ -82,11 +82,16 @@ export function NewThread({
   const [writes, setWrites] = useState<Writes>("message");
   const headId = useId();
   const [chosen, setChosen] = useState<ChosenAgent>();
+  const [displayName, setDisplayName] = useState<string>();
   // The registry the chooser reads, from the cache: who receives the chosen address now.
   const { agents } = useAgents(false);
   const box = useRef<HTMLDivElement>(null);
   const post = writes === "post";
   const receiver = chosen === undefined ? undefined : listedRecipient(agents, chosen.target);
+  // The chooser owns the live/last-listed display label. The pick's original name stays separate
+  // because it is still the name written into a post's mention.
+  const recipientNames =
+    chosen === undefined ? undefined : { chosen: displayName ?? chosen.name };
 
   return (
     <section
@@ -122,7 +127,7 @@ export function NewThread({
             ) : (
               <>
                 <span {...pageChrome}>{THREADS_WORDS.on_issue_naming} </span>
-                <MessageRecipient target={chosen.target} />
+                <MessageRecipient names={recipientNames} target={chosen.target} />
               </>
             )}
           </p>
@@ -135,8 +140,10 @@ export function NewThread({
             label: post ? THREADS_WORDS.chooser_optional : undefined,
             onChoose: (next) => {
               setChosen(next);
+              setDisplayName(next.name);
               box.current?.querySelector("textarea")?.focus();
             },
+            onDisplayNameChange: setDisplayName,
             words: CHOOSER_WORDS,
           }}
         />
@@ -168,6 +175,7 @@ export function NewThread({
               issueKey={issue.key}
               label={THREADS_WORDS.message_box}
               onSent={(message) => onSent({ kind: "message", message })}
+              recipientNames={recipientNames}
               sendKey={["threads-new-thread", issue.key]}
             />
           )}

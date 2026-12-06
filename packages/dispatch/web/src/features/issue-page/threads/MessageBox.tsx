@@ -20,7 +20,7 @@ import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-mes
 import { stoppedNote, useKeyedWrite } from "../../writes/useKeyedWrite";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import { listedRecipient, MessageRecipient } from "./message-recipient";
+import { listedRecipient, MessageRecipient, type RecipientNames } from "./message-recipient";
 import { POINTER_HEIGHT, THREADS_CONTROL } from "./thread-controls";
 
 /** A message answers an entry and keeps the server thread's target and delivery mode. */
@@ -56,6 +56,7 @@ export function MessageBox({
   label,
   onLeave,
   onSent,
+  recipientNames,
   sendKey,
 }: {
   readonly address: MessageAddress | undefined;
@@ -64,6 +65,9 @@ export function MessageBox({
   readonly label: string;
   readonly onLeave?: () => void;
   readonly onSent?: (message: Message) => void;
+  /** What names the To line's recipient beside the registry (`MessageRecipient`): the authors of
+   *  the record the box answers, or the name New thread's chooser shows. No send reads it. */
+  readonly recipientNames?: RecipientNames;
   readonly sendKey: MutationKey;
 }): ReactNode {
   const unsent = useUnsentDrafts();
@@ -173,7 +177,7 @@ export function MessageBox({
         {target !== undefined ? (
           <span className={`min-w-0 text-xs ${pageQuietText}`}>
             <span {...pageChrome}>{THREADS_WORDS.box.to} </span>
-            <MessageRecipient target={target} />
+            <MessageRecipient names={recipientNames} target={target} />
           </span>
         ) : reply ? (
           <span className={`text-xs ${pageQuietText}`} {...pageChrome}>

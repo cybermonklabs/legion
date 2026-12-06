@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Actor, Agent, IssueCollaboratorAgent, IssueDetails } from "../../api/types";
@@ -14,7 +14,7 @@ import { recordedRoles, roleHolders } from "../refs/role-holders";
 import { AgentNameText } from "../refs/SessionName";
 
 /** The agent a single choice picked: the address a write to it names, a role it holds or its
- *  session, and the name its row shows. */
+ *  session, and the name its row showed at the time of the pick. */
 export interface ChosenAgent {
   readonly name: string;
   readonly target: string;
@@ -55,6 +55,9 @@ export interface AgentChoice {
    *  (optional)" in New thread's post mode, where the pick may stay empty. */
   readonly label?: string;
   readonly onChoose: (chosen: ChosenAgent) => void;
+  /** The trigger's current name, including its last live name after the agent stops being listed.
+   *  Presentation only: this never changes `chosen` or calls `onChoose` again. */
+  readonly onDisplayNameChange?: (name: string | undefined) => void;
   /** The list stands open as the form mounts, with the caret in its filter. */
   readonly opened: boolean;
   readonly words: AgentChoiceWords;
@@ -287,6 +290,30 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   }
   const rows = kept.current?.rows;
   const byTarget = new Map([...(rows?.values() ?? [])].map((row) => [row.target, row]));
+  // Keep the selected label separate from the pick's stored name. A fresh collaborator can carry
+  // an older title once the session leaves the registry; only a listed row replaces this snapshot.
+  const display = useRef<{ readonly chosen: ChosenAgent; readonly name: string } | undefined>(
+    undefined
+  );
+  if (chosen === undefined) {
+    display.current = undefined;
+  } else {
+    const listed = fresh?.find(
+      (row) => row.target === chosen.target && row.state !== "not-running"
+    );
+    const name =
+      listed?.name ??
+      (display.current?.chosen === chosen
+        ? display.current.name
+        : (byTarget.get(chosen.target)?.name ?? chosen.name));
+    if (display.current?.chosen !== chosen || display.current.name !== name) {
+      display.current = { chosen, name };
+    }
+  }
+  const displayName = display.current?.name;
+  useLayoutEffect(() => {
+    choice.onDisplayNameChange?.(displayName);
+  }, [choice.onDisplayNameChange, displayName]);
   const searched = query.trim();
   return (
     // The single choice's own mark, which the default form does not draw: a browser row tells
@@ -322,7 +349,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
           return state === undefined ? undefined : words.states[state];
         }}
         optionLabel={(target) =>
-          byTarget.get(target)?.name ?? (target === chosen?.target ? chosen.name : undefined)
+          target === chosen?.target ? displayName : byTarget.get(target)?.name
         }
         options={[...byTarget.keys()]}
         panelHeight={{ desktop: 288, phone: 201 }}

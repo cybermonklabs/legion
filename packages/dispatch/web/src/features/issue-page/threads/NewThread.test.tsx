@@ -109,6 +109,8 @@ const sendButton = () =>
   within(box()).getByRole("button", {
     name: new RegExp(`^(${CONTROL_LABELS.send}|${ANSWER_LINES.sending})$`),
   });
+/** "To ‹agent›", the first part of the send's line in message mode (content BOX-5). */
+const toLine = () => sendButton().parentElement?.firstElementChild?.textContent;
 
 /** The address an option chooses, which its id ends with (`MultiSelect`'s `optionId`). */
 function targetOf(option: Element): string {
@@ -696,6 +698,146 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
       at.done();
     }
   });
+
+  test("NEW-11, U1: a stopped role keeps the chooser's name on the trigger, the post line and the To line, is sent to as an aside at its role, and takes its holder's live title once the registry lists one", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockReturnValue(new Promise<never>(() => {}));
+    try {
+      await openNewThread(user);
+      await choose(user, STOPPED_TARGET);
+      expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} Reviewer`);
+      expect(toLine()).toBe(`${THREADS_WORDS.box.to} Reviewer`);
+      await toPost(user);
+      expect(panel()?.textContent).toContain(`${THREADS_WORDS.on_issue_naming} Reviewer`);
+      await user.click(inPanel().getByRole("button", { name: THREADS_WORDS.write_message }));
+      await user.type(messageField(), WORDS);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "aside", target: "role:legion-p-core-1-reviewer" }],
+      ]);
+      const holder = plannerAgent({
+        roles: [REVIEWER_TOKEN],
+        session_id: "reviewer-live",
+        title: "Legion reviewer · P-CORE-1",
+      });
+      at.agents.mockResolvedValue([...REGISTRY, holder]);
+      await readRegistryAgain(at.drawn.client);
+      await waitFor(() =>
+        expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} ${holder.title}`)
+      );
+      expect(toLine()).toBe(`${THREADS_WORDS.box.to} ${holder.title}`);
+      expect(at.agents, "the recipient's lines read the registry").toHaveBeenCalledTimes(2);
+    } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("NEW-11, U1: a session the registry stops listing keeps the chooser's name on the trigger, the post line and the To line, and is still sent to at its session's address", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockReturnValue(new Promise<never>(() => {}));
+    try {
+      await openNewThread(user);
+      await choose(user, NO_ROLE_TARGET);
+      at.agents.mockResolvedValue(REGISTRY.filter((agent) => agent !== NO_ROLE));
+      await readRegistryAgain(at.drawn.client);
+      await openList(user);
+      expect(option(NO_ROLE_TARGET), "the session is still listed").toHaveAccessibleName(
+        "agent-1, Not running"
+      );
+      await user.keyboard("{Escape}");
+      expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} agent-1`);
+      expect(toLine()).toBe(`${THREADS_WORDS.box.to} agent-1`);
+      await toPost(user);
+      expect(panel()?.textContent).toContain(`${THREADS_WORDS.on_issue_naming} agent-1`);
+      await user.click(inPanel().getByRole("button", { name: THREADS_WORDS.write_message }));
+      await user.type(messageField(), WORDS);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "aside", target: NO_ROLE_TARGET }],
+      ]);
+      expect(at.agents, "the recipient's lines read the registry").toHaveBeenCalledTimes(2);
+    } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  for (const role of [false, true]) {
+    test(`NEW-11, U1: a ${role ? "stopped-role" : "session"} pick keeps its renamed display after registry removal and mode changes without changing message or mention payloads`, async () => {
+      const at = drawWithAgents();
+      const user = userEvent.setup();
+      const message = spyOn(api, "createMessage").mockReturnValue(new Promise<never>(() => {}));
+      const post = spyOn(api, "createComment").mockReturnValue(new Promise<never>(() => {}));
+      const target = role ? STOPPED_TARGET : WRITER_TARGET;
+      const pickedName = role ? "Reviewer" : "agent-4";
+      const live = role
+        ? plannerAgent({
+            roles: [REVIEWER_TOKEN],
+            session_id: REVIEWER.session_id,
+            title: "Current recipient",
+          })
+        : { ...WRITER, title: "Current recipient" };
+      const others = REGISTRY.filter((agent) => agent.session_id !== live.session_id);
+      const expectName = async (name: string) => {
+        expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} ${name}`);
+        expect(toLine()).toBe(`${THREADS_WORDS.box.to} ${name}`);
+        await toPost(user);
+        expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser_optional} ${name}`);
+        expect(panel()?.textContent).toContain(`${THREADS_WORDS.on_issue_naming} ${name}`);
+        await user.click(inPanel().getByRole("button", { name: THREADS_WORDS.write_message }));
+        expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} ${name}`);
+        expect(toLine()).toBe(`${THREADS_WORDS.box.to} ${name}`);
+      };
+      try {
+        await openNewThread(user);
+        await choose(user, target);
+        await user.type(messageField(), WORDS);
+        await expectName(pickedName);
+        at.agents.mockResolvedValue([...others, live]);
+        await readRegistryAgain(at.drawn.client);
+        await expectName("Current recipient");
+        at.agents.mockResolvedValue([...others, { ...live, title: "Renamed recipient" }]);
+        await readRegistryAgain(at.drawn.client);
+        await expectName("Renamed recipient");
+        at.agents.mockResolvedValue(others);
+        await readRegistryAgain(at.drawn.client);
+        await expectName("Renamed recipient");
+        expect(messageField().value).toBe(WORDS);
+        await user.click(sendButton());
+        await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+        expect(message.mock.calls[0]?.slice(0, 2) as unknown[]).toEqual([
+          KEY,
+          { body: WORDS, delivery: "aside", target },
+        ]);
+        await toPost(user);
+        expect(trigger()).toHaveAccessibleName(
+          `${THREADS_WORDS.chooser_optional} Renamed recipient`
+        );
+        expect(panel()?.textContent).toContain(
+          `${THREADS_WORDS.on_issue_naming} Renamed recipient`
+        );
+        await user.click(postField());
+        await user.paste("Post after removal.");
+        await user.click(sendButton());
+        await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+        const [key, input] = post.mock.calls[0] ?? [];
+        expect(key).toBe(KEY);
+        const reference = role
+          ? "dispatch://role/legion-p-core-1-reviewer"
+          : `dispatch://agent/${WRITER.session_id}`;
+        expect(input?.body).toBe(`[@${pickedName}](${reference})\n\nPost after removal.`);
+        expect(draftParties(input?.body ?? "").targets).toEqual([target]);
+        expect(at.agents, "the display snapshot starts no registry read").toHaveBeenCalledTimes(4);
+      } finally {
+        message.mockRestore();
+        post.mockRestore();
+        at.done();
+      }
+    });
+  }
 });
 
 describe("New thread's post on the issue (content NEW-3, NEW-17, NEW-18)", () => {

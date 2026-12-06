@@ -49,7 +49,11 @@ Its open panel keeps 288 px on desktop and 201 px on a phone, capped by availabl
 Loading, empty and failed states keep that height.
 A registry failure stays beside the search field above any available issue or retained agents.
 Agent names keep a trailing issue key whole.
-Message rows, record heads and recipient lines use the same cached recipient lookup and full agent name.
+Message rows, record heads, source lines and To lines name a recipient by one resolver: the listed session or role holder's current title from the cached registry.
+A session the registry no longer lists keeps the title stamped on its own write in that record, and a role nobody holds keeps its role name.
+New thread shares the chooser's current display name across its trigger, post line and To line.
+After a rename and registry removal, those lines keep the last live name through message/post mode changes.
+This display snapshot does not change the pick's original name in a stored mention or any message address or payload.
 In the split layout, each record's existing head stays pinned inside its own scrolling column.
 The standing comment box hides its reply chip without changing its reply address or saved draft.
 Opening a record keeps nearest placement, then reveals any head hidden by the measured navigation strip with 8 px clear.

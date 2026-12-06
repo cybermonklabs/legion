@@ -274,6 +274,43 @@ test("from the filter ArrowDown walks the options and Enter chooses; a press on 
   }
 });
 
+test("a single choice keeps its latest live label after removal despite an older collaborator title, without changing the pick", async () => {
+  const drawn = drawChoice();
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(targets()).toEqual(ORDER));
+    await user.click(screen.getByRole("option", { name: "Zed, Running" }));
+    drawn.listAgents.mockResolvedValue(
+      REGISTRY.map((agent) =>
+        agent === AUTHOR ? { ...agent, title: "Renamed writer" } : agent
+      )
+    );
+    await act(async () => {
+      await drawn.queryClient.refetchQueries({ queryKey: agentsQuery().queryKey });
+    });
+    expect(trigger()).toHaveAccessibleName("Agent Renamed writer");
+    drawn.listAgents.mockResolvedValue(REGISTRY.filter((agent) => agent !== AUTHOR));
+    await act(async () => {
+      await drawn.queryClient.refetchQueries({ queryKey: agentsQuery().queryKey });
+    });
+    expect(trigger()).toHaveAccessibleName("Agent Renamed writer");
+    expect(drawn.picks).toEqual([{ name: "Zed", target: "session:author" }]);
+    await user.click(trigger());
+    expect(
+      screen.getByRole("option", { name: "Renamed writer, Not running", selected: true })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "Route, Running" }));
+    expect(trigger()).toHaveAccessibleName("Agent Route");
+    expect(drawn.picks).toEqual([
+      { name: "Zed", target: "session:author" },
+      { name: "Route", target: "session:route" },
+    ]);
+    expect(drawn.listAgents).toHaveBeenCalledTimes(3);
+  } finally {
+    drawn.done();
+  }
+});
+
 test("one Tab from the filter reaches what follows the single choice", async () => {
   const drawn = drawChoice();
   const user = userEvent.setup();

@@ -9,7 +9,7 @@ import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { AgentNameText } from "../../refs/SessionName";
 import { authorText } from "../page-structure";
-import { nameOf } from "./thread-row";
+import { nameOf, targetActor } from "./thread-row";
 
 /** Registry state is used only once read elsewhere. Opening a record starts no registry read. */
 export function RecordAuthor({
@@ -43,18 +43,51 @@ export function listedRecipient(agents: readonly Agent[], target: string): Agent
   return undefined;
 }
 
-/** The actor a target names, including a session no longer listed. A vacant role names no actor. */
-export function recipientActor(agents: readonly Agent[], target: string): Actor | undefined {
-  const listed = listedRecipient(agents, target);
-  if (listed !== undefined) return { id: listed.session_id, kind: "session" };
-  const party = partyOfAddress(target);
-  return party?.kind === "agent-session" ? { id: party.session, kind: "session" } : undefined;
+/** No record's authors: a line whose recipient no record of a thread names. */
+const NO_AUTHORS: readonly Actor[] = [];
+
+/** What names a recipient beside the registry, all of it already held (content U1, MSG-1,
+ *  NEW-11): `authors`, the actors of the record its address came from (`ThreadRecord.authors`),
+ *  whose stamped titles name a session the registry no longer lists; or `chosen`, the name New
+ *  thread's chooser shows for the agent picked, which names a stopped role or an unlisted session
+ *  there. Neither makes a read, and no address or send reads either. */
+export interface RecipientNames {
+  readonly authors?: readonly Actor[];
+  readonly chosen?: string;
 }
 
-/** A recipient uses the card's agent name. A vacant role keeps its role name, not a session id. */
-export function MessageRecipient({ target }: { readonly target: string }): ReactNode {
+/** The actor a target names (`targetActor`): the listed session or role holder, else an explicit
+ *  session as the record's `authors` hold it. A vacant role names no actor. No read is made. */
+export function recipientActor(
+  agents: readonly Agent[],
+  target: string,
+  authors: readonly Actor[]
+): Actor | undefined {
+  return targetActor(target, authors, listedRecipient(agents, target)?.session_id);
+}
+
+/** A recipient uses the card's agent name, by the rule its row and head name it by: the listed
+ *  session or role holder's registry name; else, where New thread chose it, the chooser's name;
+ *  else an explicit session by the title stamped on its write in the record; else a vacant role
+ *  by its role name, never a session id. */
+export function MessageRecipient({
+  names,
+  target,
+}: {
+  readonly names?: RecipientNames;
+  readonly target: string;
+}): ReactNode {
   const { agents } = useAgents(false);
-  const actor = recipientActor(agents, target);
+  const listed = listedRecipient(agents, target);
+  const chosen = listed === undefined ? names?.chosen : undefined;
+  if (chosen !== undefined) {
+    return (
+      <span {...authorText}>
+        <AgentNameText name={chosen} />
+      </span>
+    );
+  }
+  const actor = targetActor(target, names?.authors ?? NO_AUTHORS, listed?.session_id);
   return actor === undefined ? (
     <span {...authorText}>
       {partyOfAddress(target)?.kind === "role" ? target.slice(5) : target}

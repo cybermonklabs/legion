@@ -12,8 +12,9 @@ import type { ThreadRecord } from "./thread-records";
 export interface RowNames {
   readonly author: (actor: Actor) => string;
   readonly project: string;
-  /** The target's actor from the already-held registry, resolved by `recipientActor`. A vacant
-   *  role has none and keeps its existing role-token fallback. */
+  /** The target's actor, resolved by `recipientActor` from the already-held registry and the
+   *  record's own authors. Without it the row resolves the target from its authors alone
+   *  (`targetActor`); a vacant role has none and keeps its existing role-token fallback. */
   readonly recipient?: Actor;
   /** Unknown while the login read is out or failed. */
   readonly reader?: string;
@@ -41,15 +42,33 @@ export function nameOf(actor: Actor, names: RowNames): string {
     : names.author(actor);
 }
 
-function targetName(target: string, record: ThreadRecord, names: RowNames): string {
+/** The actor a message's `target` names (content U1, MSG-1): `listed`, the session the registry
+ *  lists at that address, its live session or role holder; else the session an explicit
+ *  `session:` address names. Either is the record's own author from `authors`, by reference,
+ *  where that session wrote in the thread, so a session the registry no longer lists keeps the
+ *  title stamped on its write. A role no listed session holds names no actor: a session that once
+ *  held it is not its holder. It reads only what the caller already holds. */
+export function targetActor(
+  target: string,
+  authors: readonly Actor[],
+  listed?: string
+): Actor | undefined {
   const party = partyOfAddress(target);
-  if (party?.kind === "role" && names.recipient === undefined) return party.role;
-  const session =
-    names.recipient?.id ?? (party?.kind === "agent-session" ? party.session : target);
-  const author = record.writes.find(
-    (write) => write.author.kind === "session" && write.author.id === session
-  )?.author;
-  return nameOf(author ?? names.recipient ?? { id: session, kind: "session" }, names);
+  const session = listed ?? (party?.kind === "agent-session" ? party.session : undefined);
+  if (session === undefined) return undefined;
+  return (
+    authors.find((actor) => actor.kind === "session" && actor.id === session) ?? {
+      id: session,
+      kind: "session",
+    }
+  );
+}
+
+function targetName(target: string, record: ThreadRecord, names: RowNames): string {
+  const actor = names.recipient ?? targetActor(target, record.authors);
+  if (actor !== undefined) return nameOf(actor, names);
+  const party = partyOfAddress(target);
+  return party?.kind === "role" ? party.role : nameOf({ id: target, kind: "session" }, names);
 }
 
 /** The row reads state from the page's own record; it makes no block read (S8). */
