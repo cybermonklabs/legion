@@ -1826,8 +1826,13 @@ func TestFindToolsAnswersWhatACallNeedsWithinTheBound(t *testing.T) {
 			}
 		}
 	}
-	if total > 76_767/2 {
-		t.Errorf("the preview's three needs are answered %d bytes, want under half the 76,767 they were", total)
+	// The preview answered these three needs with 24 specs, each with its whole description and
+	// schema: 76,767 bytes at the specs of d88f3cca's parent. The same 24 specs are 102,405 bytes at
+	// the specs of main at 8e961beb, whose doc-edit list batch (#6307) grew dispatch_doc_edit's
+	// schema, which the preview answered twice.
+	const previewBytes = 102_405
+	if total > previewBytes/2 {
+		t.Errorf("the preview's three needs are answered %d bytes, want under half the %d the preview's 24 specs are", total, previewBytes)
 	}
 
 	told, _ := w.findTools(t.Context(), 0, json.RawMessage(`{"need":"dispatch_doc_edit"}`))

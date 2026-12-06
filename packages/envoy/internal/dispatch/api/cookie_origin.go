@@ -56,9 +56,10 @@ func canonicalOrigin(serverURL string) RequestOrigin {
 // A document socket (opensDocumentSocket) is such a write there too, though its upgrade is a GET:
 // it carries the person's edits on the cookie alone, and it reads no Authorization header, so one
 // beside the cookie makes it no agent's. Everywhere else it is left to the socket's own upgrade,
-// which holds it to the page's origin. A refusal is 403 {"error": "invalid request origin"},
-// before the route sees the request. A bearer, and a request with neither credential, pass
-// through: a page on another site cannot make a browser send either.
+// which holds it to the page's origin. The RUM forward (RUMForwardPath) likewise reads only a
+// person's identity, so an Authorization header there never skips this check. A refusal is 403
+// {"error": "invalid request origin"}, before the route sees the request. A bearer, and a request
+// with neither credential, pass through: a page on another site cannot make a browser send either.
 //
 // It is the one check: routes.New wraps the whole server in it at the router's table (routes:
 // router.enforceCookieOrigin), and register wraps the route table the command bar calls in-process
@@ -75,8 +76,9 @@ func EnforceCookieOrigin(origin RequestOrigin, next http.Handler) http.Handler {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		if !docSocket && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "") ||
-			!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req) {
+		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == RUMForwardPath)
+		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "")) ||
+			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
 			return
 		}
@@ -123,6 +125,11 @@ func unsafeMethod(method string) bool {
 		return false
 	}
 }
+
+// RUMForwardPath is the path the browser posts its RUM batches to, which the router forwards to
+// the RUM intake as the signed-in person (routes: forwardRUM). The origin check holds a write there
+// to the page's origin whatever Authorization header it carries (EnforceCookieOrigin).
+const RUMForwardPath = "/api/v2/rum/forward"
 
 // opensDocumentSocket reports whether req opens a document room's socket (GET /ws/doc/{room}),
 // which writes a document as the person whose session cookie opened it.

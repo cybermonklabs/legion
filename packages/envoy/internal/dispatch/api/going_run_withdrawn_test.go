@@ -973,6 +973,7 @@ var goingPostlessReads = map[string]goingPostlessRead{
 	"GET /api/v1/whoami":                             {reason: "the signed-in principal"},
 	"POST /api/v1/issues/{key}/results/dry-run":      {reason: "a result check's verdict on what the call sends"},
 	"POST /api/v1/markdown/round-trip":               {reason: "the markdown the call sends, as Dispatch stores it"},
+	"POST /api/v1/projects/{key}/delivery-rank":      {reason: "a project's waiting line in delivery rank: its bands of issue keys, the first one waiting, each holder's place against it and the inputs its rank read, which name no post"},
 	"GET /api/v1/me/replies":                         {reason: goingFirstRowAlone},
 }
 

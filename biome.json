@@ -34,6 +34,7 @@
       "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
+      "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",
@@ -140,7 +141,12 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/page-routes", "./page-routes"],
+                    "group": [
+                      "**/app-route-paths",
+                      "./app-route-paths",
+                      "**/app-route-paths.ts",
+                      "./app-route-paths.ts"
+                    ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   },
@@ -208,7 +214,12 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/page-routes", "./page-routes"],
+                    "group": [
+                      "**/app-route-paths",
+                      "./app-route-paths",
+                      "**/app-route-paths.ts",
+                      "./app-route-paths.ts"
+                    ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   },
@@ -354,7 +365,12 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/page-routes", "./page-routes"],
+                    "group": [
+                      "**/app-route-paths",
+                      "./app-route-paths",
+                      "**/app-route-paths.ts",
+                      "./app-route-paths.ts"
+                    ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   },
@@ -492,7 +508,12 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/page-routes", "./page-routes"],
+                    "group": [
+                      "**/app-route-paths",
+                      "./app-route-paths",
+                      "**/app-route-paths.ts",
+                      "./app-route-paths.ts"
+                    ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   }

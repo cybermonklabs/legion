@@ -1,5 +1,5 @@
 {
-  "commands": 156,
+  "commands": 157,
   "refusals": 36,
   "runs": [
     {
@@ -3404,6 +3404,53 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/dashboard/builds\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_delivery_rank",
+      "call": "valid",
+      "args": {
+        "project": "DSP",
+        "returned": [
+          "DSP-2"
+        ],
+        "starting": [
+          "DSP-1"
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/projects/DSP/delivery-rank",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "returned": [
+              "DSP-2"
+            ],
+            "starting": [
+              "DSP-1"
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"POST /api/v1/projects/{key}/delivery-rank\"}"
       ]
     },
     {

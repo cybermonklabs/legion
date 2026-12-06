@@ -79,14 +79,15 @@ import (
 const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
-// the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
-// The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run; once the tests end it closes the admin pool
-// the broker harness made those databases through (brokerstoretest.CloseAdminPool), whose health
-// check goroutine would otherwise outlive the run. It then removes the counted test binary that
-// the walks of the list of terms share (removeCountedWalkBuild). Then it fails the run where a
-// goroutine a test started outlives it (goleak): the agent's loop, which the background-run
-// checks of this package run in the test process, among them.
+// the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
+// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
+// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
+// broker harness wraps the run; once the tests end it closes the admin pool the broker harness
+// made those databases through (brokerstoretest.CloseAdminPool), whose health check goroutine
+// would otherwise outlive the run. It then removes the counted test binary that the walks of the
+// list of terms share (removeCountedWalkBuild). Then it fails the run where a goroutine a test
+// started outlives it (goleak): the agent's loop, which the background-run checks of this package
+// run in the test process, among them.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())

@@ -425,6 +425,42 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_read_delivery_rank",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the delivery rank of {project}'s waiting line",
+      past: "Read the delivery rank of {project}'s waiting line",
+    },
+    example: { project: "DSP", returned: ["DSP-2"], starting: ["DSP-1"] },
+    description:
+      "Read the order a project's waiting line takes, from one snapshot: the issues that returned, then the issues that start, each band in delivery rank, which issue of waiting comes first, and for each issue of holding whether that first issue ranks above it. This is the read the Legion daemon makes for its waiting line. It changes nothing. At most 2,000 issues across returned, starting and holding; each key once in the line and once in holding, and waiting names only keys of returned and starting.",
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      returned: z
+        .array(z.string())
+        .describe(
+          "The issues that came back to the line, in the order they came back; [] for none."
+        ),
+      starting: z
+        .array(z.string())
+        .describe("The issues that start for the first time; [] for none."),
+      holding: z
+        .array(z.string())
+        .describe("The issues that hold a slot now, each checked against the first one waiting.")
+        .optional(),
+      waiting: z
+        .array(z.string())
+        .describe("The keys of returned and starting that wait for a slot, each once.")
+        .optional(),
+    }),
+    strict: true,
+    routes: send("POST", "/api/v1/projects/{key}/delivery-rank", {
+      params: { key: "project" },
+      body: ["returned", "starting", "holding", "waiting"],
+    }),
+  },
+  {
     name: "dispatch_list_architecture_sources",
     label: {
       kind: "read",
