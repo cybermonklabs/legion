@@ -3,15 +3,18 @@
  * Local folds must leave the server's document token unchanged, including on closed issues.
  * @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
  * stores the document whose token the rows read back */
-import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
+import { createIssue, createProject, getArtifactText, listComments, patchIssue } from "./api";
 import {
+  barAction,
   documentEditor,
   documentTexts,
+  marginCard,
   openSpec,
   openSpecAndAwaitHeadingIds,
   paste,
   placeCaret,
   selectEditorQuote,
+  selectEditorText,
 } from "./editor";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
@@ -669,4 +672,48 @@ test("on a desktop pointer the block controls sit in the page column's margin, n
   // The navigation sidebar ends where the page column starts: no control is drawn over it.
   expect(controls.x).toBeGreaterThanOrEqual(column.x);
   expect(controls.x + controls.width).toBeLessThanOrEqual(text.x);
+});
+
+// SLOW(>=2s): Writes a comment through the margin, then folds and unfolds the section it is in.
+test("a comment on a block a fold hides stands at the fold in the margin, not beside the visible blocks below it", async ({
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(
+    page,
+    "Intro words\n\n# Folded\n\n- Item one\n- Item two\n- Item three target words\n\nHidden para\n\n# Next\n\nVisible one\n\nVisible two\n\nVisible three\n",
+    "Visible three"
+  );
+  await selectEditorText(page, "target words");
+  await barAction(page, "Comment");
+  const form = page.getByRole("form", { name: "Comment composer" });
+  await form.getByLabel("Comment").fill("A note on a folded item.");
+  await form.getByRole("button", { exact: true, name: "Send" }).click();
+  let commentId: string | undefined;
+  await expect
+    .poll(async () => {
+      commentId = (await listComments(issue.key, issue.primary_artifact_id)).find(
+        (candidate) => candidate.body === "A note on a folded item."
+      )?.id;
+      return commentId;
+    })
+    .toBeTruthy();
+  const card = marginCard(page, commentId ?? "");
+  const item = editor.locator("li", { hasText: "Item three" });
+  const folded = editor.locator("h1", { hasText: "Folded" });
+  const next = editor.locator("h1", { hasText: "Next" });
+  const top = async (locator: Locator) =>
+    (await settledValue("box", () => locator.boundingBox()))?.y ?? Number.NaN;
+  await expect(card).toBeVisible();
+  const openCard = await top(card);
+  expect(Math.abs(openCard - (await top(item)))).toBeLessThan(8);
+
+  await (await blockControl(page, folded, "Fold block")).click();
+  await expect(item).not.toBeVisible();
+  // The fold closes above the next visible heading; the card stands there, not beside a block
+  // the reader sees below it, and its place is read from the fold rather than the hidden text.
+  await expect.poll(async () => (await top(card)) <= (await top(next)) + 1).toBe(true);
+
+  await (await blockControl(page, folded, "Unfold block")).click();
+  await expect(item).toBeVisible();
+  await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
 });
