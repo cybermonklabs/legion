@@ -166,16 +166,18 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
 	want := map[config.NATSServiceKind]bool{
-		config.NATSDispatch:        true,
-		config.NATSListener:        false,
-		config.NATSWebhookListener: false,
-		config.NATSDaemon:          false,
-		config.NATSMeasure:         false,
-		config.NATSJSRead:          false,
-		config.NATSStepDown:        false,
-		config.NATSOperator:        false,
-		config.NATSProbe:           false,
-		config.NATSEdgeListener:    false,
+		config.NATSDispatch:          true,
+		config.NATSListener:          false,
+		config.NATSWebhookListener:   false,
+		config.NATSDaemon:            false,
+		config.NATSMeasure:           false,
+		config.NATSJSRead:            false,
+		config.NATSStepDown:          false,
+		config.NATSOSSVFind:          false,
+		config.NATSOSSVFindConsumers: false,
+		config.NATSOperator:          false,
+		config.NATSProbe:             false,
+		config.NATSEdgeListener:      false,
 	}
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)

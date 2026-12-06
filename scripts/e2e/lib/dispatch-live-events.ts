@@ -158,8 +158,6 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
   };
 }
 
-/** The one credential `file` holds, trimmed: a bearer token, or the `Cookie` header a browser
- *  signed in to Dispatch sends it. */
 async function secretFrom(file: string, flag: string, what: string): Promise<string> {
   let secret: string;
   try {
@@ -293,7 +291,6 @@ async function watch(options: Options): Promise<boolean> {
   let socket: WebSocket | null = null;
   let stopped = false;
 
-  /** Ends the watch: true once an event matched, false at the timeout, or Dispatch's refusal. */
   const stop = (outcome: boolean | Error) => {
     if (stopped) return;
     stopped = true;
@@ -306,7 +303,6 @@ async function watch(options: Options): Promise<boolean> {
     else done.resolve(outcome);
   };
 
-  /** Subscribes the feed on `target`, resuming after the cursor once there is one. */
   const subscribe = (target: WebSocket) => {
     const frame =
       cursor === null

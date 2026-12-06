@@ -218,7 +218,7 @@ declare module "@oh-my-pi/pi-ai" {
     readonly stopReason: string;
     readonly errorMessage?: string;
     /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-     * one (`packages/ai/src/types.ts:1545-1546` at the pinned tag). */
+     * one (`AssistantMessage.errorStatus` in `packages/ai/src/types.ts` at the pinned tag). */
     readonly errorStatus?: number;
   }
   export function completeSimple<TApi extends Api>(
@@ -257,14 +257,6 @@ declare module "@oh-my-pi/pi-ai/error" {
    * `cyber_policy` refusal, or a request the host held after one (`flags.ts:1044` at the pinned
    * tag). The host sets a `prompt_result`'s `code: "cyber_policy"` from it. */
   export function isCyberPolicyRefusal(error: unknown): boolean;
-}
-
-/** The host's OpenAI `cyber_policy` hold (`packages/coding-agent/src/session/cyber-policy-closure.ts`
- * of cybermonklabs/oh-my-pi). */
-declare module "@oh-my-pi/pi-coding-agent/session/cyber-policy-closure" {
-  /** Whether `outcome` is OpenAI's own `cyber_policy` refusal, and not a call the hold itself held
-   * after one, whose error names the code too (lines 34-46 at v18.18.6-sami.20261130-161159). */
-  export function isRecordableCyberPolicyRefusal(outcome: unknown): boolean;
 }
 
 declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader" {

@@ -1,0 +1,20 @@
+{"Time":"2026-12-02T18:12:59.709663973Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/cipher/api"}
+{"Time":"2026-12-02T18:12:59.751938349Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait"}
+{"Time":"2026-12-02T18:12:59.75200412Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait","Output":"=== RUN   TestPlantedWait\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:59.752044897Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait","Output":"=== PAUSE TestPlantedWait\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:59.752048969Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait"}
+{"Time":"2026-12-02T18:12:59.752051345Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick"}
+{"Time":"2026-12-02T18:12:59.752052817Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick","Output":"=== RUN   TestPlantedQuick\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:59.752055018Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick","Output":"=== PAUSE TestPlantedQuick\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:59.752056554Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick"}
+{"Time":"2026-12-02T18:12:59.752058442Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait"}
+{"Time":"2026-12-02T18:12:59.752059866Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait","Output":"=== CONT  TestPlantedWait\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:59.752064362Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick"}
+{"Time":"2026-12-02T18:12:59.752068842Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick","Output":"=== CONT  TestPlantedQuick\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:59.852353488Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick","Output":"--- PASS: TestPlantedQuick (0.10s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:13:02.75352727Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedQuick","Elapsed":0.1}
+{"Time":"2026-12-02T18:13:02.753567223Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait","Output":"--- PASS: TestPlantedWait (3.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:13:02.753575856Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedWait","Elapsed":3}
+{"Time":"2026-12-02T18:13:02.753578288Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:13:02.757236875Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Output":"ok  \tgithub.com/sjawhar/envoy/internal/cipher/api\t3.047s\n"}
+{"Time":"2026-12-02T18:13:02.757273044Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Elapsed":3.048}

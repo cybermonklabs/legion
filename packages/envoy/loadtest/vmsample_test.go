@@ -28,10 +28,16 @@ func vmTestTarget(t *testing.T) *vmTarget {
 	return target
 }
 
-// vmReadingText is one of vm/sample.sh's readings, its lines in the order the script prints them.
-func vmReadingText(role, container string, usage, throttled int64, cpuMax string, memory, inactive int64) string {
-	return fmt.Sprintf("role %s\ncontainer %s\nusage_usec %d\nthrottled_usec %d\ncpu_max %s\nmemory_current %d\ninactive_file %d\nend\n",
+// vmReadingText is one of vm/sample.sh's readings, its lines in the order the script prints them:
+// with memory_max memoryMax[0], as a container's reading carries it, or without the line when
+// memoryMax is empty, as the machine's reading is.
+func vmReadingText(role, container string, usage, throttled int64, cpuMax string, memory, inactive int64, memoryMax ...string) string {
+	text := fmt.Sprintf("role %s\ncontainer %s\nusage_usec %d\nthrottled_usec %d\ncpu_max %s\nmemory_current %d\ninactive_file %d\n",
 		role, container, usage, throttled, cpuMax, memory, inactive)
+	if len(memoryMax) > 0 {
+		text += "memory_max " + memoryMax[0] + "\n"
+	}
+	return text + "end\n"
 }
 
 // vmCollect parses text as one target's stream, stamping each reading with the next of ats.
@@ -57,11 +63,11 @@ func vmCollect(t *testing.T, target *vmTarget, text string, ats ...time.Time) []
 func TestVMSampleReadingIsACgroupSampleLine(t *testing.T) {
 	target := vmTestTarget(t)
 	at := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
-	text := vmReadingText("dispatch", "dispatch.scope", 123456789, 4321, "1600000 100000", 8_000_000, 500_000) +
+	text := vmReadingText("dispatch", "dispatch.scope", 123456789, 4321, "1600000 100000", 8_000_000, 500_000, "34359738368") +
 		vmReadingText("vm-app-vm", "vm", 987654321, 0, "1600000 100000", 30_000_000, 2_000_000)
 	got := vmCollect(t, target, text, at, at.Add(10*time.Millisecond))
 	want := []string{
-		`{"at":"2026-10-28T12:00:00Z","role":"dispatch","pod":"app-vm","container":"dispatch.scope","usage_usec":123456789,"throttled_usec":4321,"cpu_max":"1600000 100000","memory_current":8000000,"inactive_file":500000,"error":""}`,
+		`{"at":"2026-10-28T12:00:00Z","role":"dispatch","pod":"app-vm","container":"dispatch.scope","usage_usec":123456789,"throttled_usec":4321,"cpu_max":"1600000 100000","memory_current":8000000,"inactive_file":500000,"memory_max":"34359738368","error":""}`,
 		`{"at":"2026-10-28T12:00:00.01Z","role":"vm-app-vm","pod":"app-vm","container":"vm","usage_usec":987654321,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":30000000,"inactive_file":2000000,"error":""}`,
 	}
 	if len(got) != len(want) {
@@ -78,6 +84,58 @@ func TestVMSampleReadingIsACgroupSampleLine(t *testing.T) {
 		if !s.good() {
 			t.Errorf("sample %d is not a good sample: %s", i, b)
 		}
+	}
+}
+
+// TestVMSampleWritesMemoryMax: a container's memory.max is its line's memory_max, the text the
+// script read: a limit in bytes, or max for a container with no memory limit. The machine's
+// reading has none, and its line is a good sample with no memory_max key. A memory_max that is
+// neither digits nor max is a failed read naming it, and its line carries no memory_max.
+func TestVMSampleWritesMemoryMax(t *testing.T) {
+	target := vmTestTarget(t)
+	at := time.Date(2026, 10, 28, 12, 0, 15, 0, time.UTC)
+	for _, tc := range []struct{ name, text, want string }{
+		{"a limit in bytes", vmReadingText("dispatch", "dispatch.scope", 123456789, 4321, "1600000 100000", 8_000_000, 500_000, "34359738368"),
+			`{"at":"2026-10-28T12:00:15Z","role":"dispatch","pod":"app-vm","container":"dispatch.scope","usage_usec":123456789,"throttled_usec":4321,"cpu_max":"1600000 100000","memory_current":8000000,"inactive_file":500000,"memory_max":"34359738368","error":""}`},
+		{"max", vmReadingText("postgres", "postgres", 7000000, 0, "400000 100000", 2_000_000, 100_000, "max"),
+			`{"at":"2026-10-28T12:00:15Z","role":"postgres","pod":"app-vm","container":"postgres","usage_usec":7000000,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":2000000,"inactive_file":100000,"memory_max":"max","error":""}`},
+		{"a machine reading with none", vmReadingText("vm-app-vm", "vm", 987654321, 0, "1600000 100000", 30_000_000, 2_000_000),
+			`{"at":"2026-10-28T12:00:15Z","role":"vm-app-vm","pod":"app-vm","container":"vm","usage_usec":987654321,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":30000000,"inactive_file":2000000,"error":""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := vmCollect(t, target, tc.text, at)
+			if len(got) != 1 {
+				t.Fatalf("the stream gave %d samples, want 1", len(got))
+			}
+			b, err := json.Marshal(got[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.want {
+				t.Errorf("the sample:\n got %s\nwant %s", b, tc.want)
+			}
+			if !got[0].good() {
+				t.Errorf("the reading is not a good sample: %s", b)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"neither digits nor max", "32G"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := vmCollect(t, target, vmReadingText("dispatch", "dispatch.scope", 123456789, 4321, "1600000 100000", 8_000_000, 500_000, tc.value), at)
+			if len(got) != 1 || got[0].good() {
+				t.Fatalf("want one failed read, got %+v", got)
+			}
+			s := got[0]
+			if want := fmt.Sprintf("memory_max is neither a number of bytes nor max: %q", tc.value); !strings.Contains(s.Error, want) {
+				t.Errorf("the error %q does not name %q", s.Error, want)
+			}
+			if s.MemoryMax != "" || s.UsageUsec != nil || s.ThrottledUsec != nil || s.MemoryCurrent != nil || s.InactiveFile != nil {
+				t.Errorf("a failed read carries a reading: %+v", s)
+			}
+		})
 	}
 }
 
@@ -266,6 +324,7 @@ func TestVMSampleRunsTheEmbeddedScript(t *testing.T) {
 		"cpu.max":        "1600000 100000\n",
 		"memory.current": "8000000\n",
 		"memory.stat":    "anon 5000000\ninactive_file 500000\n",
+		"memory.max":     "34359738368\n",
 	} {
 		if err := os.WriteFile(filepath.Join(cgroup, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
@@ -307,7 +366,8 @@ func TestVMSampleRunsTheEmbeddedScript(t *testing.T) {
 			t.Fatalf("the script's reading of the prepared cgroup tree is a failed read: %q", s.Error)
 		}
 		if *s.UsageUsec != 123456789 || *s.ThrottledUsec != 4321 || s.CPUMax != "1600000 100000" ||
-			*s.MemoryCurrent != 8000000 || *s.InactiveFile != 500000 || s.Pod != "app-vm" || s.Container != "dispatch" {
+			*s.MemoryCurrent != 8000000 || *s.InactiveFile != 500000 || s.MemoryMax != "34359738368" ||
+			s.Pod != "app-vm" || s.Container != "dispatch" {
 			t.Fatalf("the script's reading is not the prepared tree's counters: %s", line)
 		}
 	}

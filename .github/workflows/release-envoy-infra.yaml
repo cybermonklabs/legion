@@ -26,8 +26,6 @@ on:
       - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
 
-# Every job declares its own permissions (ref, build, publish below); nothing runs under this
-# workflow-level default.
 permissions: {}
 
 # One run of a ref at a time, build and publish together, so a main run's version step always sees

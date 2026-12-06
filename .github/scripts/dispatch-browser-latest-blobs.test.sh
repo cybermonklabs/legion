@@ -63,9 +63,6 @@ lone_leg() {
   printf '%s\n' "$3" > "$1/down/rows/$2.txt"
 }
 
-# run_select <root>: runs the script under test over that case's directories for $caller, setting
-# `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
-# call.
 run_select() {
   set +e
   out=$("$select_script" "$1/down" "$1/out" "$caller" 2>&1)
@@ -73,7 +70,6 @@ run_select() {
   set -e
 }
 
-# held <root> <path>: the one line of a file the script wrote, or `absent`.
 held() {
   if [ -f "$1/out/$2" ]; then cat "$1/out/$2"; else echo absent; fi
 }

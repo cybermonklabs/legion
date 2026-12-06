@@ -7206,11 +7206,26 @@
                     "interval": "30s",
                     "metricRelabeling": [
                       {
-                        "action": "drop",
-                        "regex": "nats_consumer_.+",
+                        "action": "replace",
+                        "regex": "nats_consumer_[^;]+;ossv-find-builder",
+                        "replacement": "kept",
                         "sourceLabels": [
-                          "__name__"
+                          "__name__",
+                          "consumer_name"
+                        ],
+                        "targetLabel": "__tmp_kept_consumer"
+                      },
+                      {
+                        "action": "drop",
+                        "regex": "nats_consumer_.+;",
+                        "sourceLabels": [
+                          "__name__",
+                          "__tmp_kept_consumer"
                         ]
+                      },
+                      {
+                        "action": "labeldrop",
+                        "regex": "__tmp_kept_consumer|consumer_desc"
                       }
                     ],
                     "port": "prom-metrics"
@@ -8646,11 +8661,26 @@
                     "interval": "30s",
                     "metricRelabeling": [
                       {
-                        "action": "drop",
-                        "regex": "nats_consumer_.+",
+                        "action": "replace",
+                        "regex": "nats_consumer_[^;]+;ossv-find-builder",
+                        "replacement": "kept",
                         "sourceLabels": [
-                          "__name__"
+                          "__name__",
+                          "consumer_name"
+                        ],
+                        "targetLabel": "__tmp_kept_consumer"
+                      },
+                      {
+                        "action": "drop",
+                        "regex": "nats_consumer_.+;",
+                        "sourceLabels": [
+                          "__name__",
+                          "__tmp_kept_consumer"
                         ]
+                      },
+                      {
+                        "action": "labeldrop",
+                        "regex": "__tmp_kept_consumer|consumer_desc"
                       }
                     ],
                     "port": "prom-metrics"
@@ -10956,11 +10986,26 @@
                     "interval": "30s",
                     "metricRelabeling": [
                       {
-                        "action": "drop",
-                        "regex": "nats_consumer_.+",
+                        "action": "replace",
+                        "regex": "nats_consumer_[^;]+;ossv-find-builder",
+                        "replacement": "kept",
                         "sourceLabels": [
-                          "__name__"
+                          "__name__",
+                          "consumer_name"
+                        ],
+                        "targetLabel": "__tmp_kept_consumer"
+                      },
+                      {
+                        "action": "drop",
+                        "regex": "nats_consumer_.+;",
+                        "sourceLabels": [
+                          "__name__",
+                          "__tmp_kept_consumer"
                         ]
+                      },
+                      {
+                        "action": "labeldrop",
+                        "regex": "__tmp_kept_consumer|consumer_desc"
                       }
                     ],
                     "port": "prom-metrics"

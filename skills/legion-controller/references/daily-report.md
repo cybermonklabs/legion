@@ -45,7 +45,7 @@ A day with nothing finished says so in one sentence; when the lists do not fit, 
   say of each whose `waitingLine.kind` is `waiting_on_issue` that it holds no slot while it waits, nothing of its work stopped, and it takes one again by itself.
 
 - **What nothing starts.**
-  The most recent tick's `held` list grouped by `reason`, each group's count, issues and `heldBy`, and what ends it (`skill://legion-controller/references/admission.md`);
+  The most recent tick's `held` list grouped by `reason`, each group's count, issues and `heldBy`, and what ends it (`skill://legion-controller/references/held.md`);
   an `unclassified` issue with its `phase` and `status`; each `task_stopped` issue with its `heldFrom`.
 
 - **Phase workers nothing will prompt.**

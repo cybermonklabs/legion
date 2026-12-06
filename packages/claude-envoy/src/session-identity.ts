@@ -63,7 +63,6 @@ export function sessionHandoffFile(stateDirectory: string, claudePid: number): s
   return join(sessionHandoffDirectory(stateDirectory, claudePid), "session-id")
 }
 
-/** The directory the role records live in, named once for the writer and the sweep. */
 const ROLES_DIRECTORY = "roles"
 
 /** Role state is keyed by session id so `claude --resume <id>` finds the role it held. The
@@ -87,12 +86,6 @@ export class UnparseableRoleRecordError extends Error {
   }
 }
 
-/**
- * The role a session held, from its role file; undefined when it has none. A record written
- * before the writer was named carries no `client_instance_id` and loads unchanged. Bytes that do
- * not parse throw `UnparseableRoleRecordError`; every other failure to read them (`EACCES`,
- * `EISDIR`, any I/O error) propagates unchanged.
- */
 export async function readPersistedRole(
   roleFile: string,
 ): Promise<z.infer<typeof PersistedRole> | undefined> {
@@ -140,8 +133,6 @@ export function processExists(pid: number): boolean {
   }
 }
 
-/** Drop `sessions/<pid>` directories whose Claude process has exited. Anything else under
- *  `sessions/` is left alone: it was never this sweep's to name. */
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {
   await pruneStateDirectory(join(stateDirectory, "sessions"), (file) => {
     const pid = basename(file)

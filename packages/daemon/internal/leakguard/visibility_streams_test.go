@@ -202,6 +202,7 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	commit := func(t *testing.T, branch, from, content, message string) string {
 		t.Helper()
 		if from != "" {
