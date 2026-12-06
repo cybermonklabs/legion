@@ -78,33 +78,35 @@ import (
 //     no statement of main did, so it has no before side.
 //   - The four loaders the change keys, loadCommentNodes, loadAskNodes, loadMessageNodes and
 //     loadBlockNodes, are bounded pairs (PairWithin): main's statement, held in graph_test.go
-//     letter for letter, against the head's, recorded as the loader sent it for the same ids
-//     (timedLoader.statement). They are bounded because the change keys their reads, each join
-//     a probe by key that stops at its first row, rather than making them faster, so a slower
-//     head is a regression and a faster one is not required. Since the graph store came (#3178),
-//     each loader also reads graph_nodes once for each node, to ask whether the acting person may
-//     see it (VisibleKind), which main's held text predates; so the before side is main's text
-//     with that same read, bound to the same credential (timedLoader.before), and the two sides
-//     differ by the keyed joins and the columns later changes added. Held without it, the before
-//     side skipped one probe of graph_nodes for each id, and six pairs failed, each loader's at
-//     256 ids and the ask and comment loaders' at their whole lists: at --scale 1 the comment
-//     loader read 23.369 ms against 13.002 ms at 256 ids and 812.062 ms against 455.832 ms at
-//     10,581. The bound is main's median times
+//     letter for letter with the visibility read below added to it (timedLoader.before), against
+//     the head's, recorded as the loader sent it for the same ids (timedLoader.statement). They
+//     are bounded because the change keys their reads, each join a probe by key that stops at its
+//     first row, rather than making them faster, so a slower head is a regression and a faster
+//     one is not required. Since the graph store came (#3178), each loader also reads graph_nodes
+//     once for each node, to ask whether the acting person may see it (VisibleKind), which main's
+//     held text predates; so the before side is main's text with that same read, bound to the
+//     same credential, and the two sides differ by the keyed joins and the columns later changes
+//     added. Held without it, the before side skipped one probe of graph_nodes for each id, and
+//     six pairs failed at main 73ef5009, each loader's at 256 ids and the ask and comment
+//     loaders' at their whole lists: at --scale 1 the comment loader read 5.202 ms against 3.396
+//     ms at 256 ids and 233.334 ms against 151.737 ms at 10,581. The bound is main's median times
 //     1.10 plus 0.505 ms (benchtime's withinBound): the absolute term is the largest spread of a
 //     loader statement against itself below 25 ms that the earlier builds Job read at --scale 1
 //     with jit off, the block loader at 256 ids reading 3.871 against 3.366 ms, and the tenth
 //     covers the larger statements, whose spread grows with them.
 //     Each loader is bound to the ids a graph read of the seed passes it (loaderList):
 //     refs.Edges' in read of subjects.AnchoredDocument passes the comment, the ask and the block
-//     loader theirs, 10,581, 1,145 and 22 ids at --scale 1, and its in read of the root message
-//     with the most replies passes the message loader 2. Each is measured at 1 id, the first of
-//     that list, as refs.Node passes one; at 256 ids, the most refs.TargetNames passes
-//     (contracts.ReferenceTargetsMax), the list first and then the rows of the loader's table in
-//     md5 order of their ids; and at the whole list. The comment loader is measured at the first
-//     1,000 ids of its list too, where main read about 32 ms against the head's 9.4 ms, so that
-//     pair with its sides swapped fails and shows the measurement tells the two apart. A longer
-//     list filled from a table, which no read passes, is no pair: on the comments filled that
-//     way main against itself read +14.6% in one round, beyond the bound.
+//     loader theirs, 10,581, 1,145 and 3 ids at --scale 1 on a seed of main at 73ef5009, and its
+//     in read of the root message with the most replies passes the message loader 2. Each is
+//     measured at 1 id, the first of that list, as refs.Node passes one; at 256 ids, the most
+//     refs.TargetNames passes (contracts.ReferenceTargetsMax), the list first and then the rows of
+//     the loader's table in md5 order of their ids; and at the whole list. The comment loader is
+//     measured at the first 1,000 ids of its list too. When the pair was written, main read about
+//     32 ms there against the head's 9.4 ms; with the visibility read on both sides, on a seed of
+//     main at 73ef5009 main's read 20.852 ms and the head's 22.344 ms, so that pair no longer
+//     tells the keyed joins from main's and holds the loader to no loss alone. A longer list
+//     filled from a table, which no read passes, is no pair: on the comments filled that way main
+//     against itself read +14.6% in one round, beyond the bound.
 //   - The two index pairs on the issue blocks link most (blockLinkedIssue), refs.BacklinkCounts
 //     over it and refs.Edges' in read of it, are bounded pairs whose text is the same on both
 //     sides and whose sides differ by their index of block_refs' targets alone. Each reads
