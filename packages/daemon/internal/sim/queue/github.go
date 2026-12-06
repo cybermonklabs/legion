@@ -209,6 +209,11 @@ type entry struct {
 	recExited  time.Time
 	recMerged  bool
 	recCause   string
+	// recBuilds is each stretch the record shows another project's entry building a group in
+	// this stay, in the order they end, and freed how many of them the queue's own work has
+	// seen end (state.free): while one builds, the entry holds one of the queue's build slots.
+	recBuilds []window.Span
+	freed     int
 	// jumped marks an entry the record shows going ahead of entries that stood before it.
 	jumped bool
 	status status
@@ -258,9 +263,11 @@ type what int
 
 const (
 	whatNone what = iota
-	// whatDone is a group's run ending, whatMerge a batch of entries merging, and whatBuild
-	// the queue trying to build the groups it can.
+	// whatDone is a group's run ending, whatFreed the record's group of another project's
+	// entry ending, which frees its build slot, whatMerge a batch of entries merging, and
+	// whatBuild the queue trying to build the groups it can.
 	whatDone
+	whatFreed
 	whatMerge
 	whatBuild
 )
@@ -279,6 +286,11 @@ func (s *state) next() (time.Time, what) {
 	for _, e := range s.entries {
 		if e.status == statusRunning && e.group != nil {
 			take(e.group.end, whatDone)
+		}
+	}
+	for _, e := range s.entries {
+		if e.freed < len(e.recBuilds) {
+			take(e.recBuilds[e.freed].To, whatFreed)
 		}
 	}
 	take(s.mergeAt, whatMerge)
@@ -302,6 +314,8 @@ func (s *state) advance(in *inputs, at time.Time) {
 		switch work {
 		case whatDone:
 			s.finish(in, when)
+		case whatFreed:
+			s.free(when)
 		case whatMerge:
 			s.mergeBatch(in, when)
 		case whatBuild:
@@ -340,15 +354,19 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 	if e.other {
 		// Another project's entry stands in the queue from the moment it enters to the moment
 		// the record shows it leaving, and leaves with the outcome the record gives it: the
-		// rule orders neither its place nor its end. The model builds no group of it, so it
-		// holds no build slot of the queue, and the entries behind it stand on it all the
-		// same, as they stand on any entry ahead.
+		// rule orders neither its place nor its end. The model builds no group of it, and the
+		// entries behind it stand on it all the same, as they stand on any entry ahead. The
+		// group the record shows it building holds one of the queue's build slots while it
+		// builds, since GitHub's build limit counts every entry it builds, whatever project
+		// it is of (entry.building).
 		end := e.recExited
 		if !end.IsZero() && end.Before(at) {
 			end = at
 		}
 		e.group = &group{start: at, end: end}
 		e.status = statusRunning
+		e.recBuilds = recordedBuilds(in.record, e)
+		e.passBuilds(at)
 		s.entries = append(s.entries, e)
 		s.arm(at)
 		return
@@ -430,9 +448,10 @@ func (s *state) supersede(e *entry) {
 }
 
 // startGroups builds a group for each entry that has none, up to the build limit of runs at
-// once, each on the groups of the entries ahead of it. A group whose entries ahead are no
-// longer those it was built on is taken back first, which is what a jump or a removal leaves
-// behind.
+// once, each on the groups of the entries ahead of it, another project's entry that builds a
+// group of its own counting against that limit (entry.building). A group whose entries ahead
+// are no longer those it was built on is taken back first, which is what a jump or a removal
+// leaves behind.
 func (s *state) startGroups(in *inputs, at time.Time) {
 	s.build = time.Time{}
 	if at.Before(s.hold) {
@@ -441,7 +460,7 @@ func (s *state) startGroups(in *inputs, at time.Time) {
 	}
 	running := 0
 	for _, e := range s.entries {
-		if !e.other && e.status == statusRunning {
+		if e.status == statusRunning && (!e.other || e.building(at)) {
 			running++
 		}
 	}
@@ -467,6 +486,64 @@ func (s *state) startGroups(in *inputs, at time.Time) {
 		s.start(in, e, chain, at)
 		running++
 		chain = append(chain, e.pull)
+	}
+}
+
+// recordedBuilds is each stretch the record shows another project's entry building a group in
+// its stay, the groups of its pull request that ran while it stood in the queue, in the order
+// they end, a group the record never ended last. A stay the record ends at no moment runs on.
+func recordedBuilds(record *window.Repository, e *entry) []window.Span {
+	if record == nil {
+		return nil
+	}
+	var builds []window.Span
+	for _, group := range record.MergeGroups {
+		if group.PullRequest != e.pull || (!e.recExited.IsZero() && !group.Start.Before(e.recExited)) ||
+			(!group.End.IsZero() && !group.End.After(e.recEntered)) {
+			continue
+		}
+		builds = append(builds, window.Span{From: group.Start, To: group.End})
+	}
+	slices.SortStableFunc(builds, func(a, b window.Span) int {
+		switch {
+		case a.To.IsZero() == b.To.IsZero():
+			return a.To.Compare(b.To)
+		case a.To.IsZero():
+			return 1
+		}
+		return -1
+	})
+	return builds
+}
+
+// building says whether another project's entry holds one of the queue's build slots at at:
+// while a group of it the record shows builds, or, where the record shows it building none in
+// this stay, for the whole of the stay, the one stretch the record gives of it in the queue.
+func (e *entry) building(at time.Time) bool {
+	if len(e.recBuilds) == 0 {
+		return true
+	}
+	for _, build := range e.recBuilds[e.freed:] {
+		if !build.From.After(at) && (build.To.IsZero() || build.To.After(at)) {
+			return true
+		}
+	}
+	return false
+}
+
+// free marks each recorded group of another project's entry that has ended by at, which frees
+// the build slot it held: the queue tries to build again after the lag a freed slot takes.
+func (s *state) free(at time.Time) {
+	for _, e := range s.entries {
+		e.passBuilds(at)
+	}
+	s.arm(at)
+}
+
+// passBuilds counts each recorded group of the entry that has ended by at as freed.
+func (e *entry) passBuilds(at time.Time) {
+	for e.freed < len(e.recBuilds) && !e.recBuilds[e.freed].To.IsZero() && !e.recBuilds[e.freed].To.After(at) {
+		e.freed++
 	}
 }
 

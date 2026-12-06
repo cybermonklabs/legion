@@ -589,6 +589,55 @@ func TestAnotherProjectsEntryArrivesAsRecordedAndIsNotOrdered(t *testing.T) {
 	}
 }
 
+// Another project's entry holds one of the queue's build slots while the record shows its group
+// building, from that group's start to its end, so under a build limit of one the project's own
+// entry builds its group only once the other's has ended: GitHub's queue counts every group it
+// builds against its limit, whatever project the pull request is of.
+func TestAnotherProjectsRecordedGroupHoldsABuildSlot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		start, end string
+		want       map[int]string
+		groups     []string
+	}{
+		{
+			// #99's recorded group builds from 10:00:30 to 10:20 and holds the one slot: #1,
+			// ready at 10:01, builds ten seconds after that slot comes free, from 10:20:10 to
+			// 10:30:10, and merges 13.5 seconds after it passed, #99 having left at 10:30.
+			name: "the other's group builds when the project's entry is ready", start: "10:00:30", end: "10:20",
+			want:   map[int]string{1: "10:30:23.5 merged", 99: "10:30:00 merged"},
+			groups: []string{"#1 on [99] 10:20:10 to 10:30:10"},
+		},
+		{
+			// #99's recorded group has ended at 10:00:40, before #1 is ready: #1 builds ten
+			// seconds after it enters, from 10:01:10 to 10:11:10, and merges 13.5 seconds after
+			// #99 has left.
+			name: "the other's group has ended when the project's entry is ready", start: "10:00:10", end: "10:00:40",
+			want:   map[int]string{1: "10:30:13.5 merged", 99: "10:30:00 merged"},
+			groups: []string{"#1 on [99] 10:01:10 to 10:11:10"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			repo := record(t, groupRun{pull: 1, length: 10 * time.Minute})
+			repo.MergeGroups = append(repo.MergeGroups, window.MergeGroup{
+				PullRequest: 99, Base: "main", Start: at(t, row.start), End: at(t, row.end), Conclusion: "success",
+			})
+			stays := []stay{
+				{pull: 99, other: true, asks: "10:00", entered: "10:00", exited: "10:30", merged: true, cause: "merged"},
+				{pull: 1, asks: "10:01"},
+			}
+			d := newDriver(t, "github-queue+build=1", repo, nil, stays)
+			d.run(at(t, "20:00"))
+			requireLeaving(t, d.leaving(), row.want)
+			if got := d.groups(); !slices.Equal(got, row.groups) {
+				t.Errorf("the queue built\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(row.groups, "\n"))
+			}
+		})
+	}
+}
+
 // The settings the window holds in force over a queue drive it: its build limit, its group size
 // and the moment each changes. A limit the rule's own name gives wins over the window's.
 func TestAWindowsSettingsInForceDriveTheQueue(t *testing.T) {
