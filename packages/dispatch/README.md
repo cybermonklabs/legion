@@ -13,6 +13,8 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down to the named row.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document

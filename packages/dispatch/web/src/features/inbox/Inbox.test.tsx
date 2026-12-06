@@ -6971,6 +6971,32 @@ test("?item= naming a row in the folded Later band opens the band and selects it
   }
 });
 
+test("?item= naming a row past an open band's first page draws and selects it without changing the address", async () => {
+  const narrow = widenToReadingPane();
+  // These asks share a priority and a timestamp, so their padded ids set their order in the band.
+  const rows = Array.from({ length: 55 }, (_, index) => {
+    const number = String(index + 1).padStart(2, "0");
+    return inboxIssue(`ask-${number}`, `CORE-${index + 1}`, `Question ${number}?`);
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?item=ask-53");
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(rowIds()).toEqual(rows.map((row) => row.id)));
+    expect(selectedIds()).toEqual(["ask-53"]);
+    expect(address()).toBe("/?item=ask-53");
+  } finally {
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // A link is no press of the reader's: the band an address opens for the row it names is opened
 // for this view alone, and the folds the reader keeps in their browser stay as they left them.
 // Their own press on the band's toggle acts on the band as it is drawn, and writes what it leaves.

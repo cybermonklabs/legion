@@ -1673,7 +1673,7 @@ function InboxBody({
   /** The rows a press of the reader's on a band's fold toggle is folding shut, for the commit that
    *  folds the band: the press takes them off the list, so the list's anchor frees their space
    *  (`leaving` below) rather than hold the row at the list's centre against their going. Only
-   *  that press writes it - an address's `?item=` that opens a folded band (`openFoldedBand`)
+   *  that press writes it - an address's `?item=` that draws a row (`drawAddressedRow`)
    *  takes no row away - and it is let go once the commit is in. */
   const folding = useRef<ReadonlySet<string> | null>(null);
   /** The rows a press of the reader's on a folded band's toggle is bringing into the list, for the
@@ -1681,7 +1681,7 @@ function InboxBody({
    *  The press draws them above every row after the band, so the list's anchor does not hold the
    *  row at the list's centre against their coming (`arriving` below): the toggle stays where the
    *  reader pressed it, and the rows after the band move down. Only that press writes it - an
-   *  address's `?item=` that opens a folded band (`openFoldedBand`) is no press on its toggle, and
+   *  address's `?item=` that draws a row (`drawAddressedRow`) is no press on its toggle, and
    *  the rows it draws are made up for as any other - and it is let go once the commit that draws
    *  them is in. */
   const unfolding = useRef<ReadonlySet<string> | null>(null);
@@ -1896,6 +1896,13 @@ function InboxBody({
     bulkSnoozing,
     candidates,
     columns,
+    drawAddressedRow: (key, index) => {
+      openFoldedBand(key);
+      const needed = Math.floor(index / GROUP_PAGE) + 1;
+      setPages((current) =>
+        (current.get(key) ?? 1) >= needed ? current : new Map(current).set(key, needed)
+      );
+    },
     filter,
     leftByReader: (id) =>
       writtenHere.current.has(id) ||
@@ -1910,7 +1917,6 @@ function InboxBody({
     onOpenRowLeft: (id) => {
       if (!inInbox(id)) setRowLeft(true);
     },
-    openFoldedBand,
     pane,
     presented,
     region: regionRef,
@@ -4168,8 +4174,9 @@ function InboxBody({
     layout,
     filters: heldFilters,
   };
-  // Every row the bands hold, a folded one's included: `?item=` naming a row the reader deferred
-  // opens that band rather than being read as an address this list cannot answer.
+  // Every row the bands hold, before a fold or a page cuts a band (`drawnIn`): `?item=` naming a
+  // row the reader deferred, or one past its band's first page, draws that row rather than being
+  // read as an address this list cannot answer.
   const listedRows: PlacedRow[] = drawn.flatMap(({ band }) =>
     band.rows.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
   );

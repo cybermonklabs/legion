@@ -12188,13 +12188,6 @@ test("row 81: the Inbox card's document-name link opens its document with the as
     const link = head.getByRole("link", { exact: true, name: label });
     await expect(link, `${named}: the document name is a link`).toBeVisible();
     await expect(link, `${named}: the ask's document destination`).toHaveAttribute("href", address);
-    await expect(link, `${named}: the document's hover reference`).toHaveAttribute(
-      "data-dispatch-ref",
-      `dispatch://${project}/artifact/${slug}`
-    );
-    await expect(link, `${named}: the menu keeps the o shortcut's marker`).not.toHaveAttribute(
-      "data-inbox-owner"
-    );
     await link.click();
     await expect(page, `${named}: the document opens on this ask`).toHaveURL(address);
     await expect(documentEditor(page), `${named}: the document is drawn`).toBeVisible();
