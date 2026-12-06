@@ -1499,12 +1499,12 @@ print(next(i for i, s in enumerate(steps) if s.get("name") == sys.argv[2]) == 1
       and steps[0]["uses"].startswith("actions/checkout@"))
 PY
 )" True)"
-echo "case: probe: the step gives the script the token and the merge group's base and head"
+echo "case: probe: the step gives the script the merge group's base and head and no token"
 probe_env=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event merge_group --sha "$old" --base "$new" \
   --caller test --step-env "$probe")
-check "exactly the token, base and head; never PROBE_PROC" \
+check "exactly the base and head; no token or PROBE_PROC" \
   "$(is "$(jq -Sc . <<<"$probe_env")" "$(jq -Scn --arg old "$old" --arg new "$new" \
-    '{GH_TOKEN:"<github.token>", PROBE_BASE:$new, PROBE_HEAD:$old}')")"
+    '{PROBE_BASE:$new, PROBE_HEAD:$old}')")"
 echo "case: probe: a merge group runs the step"
 check "merge_group" "$(is "$(step_if_of "$ci" "$probe" --caller test --event merge_group)" true)"
 probe_skip_rows "$ci" "$declared"

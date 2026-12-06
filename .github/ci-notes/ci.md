@@ -4996,8 +4996,11 @@ The probe always uses the event's own base and head, so a prior group's probe li
   So the job's limit of 189 minutes, whose sum ci.yaml writes beside it, adds the hold's 175 and not the wait's 170 as well.
 
 - The second step of the called `test` job is the probe, after checkout and before setup.
-  Only a `merge_group` event runs it, with the job's token and that event's base and head.
-  The script reads .github/ci-probe at those commits and ends the listener only when the head adds an exact probe line.
+  Only a `merge_group` event runs it, with that event's base and head and no token.
+  The script reads .github/ci-probe from git at the head in the checkout, then, only if the head holds the probe line, fetches the base by sha through .github/scripts/fetch-depth-if-shallow.sh and reads it there.
+  A commit with no such path holds no lines; a failed fetch or read warns and ends no runner.
+  The fetch has a 60-second bound and prints its wall time in seconds on success.
+  The script ends the listener only when the head holds more exact probe lines than the base.
   The repository's file contains explanation only; a probe pull request adds the line.
   A diff of that file alone selects `test`, and a replacement dispatch skips the probe.
 
