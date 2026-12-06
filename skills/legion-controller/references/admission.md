@@ -9,7 +9,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
 
 - `admission.active`: every issue holding a slot, a root or a child, at work, `held` or waiting on a person.
   The regular cap counts only holders that are not P0 (`admission.p0Holders` gives how many are P0), so `admission.active` can hold more issues than `admission.cap`.
-  An issue in `accepting`, `retro` or `merging` holds none (in the default steps, the phases after the review), and a step after `accepting` whose phase keeps a slot waits for one again.
+  An issue in `accepting` or `merging` (in the default steps, the phases after the review), or in `retro` on a run that started before the retro moved beside the merge, holds none unless it has a live binding to an effective review approval, and a step after `accepting` whose phase keeps a slot waits for one again.
   A started issue that waits on another issue holds none either, except three roots that keep theirs:
   one in `awaiting_person`, one at `admitted` whose gate has never opened, and one carried from another tree.
 

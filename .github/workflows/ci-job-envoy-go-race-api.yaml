@@ -80,11 +80,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The package's check states tests parse stored events with @legion/contracts' schema
-      # through bun (internal/dispatch/api/check_states_publish_test.go), and fail without it and
-      # the workspace's dependencies.
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -102,6 +97,12 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
+      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and the check states tests
+      # parse stored events with @legion/contracts' schema through bun
+      # (internal/dispatch/api/check_states_publish_test.go): each fails without it.
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -161,7 +162,7 @@ jobs:
           fi
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
