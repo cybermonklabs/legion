@@ -15,13 +15,20 @@
 # at the group's head and, when the head holds the line, at its base. It never reads the compare's
 # list of files, which holds at most 300 files (the entry of
 # `packages/pi-legion/CHANGELOG.md#READY_UNREVIEWED_CHANGE` says so), so a large
-# group could hide the file from it. A 404 is a file with no lines: .github/ci-probe does not exist
-# before the pull request that adds it. The group adds the line when its head holds more lines that
-# are exactly `# ci-probe: end-runner` than its base does, so a line already at the base, a line the
-# group removes and the line in any other file end nothing; a head that holds none cannot hold more,
-# so the base is read only when the head holds the line. Each read goes through gh-read.sh's gh_read,
-# whose ladder makes three attempts: a read GitHub refuses at every attempt ends nothing and leaves a
-# warning that names the read, so a read fault never fails a merge group.
+# group could hide the file from it. A 404 is a file with no lines only where gh's last words are
+# `gh: Not Found (HTTP 404)`, GitHub's answer for a path that the commit does not hold:
+# .github/ci-probe does not exist before the pull request that adds it. GitHub answers 404 for a
+# commit it does not hold as well, and gh's last words then name no missing file
+# (`gh: No commit found for the ref <sha> (HTTP 404)`, read on 2026-12-06), so such a 404 says
+# nothing of the file. Once the line is on main, every later group's head holds it and the base's
+# read decides: a base counted there as holding no line would end a runner in a group that does
+# not add the line. So any other 404 is a read the step cannot make, as below. The group adds the
+# line when its head holds more lines that are exactly `# ci-probe: end-runner` than its base does,
+# so a line already at the base, a line the group removes and the line in any other file end
+# nothing; a head that holds none cannot hold more, so the base is read only when the head holds
+# the line. Each read goes through gh-read.sh's gh_read, whose ladder makes three attempts: a read
+# GitHub refuses at every attempt, a 404 with any other last words among them, ends nothing and
+# leaves a warning that names the read, so a read fault never fails a merge group.
 #
 # What it ends. The one process whose comm is Runner.Listener, found by reading <root>/<pid>/comm for
 # each <pid> under PROBE_PROC (/proc when unset), and no other process. With no such process, or with
@@ -75,9 +82,10 @@ if [ "${#empty[@]}" -gt 0 ]; then
 fi
 
 # lines_at <sha> <which commit of the group>: prints how many lines of .github/ci-probe at that
-# commit are exactly the probe line: 0 where GitHub answers 404, a file with no lines. Where GitHub
-# refused the read at every attempt gh-read.sh made, it warns, naming the read and gh's last words,
-# and fails. gh's words of every attempt reach the log.
+# commit are exactly the probe line: 0 where gh's last words are `gh: Not Found (HTTP 404)`, a file
+# with no lines (the header says why no other 404 is). Where GitHub refused the read at every
+# attempt gh-read.sh made, a 404 with any other last words among them, it warns, naming the read
+# and gh's last words, and fails. gh's words of every attempt reach the log.
 lines_at() {
   local words answer status=0 last
   words=$(mktemp)
@@ -88,7 +96,7 @@ lines_at() {
   rm -f "$words"
   if [ "$status" -eq 0 ]; then
     grep -c -x -F -- "$line" <<<"$answer" || true
-  elif [[ $last == *'(HTTP 404)'* ]]; then
+  elif [ "$last" = 'gh: Not Found (HTTP 404)' ]; then
     echo 0
   else
     echo "::warning::GitHub refused the read of .github/ci-probe at $2 $1 at every attempt gh-read.sh made (${last#::error::}), so this step cannot tell whether the group adds the probe line, and it ends no runner" >&2
