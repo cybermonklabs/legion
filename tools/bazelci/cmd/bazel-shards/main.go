@@ -1,6 +1,7 @@
 // Command bazel-shards plans what each build and test job of ci.yaml runs: ci.yaml's first job
 // (changes) runs `plan`, which writes the shard plan, and each shard, browser and lint job runs
-// `run`, which runs the configuration groups of its entry of that plan.
+// `run`, which runs the configuration groups of its entry of that plan. The browser-report job
+// runs `report-skips`, which counts the database skips of the shards' Go tests.
 //
 // Usage, from the root of the checkout, or through `bazel run`, which names the checkout
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
@@ -15,6 +16,8 @@
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
+//	bazel-shards report-skips --plan <file> --configurations <file> --results <dir>
+//	                  [--root <checkout>]
 //
 // # plan
 //
@@ -176,8 +179,50 @@
 // bare one; a directory whose test files hold none of the tag's; tagged files that declare no
 // test. plan computes each tag's filter the same way, from its configuration's patterns.
 //
-// Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, or a
-// group's Bazel command that failed; 2 a usage or configuration file error.
+// # report-skips
+//
+// report-skips runs the two database skip reports that the envoy-go and envoy-go-race-api jobs
+// ran before the shard plan, each with packages/envoy/scripts/database-skips.sh --report, the
+// module's one skip counter, and runs no test. envoy-go's report reads the Go test logs of the
+// configuration arm64-envoy in internal/cipher and every package under it, cmd/cipherd and
+// internal/holdrecord, and hands the counter each package that has one, as ./<dir>.
+// envoy-go-race-api's reads arm64-race-4200's logs in internal/dispatch/api, and hands it
+// ./internal/dispatch/api/. Each report runs on its own, and a failure of one leaves the other to
+// run.
+//
+// --results is the directory the shard jobs' results artifacts were downloaded into. With several
+// matches, each artifact is in a directory of its name, bazel-results-shard-<entry>-<attempt>.
+// With one match, the artifact is extracted into --results itself. Its invocation manifests must
+// agree on the repository, run, job and attempt. Of each shard job, report-skips reads the newest
+// attempt alone: a re-run of a run's failed jobs uploads theirs under the next attempt's number,
+// and a job it did not re-run keeps its last one. A group of a report's configuration in the plan
+// is read from the invocation run collected for it, <configuration>-0000, with bep.ReadArtifact.
+// Its origin must name the plan's head, that job, that attempt and that token, and every invocation
+// read must be of one run.
+//
+// Of each label of a counted package that Bazel configured as a go_test, report-skips takes the
+// test.log of the last attempt of each run and shard, a result the cache served among them, as the
+// manifest associates it with its TestResult. It makes go test -json events of them with
+// `go tool test2json -p <import path>`, the import path read from packages/envoy/go.mod, and hands
+// those events to the counter.
+//
+// A report fails where a group's artifact or invocation is missing or the reader refuses it, and
+// where a counted go_test label has no such log. It fails where its build events end before
+// Bazel's last message, and where the counter refuses the count. A report whose group did not pass
+// counts nothing and passes: the shard job's own failure is the verdict, as the old reports ran
+// only after their legs passed. A report whose configuration no group of the plan runs passes only
+// where the configuration file names it as a shard configuration and holds back each of its
+// pattern sets, since the plan leaves out no other configuration. envoy-go's report with no
+// counted log prints database_skips=NONE; envoy-go-race-api's fails.
+//
+// The counter and go tool test2json run with the directory of each executable the binary's
+// LEGION_TOOL_PATH names first on PATH (bazel/tools/defs.bzl, //bazel/tools:with_tools): under
+// `bazel run`, the go of the Go SDK Bazel fetched. The counter's jq is the runner's, which
+// setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
+//
+// Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, a group's
+// Bazel command that failed, or a report-skips report that failed; 2 a usage or configuration file
+// error.
 package main
 
 import (
@@ -209,7 +254,8 @@ type deps struct {
 
 const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
-	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
+	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
+	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {
@@ -223,6 +269,8 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 		return runRun(args[1:], stdout, stderr)
 	case "tagged-tests":
 		return runTaggedTests(args[1:], stdout, stderr)
+	case "report-skips":
+		return runReportSkips(args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "bazel-shards: unknown command %q\n%s", args[0], usage)
 	return 2

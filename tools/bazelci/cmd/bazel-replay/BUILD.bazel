@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "bazel-replay_lib",
     srcs = [
+        "artifacts.go",
         "cost.go",
         "costs.go",
         "git.go",
@@ -21,6 +22,7 @@ go_library(
         "//tools/bazelci/bep",
         "//tools/bazelci/bytehours",
         "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
         "//tools/bazelci/internal/shell",
         "//tools/bazelci/s3record",
         "@com_github_spf13_cobra//:cobra",
@@ -36,6 +38,7 @@ go_binary(
 go_test(
     name = "bazel-replay_test",
     srcs = [
+        "artifacts_test.go",
         "build_test.go",
         "cli_test.go",
         "cost_test.go",
@@ -49,6 +52,7 @@ go_test(
     embed = [":bazel-replay_lib"],
     deps = [
         "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
         "//tools/bazelci/s3record",
     ],
 )

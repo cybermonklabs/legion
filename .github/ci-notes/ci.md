@@ -132,7 +132,7 @@ Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan and 
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
-The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files and 30-day retention.
+The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
 Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
 The results root holds the job's cumulative request record once, as `s3-requests.jsonl`.
 A collection error fails the job but leaves later configuration groups to run.
@@ -212,14 +212,42 @@ Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these serv
 
 ## The browser-report job
 
-`browser-report` needs `shard` and `browser`, and merges the blob reports of the browser targets that ran.
+`browser-report` needs `shard` and `browser`, merges the blob reports of the browser targets that ran, and then runs the two database skip reports (#the-database-skip-reports).
 A target writes its blob report under its test outputs, which its bundle preserves with its target association.
 `browser-report` downloads `bazel-results-shard-x86-64-*` and `bazel-results-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
 That target takes the newest attempt of each target's blob report, merges them, reads two readings, the flake rate and the row durations, and fails on a failed row (.github/ci-notes/dispatch-browser.md#the-report-of-a-runs-browser-targets); the job uploads the merged report as `browser-report-<attempt>` and installs no tool, since the target holds the pinned Bun and `@bun_deps`' install.
 A target the cache served brings its kept outputs only where its served result does, so a run whose every browser target was served with none has nothing to merge, and the job says so and succeeds.
-A failed row failed its target too, so the job gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
+A failed row failed its target too, so the merge gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
 It runs on arm64 for the reason the merge job does (.github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64).
 Its 10 minutes hold Bazel's setup, the two downloads and the merge, which the replay of the issue's first runs measures; the merge job it replaced held 5 with Bun's own install.
+The skip reports' two downloads and their count run within the same 10 minutes, and no run has measured them yet.
+
+## The database skip reports
+
+After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan.
+Their steps run where the job was not cancelled, so a failed browser row hides neither report, and neither report hides the browser report.
+The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- report-skips` over them; the package doc of that command says the rest.
+
+Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
+So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
+envoy-go's report reads the logs of `arm64-envoy` in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
+envoy-go-race-api's report reads the logs of `arm64-race-4200` in `internal/dispatch/api`, and hands the counter that package whole.
+Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
+The two reports stay apart, as the old ones were.
+
+Of each shard job, a report reads the newest attempt's artifact alone.
+With several matching artifacts, the download gives each a directory named `bazel-results-<job>-<attempt>`.
+With one matching artifact, the download extracts it into its path directly.
+The report then reads its job and attempt from the invocation manifests, whose origins must agree on the repository, run, job and attempt.
+It binds each log to the invocation the shard job collected for its group, whose origin must name the plan's head, that job, that attempt and that configuration.
+A test the cache served keeps its `test.log` there and is counted.
+A report counts nothing where a group of its configuration did not pass, since the shard job's failure is the verdict, as the old reports ran only after their legs passed.
+A failure of an x86-64 entry or of another configuration does not stop a report.
+A configuration with no group in the plan is a held-back suite only where `.github/ci/configurations.json` holds back each of its pattern sets, and its report then passes.
+A planned group whose artifact or invocation is missing, or that the reader refuses, fails its report, and never reads as `database_skips=NONE`.
+
+The reports run the go of the Go SDK Bazel fetched, which the binary holds in its data and puts first on the counter's PATH, and the runner's jq, which `LEGION_RUNNER_TOOLS` fingerprints; no step installs either.
+The `bazel run` of the reports is an invocation of its own, collected at once as `skips-0000` into the job's one results and cache pair.
 
 ## The router: every check a pull request or the merge queue runs
 
@@ -231,7 +259,7 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 | `shard` | at most 10 | the entry's | the plan's shard entries (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
 | `browser` | 1 to 4 | x86-64 | the plan's browser entries |
 | `lint` | 1 | arm64 | the plan's lint entry and the Runner.Worker case |
-| `browser-report` | 1 | arm64 | the merged browser report (#the-browser-report-job) |
+| `browser-report` | 1 | arm64 | the merged browser report and the two database skip reports (#the-browser-report-job, #the-database-skip-reports) |
 | `priority-conflicts` | 1 | arm64 | #why-a-change-that-conflicts-with-a-priority-pull-request-fails |
 | `pr-title` | 1 | arm64 | #the-pr-title-job-what-it-checks-and-why-it-posts-nothing |
 | `changelog-fragments` | 1, on a pull request | arm64 | #the-jobs-outside-ci-oks-accounting |
@@ -491,18 +519,30 @@ A scheduled run is a group of its own, keyed on its run id (`ci-schedule-<run id
 cancelled; it cancels nothing either, since no run of another event can have that group
 (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 
-## Why the router's permissions block holds those two scopes
+## Why the router's permissions block is empty
 
-Read-only but for the two scopes the ci-ok steps use: `actions: read` reads the run's jobs,
-which the ci-ok-report step names in the check it posts, and `checks: write` posts ci-ok (the
-ci-ok job's reconcile step reads and PATCHes check runs with it too). The token also clones and
-downloads pinned tools, which this public repository serves without more. The
-jobs whose scopes differ declare them in blocks of their own: changes (the ghcr.io push its copy
-makes, #why-the-changes-job-holds-packages-write), pr-title (what check-pr-text.sh
-and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
-priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
-cancel-started (`actions: write`, the cancel), and private-names and changelog-fragments
-(`contents: read` alone). docs-pages.yaml publishes the site to GitHub Pages.
+Every job of this file declares a `permissions:` block of its own, so nothing runs under the workflow-level default.
+It stays empty rather than becoming an unreviewed grant to a job added later with no block of its own, as release.yaml's does (.github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-four-stages-a-release-waits-for).
+The token also clones and downloads pinned tools, which this public repository serves without more.
+Each job's block holds the scopes its own steps use, and the line of each scope in ci.yaml names what uses it:
+
+- shard, browser, lint and browser-report: `id-token: write`, the OIDC token setup-bazel trades for the remote cache's reader role (#the-remote-cache-each-bazel-job-reads), and the two scopes of the ci-ok-report step each of them ends with.
+  `actions: read` reads the run's jobs, which that step names in the check it posts, and `checks: write` posts ci-ok.
+  lint's quality-report step posts its own check run with that `checks: write` too (#the-quality-report-in-the-lint-job).
+
+- changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), and setup-bazel's `id-token: write`.
+
+- priority-conflicts: its read of the priority pull requests, beside the ci-ok-report step's two scopes (#what-the-priority-conflicts-jobs-scopes-are-for).
+
+- ci-ok: `actions: read` and `checks: write` for its hold, verdict and reconcile steps (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router).
+
+- pr-title: what check-pr-text.sh and find-pr-payload.sh read, and neither of the ci-ok-report step's two scopes, since it posts nothing (#what-the-pr-title-jobs-scopes-are-for).
+
+- cancel-started: `actions: write`, the cancel.
+
+- private-names and changelog-fragments: `contents: read` alone.
+
+docs-pages.yaml publishes the site to GitHub Pages.
 
 ## ci-ok's classes are read off each job's if
 
@@ -2140,7 +2180,9 @@ became build targets they hold, `//packages/dispatch:e2e_binaries` and `:e2e_das
 (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 #what-the-lint-job-runs lists the lint job's checks.
 
-The two jobs that ran `database-skips.sh --report` over the logs of envoy-go's and envoy-go-race-api's legs left with those legs, because R15 holds each such skip in its own test: a database-backed test whose database is not set fails, naming it, under GITHUB_ACTIONS (`testdb.SkipOutsideCI`), and a test that skips for another reason, such as a `t.Skip` left in one, is no longer reported by any job.
+The two reports that ran `database-skips.sh --report` over the logs of envoy-go's and envoy-go-race-api's legs are steps of `browser-report` now, which read the logs the shard jobs collected, with no tool a step installs (#the-database-skip-reports).
+R15 also holds a database-backed test whose database is not set to failing, naming it, under GITHUB_ACTIONS (`testdb.SkipOutsideCI`).
+Within the packages they count (#the-database-skip-reports), the reports count every other skip, such as a `t.Skip` left in a test.
 
 ## The remote cache each Bazel job reads
 

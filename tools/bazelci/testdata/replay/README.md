@@ -124,3 +124,38 @@ An incomplete replay cannot decide the 10-percentage-point write-path threshold.
 Completeness does not turn the existing cache cost model into a bill: ActionResult sizes, prices and the initial warm contents remain the model's documented assumptions.
 The model has no guessed time for unlogged actions, post-action job steps or gaps outside the measured intervals.
 Production evidence still needs the full executed logs and build events for each planned architecture/configuration, later-invocation timings, complete test durations and sizes, and the served jobs' start-to-first-action intervals, runner cores and upload delay.
+
+## GitHub artifact storage
+
+The replay and `costs` each print GitHub's storage of the `bazel-results-*` and `bazel-cache-*` artifacts in a block of its own, apart from the bucket's S3 table, whose figures it does not change.
+`tools/bazelci/cmd/bazel-replay/artifacts.go` holds both readings.
+Each family is a row in GB-months: a GB is 2^30 bytes, and each hour counts as a share of its calendar month (UTC), as `bytehours.Months` counts it.
+GitHub bills artifact storage for private repositories only, and `cybermonklabs/legion` read as public on 2026-12-06, so each row's price is $0 with that rule and https://docs.github.com/en/billing/concepts/product-billing/github-actions.
+For another `--repo` the price is unknown, since its visibility was not read.
+`bazel-cache-*` is an artifact, priced as artifact storage, and not the Actions cache, which GitHub prices apart.
+GitHub bills no unit for an artifact's download, so no consumer records downloads: both readings print the downloads as "not measured", at $0.
+
+The replay's forecast takes the artifact sizes of the change's own full run, `--prototype-run`, the first `ci.yaml` run of the change's branch that ran every job.
+Find its id with `gh run list -R cybermonklabs/legion --workflow ci.yaml --branch <the change's branch> --json databaseId,createdAt,conclusion`.
+Save its artifact list once, after the run ends and while its `bazel-cache-*` artifacts are kept:
+
+```sh
+gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<run id>/artifacts?per_page=100' > prototype-artifacts.json
+```
+
+Then pass `--prototype-run <run id> --prototype-artifacts prototype-artifacts.json`.
+A replay given `--prototype-run` alone reads the list with `gh api`, and `--save-prototype-artifacts <file>` keeps what it read.
+The run must be a full run of the `--shard-plan`: its jobs are `changes`, each plan entry under its matrix and entry as `ci.yaml` names the artifacts (`shard-x86-64-1`, `browser-alone`, `lint-lint`), and `browser-report`.
+For each of those jobs the forecast takes the newest attempt over both families, and that attempt must hold both the job's `bazel-results-*` and its `bazel-cache-*` artifact.
+An earlier attempt's artifact never stands in for one that the newest attempt lacks.
+A job with no artifact, a newest attempt that lacks one of its pair, a job the plan does not hold, two artifacts of one name, and an artifact of another run each fail the replay, named, so no missing job counts as zero bytes.
+The forecast assumes that each run of the window stores what those newest attempts stored.
+It keeps each artifact from its run's start for its family's `retention-days` in `ci.yaml`, 90 days for results and 30 for cache, and prints those assumptions.
+A full replay without `--prototype-run` is a usage error.
+The forecast changes neither the measurement status nor `--cost-out`.
+
+`costs --artifact-lists <file>` reads the window's own artifact lists, one line per run: the run id and its file, which `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<run id>/artifacts?per_page=100'` printed after the window's end.
+It counts each artifact's `size_in_bytes` over the hours of the window from its `created_at` to its `expires_at`, so an artifact kept only outside the window costs nothing.
+A page saved twice counts once, and an artifact id listed twice with another name, size, creation, expiry or run makes the list unreadable.
+A run whose list is gone, malformed, short of its `total_count`, another run's, or missing a member's size or expiry prints as `UNKNOWN run <id>`, and the sums leave it out.
+A list read with no member is a run that kept nothing.

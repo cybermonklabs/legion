@@ -18,6 +18,10 @@ type Job struct {
 	// matrix alone where the entry is named after it (lint). The fixed costs and the output
 	// name a job by it.
 	Name string
+	// Artifact is the job's token in the names of its artifacts, bazel-results-<Artifact>-<attempt>
+	// and bazel-cache-<Artifact>-<attempt>: the matrix and the entry, as ci.yaml names them
+	// (shard-x86-64-1, browser-alone, lint-lint).
+	Artifact string
 	// Arch is the runner's architecture, archX86 or archArm.
 	Arch   string
 	Groups []Group
@@ -138,7 +142,7 @@ func ReadShardPlan(path string) (*ShardPlan, error) {
 				return nil, fmt.Errorf("%s: two entries make the job %s", path, name)
 			}
 			jobOf[name] = true
-			j := Job{Name: name, Arch: arch}
+			j := Job{Name: name, Artifact: m.matrix + "-" + e.Entry, Arch: arch}
 			for _, g := range e.Groups {
 				if g.Configuration == "" || g.Command != "test" && g.Command != "build" {
 					return nil, fmt.Errorf("%s: job %s: a group needs a configuration and the command test or build, and it gives %q and %q", path, name, g.Configuration, g.Command)

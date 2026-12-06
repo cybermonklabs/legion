@@ -1,10 +1,12 @@
 package main
 
 // The cost reading: what the cache cost over a window, from what the jobs recorded, printed per
-// merged change beside the replay's estimate.
+// merged change beside the replay's estimate, and GitHub's storage of the jobs' artifacts over the
+// same window, from the runs' artifact lists.
 //
 //	bazel-replay costs --since <start> --until <end> --merged <n> --jobs <file> \
-//	  --start-listing <file> --end-listing <file> [--lifecycle <file>] [--estimate <file>]
+//	  --start-listing <file> --end-listing <file> --artifact-lists <file> \
+//	  [--lifecycle <file>] [--estimate <file>] [--repo <owner/name>]
 //
 // --jobs lists every job of the window, build and test jobs and upload jobs alike, one a line: the
 // job's id and the directory its artifact's request records were downloaded to (the files
@@ -20,6 +22,28 @@ package main
 // `aws s3api list-objects-v2` prints it, with each object's TagSet beside it), and the bucket's
 // lifecycle configuration (--lifecycle, as get-bucket-lifecycle-configuration answers it;
 // tools/bazelci/bytehours/lifecycle.json by default).
+//
+// --artifact-lists lists every ci.yaml run of the window, one a line: the run's id and the file
+// of its artifact list, relative to the list's own directory, as
+//
+//	gh api --paginate 'repos/<owner/name>/actions/runs/<run id>/artifacts?per_page=100' > <file>
+//
+// prints it after the window's end. GitHub lists at most 1,000 runs for one created filter, so read
+// the window's run ids a day at a time:
+//
+//	gh api --paginate 'repos/<owner/name>/actions/workflows/ci.yaml/runs?created=<day>..<day end>&per_page=100' --jq '.workflow_runs[].id'
+//
+// It takes the bazel-results-* and bazel-cache-* artifacts (artifacts.go) and counts each one's
+// size_in_bytes over the hours of the window from its created_at to its expires_at, so an
+// artifact kept only outside the window costs nothing. A run listed from before the window counts
+// only its artifacts' hours inside it. A page saved twice counts once. A run whose file is gone,
+// does not read as GitHub's list, lists another run's artifact, gives one artifact id two sizes,
+// creations, expiries, names or runs, lists fewer artifacts than its total_count, or holds a
+// member with no size, creation or expiry prints as `UNKNOWN run <id>` with the reason, and the
+// sums leave it out; a list read with no member is a run that kept nothing. An artifact deleted
+// before its list was read is not in it, and counts nothing. --repo, cybermonklabs/legion by
+// default, sets the price: $0 for that public repository, and unknown for any other. The
+// artifacts' downloads are not measured, and print at $0 (artifacts.go says why).
 
 import (
 	"bufio"
@@ -48,13 +72,14 @@ type costsOptions struct {
 	jobs                     string
 	startListing, endListing string
 	lifecycle, estimate      string
+	repo, artifactLists      string
 }
 
 func newCosts(stdout io.Writer) *cobra.Command {
 	o := &costsOptions{}
 	cmd := &cobra.Command{
 		Use:   "costs",
-		Short: "Read what the cache cost over a window from the jobs' S3 request records and the bucket's listings, beside the replay's estimate",
+		Short: "Read what the cache cost over a window from the jobs' S3 request records and the bucket's listings, beside the replay's estimate, and GitHub's storage of the jobs' artifacts from the runs' artifact lists",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return o.run(stdout)
@@ -69,22 +94,26 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	f.StringVar(&o.endListing, "end-listing", "", "the bucket's object listing at the window's end, each object with its TagSet")
 	f.StringVar(&o.lifecycle, "lifecycle", "", "the bucket's lifecycle configuration, as get-bucket-lifecycle-configuration answers it (default: tools/bazelci/bytehours/lifecycle.json)")
 	f.StringVar(&o.estimate, "estimate", "", "the replay's cost per merged change, the file its --cost-out wrote, printed beside the reading")
+	f.StringVar(&o.repo, "repo", publicRepository, "the repository, whose visibility sets the price of its artifact storage")
+	f.StringVar(&o.artifactLists, "artifact-lists", "", "the runs whose artifacts the window kept, one a line: <run id> <file of the run's artifact list as gh api --paginate prints it>, the file relative to this file's")
 	return cmd
 }
 
-// jobLine is one line of --jobs.
-type jobLine struct {
-	id, dir string
+// listLine is one line of a list of ids and paths: --jobs, --artifact-lists.
+type listLine struct {
+	id, path string
 }
 
-func readJobs(path string) ([]jobLine, error) {
+// readList reads a list of one <id> <path> a line, each path relative to the list's own directory.
+// what names an id in a refusal (a job, a run), and kind its path (a directory, a file).
+func readList(path, what, kind string) ([]listLine, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	base := filepath.Dir(path)
 	seen := map[string]bool{}
-	var jobs []jobLine
+	var lines []listLine
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -93,19 +122,19 @@ func readJobs(path string) ([]jobLine, error) {
 		}
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
-			return nil, fmt.Errorf("%s:%d: %q, and a line is <job id> <directory>", path, n, line)
+			return nil, fmt.Errorf("%s:%d: %q, and a line is <%s id> <%s>", path, n, line, what, kind)
 		}
 		if seen[fields[0]] {
-			return nil, fmt.Errorf("%s:%d: the job %s is listed twice", path, n, fields[0])
+			return nil, fmt.Errorf("%s:%d: the %s %s is listed twice", path, n, what, fields[0])
 		}
 		seen[fields[0]] = true
-		dir := fields[1]
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(base, dir)
+		p := fields[1]
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(base, p)
 		}
-		jobs = append(jobs, jobLine{id: fields[0], dir: dir})
+		lines = append(lines, listLine{id: fields[0], path: p})
 	}
-	return jobs, sc.Err()
+	return lines, sc.Err()
 }
 
 // methodSum is the requests of one method and the bytes of their bodies.
@@ -229,7 +258,7 @@ func (o *costsOptions) run(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	for _, f := range []struct{ name, value string }{{"--jobs", o.jobs}, {"--start-listing", o.startListing}, {"--end-listing", o.endListing}} {
+	for _, f := range []struct{ name, value string }{{"--jobs", o.jobs}, {"--start-listing", o.startListing}, {"--end-listing", o.endListing}, {"--artifact-lists", o.artifactLists}} {
 		if f.value == "" {
 			return usageError{fmt.Errorf("%s is needed", f.name)}
 		}
@@ -255,7 +284,7 @@ func (o *costsOptions) run(stdout io.Writer) error {
 		}
 		estimate = &e
 	}
-	jobs, err := readJobs(o.jobs)
+	jobs, err := readList(o.jobs, "job", "directory")
 	if err != nil {
 		return err
 	}
@@ -267,20 +296,24 @@ func (o *costsOptions) run(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	artifactRuns, err := readArtifactRuns(o.artifactLists)
+	if err != nil {
+		return err
+	}
 
 	sums := &recordSums{methods: map[string]*methodSum{}, clientErrors: map[string]int64{}}
 	var unknown []string
 	for _, j := range jobs {
-		records, files, err := s3record.ReadDir(j.dir)
+		records, files, err := s3record.ReadDir(j.path)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			unknown = append(unknown, fmt.Sprintf("UNKNOWN %s: its records directory %s is gone", j.id, j.dir))
+			unknown = append(unknown, fmt.Sprintf("UNKNOWN %s: its records directory %s is gone", j.id, j.path))
 			continue
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("UNKNOWN %s: %v", j.id, err))
 			continue
 		case files == 0:
-			unknown = append(unknown, fmt.Sprintf("UNKNOWN %s: no request record in %s", j.id, j.dir))
+			unknown = append(unknown, fmt.Sprintf("UNKNOWN %s: no request record in %s", j.id, j.path))
 			continue
 		}
 		for _, r := range records {
@@ -336,5 +369,7 @@ func (o *costsOptions) run(stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "  the replay's estimate: the window %s .. %s, over %d merged changes\n", estimate.Since.Format(time.RFC3339), estimate.Until.Format(time.RFC3339), estimate.Merged)
 	}
+	fmt.Fprintln(stdout)
+	readArtifactStorage(artifactRuns, since, until).print(stdout, o.repo, o.merged)
 	return nil
 }

@@ -52,11 +52,8 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
-# why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
-permissions:
-  contents: read
-  actions: read
-  checks: write
+# why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
+permissions: {}
 
 env:
   # One module host and the installed Go, as in every workflow that runs Bazel (R13).
@@ -81,6 +78,7 @@ env:
 jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
   changes:
+    name: changes
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
@@ -90,8 +88,8 @@ jobs:
     # why: .github/ci-notes/ci.md#why-the-changes-job-holds-packages-write
     permissions:
       contents: read
-      packages: write
-      id-token: write
+      packages: write # mirror-ci-images.sh's crane copy and mirror-ci-tools.sh's push into ghcr.io
+      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
     outputs:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
@@ -198,7 +196,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90
       - name: Keep the job's invocation cache
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -219,9 +217,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read
-      checks: write
-      id-token: write
+      actions: read # the ci-ok-report step reads this run's jobs
+      checks: write # the ci-ok-report step posts ci-ok
+      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
     strategy:
       # One entry's failure leaves the others running, so each reports its own targets.
       fail-fast: false
@@ -278,9 +276,10 @@ jobs:
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
       # why: .github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
@@ -332,7 +331,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90
       - name: Keep the job's invocation cache
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -359,9 +358,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read
-      checks: write
-      id-token: write
+      actions: read # the ci-ok-report step reads this run's jobs
+      checks: write # the ci-ok-report step posts ci-ok
+      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
     strategy:
       fail-fast: false
       matrix:
@@ -415,7 +414,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90
       - name: Keep the job's invocation cache
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -444,9 +443,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
-      checks: write
-      id-token: write
+      actions: read # the ci-ok-report step reads this run's jobs
+      checks: write # the ci-ok-report step posts ci-ok, and the quality-report step posts its check run
+      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
     strategy:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
@@ -548,7 +547,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90
       - name: Keep the job's invocation cache
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -567,6 +566,7 @@ jobs:
 
   # why: .github/ci-notes/ci.md#the-browser-report-job
   browser-report:
+    name: browser-report
     needs: [changes, shard, browser]
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
@@ -575,9 +575,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read
-      checks: write
-      id-token: write
+      actions: read # the ci-ok-report step reads this run's jobs
+      checks: write # the ci-ok-report step posts ci-ok
+      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -603,7 +603,7 @@ jobs:
           pattern: bazel-results-browser-*
           path: ${{ runner.temp }}/results-browser
       # The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the
-      # merged report alone, so the job gates nothing the targets do not.
+      # merged report alone, so the merge gates nothing the targets do not.
       # why: .github/ci-notes/ci.md#the-browser-report-job
       - name: Merge the browser targets' blob reports and read them
         env:
@@ -617,6 +617,35 @@ jobs:
           CACHE_JOB: browser-report
           CACHE_INVOCATION: report-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      # The database skips of the arm64 shards' Go tests, counted after the browser report and
+      # whatever its outcome, so neither report hides the other.
+      # why: .github/ci-notes/ci.md#the-database-skip-reports
+      - name: Download the arm64 shards' results
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: bazel-results-shard-arm64-*
+          path: ${{ runner.temp }}/results-shard-arm64
+      - name: Download the shard plan
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shard-plan
+          path: ${{ runner.temp }}/shard-plan
+      - name: Count the database skips of the arm64 shards' Go tests
+        if: ${{ !cancelled() }}
+        env:
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+        run: >-
+          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips
+          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json
+          --results "$RUNNER_TEMP/results-shard-arm64"
+      - name: Collect the skip report invocation
+        if: ${{ !cancelled() }}
+        env:
+          CACHE_JOB: browser-report
+          CACHE_INVOCATION: skips-0000
+        run: bash .github/actions/setup-bazel/collect-invocation.sh
       - name: Stop the cache reader and collect its request record
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
@@ -628,7 +657,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90
       - name: Keep the job's invocation cache
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -657,6 +686,7 @@ jobs:
   # Runs on every non-draft run, also when `changes` failed.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
+    name: priority-conflicts
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
@@ -667,9 +697,9 @@ jobs:
     # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
     permissions:
       contents: read
-      pull-requests: read
-      actions: read
-      checks: write
+      pull-requests: read # priority-conflicts.sh's GraphQL read of the open priority pull requests
+      actions: read # the ci-ok-report step reads this run's jobs
+      checks: write # the ci-ok-report step posts ci-ok
     steps:
       # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
       # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
@@ -707,8 +737,8 @@ jobs:
     # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
     permissions:
       contents: read
-      issues: read
-      pull-requests: read
+      issues: read # check-pr-text.sh reads the pull request's issue comments
+      pull-requests: read # the pull request, its reviews and review comments, and each one a merge group lands
     steps:
       # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
       - name: Refuse a re-run attempt of a merge-group run
@@ -762,6 +792,7 @@ jobs:
   # A pull request's draft runs it too.
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
+    name: changelog-fragments
     if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
@@ -780,6 +811,7 @@ jobs:
 
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
+    name: cancel-started
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
@@ -787,7 +819,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      actions: write # cancel-started-act.sh lists this workflow's runs and force-cancels the replaced groups' runs
     steps:
       # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -820,8 +852,8 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: read
-      checks: write
+      actions: read # the hold step reads this run's creation time
+      checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

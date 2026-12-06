@@ -47,12 +47,15 @@
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
 #      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
-#      whose job has no step running that script with the service's container id
-#      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
-#      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
-#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
-#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
-#      the revision is in the step's `env:`.
+#      whose job has no step running that script with the service's container id as its first
+#      argument, or whose read-back step does not set WORKFLOW_REPOSITORY to
+#      `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}` in its own
+#      `env:`. The read-back to write passes `"$POSTGRES_CONTAINER"` under bash or sh, GitHub's
+#      default, and sets POSTGRES_CONTAINER to `${{ job.services.<service id>.id }}` in that same
+#      step's own `env:`, so no expression stands in its `run:`, which zizmor's template-injection
+#      audit flags. The rule still reads that expression written as the first argument itself. The
+#      rule is .github/scripts/postgres_service_steps.py, whose head says what each check is for,
+#      which shells read the variable, and why the revision is in the step's `env:`.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant

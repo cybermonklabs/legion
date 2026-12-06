@@ -36,7 +36,7 @@
 #     job itself on run 43168566331 and printed `INFRA-1413 cause
 #     probe: jobs-anonymous=200 jobs-with-token=200 secrets-with-token=403`, so the jobs route
 #     answers from that job with no token at all — this repository is public, exactly as
-#     .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes already
+#     .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty already
 #     records for the `changes` job's read of the pull request's file list — while the `403` on the
 #     secrets route is the control showing that same token is restricted. What reading the check
 #     runs buys is that this reading rests on a scope the job declares rather than on the repository

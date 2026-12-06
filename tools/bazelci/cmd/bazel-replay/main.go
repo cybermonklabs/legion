@@ -20,8 +20,9 @@
 // readable when the run and its upload end), and warm under writes as each test ends, and prints
 // the runner-minutes per merged change, the cache's own cost per merged change (cost.go), the
 // share of each merge-group build's test seconds that run again although a build ahead ran the
-// same target with the same inputs, the predicted wall times, and the 20 configured targets with
-// the most executed minutes.
+// same target with the same inputs, the predicted wall times, the 20 configured targets with
+// the most executed minutes, and a forecast of GitHub's storage of the jobs' artifacts per merged
+// change (artifacts.go).
 //
 // A configured target is a label as one named configuration of the plan runs it on one
 // architecture. One label can be several configured targets: in two configurations, or on both
@@ -66,8 +67,28 @@
 //	--fixed-costs  each job's start to first Bazel action (analysis included), cores and
 //	               upload seconds; analysis_seconds is accepted but ignored (plan.go, FixedCosts)
 //	--held-back    the held-back slow suites' labels, one a line
+//	--prototype-run its run id: its artifact list gives each job's bazel-results-* and
+//	               bazel-cache-* artifact sizes, which the artifact storage forecast takes
 //
 // and the runs: gh api (or --runs with pages --save-runs wrote), mapped through --git-dir.
+// The artifact list of --prototype-run comes from gh api too, or from --prototype-artifacts, a
+// file of the pages --save-prototype-artifacts wrote or that
+//
+//	gh api --paginate 'repos/<owner/name>/actions/runs/<run id>/artifacts?per_page=100'
+//
+// prints. Every artifact of the list must be that run's, and the list may not give one artifact
+// id two sizes, creations, expiries, names or runs. The run must be a full run of the shard plan:
+// for changes, each entry of the plan (its matrix and entry, as ci.yaml names the artifacts:
+// shard-x86-64-1, lint-lint) and browser-report, the job's newest attempt over both families
+// must hold both its bazel-results-* and its bazel-cache-* artifact, and the run may hold no
+// other job's. An earlier attempt's artifact never stands in for one the newest lacks. Otherwise
+// the replay fails, naming each job missing, each artifact the newest attempt lacks and each job
+// the plan does not hold. The forecast assumes that each run of the window stores what that run
+// stored in those newest attempts, and that GitHub keeps each artifact from its run's start for
+// its family's retention-days in ci.yaml (90 days for bazel-results-*, 30 for bazel-cache-*), and
+// it prints those assumptions. It prices that storage as costs does: $0 for cybermonklabs/legion,
+// a public repository, and unknown for another --repo. The artifacts' downloads are not measured,
+// and print at $0. The forecast changes neither the measurement status nor --cost-out.
 // With --dry-run it reads and maps the runs only, and prints how many it could map. With
 // --cost-out it also writes its cost per merged change as JSON, for the cost reading.
 //
@@ -79,7 +100,8 @@
 // each stream that no configuration of the plan takes, and why, and the replay reads nothing of it.
 //
 // Its subcommand costs reads the cache's cost after the cut-over (costs.go), using the jobs'
-// request records and the bucket's listings, beside this estimate.
+// request records and the bucket's listings, beside this estimate, and GitHub's storage of the
+// jobs' artifacts from the runs' artifact lists.
 //
 // Exit codes: 0 complete measured replay (or dry run/cost reading), 1 failure, 2 usage error,
 // 3 incomplete measurements (figures and --cost-out are still written).
@@ -99,6 +121,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/tools/bazelci/github"
 	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
@@ -158,6 +181,9 @@ type options struct {
 	heldBack, artifacts string
 	fixedCosts          string
 	costOut             string
+	prototypeRun        int64
+	prototypeArtifacts  string
+	savePrototype       string
 }
 
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -176,7 +202,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(newCosts(stdout))
 	f := root.Flags()
-	f.StringVar(&o.repo, "repo", "cybermonklabs/legion", "the repository")
+	f.StringVar(&o.repo, "repo", publicRepository, "the repository, whose visibility also sets the price of its artifact storage")
 	f.StringVar(&o.workflow, "workflow", "ci.yaml", "the workflow whose runs are replayed")
 	f.StringVar(&o.since, "since", "", "the window's start, RFC 3339 (default: --until less 7 days)")
 	f.StringVar(&o.until, "until", "", "the window's end, RFC 3339 (default: now, to the hour)")
@@ -190,6 +216,9 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	f.StringVar(&o.artifacts, "artifacts", "", "a directory of downloaded bazel-results-* artifacts; every bep.json under it is read")
 	f.StringVar(&o.fixedCosts, "fixed-costs", "", "each job's fixed cost and cores, and the upload's time (JSON; see plan.go's FixedCosts)")
 	f.StringVar(&o.costOut, "cost-out", "", "write the cost per merged change under each write path to this JSON file, which costs --estimate reads")
+	f.Int64Var(&o.prototypeRun, "prototype-run", 0, "the change's own full ci.yaml run, whose bazel-results-* and bazel-cache-* artifact sizes the forecast of GitHub's artifact storage takes")
+	f.StringVar(&o.prototypeArtifacts, "prototype-artifacts", "", "a file of saved `gh api --paginate` pages of --prototype-run's artifact list, in place of reading GitHub")
+	f.StringVar(&o.savePrototype, "save-prototype-artifacts", "", "write the pages gh api reads of --prototype-run's artifact list to this file, which --prototype-artifacts reads back")
 	return root
 }
 
@@ -222,6 +251,20 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 			if f.value == "" {
 				return usageError{fmt.Errorf("%s is needed, or --dry-run", f.name)}
 			}
+		}
+		if o.prototypeRun <= 0 {
+			return usageError{errors.New("--prototype-run is needed, or --dry-run")}
+		}
+	}
+	if o.prototypeArtifacts != "" && o.savePrototype != "" {
+		return usageError{errors.New("--save-prototype-artifacts saves what gh api reads, and --prototype-artifacts reads no GitHub")}
+	}
+	// The full run's list is read first, so a list of another run fails before GitHub's runs are
+	// read; the jobs it must cover come with the shard plan, below.
+	var prototypeArtifacts []github.Artifact
+	if !o.dryRun {
+		if prototypeArtifacts, err = readPrototypeArtifacts(ctx, o.repo, o.prototypeRun, o.prototypeArtifacts, o.savePrototype, stderr); err != nil {
+			return err
 		}
 	}
 	var all []Run
@@ -298,6 +341,10 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 		return err
 	}
 	jobs := plan.Jobs
+	prototype, err := newPrototype(o.prototypeRun, prototypeArtifacts, producers(jobs))
+	if err != nil {
+		return err
+	}
 	costs, err := ReadFixedCosts(o.fixedCosts)
 	if err != nil {
 		return err
@@ -347,6 +394,8 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "held back on pull requests: %d labels (%d the graph does not hold)\n", len(held), unknown)
 	res.Print(stdout, graph)
+	fmt.Fprintln(stdout)
+	printArtifactForecast(stdout, o.repo, prototype, runs, res.Merged)
 	if o.costOut != "" {
 		if err := writeEstimate(o.costOut, res.Estimate(since, until)); err != nil {
 			return err

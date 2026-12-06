@@ -712,9 +712,10 @@ filegroup(
 )
 
 # Files the step targets of //.github/ci/jobs read (the database-skips/e2e-local step scripts, and
-# the files .github/scripts/check-ci-images.sh reads image references out of), and the database
-# URL helper the browser legs of //packages/dispatch and the docs site's build (//docs/site:build)
-# run.
+# the files .github/scripts/check-ci-images.sh reads image references out of), the database URL
+# helper the browser legs of //packages/dispatch and the docs site's build (//docs/site:build)
+# run, and the skip counter, which the report-skips tests of
+# //tools/bazelci/cmd/bazel-shards:bazel-shards_test run over their fixture Go tests' output.
 # keep
 exports_files(
     [
@@ -730,6 +731,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//tools/bazelci/cmd/bazel-shards:__pkg__",
     ],
 )
 

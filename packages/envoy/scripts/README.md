@@ -733,17 +733,16 @@ under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary'
 dump and a data race report among them), the build output and, for a run of its own, go test's
 stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
 
-`ci.yaml`'s `envoy-go` job runs its unit legs through `.github/actions/bazel-test` (each over its
-share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
-the five store-form rows in `envoy-go-skips`, and the time-bound rows (each package's `ALONE`
-list) in `envoy-go-alone`), and
-then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
-artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
-`database-skips.sh --report` over the reached table packages.
-`envoy-go-race-api` runs the Dispatch API's three legs through `.github/actions/bazel-test`, and
-its downstream `envoy-go-race-api-database-skips` job converts every leg's `internal/dispatch/api`
-`test.log` with `go tool test2json` and runs `database-skips.sh --report` over
-`./internal/dispatch/api/`.
+`ci.yaml`'s `browser-report` job runs the two reports with `bazel-shards report-skips`
+(`tools/bazelci/cmd/bazel-shards`) over what the arm64 shard jobs collected, and runs no test
+again. envoy-go's report converts, with `go tool test2json`, the `test.log` of each Go test of
+the shard configuration `arm64-envoy` in a table package, over every shard entry that holds one,
+and runs `database-skips.sh --report` over the table packages that have a log; with none it prints
+`database_skips=NONE`. envoy-go-race-api's report does the same for `arm64-race-4200`'s logs of
+`internal/dispatch/api`, runs it over `./internal/dispatch/api/`, and fails where that suite ran
+and left no log. Each report reads each shard job's newest attempt alone, counts a test the cache
+served from its kept `test.log`, counts nothing where its configuration's group did not pass, and
+passes where a pull request held its suite back; a planned group with no results fails it.
 `database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
