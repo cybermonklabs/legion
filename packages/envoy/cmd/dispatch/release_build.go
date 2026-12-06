@@ -14,18 +14,17 @@ var releaseCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // releaseBuild identifies the release a pass receipt applies to. Unlike processBuild, an
 // unstamped binary has the same release build ID across runs.
 func releaseBuild() (string, error) {
-	exePath, err := os.Executable()
-	build, buildErr := resolveReleaseBuild(buildCommit, exePath)
-	// A stamped build can be identified even when the executable cannot be located.
-	if buildErr != nil && err != nil {
-		return "", fmt.Errorf("locate the release executable: %w", err)
-	}
-	return build, buildErr
+	return resolveReleaseBuild(buildCommit, os.Executable)
 }
 
-func resolveReleaseBuild(commit, exePath string) (string, error) {
+// resolveReleaseBuild locates and hashes the executable only when the commit is not stamped.
+func resolveReleaseBuild(commit string, executable func() (string, error)) (string, error) {
 	if releaseCommitPattern.MatchString(commit) {
 		return commit, nil
+	}
+	exePath, err := executable()
+	if err != nil {
+		return "", fmt.Errorf("locate the release executable: %w", err)
 	}
 	return hashReleaseExecutable(exePath)
 }

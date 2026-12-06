@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,9 +32,34 @@ func TestTheReleaseBuildIsTheStampedCommitOrTheExecutablesHash(t *testing.T) {
 		{"different executable", "", world, worldHash},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveReleaseBuild(tc.stamp, tc.exe)
+			got, err := resolveReleaseBuild(tc.stamp, func() (string, error) { return tc.exe, nil })
 			if err != nil || got != tc.want {
 				t.Fatalf("resolveReleaseBuild = %q, %v; want %q, nil", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheReleaseBuildPreservesExecutableErrors(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "executable")
+	if err := os.WriteFile(path, []byte("executable contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lookupErr := errors.New("executable lookup failed")
+	for _, tc := range []struct {
+		name, path string
+		lookupErr  error
+		wantErr    error
+	}{
+		{name: "lookup", lookupErr: lookupErr, wantErr: lookupErr},
+		{name: "lookup returned a path", path: path, lookupErr: lookupErr, wantErr: lookupErr},
+		{name: "open", path: path + ".absent", wantErr: os.ErrNotExist},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveReleaseBuild("", func() (string, error) { return tc.path, tc.lookupErr })
+			if got != "" || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("resolveReleaseBuild = %q, %v; want an empty ID and %v", got, err, tc.wantErr)
 			}
 		})
 	}

@@ -642,9 +642,7 @@ func main() {
 		slog.Error("dispatch: resolve web dist dir", "error", err)
 		exitBoot()
 	}
-	// Step-off only needs the release ID to record the decisions pass's receipt.
-	needReleaseBuild := boot.MigrateStep || !boot.HoldDecisionsStep
-	release, dashboardEntry, err := readinessBuildForDist(boot, webDistDir, needReleaseBuild)
+	release, dashboardEntry, err := readinessBuildForDist(boot, webDistDir)
 	if err != nil {
 		slog.Error("dispatch: identify release prerequisites", "error", err)
 		exitBoot()

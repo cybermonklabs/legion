@@ -286,7 +286,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-dispatch")
-	build, err := resolveReleaseBuild("", binary)
+	build, err := hashReleaseExecutable(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,11 +328,11 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	a := cmdtest.Build(t, "envoy-dispatch")
 	// A non-commit stamp changes the binary but leaves releaseBuild on the executable-hash path.
 	b := cmdtest.BuildStamped(t, "envoy-dispatch", "decisions-build-b")
-	aID, err := resolveReleaseBuild("", a)
+	aID, err := hashReleaseExecutable(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bID, err := resolveReleaseBuild("", b)
+	bID, err := hashReleaseExecutable(b)
 	if err != nil || aID == bID {
 		t.Fatalf("build IDs: A %q, B %q (%v), want different executable hashes", aID, bID, err)
 	}

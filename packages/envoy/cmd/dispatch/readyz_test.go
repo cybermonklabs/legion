@@ -223,11 +223,6 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 	waitReadyz(t, p)
 }
 
-// TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack holds the
-// architect's decision after test round 3 (dispatch://INFRA-7368/comment/83c81512-8147-4217-8e2f-5156d71d796c):
-// a step-on process whose registration connection drops, as in a Cloud SQL failover or a restart
-// of its proxy, stays up with the gate closed, answers /readyz 503 naming registry and database,
-// and registers once the database answers again and the registry is free.
 func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)

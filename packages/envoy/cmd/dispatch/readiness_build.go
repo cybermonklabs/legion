@@ -14,15 +14,16 @@ func readinessBuild(boot bootConfig) (readiness.Build, error) {
 	if err != nil {
 		return readiness.Build{}, fmt.Errorf("resolve dashboard directory: %w", err)
 	}
-	build, _, err := readinessBuildForDist(boot, dist, true)
+	build, _, err := readinessBuildForDist(boot, dist)
 	return build, err
 }
 
 // readinessBuildForDist also returns the entry chunk the serving process gives its router.
-func readinessBuildForDist(boot bootConfig, dist string, needReleaseBuild bool) (readiness.Build, string, error) {
+// The decisions receipt needs a release ID only when the decisions step is not held.
+func readinessBuildForDist(boot bootConfig, dist string) (readiness.Build, string, error) {
 	build := readiness.Build{ParentStatusRule: boot.ParentStatusRule, HoldDecisionsStep: boot.HoldDecisionsStep}
 	var err error
-	if needReleaseBuild {
+	if !boot.HoldDecisionsStep {
 		build.ReleaseBuild, err = releaseBuild()
 		if err != nil {
 			return readiness.Build{}, "", err
