@@ -308,38 +308,32 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 }
 
 // The read of an issue's pull request judges, of a plan of any count of tasks, the task a
-// completion names, else the task of the step its implementer's phases row runs
-// (record.PhaseRow.StepTask) where the plan holds that task, else, for a row raised before the
-// plan, which names no step, or a row of a task a later version took off the plan, the task that
-// merges (record.StoredPlan.MergingTask); and the issue's own work, the zero task, where the issue
-// has no plan rows. A named task the plan does not hold judges none, and so does a row naming no
-// task of a plan in which no task merges.
+// completion names; for a read that names no task, the task that merges
+// (record.StoredPlan.MergingTask), the one task of a plan of one; and the issue's own work, the
+// zero task, where the issue has no plan rows. A named task the plan does not hold judges none, and
+// so does a read naming no task of a plan in which no task merges.
 //
 // The fault it catches is a plan of one task judged by its count of tasks rather than by the task
-// named, and a row raised before a plan, or a row of a task the plan no longer holds, judging none,
-// so the read of such an issue - an issue of one task among them - reads no pull request (its
-// control: the read with no fallback to the task that merges).
-func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *testing.T) {
+// named, and a read naming no task of an issue of one task judging none, so that read reads no pull
+// request (its control: the read with no fallback to the task that merges).
+func TestTheReadJudgesTheNamedTaskElseTheOneThatMerges(t *testing.T) {
 	t.Parallel()
 	one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}}}
 	chain := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}}}}
 	apart := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}}}
 	for _, tc := range []struct {
-		name             string
-		stored           *record.StoredPlan
-		row, named, want string
-		judged           bool
+		name        string
+		stored      *record.StoredPlan
+		named, want string
+		judged      bool
 	}{
-		{"no plan rows: the issue's own work", nil, "", "", "", true},
-		{"one task, named", one, "a", "a", "a", true},
-		{"one task, the row raised before the plan", one, "", "", "a", true},
-		{"one task, the row of a task the plan no longer holds", one, "z", "", "a", true},
-		{"one task, a task the plan does not hold named", one, "a", "z", "", false},
-		{"two tasks, named", chain, "a", "b", "b", true},
-		{"two tasks, the implementer's row", chain, "a", "", "a", true},
-		{"two tasks, the row raised before the plan: the task that merges", chain, "", "", "b", true},
-		{"two tasks, the row of a task the plan no longer holds: the task that merges", chain, "z", "", "b", true},
-		{"two tasks that no task needs, the row raised before the plan: none merges", apart, "", "", "", false},
+		{"no plan rows: the issue's own work", nil, "", "", true},
+		{"one task, named", one, "a", "a", true},
+		{"one task, a read naming no task", one, "", "a", true},
+		{"one task, a task the plan does not hold named", one, "z", "", false},
+		{"two tasks, named", chain, "b", "b", true},
+		{"two tasks, a read naming no task: the task that merges", chain, "", "b", true},
+		{"two tasks that no task needs, a read naming no task: none merges", apart, "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var task record.PlanTask
@@ -347,7 +341,7 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 			if named, names := record.TaskOf(tc.named); names {
 				task, judged = judgedTask(tc.stored, named)
 			} else {
-				task, judged = judgedTaskSelectedByRecord(tc.stored, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: tc.row})
+				task, judged = judgedTaskSelectedByRecord(tc.stored)
 			}
 			if task.Task != tc.want || judged != tc.judged {
 				t.Fatalf("the read judges task %q (%t), want %q (%t)", task.Task, judged, tc.want, tc.judged)

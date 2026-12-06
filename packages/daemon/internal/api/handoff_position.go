@@ -149,7 +149,12 @@ func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Cl
 			if err != nil {
 				return err
 			}
-			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == pos.task.String() }); at >= 0 {
+			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool {
+				if stored == nil {
+					return pr.Branch == claim.IssueBranch(key)
+				}
+				return pr.Task == pos.task.String()
+			}); at >= 0 {
 				pr := prs[at]
 				pos.pullRequest = &pr
 				if issue.Phase == phase.Verifying && issue.MergerCompletionOwed && record.IssueMerged(&pr) && pr.Number == issue.Merge.Number {

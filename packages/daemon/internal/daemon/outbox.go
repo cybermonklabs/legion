@@ -147,7 +147,7 @@ type outbox struct {
 	// before it reads again. The two rows that read a pull request use them: the merge-queue read
 	// (mergeQueueRead) and the second read of a conflicting head (conflictConfirm), whose every
 	// read is bounded by issueRead. queueMergeStateFollow hands a pull request, by its target
-	// (mergeTarget, its issue and its task) and as the row's own read of the record held it, to
+	// (mergeTarget, its issue and its branch) and as the row's own read of the record held it, to
 	// the merge-state reader to follow GitHub's merge state for, which the second read does when
 	// its last attempt read no answer. All four are the
 	// workflow runtime's own

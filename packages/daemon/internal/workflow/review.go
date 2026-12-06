@@ -1808,7 +1808,15 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		if fact.Role != claim.RoleReviewer {
 			return nil
 		}
-		pr, err = e.store.PullRequestRow(ctx, tx, fact.Issue)
+		prs, readErr := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
+		if readErr != nil {
+			return readErr
+		}
+		if task, named := record.TaskOf(fact.Task); named {
+			pr = pullRequestOfTaskIn(prs, task)
+		} else {
+			pr = pullRequestNamingNoTaskIn(prs)
+		}
 	case intake.BasePush:
 		// Asked for inside the walk that records the push, which is the last reader of what
 		// tells a redelivery from a first delivery (basePush).
@@ -1823,12 +1831,11 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || !owed {
 		return err
 	}
-	// The read is of this pull request: its issue and the task its branch holds, the zero TaskID
-	// for one whose branch names no plan task, so the daemon reads no other task's pull request in
-	// its place.
-	issue := pr.Issue
-	task, _ := record.TaskOf(pr.Task)
-	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(issue, task) })
+	// The read is of this pull request: its issue and its branch, the record's key for it, which
+	// names it whatever task the branch holds or none, so the daemon reads no other pull request of
+	// the issue in its place.
+	issue, branch := pr.Issue, pr.Branch
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(issue, branch) })
 	return nil
 }
 

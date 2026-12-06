@@ -75,18 +75,19 @@ const (
 	// (backwardScope); the issue's own for a plan of one task and a run with no plan rows.
 	itsAct pullRequestClass = "the task its act moves"
 	// itsRead is the pull request of the task the per-issue read judges: the task a completion
-	// names, or the task of the open pull request the start's read lists (issueRecord, daemon's
-	// judgedTask); for a read that names no task, the task of the step the implementer's phases row
-	// runs, else the task that merges (issueRecordSelectedTask, judgedTaskSelectedByRecord); the
-	// issue's own for a run with no plan rows.
-	itsRead pullRequestClass = "the named task's, else the implementer's, else the one that merges"
-	// itsTarget is the pull request a merge-state read was asked for, by its issue and its task
-	// (the daemon's mergeTarget, mergeTargetOf of that pull request), read as its row among each
-	// task's rows: the named task's (issueRecord), and for the zero task the one whose branch names
-	// no plan task (issueRecordNamingNoTask), the issue's own for a run with no plan rows; never the
-	// task the implementer's latest row runs (issueRecordSelectedTask). It is not itsBranch: the
-	// read finds the pull request by the task its branch holds, among each task's rows, and not by
-	// the branch a fact or a write names.
+	// names, or the task of an implementer's handoff the start's read lists (issueRecord, daemon's
+	// judgedTask); for a read that names no task, of a run with no plan rows or a plan of one task,
+	// the task that merges (issueRecordSelectedTask, judgedTaskSelectedByRecord); the issue's own
+	// for a run with no plan rows; and for an open pull request the start's read lists, the row of
+	// its branch (issueRecordOnBranch), as itsTarget reads it.
+	itsRead pullRequestClass = "the named task's, else the one that merges"
+	// itsTarget is the pull request a merge-state read or the start's read of an open pull request
+	// was asked for, by its issue and its branch, the record's key for it (the daemon's mergeTarget,
+	// mergeTargetOf of that pull request, and taskRead.branch), read as the row of that branch
+	// (issueRecordOnBranch), whatever task the branch holds or none: so each of two pull requests of
+	// one issue whose branches name no plan task is read on its own, and the read never takes the
+	// task another read of the issue would select (issueRecordSelectedTask). It is not itsBranch: the
+	// branch is the one the read was asked for, and not the one a fact or a write names.
 	itsTarget pullRequestClass = "the pull request its merge-state read was asked for"
 	// itsClosingMerge reads the merged pull request whose task is still running or held at
 	// its merge, or the issue's own merge for a run with no plan rows.
@@ -113,17 +114,17 @@ var pullRequestReads = []string{
 }
 
 // issueRecordReads are the daemon's reads of an issue's records (its issueRecords), each of which
-// reads every task's pull request as its row alone (record.Store.TaskPullRequestRows) and keeps the
-// one its caller asks for: a named task's (issueRecord), the one whose branch names no plan task
-// (issueRecordNamingNoTask), the task the record selects for a read that names none
-// (issueRecordSelectedTask), and a merge-state read's target's (workflowRuntime.targetRecord). They
-// count as the workflow's scope reads do, so each function that reads an issue's pull request
-// through one is a row of its own, with the class of the pull request it asks for: the per-issue
-// read's, the start read's and the merge-state reads'. A use of the name counts wherever it stands -
-// a bare call, a call through the runtime (w.targetRecord) or the read passed as a value - since
-// no other function of the daemon has one of these names. A new read of an issue's records is
-// added here by its name, and its callers then fail the test until each has its row.
-var issueRecordReads = []string{"issueRecord", "issueRecordNamingNoTask", "issueRecordSelectedTask", "targetRecord"}
+// keeps the pull request its caller asks for: a named task's (issueRecord), the task the record
+// selects for a read that names none (issueRecordSelectedTask), each reading every task's pull
+// request as its row alone (record.Store.TaskPullRequestRows), and the one on a branch
+// (issueRecordOnBranch), which reads that branch's row alone. They count as the workflow's scope
+// reads do, so each function that reads an issue's pull request through one is a row of its own,
+// with the class of the pull request it asks for: the per-issue read's, the start read's and the
+// merge-state reads'. A use of the name counts wherever it stands - a bare call or the read
+// passed as a value - since no other function of the daemon has one of these names. A new read of
+// an issue's records is added here by its name, and its callers then fail the test until each has
+// its row.
+var issueRecordReads = []string{"issueRecord", "issueRecordOnBranch", "issueRecordSelectedTask"}
 
 // issuePullRequestReads are the two reads of pullRequestReads of the issue's own pull request,
 // which a reader of class theIssues reads and no reader of another class does.
@@ -143,43 +144,46 @@ var issuePullRequestReads = []string{"PullRequest", "PullRequestRow"}
 var pullRequestReaders = map[readerSite]pullRequestReader{
 	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",
 		test: "TestAReadmittedOrphanCarriesEachTasksPullRequest"},
+	// The completion's claim supplies its task. With no plan rows its worker works only the
+	// issue's branch, not an earlier generation's open row on another branch.
 	{file: "internal/api/handoff_position.go", fn: "server.handoffPosition"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P5",
-		test: "TestACompletionsKeyNamesItsTasksPhase"},
+		test: "TestANoPlanCompletionTakesNoPullRequestFromAnotherBranch"},
 	{file: "internal/daemon/conflict_confirm.go", fn: "outbox.conflictConfirm"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P5",
 		test: "TestAConflictSecondReadRowReadsTheHeadAgain"},
 	// The pull request the per-issue read judges, by the task its caller names (issueRecord): a
-	// completion's task, or the task of an open pull request the start read lists; and, once the
-	// read applied an opened GitHub shows on the branch of the task it judges, that same task's
-	// read back (issuePullRequestFromRecord: issueRecord of that task where the issue has plan rows,
-	// and the record's own selection, the issue's own, for a run with no plan rows).
+	// completion's task, or the task of an implementer's handoff the start read lists.
 	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.issuePullRequest"}: {reads: []string{"issueRecord"}, class: itsRead, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
-	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.issuePullRequestFromRecord"}: {reads: []string{"issueRecord", "issueRecordSelectedTask"}, class: itsRead, part: "P5",
+	// The open pull request the start read lists, by its branch (issueRecordOnBranch).
+	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.issuePullRequestOnBranch"}: {reads: []string{"issueRecordOnBranch"}, class: itsTarget, part: "P5",
+		test: "TestTheStartReadReadsEachPullRequestItListsByItsBranch"},
+	// Once the read applied an opened GitHub shows on the branch the read judges, the row of that
+	// branch, which the opened wrote, read back (issueRecordOnBranch).
+	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.issuePullRequestFromRecord"}: {reads: []string{"issueRecordOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
 	// The named task's, by the one rule of the task the per-issue read judges (judgedTask).
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
-	// The pull request whose branch names no plan task, the record of a merge-state read of the zero
-	// task (targetRecord): it selects no task, so it is of the class of the read it serves.
-	{file: "internal/daemon/issue_reads.go", fn: "issueRecordNamingNoTask"}: {reads: []string{"TaskPullRequestRows"}, class: itsTarget, part: "P5",
+	// The row of the branch its caller names, whatever task the branch holds or none: the record of
+	// a merge-state read's target and of a listed start read (mergeTarget, taskRead.branch).
+	{file: "internal/daemon/issue_reads.go", fn: "issueRecordOnBranch"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsTarget, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
-	// The task the record selects for a per-issue read that names none: the implementer's, else the
-	// one that merges (judgedTaskSelectedByRecord).
+	// The task the record selects for a per-issue read that names none, of a run with no plan rows
+	// or a plan of one task: the task that merges (judgedTaskSelectedByRecord).
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecordSelectedTask"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
 	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.issuePullRequestSelectedTask"}: {reads: []string{"issueRecordSelectedTask"}, class: itsRead, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
-	// The open pull request of the task a failed start read was of, handed to the reads of its base
-	// under its own target: the named task's, and the task the record selects for a read that names
-	// none.
-	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.startReadFailed"}: {reads: []string{"issueRecordSelectedTask", "issueRecord"}, class: itsRead, part: "P5",
+	// The open pull request a failed start read was of, handed to the reads of its base under its
+	// own target: the row of a listed pull request's branch, the pull request of a handoff's task,
+	// and the one the record selects for a handoff that names no task, of a run with no plan rows
+	// or a plan of one task.
+	{file: "internal/daemon/issue_reads.go", fn: "workflowRuntime.startReadFailed"}: {reads: []string{"issueRecordOnBranch", "issueRecordSelectedTask", "issueRecord"}, class: itsRead, part: "P5",
 		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
-	{file: "internal/daemon/merge_state_batches.go", fn: "workflowRuntime.readBase"}: {reads: []string{"targetRecord"}, class: itsTarget, part: "P5",
+	{file: "internal/daemon/merge_state_batches.go", fn: "workflowRuntime.readBase"}: {reads: []string{"issueRecordOnBranch"}, class: itsTarget, part: "P5",
 		test: "TestTwoPullRequestsOfOneIssueAreEachReadAnsweredAndReadAgainOnTheirOwn"},
-	{file: "internal/daemon/merge_state_reads.go", fn: "workflowRuntime.readMergeState"}: {reads: []string{"targetRecord"}, class: itsTarget, part: "P5",
+	{file: "internal/daemon/merge_state_reads.go", fn: "workflowRuntime.readMergeState"}: {reads: []string{"issueRecordOnBranch"}, class: itsTarget, part: "P5",
 		test: "TestTwoPullRequestsOfOneIssueAreEachReadAnsweredAndReadAgainOnTheirOwn"},
-	{file: "internal/daemon/merge_state_reads.go", fn: "workflowRuntime.targetRecord"}: {reads: []string{"issueRecordNamingNoTask", "issueRecord"}, class: itsTarget, part: "P5",
-		test: "TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor"},
 	{file: "internal/daemon/pull_request_reads.go", fn: "workflowRuntime.openRecord"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestTheStartReadReadsTheOpenPullRequestOfEachTask"},
 	{file: "internal/daemon/repositories.go", fn: "workflowRuntime.recordWithPullRequest"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",
@@ -234,10 +238,9 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 	{file: "internal/workflow/merge_forward.go", fn: "askAgain"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
 		test: "TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"},
 	// askAgain's read where the task is the zero one: the pull request whose branch names no task, of
-	// a role's worker whose claim's work names none (askAgainAtLaunch, agentTask), of the merger of a
-	// run with no plan rows at its move into merging (askMergerAtEntry), and of the end of a row of
-	// an ask of a pull request that names no task (MergeForwardAskEnded, which hands it the rows it
-	// read).
+	// a role's worker whose claim's work names none (askAgainAtLaunch, agentTask), and of the merger
+	// of a run with no plan rows at its move into merging (askMergerAtEntry). The end of a row of an
+	// ask reads the pull request its row numbers instead (MergeForwardAskEnded).
 	{file: "internal/workflow/merge_forward.go", fn: "askAgainNamingNoTask"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
 		test: "TestAReadyAsksAgainOnlyWhileTheMergeIsOwed"},
 	{file: "internal/workflow/merge_forward.go", fn: "recordAskEnd"}: {reads: []string{"TaskPullRequests"}, class: itsNumber, part: "P2",
@@ -276,8 +279,11 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
-	{file: "internal/workflow/review.go", fn: "Engine.askMergeState"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
-		test: "TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest"},
+	// A reviewer's completion reads the pull request of the task its fact names, among each
+	// task's rows; only a completion naming no task reads the pull request naming none. This is
+	// itsRead: the completion supplies the task, not the issue's branch or another role's row.
+	{file: "internal/workflow/review.go", fn: "Engine.askMergeState"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
+		test: "TestAReviewersCompletionAsksAMergeStateReadOfItsTasksPullRequest"},
 	{file: "internal/workflow/run_end.go", fn: "Engine.mergeCanLand"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/scope.go", fn: "Engine.mergeSlotsAsStood"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "slice 9 part 3",
@@ -337,10 +343,9 @@ func TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads(t *testing.T) {
 // pullRequestReadsIn is each read of pullRequestReads and of issueRecordReads under node, in source
 // order: a call of one of pullRequestReads through a selector (store.MergePullRequest(ctx, tx,
 // key)), or one passed as a value (e.store.TaskPullRequestRows); and any use of the name of one of
-// issueRecordReads, a bare call (issueRecord(ctx, ...)), a call through the runtime
-// (w.targetRecord(ctx, target)) or the read passed as a value. PullRequest is a type of package
-// record and a field of a merge-forward message too, so only its call with the three arguments of
-// the read (ctx, tx and the issue) is one.
+// issueRecordReads, a bare call (issueRecord(ctx, ...)) or the read passed as a value. PullRequest
+// is a type of package record and a field of a merge-forward message too, so only its call with
+// the three arguments of the read (ctx, tx and the issue) is one.
 func pullRequestReadsIn(node ast.Node) []string {
 	var reads []string
 	called := map[*ast.SelectorExpr]bool{}

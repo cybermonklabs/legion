@@ -655,3 +655,30 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 		}
 	}
 }
+
+// The pull request a read naming no task reads, of an issue with no plan rows, is its own, on the
+// issue's branch: LEGION-209 has no plan rows and no row of its own, and an earlier generation's
+// open pull request #44 stands on legion/LEGION-209.b, so PullRequestNamingNoTask answers none;
+// once #43 is recorded on legion/LEGION-209 it answers #43. The fault it catches is a read that
+// takes the first row naming no task, every row of a run with no plan rows naming none, so it
+// answers #44 on a branch that is not the issue's.
+func TestThePullRequestNamingNoTaskOfARunWithNoPlanRowsIsOnTheIssuesBranch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	noPlan := issueFixture("LEGION-209")
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, noPlan))
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209.b", 44)))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got, err := records.PullRequestNamingNoTask(ctx, tx, noPlan.Key); err != nil || got != nil {
+			t.Fatalf("the pull request of %s that names no task = %+v, %v, want none: its own branch holds no row", noPlan.Key, got, err)
+		}
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
+		if got, err := records.PullRequestNamingNoTask(ctx, tx, noPlan.Key); err != nil || got == nil || got.Number != 43 {
+			t.Fatalf("the pull request of %s that names no task = %+v, %v, want #43 on legion/LEGION-209", noPlan.Key, got, err)
+		}
+	})
+}

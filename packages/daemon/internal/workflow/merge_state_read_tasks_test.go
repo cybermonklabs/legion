@@ -53,21 +53,19 @@ func twoTasksOnMain(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// A merge-state read names the pull request it is of by its issue and its task, the task its
-// branch holds (record.PullRequest.Task), so the daemon reads that pull request and no other
-// task's. LEGION-209's tasks a and b each have a pull request open on main (twoTasksOnMain: a's
-// #41, b's #42). A synchronize of a's #41 moves its head, which owes a read: the engine asks
-// ReadMergeState for LEGION-209 and task a (askMergeState). A push onto main owes a read of both:
-// the engine asks one BaseRead of each, a's with task a and b's with task b (basePush).
+// A merge-state read names the pull request it is of by its issue and its branch, the record's key
+// for it, so the daemon reads that pull request and no other of the issue. LEGION-209's tasks a
+// and b each have a pull request open on main (twoTasksOnMain: a's #41 on legion/LEGION-209, b's
+// #42 on legion/LEGION-209.b). A synchronize of a's #41 moves its head, which owes a read: the
+// engine asks ReadMergeState for LEGION-209 on a's branch (askMergeState). A push onto main owes a
+// read of both: the engine asks one BaseRead of each, on its own branch (basePush).
 //
-// The faults it catches are a read named by its issue alone, which the daemon answers with a task
-// of its own choosing: askMergeState passing the zero TaskID, so the synchronize of #41 asks for
-// LEGION-209 and no task; and basePush passing the zero TaskID, so the push asks two reads of
-// LEGION-209 and no task, which the daemon's batch holds as one.
-func TestAMergeStateReadNamesThePullRequestsOwnTask(t *testing.T) {
+// The faults it catches are a read named by its issue alone, which the daemon answers with a pull
+// request of its own choosing: askMergeState passing no branch, so the synchronize of #41 asks for
+// LEGION-209 and no branch; and basePush passing no branch, so the push asks two reads of
+// LEGION-209 and no branch, which the daemon's batch holds as one.
+func TestAMergeStateReadNamesThePullRequestsOwnBranch(t *testing.T) {
 	t.Parallel()
-	a, _ := record.TaskOf("a")
-	b, _ := record.TaskOf("b")
 	// The handlers run in a fact's transaction (factTx) rather than through Apply, as the other
 	// tests of a plan of several tasks do: Apply walks the issue's plan after the handler, and the
 	// walk refuses a plan of several tasks in this release.
@@ -76,21 +74,18 @@ func TestAMergeStateReadNamesThePullRequestsOwnTask(t *testing.T) {
 		pool := migratedPool(t)
 		twoTasksOnMain(t, pool)
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		type read struct {
-			issue string
-			task  record.TaskID
-		}
+		type read struct{ issue, branch string }
 		var asked []read
-		engine.cfg.ReadMergeState = func(issue string, task record.TaskID) { asked = append(asked, read{issue: issue, task: task}) }
+		engine.cfg.ReadMergeState = func(issue, branch string) { asked = append(asked, read{issue: issue, branch: branch}) }
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.askMergeState(ctx, tx, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 41,
 				Branch: "legion/LEGION-209", HeadSHA: "head-a2"})
 		})
-		if want := []read{{issue: "LEGION-209", task: a}}; !slices.Equal(asked, want) {
-			t.Fatalf("the synchronize of a's #41 asked for reads of %+v, want one of LEGION-209's task a", asked)
+		if want := []read{{issue: "LEGION-209", branch: "legion/LEGION-209"}}; !slices.Equal(asked, want) {
+			t.Fatalf("the synchronize of a's #41 asked for reads of %+v, want one of LEGION-209 on a's branch legion/LEGION-209", asked)
 		}
 	})
-	t.Run("a push onto main asks a read of each pull request with its own task", func(t *testing.T) {
+	t.Run("a push onto main asks a read of each pull request on its own branch", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		twoTasksOnMain(t, pool)
@@ -101,9 +96,9 @@ func TestAMergeStateReadNamesThePullRequestsOwnTask(t *testing.T) {
 			_, err := engine.basePush(ctx, tx, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-moved"})
 			return err
 		})
-		slices.SortFunc(asked, func(x, y BaseRead) int { return strings.Compare(x.Task.String(), y.Task.String()) })
-		if want := []BaseRead{{Issue: "LEGION-209", Task: a}, {Issue: "LEGION-209", Task: b}}; !slices.Equal(asked, want) {
-			t.Fatalf("the push onto main asked for reads of %+v, want one of LEGION-209's task a and one of its task b", asked)
+		slices.SortFunc(asked, func(x, y BaseRead) int { return strings.Compare(x.Branch, y.Branch) })
+		if want := []BaseRead{{Issue: "LEGION-209", Branch: "legion/LEGION-209"}, {Issue: "LEGION-209", Branch: "legion/LEGION-209.b"}}; !slices.Equal(asked, want) {
+			t.Fatalf("the push onto main asked for reads of %+v, want one of LEGION-209 on a's branch and one on b's", asked)
 		}
 	})
 }

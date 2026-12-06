@@ -375,17 +375,17 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
-	// mergeStates is each pull request (mergeTarget: its issue and its task) a fact owes a read of
+	// mergeStates is each pull request (mergeTarget: its issue and its branch) a fact owes a read of
 	// GitHub's merge state (queueMergeState, the engine's Config.ReadMergeState: a review with
 	// unresolved GitHub state or a head move on an active issue), each the start read
 	// found GitHub still computing (readIssuesAtStart), and each a second read of a conflicting head
 	// left reading no answer (queueMergeStateFollow), that readMergeStates has not started a ladder
-	// for yet, in the order of their issues and tasks (compareMergeTargets); mergeStateQueued is
+	// for yet, in the order of their issues and branches (compareMergeTargets); mergeStateQueued is
 	// what each of them asked for, the pull request its ladder hands to the reads of its base, as
 	// the read that handed it over held it, or nil for a climb (queueMergeStateFollow); and
 	// mergeStateRunning each pull request whose ladder is still climbing (mergeStateRun), which is
 	// why a second fact of a pull request already being read starts no second ladder, and why a
-	// fact of another task's pull request of the same issue starts a ladder of its own.
+	// fact of another pull request of the same issue starts a ladder of its own.
 	// mergeStateRetry is how long a ladder waits between reads of a state GitHub answers
 	// `unknown` for, the unit the reads after a ladder wait in, and how long the outbox's
 	// merge-queue read and second conflict read wait before they read again (mergeStateWait, which

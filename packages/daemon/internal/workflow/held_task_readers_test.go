@@ -30,8 +30,9 @@ import (
 //     one with no start queued at either step's phase is stranded; and so is a stopped step of the
 //     run whatever the issue's own hold, so a's failed tester stopped beside b's implementer is
 //     stranded.
-//   - A settlement wakes the owner of an acceptance no hold holds (taskAtAcceptance,
-//     record.Issue.TaskWorksAt), whatever hold of another phase the issue stands in.
+//   - A settlement wakes the owner of an acceptance no hold holds, of its own task's pull request
+//     (taskAtAcceptance, record.Issue.TaskWorksAt) and of a pull request that reaches the whole
+//     issue (issueAtAcceptance), whatever hold of another phase the issue stands in.
 //   - The restart of a failed owner reads the task that stands at its acceptance by the task rule, on
 //     that task's copy, and the run's stopped tasks (restartFailedOwner, ownersAcceptanceOf,
 //     stoppedAtAcceptance): a's owner starts again while b works its implementer's step, and not

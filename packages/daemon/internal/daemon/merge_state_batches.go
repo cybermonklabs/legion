@@ -19,7 +19,7 @@ import (
 
 // baseRead is one base's batch of merge-state reads (workflowRuntime.baseReads): the repository
 // as GitHub serves it and the base branch; owed, each pull request on that base owed a read, by
-// its target (mergeTarget: its issue and its task, so two pull requests of one issue on one base
+// its target (mergeTarget: its issue and its branch, so two pull requests of one issue on one base
 // are two places), at its place (baseOwed); climb, whether a request for a climb arrived since the
 // ladder last took one up (baseLadderNext); and wake, which tells a follow's wait that the batch
 // changed, so that it checks again whether a climb was asked, nothing is owed any more, or a read
@@ -80,7 +80,7 @@ func baseReadKey(repo ghrepo.Repository, base string) string {
 // queueBaseMergeStates is what the workflow asks for on the commit of a push to base of repo
 // (workflow's basePush, the engine's Config.ReadBaseMergeStates): a read of GitHub's merge state
 // for each of reads, the pull requests on that base the push owes a read, each by its issue and
-// its task (workflow.BaseRead, mergeTarget), which a push onto the base can turn behind or
+// its branch (workflow.BaseRead, mergeTarget), which a push onto the base can turn behind or
 // conflicting with it while GitHub sends no event of the pull request itself. They are read in one
 // batch, a climb of the base's reads (queueBaseReads): GraphQL queries of baseReadChunk pull
 // requests each, asked for by number,
@@ -97,7 +97,7 @@ func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workfl
 	}
 	requests := make([]baseRequest, len(reads))
 	for i, read := range reads {
-		requests[i] = baseRequest{target: mergeTarget{issue: read.Issue, task: read.Task}, once: read.Once}
+		requests[i] = baseRequest{target: mergeTarget{issue: read.Issue, branch: read.Branch}, once: read.Once}
 	}
 	w.queueBaseReads(w.repositories.serving(repository), base, requests, true)
 }
@@ -492,8 +492,8 @@ type baseReading struct {
 // readBase reads key's batch once: each owed pull request in a climb, and each other one due on its
 // ladder, none before it is due.
 //
-// It first reads each target's own record (targetRecord): the record of its task, or of the pull
-// request that names no task, never of the task another read of the issue would select, so two
+// It first reads each target's own row, the row of its branch (issueRecordOnBranch), whatever task
+// that branch holds or none, never the pull request another read of the issue would select, so two
 // pull requests of one issue on the base are each read and answered on their own. One whose
 // record no longer holds its pull request open, or holds it at another head than the one its reads
 // follow with no climb asked since, leaves the batch unread, logged as the end of its reads when it
@@ -524,10 +524,10 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 		if !place.climb && place.due.After(now) {
 			continue
 		}
-		recorded, err := w.targetRecord(ctx, target)
+		recorded, err := issueRecordOnBranch(ctx, w.pool, w.records, target.issue, target.branch)
 		if err != nil {
 			if ctx.Err() == nil {
-				w.log.Warn("github: read the record of a pull request owed a merge-state read", "issue", target.issue, "task", target.task.String(), "error", err)
+				w.log.Warn("github: read the record of a pull request owed a merge-state read", "issue", target.issue, "branch", target.branch, "error", err)
 			}
 			w.missed(key, target, place, 0, place.alone, true)
 			continue
@@ -535,7 +535,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 		pr := recorded.pullRequest()
 		if pr == nil || pr.State != record.PullRequestOpen || (place.head != "" && pr.HeadSHA != place.head && !place.climb) {
 			if !place.climb {
-				w.log.Info(followEndLine, "issue", target.issue, "task", target.task.String(), "head", place.head, "attempt", place.attempt+1,
+				w.log.Info(followEndLine, "issue", target.issue, "branch", target.branch, "head", place.head, "attempt", place.attempt+1,
 					"wait", place.waitBefore(w.mergeStateWait()))
 			}
 			w.leaveBase(key, target, place.asked)
@@ -667,7 +667,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		node, ok := got.answers[r.pr.Number]
 		if !ok {
 			w.log.Warn("github: GitHub answered nothing for a pull request owed a merge-state read",
-				"issue", r.target.issue, "task", r.target.task.String(), "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
+				"issue", r.target.issue, "branch", r.target.branch, "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
 			w.sendBack(ctx, key, r, 0, r.owed.alone, false)
 			continue
 		}
@@ -677,7 +677,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("github: the record did not take GitHub's merge state for a pull request owed a merge-state read",
-					"issue", r.target.issue, "task", r.target.task.String(), "head", r.pr.HeadSHA, "repo", repo.String(), "pullRequest", r.pr.Number,
+					"issue", r.target.issue, "branch", r.target.branch, "head", r.pr.HeadSHA, "repo", repo.String(), "pullRequest", r.pr.Number,
 					"answered", string(state), "error", err)
 			}
 			w.missed(key, r.target, r.owed, 0, false, false)
@@ -686,7 +686,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		next := w.nextPlace(r.owed, r.pr.HeadSHA, got.readAt, 0)
 		next.alone = false
 		if !r.owed.climb {
-			w.log.Info(followReadLine, "issue", r.target.issue, "task", r.target.task.String(), "head", r.pr.HeadSHA, "attempt", next.attempt,
+			w.log.Info(followReadLine, "issue", r.target.issue, "branch", r.target.branch, "head", r.pr.HeadSHA, "attempt", next.attempt,
 				"wait", r.owed.waitBefore(w.mergeStateWait()), "answered", string(state))
 		}
 		switch {
@@ -698,7 +698,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			w.leaveBase(key, r.target, r.owed.asked)
 		case answer.Base.Ref != "" && answer.Base.Ref != base:
 			w.log.Info("github: GitHub holds a pull request owed a merge-state read on another base; its reads go on there",
-				"issue", r.target.issue, "task", r.target.task.String(), "repo", repo.String(), "base", base, "now", answer.Base.Ref)
+				"issue", r.target.issue, "branch", r.target.branch, "repo", repo.String(), "base", base, "now", answer.Base.Ref)
 			w.moveBase(key, r.target, next, repo, answer.Base.Ref)
 		default:
 			w.setOwed(key, r.target, r.owed.asked, next)
@@ -748,14 +748,14 @@ func (w *workflowRuntime) nextPlace(place baseOwed, head string, at time.Time, a
 // answered.
 func (w *workflowRuntime) missed(key string, target mergeTarget, place baseOwed, after time.Duration, alone, unread bool) {
 	if place.once && !unread {
-		w.log.Warn(onceMissedLine, "issue", target.issue, "task", target.task.String())
+		w.log.Warn(onceMissedLine, "issue", target.issue, "branch", target.branch)
 		w.leaveBase(key, target, place.asked)
 		return
 	}
 	next := w.nextPlace(place, "", time.Now().UTC(), after)
 	next.alone = alone
 	if !place.climb {
-		w.log.Warn(followReadLine, "issue", target.issue, "task", target.task.String(), "head", place.head, "attempt", next.attempt,
+		w.log.Warn(followReadLine, "issue", target.issue, "branch", target.branch, "head", place.head, "attempt", next.attempt,
 			"wait", place.waitBefore(w.mergeStateWait()), "answered", "no answer")
 	}
 	w.setOwed(key, target, place.asked, next)

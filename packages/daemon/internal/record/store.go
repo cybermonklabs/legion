@@ -1597,7 +1597,7 @@ func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue strin
 }
 
 func (s *Postgres) PullRequestNamingNoTask(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	pr, err := pullRequestWhere(ctx, tx, issue, "", func(pr PullRequest) bool { return pr.Task == "" })
+	pr, err := pullRequestWhere(ctx, tx, issue, "", PullRequest.NamesNoTask)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request of %s that names no task: %w", issue, err)
 	}
@@ -3336,7 +3336,7 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 	task, _ := stored.TaskOfBranch(pr.Issue, pr.Branch)
 	pr.Task = task.String()
 	merging, ok := stored.MergingTask()
-	pr.merges = len(stored.Tasks) == 0 || ok && task == merging
+	pr.merges, pr.planned = len(stored.Tasks) == 0 || ok && task == merging, len(stored.Tasks) > 0
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
 		return nil, fmt.Errorf("decode failing checks: %w", err)
 	}

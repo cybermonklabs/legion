@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -87,8 +86,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 			return intake.Result{}, err
 		}
 		if read {
-			task, _ := record.TaskOf(own.Task)
-			owed = append(owed, BaseRead{Issue: own.Issue, Task: task, Once: classify.MergeStateReadOnce(*issue)})
+			owed = append(owed, BaseRead{Issue: own.Issue, Branch: own.Branch, Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}
 	if len(owed) > 0 {
@@ -99,14 +97,13 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 }
 
 // BaseRead identifies a pull request for a read of its merge state in its base's batch
-// (Config.ReadBaseMergeStates): its issue and its task, the task its branch holds
-// (record.PullRequest.Task, through record.TaskOf), the zero TaskID for a pull request whose
-// branch names no plan task, so two pull requests of one issue on one base are two reads. Once
-// asks for a single read rather than a ladder of reads (classify.MergeStateReadOnce). GitHub
-// answers unknown for a head in the merge queue, and that answer needs no follow-up when Once is
-// set.
+// (Config.ReadBaseMergeStates): its issue and its branch, the record's key for it
+// (record.Store.PutPullRequest), which names one pull request whatever task the branch holds or
+// none, so two pull requests of one issue on one base are two reads. Once asks for a single read
+// rather than a ladder of reads (classify.MergeStateReadOnce). GitHub answers unknown for a head in
+// the merge queue, and that answer needs no follow-up when Once is set.
 type BaseRead struct {
-	Issue string
-	Task  record.TaskID
-	Once  bool
+	Issue  string
+	Branch string
+	Once   bool
 }

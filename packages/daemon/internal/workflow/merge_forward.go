@@ -282,9 +282,9 @@ func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	var pr *record.PullRequest
 	if task == (record.TaskID{}) {
-		pr, err = askAgainNamingNoTask(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), workers, nil)
+		pr, err = askAgainNamingNoTask(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), workers)
 	} else {
-		pr, err = askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, task, fact.Launch, e.now(), workers, nil)
+		pr, err = askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, task, fact.Launch, e.now(), workers)
 	}
 	if err != nil || pr == nil {
 		return err
@@ -358,9 +358,9 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	}
 	var pr *record.PullRequest
 	if s.plan == nil {
-		pr, err = askAgainNamingNoTask(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), &workers, nil)
+		pr, err = askAgainNamingNoTask(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), &workers)
 	} else {
-		pr, err = askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, s.walk.taskID(), launch, e.now(), &workers, nil)
+		pr, err = askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, s.walk.taskID(), launch, e.now(), &workers)
 	}
 	if err != nil || pr == nil {
 		return err
@@ -467,39 +467,30 @@ func (e *Engine) workerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // that lingers and the pull request of a stopped task of a plan of several (stoppedTaskView) tell
 // nobody.
 // Its callers are a launch's ready (askAgainAtLaunch), of the task the claim of the worker on role's
-// steps works (agentTask); the move into merging (askMergerAtEntry), of the task that moves; each
-// with that claim and the issue's phases rows that claim was read from
-// (workers), which the asked role's worker is read from too; and the end of a row of the ask
-// (MergeForwardAskEnded), of the task of the pull request the row names, with the row's role and the
-// claim the executor's row reached and no rows, which askAgain then reads where it needs them; the
-// executor makes that end without an engine, so askAgain writes the row through store (queueAsk,
-// queuedRow).
-// prs is the caller's read of the issue's task pull requests, nil where askAgain reads them.
+// steps works (agentTask), and the move into merging (askMergerAtEntry), of the task that moves;
+// each with that claim and the issue's phases rows that claim was read from (workers), which the
+// asked role's worker is read from too.
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	task record.TaskID, launch uint64, now time.Time, workers *stepWorkers, prs []record.PullRequest) (*record.PullRequest, error) {
+	task record.TaskID, launch uint64, now time.Time, workers *stepWorkers) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
 	}
-	if prs == nil {
-		var err error
-		if prs, err = store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
-			return nil, err
-		}
+	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
 	}
 	return askAgainForPullRequest(ctx, store, tx, issue, stored, role, token, pullRequestOfTaskIn(prs, task), launch, now, workers)
 }
 
 // askAgainNamingNoTask reads the pull request whose branch names no plan task.
 func askAgainNamingNoTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	launch uint64, now time.Time, workers *stepWorkers, prs []record.PullRequest) (*record.PullRequest, error) {
+	launch uint64, now time.Time, workers *stepWorkers) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
 	}
-	if prs == nil {
-		var err error
-		if prs, err = store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
-			return nil, err
-		}
+	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
 	}
 	return askAgainForPullRequest(ctx, store, tx, issue, stored, role, token, pullRequestNamingNoTaskIn(prs), launch, now, workers)
 }
@@ -629,7 +620,9 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // of the same head and role takes the row's delivery as its own, since the row tells the same merge
 // of the same head.
 //
-// Then, delivered or not, the ask is sent again at launch (askAgain): a launch whose ready came
+// Then, delivered or not, the ask is sent again at launch, on the pull request the row names by
+// its number, whatever task its branch holds or none (askAgainForPullRequest), so the end of one
+// pull request's row never sends the ask of another: a launch whose ready came
 // while the row was still queued sent nothing and left the ask to the row, which reached an earlier
 // launch or none. So each launch is told the ask once, whichever of the row's end and the launch's
 // ready comes first. told is the launch the executor read before the publish: the listener stored
@@ -663,12 +656,7 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err != nil {
 		return false, err
 	}
-	var pr *record.PullRequest
-	if task, named := record.TaskOf(asked.Task); named {
-		pr, err = askAgain(ctx, store, tx, *issue, stored, ask.Role, token, task, launch, now, nil, prs)
-	} else {
-		pr, err = askAgainNamingNoTask(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil, prs)
-	}
+	pr, err := askAgainForPullRequest(ctx, store, tx, *issue, stored, ask.Role, token, asked, launch, now, nil)
 	return pr != nil, err
 }
 
@@ -1120,9 +1108,11 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task record.TaskID) *record.P
 	return nil
 }
 
-// pullRequestNamingNoTaskIn reads the first pull request whose branch names no plan task.
+// pullRequestNamingNoTaskIn reads the pull request a read naming no task reads among prs
+// (record.PullRequest.NamesNoTask): the issue's own for a run with no plan rows, else the first
+// on a branch no task of the plan holds.
 func pullRequestNamingNoTaskIn(prs []record.PullRequest) *record.PullRequest {
-	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == "" }); at >= 0 {
+	if at := slices.IndexFunc(prs, record.PullRequest.NamesNoTask); at >= 0 {
 		return &prs[at]
 	}
 	return nil

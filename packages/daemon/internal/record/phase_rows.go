@@ -183,9 +183,7 @@ func ArchitectRowOf(rows []PhaseRow) PhaseRow {
 //     is the row of the step it started;
 //   - a read of a plan of one task, all of whose rows stand in that task.
 //
-// Work that names its plan task reads that task's row (TaskRowOf, StepRowOf). A read of a plan of
-// several tasks that names none, the merge-state ladder's, reads the task of the implementer's
-// latest step, which is the task its last start was of.
+// Work that names its plan task reads that task's row (TaskRowOf, StepRowOf).
 func RowNamingNoTask(rows []PhaseRow, role claim.Role) PhaseRow {
 	return latestRowOf(rows, role)
 }

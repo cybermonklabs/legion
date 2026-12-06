@@ -50,9 +50,8 @@ func (s TaskScope) Task() record.TaskID { return s.walk.taskID() }
 // keeps the start it holds (waitsByTask), which steps a CI settlement tells and wakes
 // (settlementReach), where a completion is keyed and judged (api's handoffPosition), which task's
 // branch the start read looks a missing pull request up on (record's
-// HandedOffWithoutOpenOrMergedPullRequest), whether the per-issue read reads the implementer's
-// phases row to judge a task (daemon's implementerDecides), and the refusal of a plan of several
-// tasks at its registration (plan.Supported).
+// HandedOffWithoutOpenOrMergedPullRequest), and the refusal of a plan of several tasks at its
+// registration (plan.Supported).
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // waitsByTask is the one rule of where the move of s's task into awaiting_children writes the start

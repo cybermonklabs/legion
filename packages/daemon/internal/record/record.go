@@ -1921,9 +1921,12 @@ type PullRequest struct {
 	// the task "". A plan that holds no task that merges has no such row. MergePullRequest and
 	// PullRequestsOf read the first such row of the issue by branch.
 	merges bool
-	Repo   string
-	Number int
-	Branch string
+	// planned says whether the issue has plan rows at its generation, read with Task and never
+	// stored (NamesNoTask).
+	planned bool
+	Repo    string
+	Number  int
+	Branch  string
 	// Base is the branch the pull request's head merges into, as GitHub's pull-request webhook
 	// names it (`base_ref`) and the daemon's own read of the pull request names it (`base.ref`);
 	// "" is a pull request recorded before the daemon kept the base, which the next read fills. A
@@ -2228,6 +2231,14 @@ type PullRequest struct {
 	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
+}
+
+// NamesNoTask says whether pr is the pull request a read that names no task reads: for a run with
+// no plan rows, every row of which names no task, the issue's own, on its branch
+// (claim.IssueBranch), so an earlier generation's open row on another branch is none; for an issue
+// with plan rows, a row on a branch no task of the plan holds (Task "").
+func (pr PullRequest) NamesNoTask() bool {
+	return pr.Task == "" && (pr.planned || pr.Branch == claim.IssueBranch(pr.Issue))
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
@@ -3586,10 +3597,10 @@ type Store interface {
 	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
 	// (PullRequest.Task), nil for none and for the zero TaskID, which names no task.
 	PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue string, task TaskID) (*PullRequest, error)
-	// PullRequestNamingNoTask is the pull request of issue whose branch names no plan task
-	// (PullRequest.Task ""), nil for none: the pull request of an issue with no plan rows, or one on
-	// a branch no task of the plan holds (StoredPlan.TaskOfBranch); of several, the first in branch
-	// order, which puts the issue's own branch first.
+	// PullRequestNamingNoTask is the pull request a read that names no task reads
+	// (PullRequest.NamesNoTask), nil for none: of an issue with no plan rows its own, on the
+	// issue's branch, and no other row; of an issue with plan rows the first in branch order on a
+	// branch no task of the plan holds (StoredPlan.TaskOfBranch).
 	PullRequestNamingNoTask(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// MergePullRequest is the pull request of the task of issue that merges: the task of the plan
 	// at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the issue

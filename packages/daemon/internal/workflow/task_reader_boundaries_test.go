@@ -120,7 +120,7 @@ func TestAKeyedWorkersLaunchAsksTheMergeOfItsOwnTaskAgain(t *testing.T) {
 			return err
 		}
 		b, _ := record.TaskOf("b")
-		_, err = askAgain(ctx, engine.store, tx, *issue, stored, claim.RoleTester, key, b, 2, engine.now(), nil, nil)
+		_, err = askAgain(ctx, engine.store, tx, *issue, stored, claim.RoleTester, key, b, 2, engine.now(), nil)
 		return err
 	})
 	want := []record.MergeForwardMessage{sentAgain(otherRoleMessage(claim.RoleImplementer, record.MergeForwardAsk), 2)}

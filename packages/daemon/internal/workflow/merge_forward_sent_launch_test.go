@@ -92,6 +92,32 @@ func TestAnAskRowEndedUndeliveredLeavesItsLaunchToBeToldAgain(t *testing.T) {
 	}
 }
 
+// The end of a row sends the ask again on the pull request the row names by its number, whatever
+// task its branch holds or none. LEGION-208, a run with no plan rows, has its row of #42 sent again
+// at launch 2 (sentAgainAtLaunch2); #42 stands on legion/LEGION-208.b, a branch no task holds, as
+// an earlier generation's task left it, beside #41 open on the issue's own branch with no ask, and
+// neither names a task. The row ends undelivered at launch 2, so the end sends #42's ask to launch
+// 2 once more.
+//
+// The fault it catches is the end reading the issue's first pull request that names no task
+// (askAgainNamingNoTask) in place of the one its row names: #41, which owes no merge, so launch 2
+// is never told #42's ask.
+func TestAnAskRowsEndAsksAgainOnThePullRequestItNames(t *testing.T) {
+	t.Parallel()
+	pool := sentAgainAtLaunch2(t)
+	if _, err := pool.Exec(t.Context(), "update pull_requests set branch = 'legion/LEGION-208.b' where issue = 'LEGION-208' and number = 42"); err != nil {
+		t.Fatalf("move #42 onto a branch no task holds: %v", err)
+	}
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 41,
+		Branch: "legion/LEGION-208", HeadSHA: "other-head", Failing: []string{}})
+	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, 2)
+	why := record.ConflictRequiresCurrent
+	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the undelivered end the merge-forward messages are %+v, want %+v: launch 2 is told #42's ask", got, want)
+	}
+}
+
 // The row sent again at launch 2 is delivered and its end names no launch told. It is still taken
 // as told to the launch it was sent at: the record's ask names launch 2, and the end sends launch 2
 // nothing more. Recording nothing for it would send the ask to launch 2 again at this end, and at

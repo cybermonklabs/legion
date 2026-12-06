@@ -1,5 +1,7 @@
 package record
 
+import "log/slog"
+
 // TaskID names one plan task of an issue's run (StoredPlan's task id, RunningStep.Task): the task
 // whose step a role's claim, a start, a delivery or a phases row is about. A role, an agent or a
 // claim never names that step alone: one claim serves each role of an issue
@@ -23,6 +25,10 @@ func TaskOf(id string) (TaskID, bool) {
 
 // String is the task's id, as the store and the wire write it, "" for the zero TaskID.
 func (t TaskID) String() string { return t.id }
+
+// LogValue is the task's id as a string, "" for the zero TaskID: what a log line that names a task
+// carries in place of the struct, whose one field is unexported.
+func (t TaskID) LogValue() slog.Value { return slog.StringValue(t.id) }
 
 // TaskID is the task whose step s is. A running step always names its task: a run with no plan
 // rows runs plan.DefaultTask (RunningOf).
