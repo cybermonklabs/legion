@@ -2512,7 +2512,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureLoginSecret:          getenv("BROKER_AZURE_LOGIN_SECRET"),
-		AzureIssuer:               getenv("BROKER_AZURE_ISSUER"),
+		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
 		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
 		SignInOff:                 signInOff,

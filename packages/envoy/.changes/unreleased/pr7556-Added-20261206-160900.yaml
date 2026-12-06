@@ -16,12 +16,13 @@ body: |-
   `create` on `serviceaccounts` and `create` on `serviceaccounts/token` in that namespace. Those
   calls retry under the minters' one retry budget and are counted in
   `broker_mint_attempts_total` under the type `azure-login`, where the first release's `404` to
-  the get counts as a `refused` attempt. The new setting `BROKER_AZURE_ISSUER` names the issuer
-  of the cluster's tokens: the broker refuses to start on a set value that is not an absolute
-  `https` URL or that holds a user name, a password, a query or a fragment; while it is empty,
-  every such release is refused with no call; and a token whose `iss` is not exactly that value
-  is refused, and nothing is released. The secret `BROKER_AZURE_LOGIN_SECRET` names, and each
-  profile of it, keeps the broker's projected token at human tier, with no Kubernetes call.
+  the get, and a `409` to a create another release made first, each count as a `refused` attempt.
+  The new setting `BROKER_AZURE_ISSUER` names the issuer of the cluster's tokens: the broker
+  refuses to start on a set value that is not an absolute `https` URL or that holds a user name,
+  a password, a query or a fragment; while it is empty, every such release is refused with no
+  call; and a token whose `iss` is not exactly that value is refused, and nothing is released.
+  The secret `BROKER_AZURE_LOGIN_SECRET` names, and each profile of it, keeps the broker's
+  projected token at human tier, with no Kubernetes call.
 time: 2026-12-06T16:09:00Z
 custom:
     Issue: pr7556

@@ -162,6 +162,14 @@ type kubernetesTokenRequestSpec struct {
 	ExpirationSeconds int64    `json:"expirationSeconds"`
 }
 
+// azureTokenRequestBody is every TokenRequest's body: Entra's exchange audience and an hour,
+// the same for each mint, so it is marshalled once. Marshalling a struct of strings and an
+// integer cannot fail, so its error is dropped.
+var azureTokenRequestBody, _ = json.Marshal(kubernetesTokenRequest{
+	APIVersion: "authentication.k8s.io/v1", Kind: "TokenRequest",
+	Spec: kubernetesTokenRequestSpec{Audiences: []string{azureTokenAudience}, ExpirationSeconds: azureTokenSeconds},
+})
+
 // kubernetesTokenAnswer is the part of the TokenRequest API's answer the minter reads: the token
 // and its expiry, RFC 3339, as Kubernetes writes a timestamp.
 type kubernetesTokenAnswer struct {
@@ -223,12 +231,7 @@ func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest
 	if err != nil {
 		return Minted{}, err
 	}
-	// Marshalling a struct of strings and an integer cannot fail, so its error is dropped.
-	asked, _ := json.Marshal(kubernetesTokenRequest{
-		APIVersion: "authentication.k8s.io/v1", Kind: "TokenRequest",
-		Spec: kubernetesTokenRequestSpec{Audiences: []string{azureTokenAudience}, ExpirationSeconds: azureTokenSeconds},
-	})
-	payload, err := cluster.call(ctx, mint, http.MethodPost, account+"/token", asked, "create the Azure login's ServiceAccount token", http.StatusCreated)
+	payload, err := cluster.call(ctx, mint, http.MethodPost, account+"/token", azureTokenRequestBody, "create the Azure login's ServiceAccount token", http.StatusCreated)
 	if err != nil {
 		return Minted{}, err
 	}

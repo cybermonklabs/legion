@@ -13,36 +13,29 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// DefaultKubernetesTokenFile is the token Kubernetes mounts in every pod for the pod's own
+// defaultKubernetesTokenFile is the token Kubernetes mounts in every pod for the pod's own
 // ServiceAccount, which the broker presents to the cluster's API.
-const DefaultKubernetesTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+const defaultKubernetesTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
-// DefaultKubernetesCAFile is the CA bundle Kubernetes mounts beside that token, which signs the
+// defaultKubernetesCAFile is the CA bundle Kubernetes mounts beside that token, which signs the
 // cluster API's serving certificate.
-const DefaultKubernetesCAFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+const defaultKubernetesCAFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
 // KubernetesAPI is how the minter reaches the cluster's API as a pod does: the address in
 // KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT (read through Getenv), the pod's mounted
 // ServiceAccount token (TokenFile, sent as "Authorization: Bearer <token>") and the cluster's CA
 // bundle (CAFile, PEM). All three are read again at each mint, so a rotated token or CA is used.
 // The base URL is "https://" + net.JoinHostPort(host, port). A nil Getenv is os.Getenv, and an
-// empty file is its default (DefaultKubernetesTokenFile, DefaultKubernetesCAFile), so a zero
-// value is the pod's own as InClusterKubernetes is.
+// empty file is the one Kubernetes mounts in every pod, so the zero value is the pod's own, which
+// cmd/cipherd passes; a test names its own.
 type KubernetesAPI struct {
 	Getenv    func(string) string
 	TokenFile string
 	CAFile    string
-}
-
-// InClusterKubernetes is the pod's own: os.Getenv and the two default files. cmd/cipherd passes
-// it.
-func InClusterKubernetes() *KubernetesAPI {
-	return &KubernetesAPI{Getenv: os.Getenv, TokenFile: DefaultKubernetesTokenFile, CAFile: DefaultKubernetesCAFile}
 }
 
 // kubernetesConnection is the cluster's API as one mint reaches it: its base URL, the pod's
@@ -72,7 +65,7 @@ func (k *KubernetesAPI) connect() (*kubernetesConnection, error) {
 	if host == "" || port == "" {
 		return nil, fmt.Errorf("%w: the cluster's API address is not set (KUBERNETES_SERVICE_HOST, KUBERNETES_SERVICE_PORT)", ErrMintUpstream)
 	}
-	data, err := os.ReadFile(cmp.Or(k.TokenFile, DefaultKubernetesTokenFile))
+	data, err := os.ReadFile(cmp.Or(k.TokenFile, defaultKubernetesTokenFile))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the broker pod's Kubernetes ServiceAccount token file", ErrMintUpstream)
 	}
@@ -80,7 +73,7 @@ func (k *KubernetesAPI) connect() (*kubernetesConnection, error) {
 	if token == "" {
 		return nil, fmt.Errorf("%w: the broker pod's Kubernetes ServiceAccount token file is empty", ErrMintUpstream)
 	}
-	authority, err := os.ReadFile(cmp.Or(k.CAFile, DefaultKubernetesCAFile))
+	authority, err := os.ReadFile(cmp.Or(k.CAFile, defaultKubernetesCAFile))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the cluster's CA file", ErrMintUpstream)
 	}
@@ -88,14 +81,10 @@ func (k *KubernetesAPI) connect() (*kubernetesConnection, error) {
 	if !pool.AppendCertsFromPEM(authority) {
 		return nil, fmt.Errorf("%w: the cluster's CA file holds no PEM certificate", ErrMintUpstream)
 	}
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
-		Proxy:               nil,
-		DialContext:         dialer.DialContext,
-		TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout: 10 * time.Second,
-		ForceAttemptHTTP2:   true,
-	}
+	// The minters' own transport settings, with the cluster's CA as the one root and no proxy.
+	transport := newOwnTransport()
+	transport.Proxy = nil
+	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	return &kubernetesConnection{
 		base:   "https://" + net.JoinHostPort(host, port),
 		token:  token,

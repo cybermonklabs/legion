@@ -243,7 +243,7 @@ type kubernetesStand struct {
 	tokenStatus int
 	tokenAnswer string
 	calls       []kubernetesCall
-	issued      []string
+	lastToken   string
 }
 
 func newKubernetesStand(t *testing.T) *kubernetesStand {
@@ -300,10 +300,7 @@ func (s *kubernetesStand) recorded() []kubernetesCall {
 func (s *kubernetesStand) lastIssued() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.issued) == 0 {
-		return ""
-	}
-	return s.issued[len(s.issued)-1]
+	return s.lastToken
 }
 
 func (s *kubernetesStand) serve(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +380,7 @@ func (s *kubernetesStand) token(name string, raw []byte) (int, string) {
 	}
 	expires := kubernetesNow.Add(time.Duration(request.Spec.ExpirationSeconds) * time.Second)
 	token := clusterToken(s.issuer, azureSubject(name), request.Spec.Audiences, expires)
-	s.issued = append(s.issued, token)
+	s.lastToken = token
 	answer, _ := json.Marshal(map[string]any{
 		"apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest",
 		"status": map[string]string{"token": token, "expirationTimestamp": expires.Format(time.RFC3339)},
@@ -592,9 +589,9 @@ func TestTheStandInTrustsOnlyItsSubject(t *testing.T) {
 // TestEachAzureSecretMintsItsOwnSubject: an azure-login secret that BROKER_AZURE_LOGIN_SECRET does
 // not name mints a token of its own ServiceAccount, named as the stored secret, at either tier,
 // and a profile of it under another name mints its source's. Each release holds the four fields
-// of today with the stored identity; its token is for Entra's exchange audience and lives the
-// hour the TokenRequest asks for; and it signs in to its own secret's identity and not to the
-// other secret's.
+// tenant_id, client_id, federated_token and expires_at, with the stored identity; its token is for
+// Entra's exchange audience and lives the hour the TokenRequest asks for; and it signs in to its
+// own secret's identity and not to the other secret's.
 func TestEachAzureSecretMintsItsOwnSubject(t *testing.T) {
 	file, projected := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t)
