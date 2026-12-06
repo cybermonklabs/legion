@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"cmp"
+	"fmt"
 	"math/big"
 	"slices"
 	"strings"
@@ -28,8 +29,10 @@ type Row struct {
 	// transpiles and Apalache checks, counted as the deep budget counts them without simulation,
 	// and each simulation at the depth's simulate timeout.
 	Bound *big.Int
-	// Continues reports a row whose every check is a TLC run, which continues from TLC's checkpoint
-	// in the row's next build Job; stays says why a row that does not cannot.
+	// Continues reports a row that continues across build Jobs: each of its TLC checks continues
+	// from TLC's checkpoint in the row's next Job, and each other check, a simulation or an
+	// Apalache run, fits in one Job alone with the setup, so the row's Jobs run it whole; stays
+	// names the check that keeps a row that does not.
 	Continues bool
 	stays     string
 }
@@ -166,18 +169,29 @@ func (r *Row) complete(config, depth object, props []property, faults []fault) {
 	r.Bound = runsBudget(depth, runs)
 	// A simulated baseline's hold runs in its group's one simulation, and alone after a violation
 	// that left it undecided, so each such hold counts one simulation.
-	simulations := int64(len(r.Simulate) + observations)
-	r.Bound.Add(r.Bound, new(big.Int).Mul(big.NewInt(simulations), big.NewInt(int64(SimulateBound(depth.obj("simulate").text("timeout"))))))
-	apalache := slices.ContainsFunc(runs, func(run tlcRun) bool { return run.apalache })
-	r.Continues = !apalache && simulations == 0
-	switch {
-	case apalache && simulations != 0:
-		r.stays = "it runs Apalache and simulations"
-	case apalache:
-		r.stays = "it runs Apalache"
-	case simulations != 0:
-		r.stays = "it runs simulations"
+	simulation := SimulateBound(depth.obj("simulate").text("timeout"))
+	r.Bound.Add(r.Bound, new(big.Int).Mul(big.NewInt(int64(len(r.Simulate)+observations)), big.NewInt(int64(simulation))))
+	// A check that is not a TLC run cannot continue from a checkpoint, so it must run whole in one
+	// Job, with the setup.
+	fits := func(check string, bound time.Duration) bool {
+		// Subtract setup from the limit: adding it to a valid duration can overflow.
+		if bound <= JobLimit-JobSetup {
+			return true
+		}
+		r.stays = fmt.Sprintf("%s has a %ss bound, which with the %ds setup passes the %ds a Job may run",
+			check, seconds(big.NewInt(int64(bound))), int64(JobSetup/time.Second), int64(JobLimit/time.Second))
+		return false
 	}
+	for _, run := range runs {
+		if run.apalache && !fits("its Apalache check of "+run.check, duration(run.timeout)) {
+			return
+		}
+	}
+	// Every simulated observation has a baseline in Simulate, at the same depth-wide bound.
+	if len(r.Simulate) != 0 && !fits("its simulation of "+r.Simulate[0], simulation) {
+		return
+	}
+	r.Continues = true
 }
 
 // SimulateBound is the bound of each simulation command at a depth whose simulate stage names

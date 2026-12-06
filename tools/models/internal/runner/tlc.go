@@ -147,6 +147,9 @@ func (s *session) removeTree(tree string) {
 		}
 	}
 	cache.mu.Unlock()
+	if ck := s.options.Checkpoints; ck != nil {
+		ck.forget(tree)
+	}
 	os.RemoveAll(tree)
 }
 

@@ -69,12 +69,12 @@ func TestRowsAreSelectorGroupsAndLoneChecksWithTheirFaultsAndBaselines(t *testin
 		// transpiles: each group's entry and the fault tree's two. Two simulations: guard's own
 		// sample and the fault's sample of it.
 		{"holds:fixture.qnt:fixture", []string{"mutex", "guard"}, []string{"no-guard"}, []string{"mutex", "guard", "started"}, []string{"guard"},
-			"3G", 10*time.Minute + 40*time.Second + 90*time.Minute, false},
+			"3G", 10*time.Minute + 40*time.Second + 90*time.Minute, true},
 		{"bothEntered", []string{"bothEntered"}, nil, []string{"bothEntered"}, nil, "1G", 3*time.Minute + 10*time.Second, true},
 		{"holds:fixture.qnt:fixture:altInit:step", []string{"started"}, nil, []string{"started"}, nil, "3G", time.Minute + 10*time.Second, true},
 		{"live", []string{"live"}, nil, []string{"live"}, nil, "1G", 2*time.Minute + 10*time.Second, true},
 		// The property and its fault at its timeout, with no transpile.
-		{"bounded", []string{"bounded"}, []string{"loose"}, []string{"bounded"}, nil, "5G", 14 * time.Minute, false},
+		{"bounded", []string{"bounded"}, []string{"loose"}, []string{"bounded"}, nil, "5G", 14 * time.Minute, true},
 	})
 	// The run of the first row checks guard in both stages, started in exhaustive and the rest of
 	// its own in exhaustive, and runs its fault in exhaustive.
@@ -102,8 +102,10 @@ func TestRowBoundCountsTheDefaultSimulateTimeout(t *testing.T) {
 }
 
 // Each deep row needs a Job route: its bound with the Job's setup within a Job's 86,400s, or a row
-// whose every check is a TLC run, which continues from TLC's checkpoint in the next Job. A row
-// that runs Apalache or a simulation and passes the limit is refused, by name and bound.
+// that continues in the next Job: each of its TLC checks continues from TLC's checkpoint, and each
+// other check, a simulation or an Apalache run, fits in one Job alone with the setup, so the row's
+// Jobs run each whole. A row with a check that does not is refused, by name and bound, naming the
+// check.
 func TestDeepRowsEachNeedAJobRoute(t *testing.T) {
 	f := newFixture(t)
 	deep := f.depth("deep")
@@ -114,18 +116,30 @@ func TestDeepRowsEachNeedAJobRoute(t *testing.T) {
 	if r := f.load().Models()[0].Rows("deep")[0]; r.Name != "holds:fixture.qnt:fixture" || !r.Continues || r.Bound.Cmp(big.NewInt(int64(25*time.Hour+30*time.Minute))) != 0 {
 		t.Fatalf("row %+v", r)
 	}
+	// Two simulations of 23h each, the baseline of guard and the fault's observation of it: their
+	// sum passes a Job, but each fits in one.
 	f.write(fixtureMain, rowsSource)
 	addProperty(f.model, fields{"name": "guard", "kind": "hold"})
-	f.depth("ci")["simulate"].(fields)["seed"] = "0"
-	deep["simulate"] = fields{"samples": 1, "steps": 1}
+	deep["simulate"] = fields{"samples": 1, "steps": 1, "timeout": "23h"}
 	f.fault()["checks"] = []fields{{"property": "guard", "stage": "simulate"}}
-	f.refused("depths.deep", "row holds:fixture.qnt:fixture needs 93000s, with the 1800s Job setup 94800s, past the 86400s a build Job may run, and only a row whose every check is a TLC run continues in another Job: it runs simulations")
+	f.valid(1)
+	if r := f.load().Models()[0].Rows("deep")[0]; !r.Continues || r.Bound.Cmp(big.NewInt(int64(71*time.Hour+30*time.Minute))) != 0 {
+		t.Fatalf("row %+v", r)
+	}
+	deep["simulate"].(fields)["timeout"] = "23h30m1s"
+	f.refused("depths.deep", "row holds:fixture.qnt:fixture needs 261002s, with the 1800s Job setup 262802s, past the 86400s a build Job may run, and it cannot continue in another Job: its simulation of guard has a 84601s bound, which with the 1800s setup passes the 86400s a Job may run")
+	deep["simulate"].(fields)["timeout"] = "2562047h47m16.854775807s"
+	f.refused("depths.deep", "its simulation of guard")
+	deep["simulate"].(fields)["timeout"] = "1m"
 	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m"}
 	f.valid(1)
+	// An Apalache check and its fault, each 23h30m, fit one Job each.
 	addProperty(f.model, fields{"name": "bounded", "kind": "hold", "stage": "exhaustive", "timeout": "23h30m", "quint": fields{"backend": "apalache", "steps": 2}})
+	f.model["faults"] = append(f.model["faults"].([]fields), fields{"name": "loose", "patch": loosePatch, "violates": "bounded"})
+	f.write(loosePatch, "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -8,3 +8,3 @@\n   invariant guard = true\n-  val bounded = true\n+  val bounded = false\n   val started = true\n")
 	f.valid(1)
 	f.prop(3)["timeout"] = "23h30m1s"
-	f.refused("depths.deep", "row bounded needs 84601s, with the 1800s Job setup 86401s, past the 86400s a build Job may run, and only a row whose every check is a TLC run continues in another Job: it runs Apalache")
+	f.refused("depths.deep", "row bounded needs 169202s, with the 1800s Job setup 171002s, past the 86400s a build Job may run, and it cannot continue in another Job: its Apalache check of bounded has a 84601s bound, which with the 1800s setup passes the 86400s a Job may run")
 }
 
 // A property bound to exhaustive names its own JVM heap with the stage heap's syntax; the holds

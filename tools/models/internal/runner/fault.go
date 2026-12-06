@@ -204,7 +204,12 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		default:
-			row = q.row(p.Name, "fault", q.ownTimeout(p, f), noResult(unpatched))
+			// A baseline the run left to the row's next Job leaves the fault to it too.
+			detail, ok := s.leftToNextJob(q.base)
+			if !ok {
+				detail = unpatched
+			}
+			row = q.row(p.Name, "fault", q.ownTimeout(p, f), noResult(detail))
 			row.Fault = f.Name
 		}
 		if follows && !q.tlc() {

@@ -18,14 +18,17 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// Checkpoints is where a row's TLC runs continue across build Jobs (run --checkpoint-dir): a
+// Checkpoints is where a row's checks continue across build Jobs (run --checkpoint-dir): a
 // directory the row's Job mounts from the build bucket, one for each row and commit. Each TLC run
 // of the row checkpoints into its local metadir every Every minutes, and each checkpoint TLC
 // completes is copied here while TLC is stopped. A later run of the same row and commit recovers
-// the checkpoint of the same check (-recover); a check that ended in an earlier Job is read from
-// here and not run again; and a check's runs in all the row's Jobs share its one bound.
+// the checkpoint of the same check (-recover); a check of any kind that ended in an earlier Job is
+// read from here and not run again; a check that is not a TLC run, which cannot continue from a
+// checkpoint, starts only where the Job's own time has room for its whole bound; and a check's
+// runs in all the row's Jobs share its one bound.
 type Checkpoints struct {
 	Dir                       string
 	Model, Depth, Row, Commit string
@@ -33,8 +36,9 @@ type Checkpoints struct {
 	Deadline                  time.Time // The Job's end; zero lets each check run to its bound.
 
 	mu      sync.Mutex
-	longest time.Duration // The longest copy of a checkpoint so far.
-	grew    chan struct{} // Closed when longest grows.
+	longest time.Duration     // The longest copy of a checkpoint so far.
+	grew    chan struct{}     // Closed when longest grows.
+	digests map[string]string // Each scratch tree's digest, read before its first check.
 }
 
 // rowRecord names the one row and commit whose checks a checkpoint directory holds.
@@ -88,9 +92,35 @@ func (c *Checkpoints) copied(took time.Duration) {
 // had not started, continues in the row's next Job.
 type jobTime struct{ *Checkpoints }
 
-func (j jobTime) Error() string {
-	return fmt.Sprintf("reached the build Job's own time; row %s continues in its next Job, from its TLC checkpoints in %s (job %s --depth %s --row %s --commit %s)",
-		j.Row, j.Dir, j.Model, j.Depth, j.Row, j.Commit)
+func (j jobTime) Error() string { return "reached the build Job's own time" + j.tail() }
+
+// tail names the row's continuation: what each check that the run leaves to the next Job says.
+func (c *Checkpoints) tail() string {
+	return fmt.Sprintf("; row %s continues in its next Job, from its TLC checkpoints in %s (job %s --depth %s --row %s --commit %s)",
+		c.Row, c.Dir, c.Model, c.Depth, c.Row, c.Commit)
+}
+
+// left is the detail of a check that cannot continue from a checkpoint, whose bound passes what
+// is left of the Job's own time, so it does not start and waits for the next Job; or "".
+func (c *Checkpoints) left(bound time.Duration) string {
+	if c.Deadline.IsZero() {
+		return ""
+	}
+	at, _ := c.ownTime()
+	if rest := time.Until(at); rest < bound {
+		return fmt.Sprintf("left for the next Job: its %gs bound passes the %ds left of the build Job's own time", bound.Seconds(), int64(max(0, rest)/time.Second)) + c.tail()
+	}
+	return ""
+}
+
+// leftToNextJob reports the detail of a check the run left to the row's next Job, whose detail a
+// check that stands on it takes as its own: it has no result for the same reason.
+func (s *session) leftToNextJob(v verdict.Verdict) (string, bool) {
+	ck := s.options.Checkpoints
+	if ck == nil || v.Status != verdict.NoResult || !strings.HasSuffix(v.Detail, ck.tail()) {
+		return "", false
+	}
+	return v.Detail, true
 }
 
 // stopAt stops the run at its own time, which a longer copy moves earlier.
@@ -111,12 +141,123 @@ func (c *Checkpoints) stopAt(ctx context.Context, stop context.CancelCauseFunc) 
 	}
 }
 
-// checkRecord is the output of a TLC run that ended in an earlier Job.
+// checkRecord is the output of a check that ended in an earlier Job: a TLC run's, a simulation's
+// with its seed, or an Apalache check's with the result it wrote.
 type checkRecord struct {
-	Text, Problem string
-	Code          int
-	Elapsed, CPU  *time.Duration
-	Timeout       time.Duration
+	checker.Output
+	Seed   string
+	Result []byte
+}
+
+// digest names the contents of a scratch tree, read before its first check: each file's path and
+// bytes, and each link's target. Two trees with one digest give each check the same input.
+func (c *Checkpoints) digest(tree string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d, ok := c.digests[tree]; ok {
+		return d, nil
+	}
+	sum := sha256.New()
+	err := filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(tree, path)
+		fmt.Fprintf(sum, "%s\x00%d\x00", rel, entry.Type())
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			sum.Write([]byte(target))
+			return err
+		}
+		data, err := os.ReadFile(path)
+		sum.Write(data)
+		sum.Write([]byte{0})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if c.digests == nil {
+		c.digests = map[string]string{}
+	}
+	c.digests[tree] = hex.EncodeToString(sum.Sum(nil))
+	return c.digests[tree], nil
+}
+
+// forget drops a removed tree's digest: a later tree at its path holds a text of its own.
+func (c *Checkpoints) forget(tree string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.digests, tree)
+}
+
+// whole records and replays a check that cannot resume mid-run. It holds the checker's slots
+// before checking the Job's remaining time. An interrupted attempt restarts whole in a later
+// Job, but its time still counts against the check's one bound.
+func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string, bound time.Duration, run func(time.Duration) (checker.Output, string, []byte)) (checker.Output, string, []byte) {
+	fail := func(err error) (checker.Output, string, []byte) {
+		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}, "", nil
+	}
+	digest, err := ck.digest(tree)
+	if err != nil {
+		return fail(err)
+	}
+	sum := sha256.Sum256([]byte(digest + "\x00" + check))
+	dir := filepath.Join(ck.Dir, "checks", hex.EncodeToString(sum[:])[:32])
+	var done checkRecord
+	switch err := readJSON(filepath.Join(dir, "done.json"), &done); {
+	case err == nil:
+		q.note("%s ended in an earlier Job of row %s; its output is read from %s", check, ck.Row, dir)
+		return done.Output, done.Seed, done.Result
+	case !errors.Is(err, fs.ErrNotExist):
+		return fail(err)
+	}
+	var state checkpointRecord
+	if err := readJSON(filepath.Join(dir, "checkpoint.json"), &state); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail(err)
+	}
+	finish := func(out checker.Output, seed string, result []byte) (checker.Output, string, []byte) {
+		record := checkRecord{Output: out, Seed: seed, Result: result}
+		if err := writeJSON(filepath.Join(dir, "done.json"), record); err != nil {
+			q.note("cannot record the output of %s in %s: %v", check, dir, err)
+		}
+		return out, seed, result
+	}
+	remaining := bound - state.Spent
+	if remaining <= 0 {
+		return finish(checker.Output{Code: -1, Problem: checker.TimedOutAfter(bound), Timeout: bound, Elapsed: &state.Spent}, "", nil)
+	}
+	hold := func() (func(), checker.Output) { return q.holdSlots(ctx, 1) }
+	if q.call.Bounded() {
+		hold = func() (func(), checker.Output) { return q.holdAllSlots(ctx) }
+	}
+	release, out := hold()
+	if release == nil {
+		return out, "", nil
+	}
+	defer release()
+	if left := ck.left(remaining); left != "" {
+		return checker.Output{Code: -1, Problem: left}, "", nil
+	}
+	out, seed, result := run(remaining)
+	if out.Elapsed != nil {
+		state.Spent += *out.Elapsed
+		total := state.Spent
+		out.Elapsed = &total
+	}
+	if out.TimedOut() {
+		out.Problem, out.Timeout = checker.TimedOutAfter(bound), bound
+	}
+	if ctx.Err() != nil {
+		if err := writeJSON(filepath.Join(dir, "checkpoint.json"), state); err != nil {
+			q.note("cannot record the time %s took in %s: %v", check, dir, err)
+		}
+		return out, seed, result
+	}
+	if out.Elapsed == nil {
+		return out, seed, result // It did not start.
+	}
+	return finish(out, seed, result)
 }
 
 // checkpointRecord is a check's latest checkpoint: the generation directory and TLC's run
@@ -165,7 +306,7 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 	switch err := readJSON(filepath.Join(dir, "done.json"), &done); {
 	case err == nil:
 		q.note("%s of %s ended in an earlier Job of row %s; its output is read from %s", c.op, module, ck.Row, dir)
-		return checker.Output{Text: done.Text, Problem: done.Problem, Code: done.Code, Elapsed: done.Elapsed, CPU: done.CPU, Timeout: done.Timeout}
+		return done.Output
 	case !errors.Is(err, fs.ErrNotExist):
 		return fail(err)
 	}
@@ -174,7 +315,7 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		return fail(err)
 	}
 	finish := func(out checker.Output) checker.Output {
-		record := checkRecord{Text: out.Text, Problem: out.Problem, Code: out.Code, Elapsed: out.Elapsed, CPU: out.CPU, Timeout: out.Timeout}
+		record := checkRecord{Output: out}
 		if err := writeJSON(filepath.Join(dir, "done.json"), record); err != nil {
 			q.note("cannot record the output of %s in %s: %v", c.op, dir, err)
 		}
@@ -203,6 +344,7 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 	var run string       // TLC's run directory under meta, as its checkpoint names it.
 	var states *uint64
 	started := time.Now()
+	awaitProgress := false // Only the next line can supply this checkpoint's Progress count.
 	watch := func(line string, pause func() func()) {
 		if match := tlcDistinct.FindStringSubmatch(line); match != nil {
 			if n, err := strconv.ParseUint(strings.ReplaceAll(match[1], ",", ""), 10, 64); err == nil {
@@ -211,6 +353,15 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		}
 		if match := tlcCheckpointStart.FindStringSubmatch(line); match != nil {
 			run = filepath.Base(strings.TrimSpace(match[1]))
+		}
+		if awaitProgress {
+			awaitProgress = false
+			if strings.HasPrefix(line, "Progress(") && tlcDistinct.MatchString(line) {
+				state.States = states
+				if err := writeJSON(filepath.Join(dir, "checkpoint.json"), state); err != nil {
+					q.note("cannot record the state count of %s in %s: %v", c.op, dir, err)
+				}
+			}
 		}
 		if tlcRecovered.MatchString(line) {
 			q.note("%s of %s: TLC: %s", c.op, module, line)
@@ -231,6 +382,7 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		}
 		q.note("%s of %s: copied TLC's checkpoint %d to %s in %.1fs", c.op, module, next.Generation, dir, took.Seconds())
 		state = next
+		awaitProgress = true
 	}
 	out := q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: remaining, Watch: watch}, q.workers)
 	if out.Elapsed != nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
 const (
@@ -165,6 +168,308 @@ func TestACheckpointStoreHoldsOneRowAtOneCommit(t *testing.T) {
 		_, err := OpenCheckpoints(store, "fixture", "deep", other[0], other[1], 60, time.Time{})
 		if err == nil || !strings.Contains(err.Error(), "holds the checkpoints of row row of fixture at deep at commit "+continuedCommit) {
 			t.Fatalf("%v: %v", other, err)
+		}
+	}
+}
+
+// wholeRow is a row whose checks run whole: mutex, a hold sampled and checked by TLC, guard, a
+// hold sampled alone, bounded, an Apalache hold with a bound of 5 minutes, and a fault of mutex in
+// exhaustive that observes guard in simulate. Each command is answered as passing, after the time
+// Capture gives a command that ran; started lists what each ran.
+func wholeRow(t *testing.T, dir string, deadline time.Time, started *[]string) []report.Row {
+	t.Helper()
+	s, m := searchFixture(t)
+	withFakeServers(t, s)
+	bounded := apalacheProperty("bounded", "hold")
+	bounded.Timeout = "5m"
+	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "guard", Kind: "hold", Stage: "simulate"}, bounded}
+	f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+	f.Violates, f.Stage, f.Checks = "mutex", "exhaustive", []manifest.Check{{Property: "guard", Stage: "simulate"}}
+	m.Faults = []manifest.Fault{f}
+	ck, err := OpenCheckpoints(dir, "fixture", "ci", "row", continuedCommit, 1, deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.options.Checkpoints = ck
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		switch {
+		case c.Args[0] == "git":
+			return checker.Capture(ctx, c)
+		case isTranspile(c):
+			return transpiledFrom(t, c)
+		case isVerify(c):
+			*started = append(*started, "verify")
+			return cleanRun.answer(t, c)
+		case isTLC(c):
+			*started = append(*started, tlcSourceOf(t, c)+" "+tlcCheckOf(t, c))
+			if tlcSourceOf(t, c) == "fault" {
+				return checker.Output{Text: tlcBad, Code: 12}
+			}
+			return checker.Output{Text: tlcOK}
+		}
+		*started = append(*started, sourceOf(t, c)+" "+strings.Join(c.Args[slices.Index(c.Args, "--main")+2:], " "))
+		return checker.Output{Text: simOK, Elapsed: new(time.Second)}
+	}
+	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+	return s.results.Rows
+}
+
+// A check of any kind that ended in an earlier Job of the row, a simulation and an Apalache check
+// as much as a TLC run, is read from the store in the next Job, with its verdict, and not run again.
+func TestACheckOfAnyKindThatEndedIsReadInTheNextJob(t *testing.T) {
+	store := t.TempDir()
+	var first, second []string
+	rows := rowLines(wholeRow(t, store, time.Time{}, &first))
+	if len(first) == 0 || !slices.Contains(first, "verify") || !slices.Contains(first, "baseline --invariants mutex guard") {
+		t.Fatalf("first Job ran %q", first)
+	}
+	if again := rowLines(wholeRow(t, store, time.Time{}, &second)); len(second) != 0 || !slices.Equal(again, rows) {
+		t.Fatalf("second Job ran %q; rows\n%s\nwant\n%s", second, strings.Join(again, "\n"), strings.Join(rows, "\n"))
+	}
+}
+
+// A check that is not a TLC run never starts in a Job whose own time has less left than its bound:
+// it is left for the next Job, with no result naming the continuation, and so is the observation
+// that stands on it; TLC runs meanwhile. The next Job runs what was left and reads what ended.
+func TestACheckThatDoesNotFitWhatIsLeftOfTheJobWaitsForTheNextJob(t *testing.T) {
+	store := t.TempDir()
+	var first, second []string
+	rows := wholeRow(t, store, time.Now().Add(wrapUp+2*time.Minute), &first)
+	if !slices.Equal(first, []string{"baseline q_inv == mutex", "fault q_inv == mutex"}) {
+		t.Fatalf("first Job ran %q, want its TLC runs alone", first)
+	}
+	tail := "; row row continues in its next Job, from its TLC checkpoints in " + store + " (job fixture --depth ci --row row --commit " + continuedCommit + ")"
+	for _, row := range rows {
+		left := row.Verdict.Status == verdict.NoResult && strings.HasSuffix(row.Verdict.Detail, tail)
+		switch {
+		case row.Stage == "simulate" || row.Property == "bounded":
+			if !left || row.Fault == "" && !strings.HasPrefix(row.Verdict.Detail, "left for the next Job: its ") {
+				t.Errorf("%s", row.Line())
+			}
+		case row.Verdict.Status != verdict.Pass:
+			t.Errorf("%s", row.Line())
+		}
+	}
+	rows = wholeRow(t, store, time.Time{}, &second)
+	slices.Sort(second) // The simulate and exhaustive stages run side by side.
+	if want := []string{"baseline --invariants mutex guard", "fault --invariant=guard", "verify"}; !slices.Equal(second, want) {
+		t.Fatalf("second Job ran %q, want %q", second, want)
+	}
+	for _, row := range rows {
+		if row.Verdict.Status == verdict.NoResult {
+			t.Errorf("%s", row.Line())
+		}
+	}
+}
+
+// The Progress line immediately after a completed checkpoint belongs to that checkpoint, not
+// the stale progress before it or a later progress report. These are the real TLC line formats.
+func TestCheckpointRecordsItsPostCheckpointProgress(t *testing.T) {
+	for _, tt := range []struct {
+		name, before, after string
+		want                uint64
+	}{
+		{"grid", "109,499", "2,640,387", 2640387},
+		{"first checkpoint Job", "1,919,604", "2,093,943", 2093943},
+		{"recovered checkpoint Job", "2,700,998", "2,953,226", 2953226},
+		{"no following progress", "109,499", "", 109499},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := t.TempDir()
+			runContinued(t, store, time.Time{}, func(_ context.Context, c checker.Command) checker.Output {
+				if tlcCheckOf(t, c) == "q_inv == mutex" {
+					return checker.Output{Text: tlcOK}
+				}
+				run := filepath.Join(argAfterFlag(c, "-metadir"), tlcRunDir)
+				file(t, run, "queue.chkpt", "checkpoint")
+				pause := func() func() { return func() {} }
+				c.Watch("Progress(468) at 2026-12-06 01:09:53: 3,488,995 states generated (3,488,995 s/min), "+tt.before+" distinct states found (109,499 ds/min), 467 states left on queue.", pause)
+				c.Watch("Checkpointing of run "+run+"/", pause)
+				c.Watch("Checkpointing completed at (2026-12-06 01:10:53)", pause)
+				if tt.after != "" {
+					c.Watch("Progress(2298) at 2026-12-06 01:10:53: 84,418,871 states generated (80,929,876 s/min), "+tt.after+" distinct states found (2,530,888 ds/min), 2,297 states left on queue.", pause)
+					c.Watch("Progress(3000) at 2026-12-06 01:11:53: 90,000,000 states generated (5,581,129 s/min), 3,000,000 distinct states found (359,613 ds/min), 2,999 states left on queue.", pause)
+				}
+				return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
+			})
+			records, _ := filepath.Glob(filepath.Join(store, "checks", "*", "checkpoint.json"))
+			if len(records) != 1 {
+				t.Fatalf("checkpoint records %q", records)
+			}
+			var state checkpointRecord
+			if err := readJSON(records[0], &state); err != nil || state.States == nil || *state.States != tt.want {
+				t.Fatalf("checkpoint states %v, want %d (%v)", state.States, tt.want, err)
+			}
+		})
+	}
+}
+
+// A whole check must recheck its fit after waiting for the shared checker slots.
+func TestAWholeCheckRechecksItsJobTimeAfterWaitingForSlots(t *testing.T) {
+	for _, stage := range []string{"simulate", "exhaustive"} {
+		t.Run(stage, func(t *testing.T) {
+			s, m := searchFixture(t)
+			withFakeServers(t, s)
+			ck, err := OpenCheckpoints(t.TempDir(), "fixture", "ci", "row", continuedCommit, 1, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.options.Checkpoints, s.slots = ck, newSlots(1)
+			b := m.Depths["ci"].Simulate
+			p := manifest.Property{Name: "mutex", Kind: "hold"}
+			if stage == "exhaustive" {
+				b, p = m.Depths["ci"].Exhaustive, apalacheProperty("bounded", "hold")
+			}
+			q, err := s.newSearch(t.Context(), *m, stage, *b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := s.quintTree(t.Context(), *m, treeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.removeTree(tree)
+			release, _ := s.holdSlots(t.Context(), 1)
+			called := false
+			s.Capture = func(context.Context, checker.Command) checker.Output {
+				called = true
+				return checker.Output{Text: simOK, Elapsed: new(time.Second)}
+			}
+			finished := make(chan report.Row, 1)
+			go func() { finished <- q.one(t.Context(), tree, p, "hold", manifest.Fault{}, false) }()
+			for {
+				s.slots.mu.Lock()
+				waiting := s.slots.waiters.Len() != 0
+				s.slots.mu.Unlock()
+				if waiting {
+					break
+				}
+				select {
+				case row := <-finished:
+					release()
+					t.Fatalf("check did not wait: %s", row.Line())
+				case <-t.Context().Done():
+					release()
+					t.Fatal("check never waited for its slots")
+				default:
+					runtime.Gosched()
+				}
+			}
+			// The wait consumed the Job's time; no command or check server may start now.
+			ck.Deadline = time.Now().Add(wrapUp + time.Second)
+			release()
+			row := <-finished
+			if called || row.Verdict.Status != verdict.NoResult || !strings.HasPrefix(row.Verdict.Detail, "left for the next Job:") {
+				t.Fatalf("checker started=%t; %s", called, row.Line())
+			}
+		})
+	}
+}
+
+// A simulation interrupted after starting restarts whole, but only within the unused part of
+// its one bound. Reaching that bound is final, not another continuation and never a pass.
+func TestAWholeCheckSharesItsBoundAcrossJobs(t *testing.T) {
+	s, m := searchFixture(t)
+	ck, err := OpenCheckpoints(t.TempDir(), "fixture", "ci", "row", continuedCommit, 1, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.options.Checkpoints = ck
+	q, err := s.newSearch(t.Context(), *m, "simulate", *m.Depths["ci"].Simulate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := s.quintTree(t.Context(), *m, treeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.removeTree(tree)
+	p := manifest.Property{Name: "mutex", Kind: "hold"}
+	ctx, cancel := context.WithCancel(t.Context())
+	s.Capture = func(context.Context, checker.Command) checker.Output {
+		cancel()
+		return checker.Output{Code: -1, Problem: checker.Interrupted, Elapsed: new(2 * time.Minute)}
+	}
+	if row := q.one(ctx, tree, p, "hold", manifest.Fault{}, false); row.Verdict.Status != verdict.NoResult {
+		t.Fatalf("interrupted check: %s", row.Line())
+	}
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if c.Timeout != 8*time.Minute {
+			t.Errorf("second Job's bound %s, want 8m left of 10m", c.Timeout)
+		}
+		return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Timeout: c.Timeout, Elapsed: new(8 * time.Minute)}
+	}
+	row := q.one(t.Context(), tree, p, "hold", manifest.Fault{}, false)
+	if row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, "timed out after 600s") || row.Elapsed == nil || *row.Elapsed != 10*time.Minute {
+		t.Fatalf("exhausted check: %s, elapsed %v", row.Line(), row.Elapsed)
+	}
+	s.Capture = func(context.Context, checker.Command) checker.Output {
+		t.Error("ran a simulation that had exhausted its bound")
+		return checker.Output{Text: simOK}
+	}
+	if again := q.one(t.Context(), tree, p, "hold", manifest.Fault{}, false); again.Verdict.Detail != row.Verdict.Detail {
+		t.Fatalf("replayed check: %s, want %s", again.Line(), row.Line())
+	}
+}
+
+func TestAWholeCheckReplaysItsCompleteOutputAndOnlyItsOwnText(t *testing.T) {
+	s, m := searchFixture(t)
+	q, err := s.newSearch(t.Context(), *m, "simulate", *m.Depths["ci"].Simulate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, tree := t.TempDir(), t.TempDir()
+	file(t, tree, "model.qnt", "original text")
+	want := checker.Output{Text: "failed check", Stderr: "checker diagnostic", Code: 1,
+		Elapsed: new(time.Second), CPU: new(2 * time.Second), Started: time.Unix(1796515200, 0).UTC()}
+	calls := 0
+	run := func(time.Duration) (checker.Output, string, []byte) {
+		calls++
+		return want, "12345", []byte("bounded result")
+	}
+	job := func() {
+		t.Helper()
+		ck, err := OpenCheckpoints(store, "fixture", "ci", "row", continuedCommit, 1, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, seed, result := q.whole(t.Context(), ck, tree, "one check", time.Minute, run)
+		if !reflect.DeepEqual(out, want) || seed != "12345" || string(result) != "bounded result" {
+			t.Fatalf("output %+v, seed %q, result %q; want %+v", out, seed, result, want)
+		}
+	}
+	job()
+	job()
+	if calls != 1 {
+		t.Fatalf("finished failing check ran %d times, want once", calls)
+	}
+	file(t, tree, "model.qnt", "changed text")
+	job()
+	if calls != 2 {
+		t.Fatalf("changed text ran %d times, want a fresh check", calls)
+	}
+}
+
+func TestTLCCheckpointPatternsMatchRecordedOutput(t *testing.T) {
+	for _, tt := range []struct {
+		start, end, progress, recovery string
+	}{
+		{
+			"Checkpointing of run /scratch/legion-models-3342994746/tla-1632766944/1_run/26-12-06-01-09-50.263",
+			"Checkpointing completed at (2026-12-06 01:10:53)",
+			"Progress(2298) at 2026-12-06 01:10:53: 84,418,871 states generated (80,929,876 s/min), 2,640,387 distinct states found (2,530,888 ds/min), 2,297 states left on queue.",
+			"Recovery completed. 2640355 states examined. 2298 states on queue.",
+		},
+		{
+			"Checkpointing of run /scratch/meta/26-12-05-23-27-18.475/",
+			"Checkpointing completed at (2026-12-05 23:50:06)",
+			"Progress(6) at 2026-12-05 23:50:06: 4,401,338 states generated (668,191 s/min), 2,953,226 distinct states found (252,228 ds/min), 2,920,929 states left on queue.",
+			"Recovery completed. 2093899 states examined. 2070557 states on queue.",
+		},
+	} {
+		if !tlcCheckpointStart.MatchString(tt.start) || !tlcCheckpointEnd.MatchString(tt.end) ||
+			!tlcDistinct.MatchString(tt.progress) || !tlcRecovered.MatchString(tt.recovery) {
+			t.Errorf("watcher did not recognize recorded TLC output: %+v", tt)
 		}
 	}
 }

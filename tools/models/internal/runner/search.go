@@ -134,14 +134,23 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
 		return out, ""
 	}
+	release, out := q.session.holdSlots(ctx, 1)
+	if release == nil {
+		return out, ""
+	}
+	defer release()
+	return q.simulationHeld(ctx, cwd, file, module, c, manifest.SimulateBound(q.bounds.Timeout))
+}
+
+// simulationHeld runs one simulation in a slot its caller holds, within the unused bound.
+func (q *search) simulationHeld(ctx context.Context, cwd, file, module string, c check, bound time.Duration) (checker.Output, string) {
 	seed := q.simulationSeed(q.bounds.Seed)
 	args := append(slices.Clone(q.args), "--seed="+seed, "--verbosity=3", file)
 	if module != "" {
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	// Each simulation command has the depth's simulate bound; one that reaches it decides nothing.
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: manifest.SimulateBound(q.bounds.Timeout)})
+	out := q.session.captureHeld(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: bound})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}
@@ -150,7 +159,18 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 
 func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.transpileBound())
+	ck := q.options.Checkpoints
+	if q.tlc() || ck == nil {
+		return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.transpileBound())
+	}
+	// A TLC run continues from its checkpoint (runTLC); a simulation restarts whole.
+	check := fmt.Sprintf("the simulation %s of %s module %s, samples=%s steps=%s seed=%s", strings.Join(c.flags, " "), q.file, q.module, q.bounds.Samples, q.bounds.Steps, q.bounds.Seed)
+	run := func(bound time.Duration) (checker.Output, string, []byte) {
+		out, seed := q.simulationHeld(ctx, dir, filepath.Join(dir, q.file), q.module, c, bound)
+		return out, seed, nil
+	}
+	out, seed, _ := q.whole(ctx, ck, tree, check, manifest.SimulateBound(q.bounds.Timeout), run)
+	return out, seed
 }
 
 func parseBound(timeout string) time.Duration {
@@ -276,7 +296,16 @@ func (q *search) judged(ctx context.Context, tree string, p manifest.Property, k
 	var seed string
 	if q.call.Bounded() {
 		var result []byte
-		out, result = q.apalacheCheck(ctx, tree, p.Name, parseBound(q.timeout(kind, own)))
+		limit := parseBound(q.timeout(kind, own))
+		if ck := q.options.Checkpoints; ck != nil {
+			check := fmt.Sprintf("the Apalache check of %s in %s module %s, init=%s step=%s steps=%s", p.Name, q.file, q.module, q.init, q.step, q.call.Steps)
+			out, _, result = q.whole(ctx, ck, tree, check, limit, func(remaining time.Duration) (checker.Output, string, []byte) {
+				out, result := q.apalacheCheckHeld(ctx, tree, p.Name, remaining)
+				return out, "", result
+			})
+		} else {
+			out, result = q.apalacheCheck(ctx, tree, p.Name, limit)
+		}
 		v = verdict.Apalache(out, result, p, q.call.Steps.String())
 	} else {
 		out, seed = q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
@@ -612,6 +641,10 @@ func (st *searchStages) observation(ctx context.Context, f manifest.Fault, c man
 	case q.unavailable():
 		return held(q.javaRequired())
 	case st.base.row(c.Stage, p.Name).Verdict.Status != verdict.Pass:
+		// A baseline the run left to the row's next Job leaves the observation to it too.
+		if detail, ok := q.leftToNextJob(st.base.row(c.Stage, p.Name).Verdict); ok {
+			return held(noResult(detail))
+		}
 		return held(noResult(fmt.Sprintf("unpatched %s did not pass in %s", p.Name, c.Stage)))
 	}
 	patched, err := tree()

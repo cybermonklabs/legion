@@ -117,12 +117,12 @@ func TestDeepBudgetCountsEachSelectorGroupAndApalacheRun(t *testing.T) {
 	f.model["faults"].([]fields)[1]["timeout"] = "1m"
 	budget(12*time.Minute+30*time.Second, "its fault at its own timeout")
 	delete(f.model["faults"].([]fields)[1], "timeout")
-	// The Apalache row, its property and its fault at the property's timeout, fits in one Job
-	// with the setup, and no further: it cannot continue in another.
-	f.prop(3)["timeout"] = "11h45m"
+	// The Apalache row, its property and its fault at the property's timeout, passes one Job, and
+	// continues while each of its two checks fits one Job alone with the setup.
+	f.prop(3)["timeout"] = "23h30m"
 	f.valid(1)
-	f.prop(3)["timeout"] = "11h45m1s"
-	f.refused("depths.deep", "row bounded needs 84602s, with the 1800s Job setup 86402s, past the 86400s a build Job may run")
+	f.prop(3)["timeout"] = "23h30m1s"
+	f.refused("depths.deep", "row bounded needs 169202s, with the 1800s Job setup 171002s, past the 86400s a build Job may run, and it cannot continue in another Job: its Apalache check of bounded has a 84601s bound, which with the 1800s setup passes the 86400s a Job may run")
 }
 
 // A fault's additional exhaustive observations are runs of the fault: each counts at the fault's

@@ -86,7 +86,9 @@ func tlcTimeout(bounds object, kind string) string {
 // the one `quint compile --target=tlaplus` of an entry, which the TLC checks of that entry share.
 type tlcRun struct {
 	kind, timeout string
-	apalache      bool
+	// apalache marks an Apalache check, which check names; it runs whole or not at all.
+	apalache bool
+	check    string
 }
 
 func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
@@ -124,7 +126,7 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 		bounded := p.call.Bounded()
 		switch {
 		case bounded:
-			runs = append(runs, tlcRun{kind: p.kind, timeout: p.timeout, apalache: true})
+			runs = append(runs, tlcRun{kind: p.kind, timeout: p.timeout, apalache: true, check: p.name})
 		case p.temporal:
 			runs = append(runs, tlcRun{kind: "temporal", timeout: p.timeout})
 			reads(p)
@@ -147,7 +149,7 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			}
 			if bounded {
 				// A fault of an Apalache check runs at its own timeout, else its property's.
-				runs = append(runs, tlcRun{kind: "fault", timeout: cmp.Or(f.timeout, p.timeout), apalache: true})
+				runs = append(runs, tlcRun{kind: "fault", timeout: cmp.Or(f.timeout, p.timeout), apalache: true, check: p.name + " under fault " + f.name})
 				continue
 			}
 			runs = append(runs, tlcRun{kind: "fault", timeout: f.timeout})
@@ -173,7 +175,7 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			}
 			o := props[j]
 			if o.call.Bounded() {
-				runs = append(runs, tlcRun{kind: "fault", timeout: cmp.Or(f.timeout, o.timeout), apalache: true})
+				runs = append(runs, tlcRun{kind: "fault", timeout: cmp.Or(f.timeout, o.timeout), apalache: true, check: o.name + " under fault " + f.name})
 				continue
 			}
 			runs = append(runs, tlcRun{kind: "fault", timeout: f.timeout})
@@ -229,8 +231,9 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 
 // budget holds the deep depth's checks to the Jobs that run them. A Quint model's exhaustive stage
 // runs one build Job per row (Row), so each row's own bound, with the Job's setup, must fit in one
-// Job, or the row must continue from TLC's checkpoint in the next. A Lean model's deep run, and a
-// Quint model's that runs a family, run in the CI deep leg, whose 350-minute cap binds their sum.
+// Job, or the row must continue: TLC checks resume from checkpoints, and other checks fit whole
+// in one Job each. A Lean model's deep run, and a Quint model's that runs a family, run in the CI
+// deep leg, whose 350-minute cap binds their sum.
 // A depth in legs counts as it does without them: the stages that decide a property share a leg
 // (legs.go), so the leg that runs exhaustive runs every TLC check of the depth.
 func (v validator) budget(depth object, facts *modelFacts) error {
@@ -249,7 +252,7 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 		if need.Cmp(big.NewInt(int64(JobLimit))) <= 0 || r.Continues {
 			continue
 		}
-		return v.error("depths.deep", fmt.Sprintf("row %s needs %ss, with the %ds Job setup %ss, past the %ds a build Job may run, and only a row whose every check is a TLC run continues in another Job: %s",
+		return v.error("depths.deep", fmt.Sprintf("row %s needs %ss, with the %ds Job setup %ss, past the %ds a build Job may run, and it cannot continue in another Job: %s",
 			r.Name, seconds(r.Bound), int64(JobSetup/time.Second), seconds(need), int64(JobLimit/time.Second), r.stays))
 	}
 	return nil

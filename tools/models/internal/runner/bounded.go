@@ -56,6 +56,11 @@ func (q *search) apalacheCheck(ctx context.Context, tree, invariant string, limi
 		return out, nil
 	}
 	defer release()
+	return q.apalacheCheckHeld(ctx, tree, invariant, limit)
+}
+
+// apalacheCheckHeld times a check whose caller already holds all checker slots.
+func (q *search) apalacheCheckHeld(ctx context.Context, tree, invariant string, limit time.Duration) (checker.Output, []byte) {
 	began := time.Now()
 	out, result := q.apalacheCheckAlone(ctx, tree, invariant, began.Add(limit), limit)
 	elapsed := time.Since(began)

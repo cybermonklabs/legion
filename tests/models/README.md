@@ -101,8 +101,10 @@ It also adds the `transpile` bound once for each entry, initializer and step tha
 Each `exhaustive` observation of a counted fault (`faults[].checks`) whose property the depth checks counts at the fault's bound, or at the fault's `timeout`, an Apalache one at that `timeout` or else its property's, and each selector pair the fault's tree has not yet transpiled adds a `transpile` bound.
 
 A Quint model's `deep` exhaustive stage runs one build Job per row (see [Rows](#rows)), so its budget is per Job: each row's own bound, with the Job's 1,800 s of setup, must have a Job route.
-A row has one when that sum is at most 86,400 s, the longest a build Job runs, or when every check of the row is a TLC run, which continues from TLC's checkpoint in the row's next Job (see [Continuation](#continuation)); the row's Jobs then share the row's bound.
-`validate` refuses a row with no route, such as an Apalache row or a row with a simulation whose bound and setup pass 86,400 s, naming the row, its bound, and what keeps it from continuing.
+A row has one when that sum is at most 86,400 s, the longest a build Job runs, or when it can continue in another Job (see [Continuation](#continuation)).
+A continuing row resumes its TLC checks from checkpoints and runs each other check whole in one Job.
+Each simulation, at the depth's simulate timeout, and each Apalache check, at its own bound, must fit in one Job alone with the setup.
+`validate` refuses a row with no route, naming the row, its total bound, and the check whose own bound plus setup passes the Job limit.
 A row's bound counts its runs as above with `exhaustive` alone, since its Job runs no simulation that settles a check, and adds each simulation it runs at the depth's simulate timeout.
 A deep run that build Jobs do not run keeps the 350-minute cap of the CI deep leg on the sum: a Lean model's, which counts the fuzz duration once per Go fuzz target, and a Quint model's whose depth runs a family, which counts its runs as above with simulation and adds each family's `timeout` once, because one shard runs per family, when at least one selected non-temporal hold that names no `quint` call can run in `exhaustive`.
 A correct sum past a limit is refused: the validator drops no run to fit it.
@@ -497,19 +499,30 @@ A row's run checks its own properties in `exhaustive` alone, each baseline only 
 
 #### Continuation
 
-A row whose bound with the setup passes 86,400 seconds, all of whose checks are TLC runs, runs in a Job that ends at 86,400 seconds and continues in the next.
+A row whose bound with the setup passes 86,400 seconds runs in a Job that ends at 86,400 seconds and continues in the next.
+Its TLC checks resume from checkpoints; each simulation and Apalache check must fit whole in one Job alone with the setup.
 Its Job mounts a directory of the build bucket at `/checkpoints` through the Cloud Storage FUSE CSI driver (`gcsfuse.csi.storage.gke.io`, with the pod annotation `gke-gcsfuse/volumes: "true"`): `<prefix>/<model>/<commit>/<row label>` of the bucket `--checkpoint-bucket NAME` names, under `--checkpoint-prefix PATH`, mounted with `only-dir` and each `--checkpoint-mount-option OPTION`.
 `job` refuses to print such a row without `--checkpoint-bucket`, naming the row and its bound.
 The Job runs the row with `--checkpoint-dir /checkpoints` and `--deadline` at the script's start plus the Job's deadline less 600 seconds, the time the Job may take to start its container.
 
 With `--checkpoint-dir`, each TLC run of the row checkpoints into its local metadir every `--checkpoint-minutes` (TLC's `-checkpoint`).
-When TLC reports a completed checkpoint, the runner stops TLC's process group, copies TLC's run directory into a new generation of the check's directory in the store, records it and TLC's last distinct-state count in `checkpoint.json`, removes the generation before it, and resumes TLC.
+When TLC reports a completed checkpoint, the runner stops TLC's process group, copies TLC's run directory into a new generation of the check's directory in the store, records it in `checkpoint.json`, removes the generation before it, and resumes TLC.
+The record initially keeps TLC's last distinct-state count before completion, or an unknown count when TLC reported none.
+If TLC's next line is a `Progress` report, the runner updates the record with that checkpoint's completion-associated count instead.
+TLC resumes its workers before printing this report, so the exact count it reports on recovery can be slightly lower.
 A check's directory is named by a hash of the transpiled module, the check's operator and its config, so a run recovers only the same check of the same text.
 The store's `row.json` names the model, depth, row and commit whose checks it holds, and a run of another row or commit refuses the store.
 The run's own time is `--deadline` less twice the longest copy so far and a minute.
 At its own time the run stops its checks, as the model's limit does: a check it stops, or did not start, gives `NORESULT` naming the continuation and the `job --row` command that prints the row's Job again, never a pass or a fail; the store keeps the last checkpoint and the time the check took.
-A check that ends, with any verdict, records its output in `done.json`, and a later run of the row reads it there and does not run it again.
-A later run recovers each check's last checkpoint with TLC's `-recover`, within what the row's earlier Jobs left of the check's bound, so a check's runs in all the row's Jobs share its one bound; a check with none left times out without running.
+A simulation or Apalache check cannot resume mid-run.
+After waiting for its checker slots, it starts only if the Job's remaining own time covers the unused part of its bound.
+Otherwise it gives `NORESULT` naming the continuation, and so do the fault detections and observations that need its baseline; a later Job runs it.
+A check of any kind that ends records its output in `done.json`, with any verdict, and later Jobs replay it without running it again.
+The record includes a simulation's seed and an Apalache check's result.
+A simulation's or Apalache check's directory is keyed by a hash of its scratch tree's files and the check.
+All Jobs of the row share one bound per check: an interrupted check records its spent time, and a later Job has only the unused part left.
+A later Job recovers a TLC check's last checkpoint with `-recover`; a simulation or Apalache check restarts whole, without a mid-run checkpoint.
+A check with no time left of its bound times out without running.
 So the next Job is the row's Job printed again, by the same `List` or by `job --row` at the same commit: submit it until the row reports a verdict.
 Who submits each Job, and when, is not the runner's: it starts no controller or service and holds no credential.
 
