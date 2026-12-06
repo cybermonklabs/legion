@@ -110,17 +110,42 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 // holdSlots waits for n slots of the model's --jobs pool and returns what frees them; where ctx
 // ends first it returns nil and the output of a checker that never started.
 func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
+	return s.holdSlotsFor(ctx, n, slotOther, nil)
+}
+
+// holdSlotsFor is holdSlots for a checker of kind, which places it in line (slots.next). then,
+// where set, frees the slots the caller still holds for the check's checker before this one, once
+// this one is in line, whatever comes of the wait.
+func (s *session) holdSlotsFor(ctx context.Context, n int, kind slotKind, then func()) (func(), checker.Output) {
+	if then == nil {
+		then = func() {}
+	}
 	if ctx.Err() != nil {
+		then()
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
 	if s.slots == nil {
+		then()
 		return func() {}, checker.Output{}
 	}
 	n = s.slots.weight(n)
-	if err := s.slots.acquire(ctx, n); err != nil {
+	if err := s.slots.request(ctx, n, kind, then); err != nil {
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
 	return func() { s.slots.release(n) }, checker.Output{}
+}
+
+// captureTLC runs a TLC run once the pool has n slots for it, in line as a TLC run, which goes
+// before a transpile that has not started. held, where set, frees the slot of the check's own
+// transpile once the run is in line, so that slot serves this run, or a TLC run ahead of it, and
+// no transpile that asked while the check's own ran.
+func (s *session) captureTLC(ctx context.Context, command checker.Command, n int, held func()) checker.Output {
+	release, out := s.holdSlotsFor(ctx, n, slotTLC, held)
+	if release == nil {
+		return out
+	}
+	defer release()
+	return s.captureHeld(ctx, command)
 }
 
 // holdAllSlots waits for every slot of the model's --jobs pool in one request, as holdSlots waits

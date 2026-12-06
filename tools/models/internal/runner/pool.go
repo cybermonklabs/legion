@@ -82,8 +82,10 @@ func runCheckPoolWhenReady[T any](ctx context.Context, jobs, workers int, ready 
 	runCheckPoolFrom(ctx, jobs, workers, tasks, queue, run, unfinished, collect)
 }
 
-// runCheckPoolFrom runs the tasks queue gives, in that order, on as many workers as the --jobs
-// pool holds for them, and collects in declaration order.
+// runCheckPoolFrom runs the tasks queue gives, in that order, each once one of the pool's turns is
+// free, and collects in declaration order. The pool has a turn for each task the --jobs pool holds
+// workers for at once. A task holds its turn until it ends or first waits for a result another
+// worker is producing (idle), so the pool starts its next task meanwhile.
 func runCheckPoolFrom[T any](ctx context.Context, jobs, workers, tasks int, queue <-chan int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
 	if tasks == 0 {
 		return
@@ -93,21 +95,28 @@ func runCheckPoolFrom[T any](ctx context.Context, jobs, workers, tasks int, queu
 		value T
 		used  report.Usage
 	}
-	parallel := faultConcurrency(jobs, workers, tasks)
-	results := make(chan result, parallel)
-	var pool sync.WaitGroup
-	for range parallel {
-		pool.Go(func() {
-			for i := range queue {
-				if interruptErr(ctx) != nil {
-					continue
-				}
-				value, used := measure(ctx, func(ctx context.Context) T { return run(ctx, i) })
-				results <- result{i, value, used}
+	turns := newSlots(faultConcurrency(jobs, workers, tasks))
+	results := make(chan result, tasks)
+	go func() {
+		var pool sync.WaitGroup
+		for i := range queue {
+			// Every task returns at the model's deadline, which still runs each task, so the
+			// wait for a turn needs no context to end.
+			turns.acquire(context.Background(), 1)
+			if interruptErr(ctx) != nil {
+				turns.release(1)
+				continue
 			}
-		})
-	}
-	go func() { pool.Wait(); close(results) }()
+			pool.Go(func() {
+				turn := sync.OnceFunc(func() { turns.release(1) })
+				defer turn()
+				value, used := measure(ctx, func(ctx context.Context) T { return run(context.WithValue(ctx, turnKey{}, turn), i) })
+				results <- result{i, value, used}
+			})
+		}
+		pool.Wait()
+		close(results)
+	}()
 	pending := make(map[int]result)
 	printIndex, stopped := 0, false
 	for finished := range results {
@@ -125,4 +134,25 @@ func runCheckPoolFrom[T any](ctx context.Context, jobs, workers, tasks int, queu
 			printIndex++
 		}
 	}
+}
+
+// turnKey keys, in a pool task's context, what gives the task's turn back to its pool.
+type turnKey struct{}
+
+// idle waits until done is closed. A pool's task gives its turn back for good, so the pool starts
+// another task meanwhile, and the task then goes on without one: what it starts after the wait,
+// such as the TLC run of a check whose transpile has ended, asks for its slots at once, and the
+// slots alone bound it. What closes done needs no turn: the check that runs a transpile keeps its
+// own, and a fault's start runs outside the pool. So at one turn, as with --jobs 1, no task of a
+// stage starts while another's transpile runs, and the stage keeps its order.
+func idle(ctx context.Context, done <-chan struct{}) {
+	select {
+	case <-done:
+		return
+	default:
+	}
+	if turn, _ := ctx.Value(turnKey{}).(func()); turn != nil {
+		turn()
+	}
+	<-done
 }

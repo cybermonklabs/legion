@@ -11,7 +11,7 @@ import (
 // A meter adds up what one check's checker processes used: their user and system CPU time, each
 // with the children it waited for, and, for an exhaustive check, the time it spent transpiling its
 // entry. A check runs with a meter of its own in its context, and every checker the check starts
-// through captureSlots adds to it, so the summary gives that CPU time beside the check's time.
+// through captureHeld adds to it, so the summary gives that CPU time beside the check's time.
 type meter struct {
 	mu             sync.Mutex
 	cpu, transpile *time.Duration

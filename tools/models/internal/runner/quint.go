@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,28 +43,18 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	for _, p := range m.Properties {
 		add(p.Quint.Main)
 	}
-	result := filepath.Join(tree, "typecheck.json")
+	// The files are checked side by side, each a checker on one slot of the --jobs pool that writes
+	// its result to a file of its own, and recorded in file order.
 	backend := "quint " + s.env["QUINT_VERSION"]
-	for _, file := range files {
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
-		if tree != "" && ctx.Err() == nil {
-			if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		out, used := measure(ctx, func(ctx context.Context) checker.Output {
-			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
-		})
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
-		bounds := "main=" + file
-		s.time(m.ID, "typecheck", bounds, out.Elapsed, used)
-		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
-	}
-	return nil
+	runCheckPool(ctx, s.options.Jobs, 1, len(files), func(ctx context.Context, i int) report.Row {
+		file, result := files[i], filepath.Join(tree, "typecheck-"+strconv.Itoa(i)+".json")
+		out := s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		return report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: "main=" + file, Elapsed: out.Elapsed}
+	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(_ int, row report.Row, used report.Usage) {
+		s.time(m.ID, "typecheck", row.Bounds, row.Elapsed, used)
+		s.record(row)
+	})
+	return interruptErr(ctx)
 }
 
 func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifest.Depth) error {

@@ -119,18 +119,19 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
 // transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds its TLC run.
 // The transpile the entry's checks share has transpileBound, a bound of its own, so which check
-// reaches it first decides nothing; its time is charged to the check that ran it.
+// reaches it first decides nothing; its time is charged to the check that ran it, which goes on
+// to its TLC run in the transpile's slot.
 func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	if q.tlc() {
-		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, shared)
+		m, transpile, held, err := q.session.transpiledHeld(ctx, q, cwd, file, module, shared)
 		addTranspile(ctx, transpile.Elapsed)
 		if err != nil {
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}
-		out := q.runTLC(ctx, m, module, c.tlc, parseBound(timeout))
+		out := q.runTLC(ctx, m, module, c.tlc, parseBound(timeout), held)
 		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
 		return out, ""
 	}
@@ -538,7 +539,10 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 // stage the observation names. A task reads those rows when it starts. A fault the fault module
 // decides gets a task only for its observations, since its witness decides none of them.
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
-func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
+// Where early is set it also returns the start of each fault that only TLC checks (startsEarly),
+// which its caller runs at once: the fault's task then runs its TLC check on that start.
+func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}, early bool) []*faultStart {
+	var starts []*faultStart
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
 		if i < 0 {
@@ -553,8 +557,20 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 			continue
 		}
 		ready[f.Name] = st.faultReady(p, f, primary)
+		var start *faultStart
+		if early && primary && st.startsEarly(p, f) {
+			start = &faultStart{s: s, model: st.model.Model, fault: f, q: st.tlc.forProperty(p), done: make(chan struct{})}
+			starts = append(starts, start)
+		}
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
-			tree, remove := s.patchedTree(ctx, st.model.Model, f)
+			var tree func() (string, error)
+			var remove func()
+			if start != nil {
+				idle(ctx, start.done) // Its tree and its TLC check's transpile, begun earlier.
+				tree, remove = start.tree, start.remove
+			} else {
+				tree, remove = s.patchedTree(ctx, st.model.Model, f)
+			}
 			defer remove()
 			var checks []faultCheck
 			if primary {
@@ -569,7 +585,7 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 				if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
 					eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
 				}
-				checks = s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p), tree)
+				checks = s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p), tree, start)
 				if len(eligible) == 0 {
 					return checks // The run runs the fault in no stage, so it observes nothing for it.
 				}
@@ -585,6 +601,19 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 			return checks
 		}
 	}
+	return starts
+}
+
+// startsEarly reports a fault whose primary detection only TLC checks here, as the task's eligible
+// searches name them: that check runs whenever its baseline passed, so its tree and its transpile
+// need not wait for the baseline. A fault the simulator also checks may be caught there, before
+// TLC, and an Apalache check, or a check without Java, transpiles nothing.
+func (st *searchStages) startsEarly(p manifest.Property, f manifest.Fault) bool {
+	if st.tlc == nil || !p.ChecksStage("exhaustive") || f.Stage == "simulate" || st.sim != nil && manifest.SimulatesFault(p, f) {
+		return false
+	}
+	q := st.tlc.forProperty(p)
+	return !q.unavailable() && !q.call.Bounded()
 }
 
 // faultReady is closed once every row fault f reads is decided: its property p's, where the fault's

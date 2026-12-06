@@ -292,8 +292,8 @@ func checkKey(module []byte, c tlcCheck, cfg string) string {
 // it reads the output of a check that ended in an earlier Job, recovers the check's latest
 // checkpoint, and otherwise starts it. Each checkpoint TLC completes is copied to the store while
 // TLC is stopped. A run the Job's own time or an interrupt stops keeps its checkpoint and the time
-// it took; one that ends records its output.
-func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, module string, c tlcCheck, cfg string, args []string, meta, main string, limit time.Duration) checker.Output {
+// it took; one that ends records its output. held is as runTLC's.
+func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, module string, c tlcCheck, cfg string, args []string, meta, main string, limit time.Duration, held func()) checker.Output {
 	fail := func(err error) checker.Output {
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 	}
@@ -384,7 +384,7 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		state = next
 		awaitProgress = true
 	}
-	out := q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: remaining, Watch: watch}, q.workers)
+	out := q.session.captureTLC(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: remaining, Watch: watch}, q.workers, held)
 	if out.Elapsed != nil {
 		total := spent + *out.Elapsed
 		out.Elapsed = &total

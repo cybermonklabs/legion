@@ -252,8 +252,10 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 // (with its families), Go tests and planted faults side by side on the model's one --jobs pool,
 // and records them in that order. A fault waits only for the baselines it is checked against: a
 // Quint fault starts once each stage that checks its property has decided that property, beside
-// the checks still running, and a Go fault once the Go stage has ended. With --jobs 1 the faults
-// start after both search stages, as each checker runs alone.
+// the checks still running, and a Go fault once the Go stage has ended. A Quint fault that only
+// TLC checks begins its patched tree and its TLC check's transpile when the faults stage starts,
+// and only its TLC run waits for the baselines. With --jobs 1 the faults start after both search
+// stages, as each checker runs alone, and none begins sooner.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
 	if slices.Contains(model.Stages, "typecheck") {
@@ -345,8 +347,9 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return err
 			}
 			tasks, ready, workers := make(faultTasks), map[string]<-chan struct{}{}, 1
+			var starts []*faultStart
 			if st != nil {
-				st.faults(c, tasks, ready)
+				starts = st.faults(c, tasks, ready, !sequential)
 				if st.tlc != nil && !st.tlc.unavailable() {
 					workers = st.tlc.workers
 				}
@@ -376,14 +379,30 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return c.stage("faults", func() error { c.runFaults(ctx, m, tasks, workers, waits); return interruptErr(ctx) })
 			}
 			// Otherwise a fault starts once the baselines it reads are decided, beside the checks
-			// of other properties still running; the stage starts with the first.
+			// of other properties still running; the stage starts with the first, or at once with
+			// the faults that begin sooner, whose starts run beside the faults' pool.
 			first := make(chan struct{})
 			started := sync.OnceFunc(func() { close(first) })
+			if len(starts) != 0 {
+				started()
+			}
 			for _, r := range ready {
 				go func() { <-r; started() }()
 			}
 			<-first
-			return c.stage("faults", func() error { c.runFaultsWhenReady(ctx, m, tasks, ready, workers); return interruptErr(ctx) })
+			return c.stage("faults", func() error {
+				var begun sync.WaitGroup
+				for _, start := range starts {
+					begun.Go(func() { start.run(ctx) })
+				}
+				c.runFaultsWhenReady(ctx, m, tasks, ready, workers)
+				// A task that did not run, as after an interrupt, leaves its tree to the stage.
+				begun.Wait()
+				for _, start := range starts {
+					start.remove()
+				}
+				return interruptErr(ctx)
+			})
 		},
 	)
 	if st, _ := stages(); st != nil {

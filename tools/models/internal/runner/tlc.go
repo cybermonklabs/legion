@@ -53,10 +53,9 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	mu   sync.Mutex
-	done bool
-	dir  string
-	err  error
+	ready chan struct{} // Closed once the transpile has ended, with dir and err its result.
+	dir   string
+	err   error
 
 	runsMu sync.Mutex
 	runs   int
@@ -102,31 +101,44 @@ func (q *search) jar() string {
 // others. The entry is keyed by its tree, so a fault's patched tree is transpiled on its own, and
 // by q's initializer and step. The output of the transpile goes to the one check that ran it,
 // whose time includes it; its result, including a transpile that reached the bound, is the result
-// of every check of the entry.
+// of every check of the entry. A check that reaches the entry while another check transpiles it
+// waits for that transpile having given its turn of its pool back (idle), so its pool starts
+// another task meanwhile; only the transpile holds a slot.
 func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, error) {
+	m, ran, held, err := s.transpiledHeld(ctx, q, dir, file, module, limit)
+	if held != nil {
+		held()
+	}
+	return m, ran, err
+}
+
+// transpiledHeld is transpiled that, where this call ran the transpile and it succeeded, returns
+// the slot the transpile ran in still held, with what frees it, for the check's own TLC run to
+// take over (captureTLC).
+func (s *session) transpiledHeld(ctx context.Context, q *search, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, func(), error) {
 	key, cache := tlaKey{dir, file, module, q.init, q.step}, s.transpiles()
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
 	if !ok {
-		m = &tlaModule{}
+		m = &tlaModule{ready: make(chan struct{})}
 		if cache.modules == nil {
 			cache.modules = make(map[tlaKey]*tlaModule)
 		}
 		cache.modules[key] = m
 	}
 	cache.mu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.done {
-		return m, checker.Output{}, m.err
+	if ok {
+		idle(ctx, m.ready)
+		return m, checker.Output{}, nil, m.err
 	}
-	target, ran, err := q.transpile(ctx, dir, file, module, limit)
+	defer close(m.ready)
+	target, ran, held, err := q.transpileHeld(ctx, dir, file, module, limit)
 	if ran.TimedOut() {
 		// The entry's bound, not this check's: name the field that raises it.
 		err = fmt.Errorf("%s; raise depths.%s.exhaustive.timeouts.transpile", err, s.options.Depth)
 	}
-	m.done, m.dir, m.err = true, target, err
-	return m, ran, err
+	m.dir, m.err = target, err
+	return m, ran, held, err
 }
 
 // removeTree removes a scratch tree and the TLA+ transpiled from it. Every check on the tree has
@@ -166,14 +178,34 @@ func (s *session) removeTree(tree string) {
 // holder is bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which
 // begins with its `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
+	target, out, held, err := q.transpileHeld(ctx, dir, file, module, limit)
+	if held != nil {
+		held()
+	}
+	return target, out, err
+}
+
+// transpileHeld is transpile that, where it succeeds, returns its slot still held, with what frees
+// it, so the check that ran it goes on to its TLC run in that slot (captureTLC). A transpile that
+// failed frees its slot.
+func (q *search) transpileHeld(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, func(), error) {
 	if ctx.Err() != nil {
-		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
+		return "", checker.Output{}, nil, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
-	release, out := q.session.holdSlots(ctx, 1)
+	release, out := q.session.holdSlotsFor(ctx, 1, slotTranspile, nil)
 	if release == nil {
-		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
+		return "", out, nil, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
-	defer release()
+	target, out, err := q.transpileInSlot(ctx, dir, file, module, limit)
+	if err != nil {
+		release()
+		return target, out, nil, err
+	}
+	return target, out, sync.OnceFunc(release), nil
+}
+
+// transpileInSlot runs the transpile in the slot its caller holds, within limit from now.
+func (q *search) transpileInSlot(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
 	port, proc, err := server.endpoint(ctx, q, deadline, limit)
@@ -190,7 +222,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module, "--init", q.init, "--step", q.step,
 		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", file}
-	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
+	out := q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
@@ -224,8 +256,13 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 	return target, out, os.WriteFile(filepath.Join(target, module+".tla"), []byte(out.Text), 0o644)
 }
 
-// runTLC runs one check against an already transpiled entry, within limit.
-func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcCheck, limit time.Duration) checker.Output {
+// runTLC runs one check against an already transpiled entry, within limit. held, where set, is the
+// slot of the transpile this check ran, which the run takes over once it is in line (captureTLC);
+// a run that ends before it asks for slots frees it.
+func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcCheck, limit time.Duration, held func()) checker.Output {
+	if held != nil {
+		defer held()
+	}
 	m.runsMu.Lock()
 	m.runs++
 	// A TLA+ module name may begin with a digit and a Quint module name may not, so no transpiled
@@ -262,8 +299,8 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1")}
 	if ck := q.options.Checkpoints; ck != nil {
-		return q.continued(ctx, ck, m, module, c, cfg, args, meta, main, limit)
+		return q.continued(ctx, ck, m, module, c, cfg, args, meta, main, limit, held)
 	}
 	args = append(args, "-metadir", meta, main)
-	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
+	return q.session.captureTLC(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers, held)
 }

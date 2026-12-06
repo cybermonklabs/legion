@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -158,9 +160,69 @@ func (s *session) patchedTree(ctx context.Context, m manifest.Model, f manifest.
 	}, func() { s.removeTree(dir) }
 }
 
+// A faultStart begins a fault's TLC check before the baselines the fault reads are decided: it
+// makes the fault's patched tree and transpiles the check's entry there, on one slot, in line as a
+// transpile, under the check's own meter. The fault's task still starts once its baselines are
+// decided, and so does its TLC run; the task waits for the start having given its turn of the
+// faults' pool back (idle), and its TLC check's time, CPU and span begin with the transpile, which so
+// counts once, in the check's row.
+type faultStart struct {
+	s     *session
+	model manifest.Model
+	fault manifest.Fault
+	q     *search // The fault's TLC check, from its property's entry.
+	done  chan struct{}
+
+	// run sets these before it closes done.
+	tree   func() (string, error)
+	remove func()
+	meter  *meter
+	began  time.Time
+	out    checker.Output // The transpile's.
+}
+
+// run makes the fault's tree and transpiles the TLC check's entry in it. The tree is the fault's,
+// not the check's, as it is for a fault that begins no sooner, so the check's meter starts after
+// it. A tree it cannot make is the task's to report, which reads the same error from the tree.
+func (fs *faultStart) run(ctx context.Context) {
+	defer close(fs.done)
+	tree, remove := fs.s.patchedTree(ctx, fs.model, fs.fault)
+	fs.tree, fs.remove = tree, sync.OnceFunc(remove)
+	dir, err := tree()
+	ctx, fs.meter = metered(ctx)
+	fs.began = time.Now()
+	if err != nil {
+		return
+	}
+	cwd := filepath.Join(dir, fs.model.Dir)
+	_, fs.out, _ = fs.s.transpiled(ctx, fs.q, cwd, filepath.Join(cwd, fs.q.file), fs.q.module, fs.q.transpileBound())
+	addTranspile(ctx, fs.out.Elapsed)
+}
+
+// measure runs the rest of the fault's TLC check under the meter its start began: the row gives
+// the transpile's time beside its own, and the usage runs from the start. Without a start it
+// measures the check alone, from now.
+func (fs *faultStart) measure(ctx context.Context, check func(context.Context) report.Row) (report.Row, report.Usage) {
+	if fs == nil {
+		return measure(ctx, check)
+	}
+	row := check(context.WithValue(ctx, meterKey{}, fs.meter))
+	row.Elapsed = checker.Elapsed(fs.out, checker.Output{Elapsed: row.Elapsed})
+	return row, fs.meter.usage(since(fs.began))
+}
+
+// charge gives the row of a TLC check that ran no TLC the transpile its start ran. Without a
+// start the check ran nothing, and its row carries no usage.
+func (fs *faultStart) charge(ctx context.Context, row report.Row) (report.Row, report.Usage) {
+	if fs == nil {
+		return row, report.Usage{}
+	}
+	return fs.measure(ctx, func(context.Context) report.Row { return row })
+}
+
 // quintFault checks fault f's primary detection, its property p, in the stages searches names,
-// in f's patched tree.
-func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool, patched func() (string, error)) []faultCheck {
+// in f's patched tree. start, where set, began the TLC check before the baselines were decided.
+func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool, patched func() (string, error), start *faultStart) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
 		if detail := limitDetail(ctx, ""); detail != "" {
@@ -191,14 +253,19 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 		if interruptErr(ctx) != nil {
 			break
 		}
+		began := start
+		if !q.tlc() {
+			began = nil
+		}
 		var row report.Row
 		var used report.Usage
 		switch {
 		case limitDetail(ctx, "") != "":
 			row = q.row(p.Name, "fault", q.ownTimeout(p, f), noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
+			row, used = began.charge(ctx, row)
 		case q.unavailable() || q.base.Status == verdict.Pass:
-			row, used = measure(ctx, func(ctx context.Context) report.Row {
+			row, used = began.measure(ctx, func(ctx context.Context) report.Row {
 				return q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
 			})
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
@@ -211,6 +278,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 			}
 			row = q.row(p.Name, "fault", q.ownTimeout(p, f), noResult(detail))
 			row.Fault = f.Name
+			row, used = began.charge(ctx, row)
 		}
 		if follows && !q.tlc() {
 			row = deferSample(row)
