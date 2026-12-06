@@ -966,19 +966,23 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 
 // readPull records one pull request GitHub answered, read at started, after reading the rest of
 // its reviews, at most windowReviewPages pages in all. A pull request with more, or whose further
-// page answers no pull request, is recorded with its reviews unread: its head row and facts are
-// written from this read, and its review rows are left as they were (ReviewsUnread), so a pull
-// request no event has reached is still a subject of the window, judged unknown. One whose further
-// page fails has its reviews marked unread (markReviewsUnread). Nothing is written over an event
-// that reached the row since started. It answers whether it wrote the pull request from this read,
-// also when a later step fails. A pull request that is no longer open loses its reviews, so it
-// leaves the retained set, and an open head row it still has is repaired (headRow). An open one
-// gets a head row where none is open, and has one that holds another head, head branch or base
-// than this read answered repaired (headRow), and, approved at any commit, has its head's checks
-// read when this read wrote its row: a row an event reached since started keeps what the event
-// wrote, and its checks wait for the next read.
+// page answers no pull request, fails, or has a cursor that does not advance, is recorded with its
+// reviews unread: its head row and facts are written from this read, and its review rows are left
+// as they were (ReviewsUnread), so a pull request no event has reached is still a subject of the
+// window, judged unknown. Nothing is written over an event that reached the row since started,
+// except that a page that fails or does not advance also marks the reviews unread over it
+// (markReviewsUnread). That failure is the first error readPull returns, after these writes, and
+// no checks are read after it; a rate limit ends the pass, so after one the head row also waits
+// for the next pass. It answers whether it wrote the pull request from this read, also when a
+// later step fails. A pull request that is no longer open loses its reviews, so it leaves the
+// retained set, and an open head row it still has is repaired (headRow). An open one gets a head
+// row where none is open, and has one that holds another head, head branch or base than this read
+// answered repaired (headRow), and, approved at any commit, has its head's checks read when this
+// read wrote its row: a row an event reached since started keeps what the event wrote, and its
+// checks wait for the next read.
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
 	var cursor *string
+	var failed error
 	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
 		if page >= windowReviewPages {
 			p.ReviewsUnread = true
@@ -993,13 +997,12 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		}
 		var err error
 		if cursor, err = nextWindowCursor(cursor, p.Reviews.PageInfo); err != nil {
-			return false, fmt.Errorf("the reviews of #%d: %w", p.Number, err)
+			failed, p.ReviewsUnread = fmt.Errorf("the reviews of #%d: %w", p.Number, err), true
+			break
 		}
-		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "number": p.Number, "cursor": *cursor}, &data, cost); err != nil {
-			return false, errors.Join(err, r.markReviewsUnread(ctx, repo, p.Number))
-		}
-		if data.Repository == nil || data.Repository.Pull == nil {
+		_, failed = r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
+			map[string]any{"owner": repo.owner, "name": repo.name, "number": p.Number, "cursor": *cursor}, &data, cost)
+		if failed != nil || data.Repository == nil || data.Repository.Pull == nil {
 			p.ReviewsUnread = true
 			break
 		}
@@ -1012,6 +1015,13 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	}
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	wrote, err := r.writePull(ctx, repo, p, open, started)
+	if failed != nil {
+		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, p.Number)}
+		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil {
+			errs = append(errs, r.headRow(ctx, repo, p, open, wrote, cost))
+		}
+		return wrote, errors.Join(errs...)
+	}
 	if err != nil {
 		return wrote, err
 	}
