@@ -1251,12 +1251,11 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
-    needs: [worker_image, publish]
-    # On `always()`, so a job skipped upstream does not skip this one; it tests the result of both
-    # jobs it reads.
+    needs: [worker_image, worker_image_attest, publish]
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
+      needs.worker_image_attest.result == 'success' &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04
@@ -1264,6 +1263,7 @@ jobs:
     permissions:
       contents: write # gh release edit
       packages: write # the legion version tag on ghcr.io
+      attestations: read # gh attestation verify
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
@@ -1286,6 +1286,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the image's attestation
+        run: |
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
+            --source-ref refs/heads/main --deny-self-hosted-runners
 
       # why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
       - name: Tag the worker image with the legion version

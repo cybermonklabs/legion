@@ -29,7 +29,8 @@
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
 # `fold-check` and `fold-orphans`, the changelog fragments; and for
 # release.yaml's worker_image_release step, which needs the checkout this
-# change gives its job.
+# change gives its job, and its gate: it names a version only once the image's
+# attestation verifies.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -1217,6 +1218,82 @@ check "with the checkout: the step exits 0, viewing the body and editing it once
     "0|2|$(argv release view legion-v1.2.3 --repo example/repo --json body -q .body)|$(argv release edit legion-v1.2.3 --repo example/repo --notes-file)")"
 check "with the checkout: the body keeps its notes and gets the digest under ## Worker image" \
   "$(is "$(<"$work/edited.md")" "$(printf 'Generated notes\n\n## Worker image\n\n`%s`' "$ref")")"
+
+echo
+echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
+# The release names the worker image's version reference only once the digest worker_image pushed
+# has an attestation that verifies. The job ran beside worker_image_attest, needing worker_image
+# and publish alone, so a run whose attestation failed or skipped still tagged that digest with
+# the legion version and named it on the release. Now it needs worker_image_attest and runs only
+# when that call succeeded, and its verify step, before the two steps that tag and name the image,
+# runs the consumers' `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag")
+# over that digest, which refuses a digest with no attestation whatever result the call reports.
+# The job's needs, if: and step order are read out of the workflow as text, and the verify step is
+# read by name and run against a stub gh that passes, or exits 1 as gh does on a digest with no
+# attestation that verifies. Without the gate the needs entry, the if: conjunct and the step are
+# all missing, so every check below fails but the one that no step runs past a failed verify,
+# which holds the gate against a later edit.
+# workflow_job <job>: the job's lines in release.yaml, from its key to the next job's.
+workflow_job() {
+  awk -v job="  $1:" '
+    $0 == job { in_job = 1; next }
+    in_job && /^  [A-Za-z_]+:/ { exit }
+    in_job { print }
+  ' "$workflow"
+}
+release_job=$(workflow_job worker_image_release)
+check "that job needs worker_image_attest" \
+  "$(grep -qE '^    needs: \[([a-z_]+, )*worker_image_attest(, [a-z_]+)*\]$' <<<"$release_job" && echo true || echo false)"
+release_if=$(awk '$0 == "    if: >-" { on = 1; next } on && !/^      / { exit } on { print }' <<<"$release_job")
+check "its if: is one conjunct a line, each line but the last ending in &&, and worker_image_attest's success is one" \
+  "$(is "$(sed '$d' <<<"$release_if" | grep -vc ' &&$' || true)|$(grep -cFx "      needs.worker_image_attest.result == 'success' &&" <<<"$release_if" || true)" "0|1")"
+# step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
+step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
+verify_at=$(step_at "Verify the image's attestation")
+tag_at=$(step_at "Tag the worker image with the legion version")
+name_at=$(step_at "Name the worker image on the legion release")
+check "the verify step comes before the step that tags the image with the version and the one that names it on the release" \
+  "$([ -n "$verify_at" ] && [ -n "$tag_at" ] && [ -n "$name_at" ] && [ "$verify_at" -lt "$tag_at" ] && [ "$verify_at" -lt "$name_at" ] && echo true || echo false)"
+check "no step of that job carries an if:, and nothing in it a continue-on-error:, so a failed verify skips every step after it" \
+  "$(grep -qE '^      (- |  )if:|^ +(- )?continue-on-error:' <<<"$release_job" && echo false || echo true)"
+verify_step=$(workflow_step_run worker_image_release "Verify the image's attestation")
+# The stub gh: logs each call to $GH_TEST_DIR/calls as one line, each argument in brackets, and
+# answers `gh attestation verify` with success when $GH_TEST_VERIFY is ok, and otherwise as gh does
+# where no attestation verifies: an error line and exit 1. Any other call fails as unexpected.
+mkdir -p "$work/verify-bin"
+cat > "$work/verify-bin/gh" <<'GH'
+#!/usr/bin/env bash
+{ printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
+[ "$1 $2" = "attestation verify" ] || { echo "unexpected gh call: $*" >&2; exit 3; }
+[ "$GH_TEST_VERIFY" = ok ] || { echo "Error: no attestations found for subject" >&2; exit 1; }
+GH
+chmod +x "$work/verify-bin/gh"
+verify_image=ghcr.io/example/repo-worker
+verify_digest=sha256:2222222222222222222222222222222222222222222222222222222222222222
+verify_sha=3333333333333333333333333333333333333333
+# run_verify_step <ok|refused>: that step's body, under the shell GitHub runs a `run:` with and the
+# environment worker_image_release and the runner give it; leaves rc, out (combined) and calls.
+run_verify_step() {
+  : > "$work/calls"
+  set +e
+  out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
+    GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
+    DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -o pipefail -c "$verify_step" 2>&1)
+  rc=$?
+  set -e
+  calls=$(<"$work/calls")
+}
+run_verify_step ok
+check "an attestation that verifies: the step exits 0, having verified the digest worker_image pushed, once" \
+  "$(is "$rc|$(wc -l <<<"$calls")|$([[ $calls == "[attestation][verify][oci://$verify_image@$verify_digest]"* ]] && echo true || echo false)" "0|1|true")"
+for flag in "[--repo][example/repo]" "[--source-digest][$verify_sha]" \
+  "[--cert-identity][https://github.com/example/repo/.github/workflows/worker-image.yaml@refs/heads/main]" \
+  "[--source-ref][refs/heads/main]" "[--deny-self-hosted-runners]"; do
+  check "  against the consumers' policy: $flag" "$([[ $calls == *"$flag"* ]] && echo true || echo false)"
+done
+run_verify_step refused
+check "no attestation that verifies: the step fails, so the steps after it name no version" \
+  "$(is "$rc|$(contains "$out" 'no attestations found')" "1|true")"
 
 echo
 echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
@@ -2885,4 +2962,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
