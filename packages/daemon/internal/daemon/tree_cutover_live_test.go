@@ -449,6 +449,23 @@ func TestTheTreeCutoverLive(t *testing.T) {
 		fmt.Printf("   daemon.convertedAt %s\n", state.Daemon.ConvertedAt.UTC().Format(time.RFC3339Nano))
 	})
 
+	// Dispatch reads a daemon whole only at a boot whose schema version differs from the one it
+	// last read, and that whole read is what shows the trees the Dispatch chains give in place of
+	// the ones the release before stored (R22 of dispatch://INFRA-3320). The schema version is the
+	// highest one the store records, so this release's newest migration must stand above the
+	// release before's newest, or the version this release announces is the one the release
+	// before announced, although every migration of this release ran.
+	step("this release announces a schema version above the release before's", func() {
+		if world.SchemaVersion == 0 {
+			t.Fatalf("the release before's driver recorded no schema version of its boot")
+		}
+		if state.Daemon.SchemaVersion <= world.SchemaVersion {
+			t.Fatalf("this release's boot announces schema version %d and the release before's announced %d, want this release's above it, so Dispatch reads the daemon whole at the cut-over\nstate %s",
+				state.Daemon.SchemaVersion, world.SchemaVersion, body)
+		}
+		fmt.Printf("   daemon.schemaVersion %d, above the release before's %d\n", state.Daemon.SchemaVersion, world.SchemaVersion)
+	})
+
 	step("every run, claim, session, session-name reservation, slot and production check kept", func() {
 		now := keptOf(t, pool, l)
 		for token, held := range kept.claims {
