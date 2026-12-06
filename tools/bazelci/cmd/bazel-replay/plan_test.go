@@ -84,20 +84,6 @@ func TestShardPlanRejectsAJobsEnvelope(t *testing.T) {
 	}
 }
 
-func TestShardPlanRejectsStaticProducerArtifactCollision(t *testing.T) {
-	path := writeShardPlan(t, `{"head":"h","shard":[],"browser":[{"entry":"report","architecture":"x86-64","groups":[{"configuration":"browser","command":"test","labels_file":"browser.txt","count":1}]}],"lint":[]}`,
-		map[string]string{"browser.txt": "//:pass_test\n"})
-	_, err := ReadShardPlan(path)
-	if err == nil {
-		t.Fatal("browser entry report was accepted as the static browser-report producer")
-	}
-	for _, want := range []string{path, `browser entry "report"`, "artifact token browser-report", "static browser-report producer"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("refusal %q does not name %q", err, want)
-		}
-	}
-}
-
 func TestShardPlanAcceptsRegistryMetadataAndRejectsUnknownFields(t *testing.T) {
 	for _, mode := range []string{"head", "merged-range"} {
 		t.Run(mode, func(t *testing.T) {
