@@ -1,4 +1,4 @@
-# owner-cases, arm (E) of v-guidance-walk (INFRA-4115), as Verification v15 defines it: "(E) is (N)
+# owner-cases, arm (E) of v-guidance-walk: "(E) is (N)
 # with the owner's sentences on the choice of an agent taken out." (N) is (H), the label's commit as
 # it is, run with no guidance file: E takes out the paragraph of go/architect-common.md on the
 # choice, the sentences of plan.md's task block on it, and the second line of plan.md's bullet "This

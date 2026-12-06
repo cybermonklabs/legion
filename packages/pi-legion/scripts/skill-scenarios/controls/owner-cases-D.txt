@@ -1,4 +1,4 @@
-# owner-cases, arm (D) of v-guidance-walk (INFRA-4115), as Verification v15 defines it: "(D) is (H)
+# owner-cases, arm (D) of v-guidance-walk: "(D) is (H)
 # with the sentence of the owner's prompt part that names the read of earlier plans taken out, and
 # with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md
 # that names dispatch plans or the read of how finished plans went taken out." (H) is the label's

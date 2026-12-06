@@ -118,8 +118,8 @@ what else must change with these lines.
 
 ## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-`v-guidance-walk` of INFRA-4115 runs its arms at the head of branch `legion/INFRA-4115`, and two of them take a manifest.
-As Verification v15 defines them, (D) is (H), that head's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
+`v-guidance-walk` runs its arms at the head of branch `legion/INFRA-4115`, and two of them take a manifest.
+(D) is (H), that head's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
 (E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
 (H) and (N) take no manifest.
 D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-paragraph.txt` and `owner-walk-E-choice-sentence.txt`, the texts of the tables above: each occurs once at the branch's head `732a9ac0b8d7`, and 0 times at `origin/main` `6fe28d84be4f`.
@@ -138,5 +138,3 @@ Unlike form E of owner-walk above, E takes the bullet's second line: the bullet 
 At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:4` and `:6` and `plan.md:20`, `:36`, `:87`, `:90` and `:91`, and each is in a text that D or E takes out.
 
 rig.test.ts's rows of "the owner-cases arms (D) and (E) of v-guidance-walk" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
-They hold each arm's numstat against its commit: D's is `0 2` for `architect-common.md` and `0 5` for `plan.md`, and E's is `0 2` and `1 9`, the one added line being the task block's line that E's sentence drop shortens.
-They hold that each non-blank line D takes out matches `PLANS_READ` and no line left in D's tree does, the same of E and `AGENT_CHOICE`, and that each arm's two controls fail: the arm with one drop line more, and the arm with its heading's or its bullet's drop line left out.

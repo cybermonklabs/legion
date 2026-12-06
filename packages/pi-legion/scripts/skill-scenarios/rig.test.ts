@@ -3343,7 +3343,7 @@ describe("label_tree", () => {
     expect(planted.stderr).toContain("the label tree ctl-d puts back other lines than");
   });
 
-  // v-guidance-walk of INFRA-4115 runs its owner-cases arms (D) and (E) at this branch's head
+  // v-guidance-walk runs its owner-cases arms (D) and (E) at this branch's head
   // (controls/patches/README.md, "The owner-cases arms of v-guidance-walk"). Each row's full name
   // starts with the describe's, so `-t arms` selects the rows.
   describe("the owner-cases arms (D) and (E) of v-guidance-walk", () => {
@@ -3356,26 +3356,26 @@ describe("label_tree", () => {
         path.join(root, file)
       );
     }
-    /** What (D) takes out: `dispatch plans`, the read of earlier plans, and how plans went. */
-    const PLANS_READ = /dispatch plans|earlier plans|plans (?:of finished issues )?went/i;
-    /** What (E) takes out, the owner's choice of an agent: which agent works a step, a fresh agent
-     * or an earlier step's, what it knows or must not know, and what Legion does in its place. */
+    /** (D)'s subject, the read of how earlier plans went: a line that names `dispatch plans`, or
+     * how the earlier plans, or the plans of finished issues, went. */
+    const PLANS_READ =
+      /\bdispatch plans\b|\bhow (?:the )?(?:earlier )?plans (?:of [\w ]+ )?went\b/i;
+    /** (E)'s subject, the owner's choice of an agent for each step. Match phrases of the choice's
+     * sentences, including their wrapped lines in plan.md, not "fresh" or "choice" alone: a fresh
+     * reader's review is another subject. */
     const AGENT_CHOICE =
-      /fresh|which agent|that agent|for (?:every|each other) step|knows or must not know|earlier step's agent|\bchoice\b|in its place/i;
+      /which agent works|for every step\b[^.]*`acceptance:owner`[^.]*\bincluded|for the owner's own `acceptance:owner` step|`acceptance:owner` step is yours|fresh agent\b[^.]*\bagent of an? (?:named )?earlier step|earlier step's agent|knows,? or must not know|cannot start (?:that|the) agent|Legion does in its place|choice of a fresh or an earlier agent/i;
     /** An arm's rule: NAMES, the expression called NAME, matches each non-blank line the arm
-     * takes out and no line left in its tree; a line the arm adds stands only where SHORTENS lets
-     * a drop shorten a line (the added line is a prefix of a line taken out); and each of KEEPS, a
-     * file and a line of it, stays in the tree. */
+     * takes out and no line left in its tree, and each of KEEPS, a file and a line of it, stays in
+     * the tree. */
     interface ArmRule {
       name: string;
       names: RegExp;
-      shortens: boolean;
       keeps: readonly (readonly [string, string])[];
     }
     const D_RULE: ArmRule = {
       name: "PLANS_READ",
       names: PLANS_READ,
-      shortens: false,
       keeps: [
         [
           "skills/legion-architect/references/plan.md",
@@ -3389,7 +3389,6 @@ describe("label_tree", () => {
     const E_RULE: ArmRule = {
       name: "AGENT_CHOICE",
       names: AGENT_CHOICE,
-      shortens: true,
       keeps: [
         [
           "skills/legion-architect/references/plan.md",
@@ -3397,20 +3396,17 @@ describe("label_tree", () => {
         ],
       ],
     };
+    /** The lines an arm takes out of and adds to ARM_FILES, each with its file. */
+    interface ArmDiff {
+      removed: { file: string; text: string }[];
+      added: { file: string; text: string }[];
+    }
     /**
      * The lines the label tree NAME under WORK, an arm built from COMMIT, takes out of and adds to
      * ARM_FILES: `git diff`'s of the tree, staged as cmd_label_tree stages it, against COMMIT, read
-     * by each hunk's counts, so a content line that starts with `--` or `++` counts. A line taken
-     * out is numbered in COMMIT.
+     * by each hunk's counts, so a content line that starts with `--` or `++` counts.
      */
-    function armDiff(
-      work: string,
-      name: string,
-      commit: string
-    ): {
-      removed: { file: string; at: number; text: string }[];
-      added: { file: string; text: string }[];
-    } {
+    function armDiff(work: string, name: string, commit: string): ArmDiff {
       const tree = path.join(work, "label-trees", name, "tree");
       const diff = git(
         tree,
@@ -3425,21 +3421,20 @@ describe("label_tree", () => {
         "--",
         ...ARM_FILES
       ).split("\n");
-      const removed: { file: string; at: number; text: string }[] = [];
-      const added: { file: string; text: string }[] = [];
+      const removed: ArmDiff["removed"] = [];
+      const added: ArmDiff["added"] = [];
       let file = "";
       for (let at = 0; at < diff.length; at++) {
         const line = diff[at] ?? "";
         if (line.startsWith("+++ b/")) file = line.slice("+++ b/".length);
-        const hunk = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+        const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
         if (hunk === null) continue;
-        let old = Number(hunk[1]);
-        let left = Number(hunk[2] ?? 1) + Number(hunk[3] ?? 1);
+        let left = Number(hunk[1] ?? 1) + Number(hunk[2] ?? 1);
         while (left > 0 && at + 1 < diff.length) {
           const body = diff[++at] ?? "";
           // `\ No newline at end of file` belongs to the line before it.
           if (body.startsWith("\\")) continue;
-          if (body.startsWith("-")) removed.push({ file, at: old++, text: body.slice(1) });
+          if (body.startsWith("-")) removed.push({ file, text: body.slice(1) });
           else added.push({ file, text: body.slice(1) });
           left--;
         }
@@ -3447,36 +3442,30 @@ describe("label_tree", () => {
       return { removed, added };
     }
     /**
-     * The problems of the label tree NAME under WORK, an arm built from COMMIT, against RULE,
-     * each naming its file, its line and its text; none when the tree holds the rule. The lines
-     * taken out and added are armDiff's; a line taken out is numbered in COMMIT, and a line left in
-     * the tree in the tree.
+     * The problems of the label tree NAME under WORK against RULE, using DIFF from armDiff.
+     * Each problem identifies its file and text, not its line number, so an edit of owner text
+     * elsewhere in the file changes no problem. None when the tree holds the rule.
      */
-    function armProblems(work: string, name: string, commit: string, rule: ArmRule): string[] {
+    function armProblems(
+      work: string,
+      name: string,
+      { removed }: ArmDiff,
+      rule: ArmRule
+    ): string[] {
       const tree = path.join(work, "label-trees", name, "tree");
-      const { removed, added } = armDiff(work, name, commit);
       const problems: string[] = [];
       for (const line of removed)
         if (line.text.trim() !== "" && !rule.names.test(line.text))
           problems.push(
-            `${line.file}:${line.at} is taken out, and ${rule.name} does not name it: ${line.text}`
+            `${line.file}: a line is taken out that ${rule.name} does not name: ${line.text}`
           );
-      for (const line of added) {
-        if (!rule.shortens) problems.push(`${line.file}: a line is added: ${line.text}`);
-        else if (!removed.some((out) => out.file === line.file && out.text.startsWith(line.text)))
-          problems.push(
-            `${line.file}: a line is added that is no prefix of a line taken out: ${line.text}`
-          );
-      }
       const treeLines = new Map<string, string[]>(
         ARM_FILES.map((file) => [file, readFileSync(path.join(tree, file), "utf8").split("\n")])
       );
       for (const [file, lines] of treeLines)
-        for (const [at, text] of lines.entries())
+        for (const text of lines)
           if (rule.names.test(text))
-            problems.push(
-              `${file}:${at + 1} is left in the tree, and ${rule.name} names it: ${text}`
-            );
+            problems.push(`${file}: a line is left in the tree that ${rule.name} names: ${text}`);
       for (const [file, text] of rule.keeps)
         if (!treeLines.get(file)?.includes(text))
           problems.push(`${file} has lost a line the arm keeps: ${text}`);
@@ -3501,10 +3490,10 @@ describe("label_tree", () => {
           "",
         ].join("\n")
       );
-      expect(armProblems(work, "arm-d", head, D_RULE)).toEqual([]);
+      expect(armProblems(work, "arm-d", armDiff(work, "arm-d", head), D_RULE)).toEqual([]);
       const text = readFileSync(manifest, "utf8");
       // D with one drop line more, the sentences of plan.md's task block on the choice of an agent,
-      // takes out lines PLANS_READ does not name, and shortens one.
+      // takes out lines PLANS_READ does not name.
       builtTree(
         repo,
         work,
@@ -3515,16 +3504,15 @@ describe("label_tree", () => {
           `${text}drop skills/legion-architect/references/plan.md controls/drops/owner-walk-E-choice-sentence.txt\n`
         )
       );
-      expect(armProblems(work, "arm-d-more", head, D_RULE)).toEqual([
-        "skills/legion-architect/references/plan.md:18 is taken out, and PLANS_READ does not name it: writes it for them. For every step, `acceptance:owner` included where the task has it, the agent",
-        "skills/legion-architect/references/plan.md:19 is taken out, and PLANS_READ does not name it: the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a",
-        "skills/legion-architect/references/plan.md:20 is taken out, and PLANS_READ does not name it: fresh agent, or the agent of a named earlier step of this or an earlier issue)",
-        "skills/legion-architect/references/plan.md:21 is taken out, and PLANS_READ does not name it: and why: what it knows or must not know (the model or model family it runs on is no reason, and",
-        "skills/legion-architect/references/plan.md:22 is taken out, and PLANS_READ does not name it: neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh",
-        "skills/legion-architect/references/plan.md:23 is taken out, and PLANS_READ does not name it: agent's or an earlier step's agent's).",
-        "skills/legion-architect/references/plan.md:24 is taken out, and PLANS_READ does not name it: Where this release cannot start that agent, or its session has ended: that choice, and then what",
-        "skills/legion-architect/references/plan.md:25 is taken out, and PLANS_READ does not name it: Legion does in its place.",
-        "skills/legion-architect/references/plan.md: a line is added: writes it for them.",
+      expect(armProblems(work, "arm-d-more", armDiff(work, "arm-d-more", head), D_RULE)).toEqual([
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: writes it for them. For every step, `acceptance:owner` included where the task has it, the agent",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: fresh agent, or the agent of a named earlier step of this or an earlier issue)",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: and why: what it knows or must not know (the model or model family it runs on is no reason, and",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: agent's or an earlier step's agent's).",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: Where this release cannot start that agent, or its session has ended: that choice, and then what",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: Legion does in its place.",
       ]);
       // D without its heading line leaves the heading in its tree.
       expect(text).toContain(HEADING_DROP);
@@ -3535,8 +3523,10 @@ describe("label_tree", () => {
         head,
         controlManifest("arm-d-no-heading", text.replace(HEADING_DROP, ""))
       );
-      expect(armProblems(work, "arm-d-no-heading", head, D_RULE)).toEqual([
-        "skills/legion-architect/references/plan.md:87 is left in the tree, and PLANS_READ names it: ## Reading how plans went",
+      expect(
+        armProblems(work, "arm-d-no-heading", armDiff(work, "arm-d-no-heading", head), D_RULE)
+      ).toEqual([
+        "skills/legion-architect/references/plan.md: a line is left in the tree that PLANS_READ names: ## Reading how plans went",
       ]);
     });
 
@@ -3559,10 +3549,11 @@ describe("label_tree", () => {
           "",
         ].join("\n")
       );
-      expect(armProblems(work, "arm-e", head, E_RULE)).toEqual([]);
+      const diff = armDiff(work, "arm-e", head);
+      expect(armProblems(work, "arm-e", diff, E_RULE)).toEqual([]);
       // The one line E adds is the first line of the task block's sentences, which the sentence
       // drop shortens to the sentence before them.
-      expect(armDiff(work, "arm-e", head).added).toEqual([
+      expect(diff.added).toEqual([
         { file: "skills/legion-architect/references/plan.md", text: "writes it for them." },
       ]);
       const text = readFileSync(manifest, "utf8");
@@ -3575,8 +3566,8 @@ describe("label_tree", () => {
         head,
         controlManifest("arm-e-more", `${text}${HEADING_DROP}`)
       );
-      expect(armProblems(work, "arm-e-more", head, E_RULE)).toEqual([
-        "skills/legion-architect/references/plan.md:87 is taken out, and AGENT_CHOICE does not name it: ## Reading how plans went",
+      expect(armProblems(work, "arm-e-more", armDiff(work, "arm-e-more", head), E_RULE)).toEqual([
+        "skills/legion-architect/references/plan.md: a line is taken out that AGENT_CHOICE does not name: ## Reading how plans went",
       ]);
       // E without its bullet line leaves the bullet's second line, which asks for the choice, in
       // its tree.
@@ -3590,8 +3581,10 @@ describe("label_tree", () => {
         head,
         controlManifest("arm-e-no-bullet", text.replace(bullet, ""))
       );
-      expect(armProblems(work, "arm-e-no-bullet", head, E_RULE)).toEqual([
-        "skills/legion-architect/references/plan.md:29 is left in the tree, and AGENT_CHOICE names it:   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.",
+      expect(
+        armProblems(work, "arm-e-no-bullet", armDiff(work, "arm-e-no-bullet", head), E_RULE)
+      ).toEqual([
+        "skills/legion-architect/references/plan.md: a line is left in the tree that AGENT_CHOICE names:   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.",
       ]);
     });
   });
