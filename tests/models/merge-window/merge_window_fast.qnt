@@ -8,6 +8,11 @@
 /// request's entry and the queue, as the full model's do; each fairness control removes the one fair action its
 /// property depends on. These instances are no proof of the unrestricted model: the `deep` depth checks every
 /// property on the full environment and on the fixtures.
+///
+/// Each `init` assigns its start as a literal of merge_window_fast_starts.qnt, the value of
+/// `W::startState(<facts>, List())` for the facts below, which generate_fast_starts.py writes and
+/// merge_window_fast_test.qnt checks: an `init` that computes the start makes Quint's TLA+ transpile walk the whole
+/// evaluator (README, "Literal starts").
 
 /// failed-holder, the start of `temporal_scenarios` on the two requests it reaches: 2 is ready and holds 4, whose
 /// change conflicts with 2's head and whose required check failed, so only 2 can enter. The environment fails 2's
@@ -15,11 +20,12 @@
 /// readyReachesQueue, their five fairness controls that read no explicit order, and own-push-only.
 module merge_window_fast_holder {
   import merge_window(PRS = Set(2, 4), HEADS = Set(2, 4)) as W from "./merge_window"
+  import merge_window_fast_starts.failedHolderStart from "./merge_window_fast_starts"
 
   pure val failedHolderFacts = { ...W::initialFacts,
     conflicts: Set((4, 2)),
     prs: W::initialFacts.prs.setBy(4, p => { ...p, failedChecks: Set("ci-ok") }) }
-  action init = all { W::state' = W::startState(failedHolderFacts, List()) }
+  action init = all { W::state' = failedHolderStart }
   action failHolderCheck = { nondet delivered = Set(true, false).oneOf() W::checks(2, true, delivered) }
   action enterDelivered(n: int): bool = W::enter(n, true)
   action land: bool = all { W::state.queue.length() > 0, W::state' = W::landing(W::state, W::front(W::state.queue, 1), Set(), true) }
@@ -53,6 +59,9 @@ module merge_window_fast_holder {
 ///   (finding 2).
 module merge_window_fast_top {
   import merge_window(PRS = Set(2, 3, 4), HEADS = Set(2, 3, 4)) as W from "./merge_window"
+  import merge_window_fast_starts.sharedHeadStart from "./merge_window_fast_starts"
+  import merge_window_fast_starts.stackRankStart from "./merge_window_fast_starts"
+  import merge_window_fast_starts.sharedLayerStart from "./merge_window_fast_starts"
 
   pure val sharedHeadFacts = { ...W::initialFacts,
     conflicts: tuples(W::HEADS, W::HEADS).filter(e => e._1 != e._2),
@@ -71,8 +80,8 @@ module merge_window_fast_top {
       .setBy(2, p => { ...p, baseRef: "p3", stack: 1, rank: W::rank(1, "A", "U") })
       .setBy(3, p => { ...p, head: 4, factsHead: 4, checksHead: 4, approvals: Set(3), rank: W::rank(1, "B", "U") })
       .setBy(4, p => { ...p, approvals: Set(4, 5), rank: { ...W::noPriority, issueKey: "ACME-3", boardRank: "V" } }) }
-  pure val SCENARIOS = Set(sharedHeadFacts, stackRankFacts, sharedLayerFacts)
-  action init = { nondet f = SCENARIOS.oneOf() W::state' = W::startState(f, List()) }
+  pure val SCENARIOS = Set(sharedHeadStart, stackRankStart, sharedLayerStart)
+  action init = { nondet s = SCENARIOS.oneOf() W::state' = s }
   action enterDelivered(n: int): bool = W::enter(n, true)
   action land: bool = all { W::state.queue.length() > 0, W::state' = W::landing(W::state, W::front(W::state.queue, 1), Set(), true) }
   action step = any { W::evaluate, W::reconcile, { nondet n = W::PRS.oneOf() enterDelivered(n) }, land, W::stutter }
@@ -88,11 +97,12 @@ module merge_window_fast_top {
 /// orderHolderEventuallyReleased, its fairness control orderHolderWithoutEvaluator, and no-order-release.
 module merge_window_fast_order {
   import merge_window(PRS = Set(1, 2), HEADS = Set(1, 2)) as W from "./merge_window"
+  import merge_window_fast_starts.orderReleaseStart from "./merge_window_fast_starts"
 
   pure val orderReleaseFacts = { ...W::initialFacts,
     conflicts: Set(), mergeAfter: Set(("ACME-2", "ACME-1")),
     prs: W::initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
-  action init = all { W::state' = W::startState(orderReleaseFacts, List()) }
+  action init = all { W::state' = orderReleaseStart }
   action enterDelivered(n: int): bool = W::enter(n, true)
   action land: bool = all { W::state.queue.length() > 0, W::state' = W::landing(W::state, W::front(W::state.queue, 1), Set(), true) }
   action step = any {

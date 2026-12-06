@@ -260,7 +260,7 @@
       "quint": {
         "main": "merge_window_checks.qnt",
         "module": "merge_window_checks",
-        "tests": ["merge_window_test.qnt"]
+        "tests": ["merge_window_test.qnt", "merge_window_fast_test.qnt"]
       },
       "properties": [
         { "name": "entryRespectsCurrent", "kind": "hold", "depths": ["deep"] },
