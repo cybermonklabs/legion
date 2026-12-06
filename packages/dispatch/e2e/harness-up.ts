@@ -37,11 +37,11 @@
  *  `e2e/workspace.ts` and printing a signed-in URL. This prints an environment and seeds nothing.
  *
  *  Every value is shell-quoted, since a `DATABASE_URL` carries characters a reader would
- *  otherwise have to think about (`e2e/local-instance-support.ts`). */
+ *  otherwise have to think about (`scripts/shell-quote.ts`). */
 
+import { shellQuote } from "../scripts/shell-quote";
 import { armsStopListener } from "../scripts/signal-ignores";
 import { startStacks, stopStacks } from "./harness-pool";
-import { shellQuote } from "./local-instance-support";
 
 // SIGINT, SIGHUP and SIGQUIT are this script's own once the stack is up: the pool hands SIGINT
 // back then (`e2e/harness-pool.ts`, `unwatchInterrupt`), a closing terminal sends SIGHUP and its

@@ -67,6 +67,11 @@ type StackPlace struct {
 // head and base, including a layer in a stack that targets the default branch. A pending
 // queue move clears the stay. The verdict does not treat an unread place as queued or ready.
 // The evaluator keeps the published run at Head and posts no new one.
+//
+// Conflicting says GitHub's last read answered the pull request CONFLICTING (its mergeable field)
+// at Head and BaseRef: its merge conflicts with its base, so it is not ready by its approval and
+// holds nothing. A read at another head or base says nothing of this pair, a MERGEABLE answer
+// ends it, and an UNKNOWN one leaves it as it was.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -81,25 +86,27 @@ type PullRequest struct {
 	Rank                              DeliveryRank
 	Unread                            []string
 	QueueStay                         bool
+	Conflicting                       bool
 }
 
-// Readiness is Ready's answer: whether the pull request is ready, on what basis ("queued" or
-// "approved at <sha7>"), or, when a fact Ready needs was not read, which one. Since is when a pull
-// request ready on its approval became ready: the time of the earliest standing approval that
-// makes it ready, zero on the queued basis or where no such approval's time is recorded.
+// Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued" or
+// "approved at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a
+// settled refusal, such as GitHub's answer that the pull request conflicts with its base; it is
+// "" for a refusal with nothing more to say. Basis is for ready only. Since is when a pull request
+// ready on its approval became ready: the time of the earliest standing approval that makes it
+// ready, zero on the queued basis or where no such approval's time is recorded.
 type Readiness struct {
-	Ready         bool
-	Basis, Unread string
-	Since         time.Time
+	Ready                 bool
+	Basis, Unread, Reason string
+	Since                 time.Time
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the
 // queue found it: the pull request it names (Number, 0 where GitHub named none) at the head it
 // names (Head), the entry's head commit (Group, "" where GitHub answered none), its place as
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
-// MergeQueueEntryState: QUEUED while GitHub builds no merge group for it, AWAITING_CHECKS,
-// MERGEABLE, LOCKED or UNMERGEABLE once it does; "" where none was read), and AgainstHeld,
-// whether a client put it in the queue against a held verdict: the window's check posted at Head
+// MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
+// in the queue against a held verdict: the window's check posted at Head
 // was a failure when a read of the queue first found it there.
 type QueueEntry struct {
 	Number, Position   int
