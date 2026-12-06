@@ -2207,7 +2207,7 @@ type SpecCheckRunRead struct {
 // and keeps its changed version (refs.BlockIndexing.KeepRespelled). CommitStands,
 // CheckWordsMoved and Retracted are read when the results are read and are absent from the
 // record's own answer. Role is the role that the recording session held on IssueKey when the
-// result was recorded, as the Legion daemon published it (issue_role_holders), and "" for a
+// result was recorded, as the Legion daemon published it (issue_role_session_holders), and "" for a
 // session or a person that held none, or for a session whose credential did not prove it on a
 // project that records proven sessions; the role a request names is never stored
 // (dispatch://INFRA-3994). A result Dispatch derives from a CI check run holds "ci" (the
