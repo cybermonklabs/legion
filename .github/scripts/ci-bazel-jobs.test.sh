@@ -22,8 +22,9 @@
 #                              a configuration, so a job of every run requests it.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
-#                              of every package under its directory: the script's --check mode
-#                              passes, and the script with no argument writes what it lacks.
+#                              of every package under its directory, and each go_tree aggregate
+#                              the go_library targets under its directory: the script's --check
+#                              mode passes, and the script with no argument writes what they lack.
 #   lock-inputs                bun.lock, .bun-version, each file: tarball a manifest installs, each
 #                              patch under patches/ and the root manifest's package_fields (its
 #                              read fields, bun_manifest_fields of bazel/bun/defs.bzl) are inputs
@@ -621,6 +622,41 @@ STEP_TRANSITIVE_READS = [
         "//.github/scripts:check_legion_release_paths",
         "go.work",
         "check-legion-release-paths.sh runs `go env GOWORK` and `go list` under the root Go workspace",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "go.work",
+        "lint's boundary step runs golangci-lint from packages/envoy, which loads the packages under the root Go workspace",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/.golangci-boundaries.yml",
+        "lint's boundary step runs `golangci-lint run -c .golangci-boundaries.yml` in packages/envoy",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "tools/quality/internal/tools/golangci.go",
+        "lint's boundary step reads golangci-lint's version from the GolangciVersion line of this file",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/internal/dispatch/",
+        "lint's boundary step runs golangci-lint over ./internal/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/cmd/dispatch/",
+        "lint's boundary step runs golangci-lint over ./cmd/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/internal/pgmigrate/identity.go",
+        "golangci-lint type-checks the Dispatch server's packages, so it reads the packages they import outside both directories (the go_tree aggregates)",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/internal/testpg/testdb/testdb.go",
+        "golangci-lint type-checks the test helpers under internal/dispatch too, so it reads the packages they import, which no release command imports (the go_tree aggregates)",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",

@@ -372,7 +372,7 @@ On a branch, `gh workflow run ci-caches.yaml -R cybermonklabs/legion --ref <bran
 | Fill (job) | Key | Path | Restored by |
 | --- | --- | --- | --- |
 | repository cache and repository contents cache (`bazel-repository`) | `bazel-repository-<os>-<arch>-<sha>` | `/tmp/legion-bazel/repository-cache`, `/tmp/legion-bazel/repo-contents-cache` | setup-bazel, prefix `bazel-repository-<os>-<arch>-` |
-| Go module cache (`go-modules`) | `go-modules-<os>-<hash>`: the workspace files (`go.work` and `go.work.sum`), each module's `go.mod` and `go.sum`, the two release pin files, `packages/envoy/scripts/forced-order.sum` and `packages/envoy/infra/gcp/clusteredhub_live_test.go` | `/tmp/legion-bazel/gomodcache` | setup-bazel, prefix `go-modules-<os>-`, unless `restore-fills: 'false'` |
+| Go module cache (`go-modules`) | `go-modules-<os>-<hash>`: the workspace files (`go.work` and `go.work.sum`), each module's `go.mod` and `go.sum`, the two release pin files, the forced-order checksums and both Go tool pin files described below | `/tmp/legion-bazel/gomodcache` | setup-bazel, prefix `go-modules-<os>-`, unless `restore-fills: 'false'` |
 | Bun's install cache (`bun-cache`) | `bun-cache-<os>-<arch>-<hash>`: `bun.lock`, the two release pin files and `.bun-version` | `/tmp/legion-bazel/bun-cache` | setup-bazel, prefix `bun-cache-<os>-<arch>-`, unless `restore-fills: 'false'` |
 
 go-modules and bun-cache are looked up first (`lookup-only`), fill from nothing on a miss (setup-bazel with `restore-fills: 'false'`), and save under the lookup's key ([Why a lookup's save takes the lookup's key](#why-a-lookups-save-takes-the-lookups-key)); `input-fills-superseded` then deletes the ref's older entries of each family whose fill saved (`cache-superseded.sh hash`).
@@ -391,6 +391,10 @@ Every workflow that runs Bazel sets `GOPROXY=https://proxy.golang.org`, with no 
 setup-bazel sets `GOMODCACHE=/tmp/legion-bazel/gomodcache`, `GOCACHE=/tmp/legion-bazel/gocache` and `GOPATH=/tmp/legion-bazel/gopath`, one path on every runner, so a target that reads them has one key in every run, and, in a job that builds or tests, puts the Go SDK Bazel fetched first on PATH as `GOROOT` (`bazel run @rules_go//go -- env GOROOT`).
 The release builds (`bazel/dispatch/defs.bzl`) read the same cache through `--action_env=GOMODCACHE`.
 The go-modules job fills it from nothing with what each target that runs the host go reads: `.github/scripts/check-go-work-sum.sh`, whose `go mod download all` also takes the `go.mod` of versions no build selects; `go mod download` in the source of each pinned release; `packages/envoy/scripts/forced-order.sh -resolve-only` for each hooked `-server` run, whose checksums `forced-order.sum` holds; and a `go install` of each tool `gcp_test`'s natslive tests install, read off the `*Tool` constants of `packages/envoy/infra/gcp/clusteredhub_live_test.go`.
+It also fills the standalone module graph of the boundary check's golangci-lint at `tools/quality/internal/tools/golangci.go#GolangciVersion`: `GOWORK=off go mod download` of that module version, then `go list -deps ./cmd/golangci-lint` in the downloaded module with `-mod=readonly`.
+That loads exactly the modules the target's build of `./cmd/golangci-lint` in that module reads, outside the workspace, and compiles no binary in the fill.
+The key holds that pin file in both the fill and setup-bazel's restore.
+After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module's tree with `go list -m` and builds the tool there with Bazel's Go SDK and `GOFLAGS=-mod=readonly`, so a run with `GOPROXY=off GOSUMDB=off` resolves from the cache alone; it is not an outage exception.
 One entry serves both architectures: a module's files are the same on each.
 
 ### The Bun install cache

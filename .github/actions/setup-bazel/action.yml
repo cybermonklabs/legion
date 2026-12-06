@@ -207,13 +207,13 @@ runs:
 
     # The Go module cache every host go of the job reads (ci-caches.yaml's go-modules job saves it
     # under this key, from main, one entry for both architectures): the modules of the workspace,
-    # of each pinned release's source, of the forced-order runs and of the tools gcp_test installs,
-    # keyed by the files that name them. A key no fill saved yet takes the newest entry by prefix.
+    # of each pinned release's source, of the forced-order runs, of the tools gcp_test installs
+    # and of golangci-lint's boundary check. The key holds their pins; a miss takes the newest prefix.
     - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/gomodcache
-        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go') }}
+        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go', 'tools/quality/internal/tools/golangci.go') }}
         restore-keys: go-modules-${{ runner.os }}-
 
     # Bun's install cache that MODULE.bazel's bun_install and each release build read

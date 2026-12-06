@@ -71,6 +71,7 @@ go_test(
         "excerpt_marking_test.go",
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",
+        "excerpt_owed_test.go",
         "excerpt_statement_plans_test.go",
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",

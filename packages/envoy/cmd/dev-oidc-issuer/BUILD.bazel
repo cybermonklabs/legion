@@ -7,6 +7,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc/oidctest",
         "@com_github_google_uuid//:uuid",
     ],
@@ -25,6 +26,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",

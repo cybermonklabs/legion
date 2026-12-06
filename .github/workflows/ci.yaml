@@ -14,8 +14,8 @@ on:
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests: the base every base-reading
-          check reads (CI_BASE_SHA). A run on main must name it. With none, the base is the first
-          parent of the commit the run checks out.
+          check reads (CI_BASE_SHA). A run on main must name it. On another ref, with none,
+          the base is that ref's merge base with main.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
@@ -74,8 +74,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries: 49 of
-    # 2 to 5 s each, 156 s in a pod of two shared CPUs, with Bazel's setup.
+    # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
+    # earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query.
     timeout-minutes: 35
     # why: .github/ci-notes/ci.md#why-the-changes-job-holds-packages-write
     permissions:
@@ -94,15 +94,30 @@ jobs:
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # One commit deep, which the plan's base (the first parent, read off the commit object)
-      # needs; a dispatch that names a previous build takes main's whole history and the release
-      # tags, which the plan's check of that commit reads.
+      # One commit deep: the base script below fetches only the history its answer needs. A
+      # dispatch that names a previous build takes main's whole history and the release tags,
+      # which the plan's check of that commit reads.
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
+      # The one base policy runs before Bazel. Only the normalized registry check mode depends
+      # on the event/ref; its dedicated configuration declares it without changing other keys.
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      - name: Find the base every base-reading check uses
+        id: base
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          base=$(git rev-parse --verify "$base^{commit}")
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          mode=head
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then mode=merged-range; fi
+          echo "registry_mode=$mode" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/install-crane
@@ -124,19 +139,20 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
-      # The plan reads no event: a dispatch's values reach it as the two flags alone.
+      # The plan reads no event: the base and normalized mode reach it only as flags.
       # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
       - name: Plan every required target into the shard, browser and lint jobs
         id: plan
         timeout-minutes: 15
         env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
+          CI_BASE_SHA: ${{ steps.base.outputs.sha }}
+          REGISTRY_MODE: ${{ steps.base.outputs.registry_mode }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: |
           bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --shards-x64 6 --shards-arm64 4 \
             --out "$RUNNER_TEMP/shard-plan.json" \
-            ${MIGRATION_BASE:+--migration-base "$MIGRATION_BASE"} \
+            --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
           for job in shard browser lint; do
             echo "$job=$(jq -c --arg job "$job" '[.[$job][] | {entry, architecture, runs_on}]' "$RUNNER_TEMP/shard-plan.json")" >> "$GITHUB_OUTPUT"
@@ -486,12 +502,17 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and
-      # the ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+      # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
+      # edited-migrations-base.sh that one runs for main's commit under the group and its fetch
+      # helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
+      # ci-ok-report action, so the .github cone is the whole checkout it needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
+      # script's fetch at 3 minutes, leaving the rest of this job's 10 for its other reads.
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -537,6 +558,9 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
+      # pr-title-check.sh checks every pull request the run lands, including entries ahead of a
+      # merge group's own. merge-group-entries.sh lists them, with its base fetch bounded by
+      # `.github/scripts/merge-group-entries.sh#base_seconds`. The step fails when any text fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -544,9 +568,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
-          GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:

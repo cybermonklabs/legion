@@ -1,0 +1,14 @@
+# Captured logs, artifact pairs and API responses shared by the cache readers' tests.
+# The capture workspaces are independent workspaces, excluded by //.bazelignore.
+filegroup(
+    name = "fixtures",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//tools/bazelci:__subpackages__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

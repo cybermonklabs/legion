@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],

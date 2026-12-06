@@ -45,8 +45,8 @@ The stop-fault verb still clears proxy variables without stopping the servers ea
 
 The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts, the step that finds a merge group's base for the second
-checkout, and the runner's download of the actions (1), the two
+the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
+the step that finds the base for the second checkout (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
@@ -61,10 +61,17 @@ ladder: the kept case's own fetch at 63 s, the probe's reserved control name, an
 honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
 which took more than a second (1), the bytes the installs and the twenty cases move,
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-among them (3), and the readings, the `ladder-report` step, the stop-fault step and the
-report (1).
-That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
-limit carries ten minutes over the sum.
+and the Bazel rows' 89 MB (below) among them (4), and the readings, the `ladder-report`
+step, the stop-fault step and the report (1).
+That is 13, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
+limit of 22 carries nine minutes over the sum.
+The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
+The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
+changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
+text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
+group's base needs that one pass, since the group is a few commits above main, so the item's work
+takes about half a minute. The step's own bound is one minute, three times the slowest pass, and a
+fetch that bound ends fails the step and the job there, rather than run on into the job's limit.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one
@@ -100,7 +107,7 @@ versions), about 89 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
 minutes and the sum 13.
-The limit is 22, which no change raises unless a person approves it, so the headroom over the
+The limit is 22, which no change raises, so the headroom over the
 sum is nine minutes.
 The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
 passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.
@@ -115,7 +122,7 @@ The eleven minutes is derived from the installs as they ran before the ladders s
 sleeping: over the green runs of these two jobs between 2026-11-09T19:38Z and
 2026-11-10T10:51Z, 2422 install steps — the sixteen-install shape this job carried for
 part of that window counted as well as the thirty-two-install shape it carried for the
-rest; it carries thirty-nine now — gave a median of
+rest; it carries forty now — gave a median of
 64 s, a 99th percentile of 128 s and a maximum of 326 s, which is `install-jj` on five
 slow runs. Eleven minutes is twice that maximum, rounded up to the minute the key takes,
 so no step that would have finished is ended by it. Since the ladders stopped sleeping

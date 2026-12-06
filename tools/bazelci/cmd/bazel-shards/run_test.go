@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// fakeBazel is a `bazel` that records each command's arguments, working directory and
-// CI_BASE_SHA under $FAKE_BAZEL_STATE (args.<n>, pwd.<n>, base.<n>, from 0), writes build events
+// fakeBazel records each command's arguments, working directory and declared registry inputs under
+// $FAKE_BAZEL_STATE (args.<n>, pwd.<n>, base.<n>, registry.<n>, head.<n>, from 0), writes build events
 // that name one test result whose test.log is a symbolic link into a testlogs directory, and exits
 // with the status in exit.<n>, 0 where there is none.
 const fakeBazel = `#!/usr/bin/env bash
@@ -22,6 +22,8 @@ echo $((n + 1)) > "$state/n"
 printf '%s\n' "$@" > "$state/args.$n"
 pwd > "$state/pwd.$n"
 echo "$CI_BASE_SHA" > "$state/base.$n"
+echo "$REGISTRY_MODE" > "$state/registry.$n"
+echo "$REGISTRY_HEAD_SHA" > "$state/head.$n"
 bep=
 for arg; do case $arg in --build_event_json_file=*) bep=${arg#*=} ;; esac; done
 logs="$state/output-base/testlogs/a/a_test"
@@ -51,6 +53,7 @@ func newRunFixture(t *testing.T, previous *previousBuild) runFixture {
 	f.p = &shardPlan{
 		Head:              strings.Repeat("a", 40),
 		CIBaseSHA:         strings.Repeat("b", 40),
+		RegistryMode:      "merged-range",
 		TwoBuildsPrevious: previous,
 		Shard: []entry{{Entry: "x86-64-1", Architecture: "x86-64", RunsOn: "ubuntu-24.04", Groups: []group{
 			{Configuration: "x86-64-race-900", Command: "test", StartupFlags: []string{"--host_jvm_args=-Xmx1g"},
@@ -131,6 +134,12 @@ func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 	for n := range 2 {
 		if got := strings.TrimSpace(f.read(t, "base."+strconv.Itoa(n))); got != f.p.CIBaseSHA {
 			t.Errorf("command %d ran with CI_BASE_SHA=%q, want the plan's %s", n, got, f.p.CIBaseSHA)
+		}
+		if got := strings.TrimSpace(f.read(t, "registry."+strconv.Itoa(n))); got != f.p.RegistryMode {
+			t.Errorf("command %d ran with REGISTRY_MODE=%q, want the plan's %s", n, got, f.p.RegistryMode)
+		}
+		if got := strings.TrimSpace(f.read(t, "head."+strconv.Itoa(n))); got != f.p.Head {
+			t.Errorf("command %d ran with REGISTRY_HEAD_SHA=%q, want the plan's %s", n, got, f.p.Head)
 		}
 		if got := strings.TrimSpace(f.read(t, "pwd."+strconv.Itoa(n))); got != f.root {
 			t.Errorf("command %d ran in %s, want the checkout %s", n, got, f.root)

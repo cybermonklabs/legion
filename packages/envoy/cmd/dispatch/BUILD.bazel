@@ -187,6 +187,7 @@ go_test(
         "legion_facts_build_multiprocess_test.go",
         "live_events_wait_test.go",
         "main_test.go",
+        "memory_guard_test.go",
         "memory_harness_test.go",
         "memory_live_heap_test.go",
         "memory_profile_test.go",
@@ -237,6 +238,7 @@ go_test(
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
         "twobuild_harness_test.go",
+        "twobuild_issue_resolved_test.go",
         "twobuild_messages_test.go",
         "twobuild_migrations_test.go",
         "twobuild_nodes_test.go",
@@ -480,5 +482,30 @@ go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
+    ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The sources of every Go package under this directory and of every package of this repository
+# they import, for the steps that type-check the directory's packages: bazel/tree-aggregates.sh
+# writes the list, and the tree-aggregates-complete case of .github/scripts/ci-bazel-jobs.test.sh
+# holds it to the go_library targets under this directory.
+# keep
+go_srcs(
+    name = "go_tree",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":dispatch",
     ],
 )

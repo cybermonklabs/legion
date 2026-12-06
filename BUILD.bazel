@@ -23,6 +23,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
 # gazelle:exclude **/testdata/**/*.go
+# gazelle:exclude tools/bazelci/testdata
 # gazelle:exclude **/node_modules
 #
 # Go sources outside the modules whose tests a job runs: the Go modules no job tests
@@ -1126,13 +1127,27 @@ filegroup(
         "//skills:all_files",
         "//tests/models:all_files",
         "//tools:all_files",
+        "//tools/bazelci:all_files",
+        "//tools/bazelci/bep:all_files",
+        "//tools/bazelci/bucket:all_files",
+        "//tools/bazelci/bucket/bucketfake:all_files",
+        "//tools/bazelci/bytehours:all_files",
+        "//tools/bazelci/cmd/bazel-cache:all_files",
+        "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/bazel-goversions:all_files",
         "//tools/bazelci/cmd/bazel-pins:all_files",
+        "//tools/bazelci/cmd/bazel-replay:all_files",
+        "//tools/bazelci/cmd/bazel-s3proxy:all_files",
         "//tools/bazelci/cmd/bazel-shards:all_files",
+        "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/fetch:all_files",
+        "//tools/bazelci/github:all_files",
+        "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/pins:all_files",
+        "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
@@ -1234,4 +1249,11 @@ exports_files(
         "//tools/bazelci/cmd/bazel-pins:__pkg__",
         "//tools/bazelci/pins:__pkg__",
     ],
+)
+
+# The sweep holds the upload workflow's run-name contract to the title it reads from GitHub.
+# keep
+exports_files(
+    [".github/workflows/cache-upload.yaml"],
+    visibility = ["//tools/bazelci/cmd/bazel-sweep:__pkg__"],
 )

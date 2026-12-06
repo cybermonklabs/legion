@@ -10,9 +10,13 @@ go_library(
 
 go_test(
     name = "awsbody_test",
-    srcs = ["awsbody_test.go"],
+    srcs = [
+        "awsbody_test.go",
+        "forced_close_order_test.go",
+    ],
     embed = [":awsbody"],
     deps = [
+        "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
         "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",

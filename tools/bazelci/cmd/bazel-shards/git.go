@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -65,39 +64,18 @@ func isAncestor(root, a, b string) (bool, error) {
 	return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %v: %s", a, b, err, strings.TrimSpace(stderr.String()))
 }
 
-// firstParent is the first parent of a commit, read from its commit object: a checkout of depth 1
-// holds the object, and its parent lines, though not the parent.
-func firstParent(root, commit string) (string, error) {
-	object, err := gitOutput(root, "cat-file", "commit", commit)
-	if err != nil {
-		return "", err
+// baseCommit is the base of a base-reading check as the plan writes it: the commit
+// .github/scripts/edited-migrations-base.sh printed in the changes job, which --base names. A
+// full commit is taken as it is, since each check fetches its base; another name (a dispatch's
+// migration-base, which the script prints as the dispatch gave it) must resolve in the checkout,
+// which the script fetched it into.
+func baseCommit(root, base string) (string, error) {
+	if fullCommit.MatchString(base) {
+		return base, nil
 	}
-	scanner := bufio.NewScanner(strings.NewReader(object))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			break // the end of the headers
-		}
-		if parent, ok := strings.CutPrefix(line, "parent "); ok {
-			return parent, nil
-		}
-	}
-	return "", fmt.Errorf("the commit %s has no parent, so it has no base", commit)
-}
-
-// baseCommit is the base of a base-reading check: the commit a dispatch's migration-base names,
-// or the first parent of the checked-out commit. A full commit is taken as it is, since the checks
-// fetch their base; another name must resolve in the checkout.
-func baseCommit(root, head, migrationBase string) (string, error) {
-	switch {
-	case migrationBase == "":
-		return firstParent(root, head)
-	case fullCommit.MatchString(migrationBase):
-		return migrationBase, nil
-	}
-	commit, ok := resolveCommit(root, migrationBase)
+	commit, ok := resolveCommit(root, base)
 	if !ok {
-		return "", fmt.Errorf("migration-base names %s, which is no commit of this checkout: name the whole commit, or fetch it first", migrationBase)
+		return "", fmt.Errorf("--base names %s, which is no commit of this checkout: name the whole commit, or fetch it first", base)
 	}
 	return commit, nil
 }

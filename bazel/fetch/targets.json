@@ -13,6 +13,7 @@
     {"label": "//.github/scripts:check_private_names_port_test"},
     {"label": "//.github/scripts:ci_bazel_jobs_test"},
     {"label": "//.github/scripts:ci_citations_test"},
+    {"label": "//.github/scripts:dispatch_envoy_boundary"},
     {"label": "//.github/scripts:go_release_notices"},
     {"label": "//.github/scripts:shellcheck_check"},
     {"label": "//.github/scripts:testcontainers_links"},
@@ -51,6 +52,7 @@
     {"label": "//packages/daemon:go_vet_darwin"},
     {"label": "//packages/daemon:go_vet_e2e"},
     {"label": "//packages/daemon:worker_image", "exception": true},
+    {"label": "//packages/dispatch:check_clones"},
     {"label": "//packages/dispatch:e2e_chromium_alone"},
     {"label": "//packages/dispatch:e2e_chromium_bus"},
     {"label": "//packages/dispatch:e2e_cross_build_first_rollout"},
@@ -132,6 +134,7 @@
     {"label": "//packages/envoy/internal/dispatch/specform:specform_test"},
     {"label": "//packages/envoy/internal/dispatch/specgraph:specgraph_test"},
     {"label": "//packages/envoy/internal/mcpbridge:mcpbridge_test"},
+    {"label": "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check"},
     {"label": "//packages/envoy/internal/pgmigrate:pgmigrate_test"},
     {"label": "//packages/envoy/internal/smoke:smoke_test"},
     {"label": "//packages/envoy/internal/testnats:testnats_test"},
@@ -173,6 +176,7 @@
     {"label": "//scripts/e2e/lib:bun_test"},
     {"label": "//scripts/e2e/lib:bun_test_nats_image"},
     {"label": "//scripts:stage1_skeleton_test"},
-    {"label": "//tools/models/internal/runner:runner_nested_command_test"}
+    {"label": "//tools/models/internal/runner:runner_nested_command_test"},
+    {"label": "//tools/moves/registry:registry_test"}
   ]
 }

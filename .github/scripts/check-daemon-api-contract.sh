@@ -252,9 +252,9 @@ else:
     if event_name not in ("pull_request", "merge_group"):
         fatal(
             RUNNER,
-            f"this check runs on a pull request or a merge group, which have a base to compare with, "
-            f"or with DAEMON_API_CONTRACT_BASE=<rev>, and GITHUB_EVENT_NAME is "
-            f"{one_line(event_name) or 'unset'}",
+            f"this check runs on a pull request, whose base it reads from the merge ref, or with "
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint configuration hands this check, "
+            f"and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
         fatal(

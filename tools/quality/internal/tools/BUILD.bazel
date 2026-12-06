@@ -79,3 +79,15 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
     ],
 )
+
+# The pin lint's boundary step reads golangci-lint's version from (GolangciVersion), for its step
+# target (//.github/scripts:dispatch_envoy_boundary).
+# keep
+exports_files(
+    [
+        "golangci.go",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)

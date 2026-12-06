@@ -38,6 +38,7 @@
       "!!.github/scripts/testdata/go-cpu",
       "!!bazel/testdata/coverage-list",
       "!!tools/bazelci/cmd/bazel-tags/testdata",
+      "!!tools/bazelci/testdata",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
       "!!docs/research/internet-of-cognition/published",

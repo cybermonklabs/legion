@@ -94,6 +94,7 @@ CODEOWNERS     quality-class=config
 BUILD.bazel    quality-class=config
 MODULE.bazel   quality-class=config
 REPO.bazel     quality-class=config
+.bazelignore   quality-class=config
 .bazelrc       quality-class=config
 .bazelversion  quality-class=config
 *.bzl          quality-class=config

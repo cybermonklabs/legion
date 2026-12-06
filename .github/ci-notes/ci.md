@@ -23,11 +23,23 @@ The configuration file holds one configuration for each distinct set of flags: i
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
 `plan` runs one `bazel query` for each configuration, sorts each architecture's labels and splits them over that architecture's shard entries in contiguous runs; each browser configuration goes whole to its browser job, and the lint configuration to the lint job.
 No step reads what the change touched: every required target is in the plan of every run, and the remote cache decides which of them run again (R6 of dispatch://INFRA-7803/spec).
-The plan reads no event either, so a pull request, a merge group and a dispatch of one commit plan the same labels with the same flags, and each target has one key in every kind of run.
-A dispatch's `migration-base` and `two-builds-previous` reach it as the flags of the same names (#the-commit-a-change-is-measured-against, #a-dispatch-that-names-a-previous-build).
+The plan reads no event either: the base script runs first, and its answer reaches the plan as `--base`.
+The changes job also classifies the move-registry check as `merged-range` only for a dispatch of main, and `head` for every other run, merge groups included, and passes that normalized value as `--registry-mode`.
+Only the registry check's dedicated configuration forwards REGISTRY_MODE, so this classification changes no other target's key.
+A dispatch's `two-builds-previous` reaches the plan as the flag of the same name (#a-dispatch-that-names-a-previous-build).
+
+The `envoy-go-build/services` pattern set of `x86-64-build` builds cmd/dispatch and cmd/listener,
+plus internal/cipher/wake, internal/dispatch/envoy, internal/testnats/cmd/refillrig and
+loadtest/listenerclient. The listenerwire clients test type-checks the latter four with the host
+`go list -deps -export`; a Bazel build checks they compile but writes no export data into the host
+Go build cache, so the test builds any export data that cache lacks itself.
+The same build configuration compiles `//tools/bazelci/cmd/bazel-capture`, whose package has no
+tests; the existing `//tools/...` test patterns hold the uploader, sweep, replay and recorder tests.
+The capture workspaces under tools/bazelci/testdata stay fixtures, excluded from outer Bazel
+traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 
 `changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
-The plan prints the time each query took and their sum: 49 queries of 2 to 5 s each, 156 s in a pod of two shared CPUs, which the step's 15 minutes hold.
+The plan prints the time each query took and their sum. The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 52 configurations, with the registry's varying inputs confined to its own query. The step keeps its 15-minute bound.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
 
 ## The shard, browser and lint jobs run the plan's entries
@@ -63,6 +75,7 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:check_release_credentials`, `:release_push_fold_orphans` | the release workflows' credentials and the changelog fragments' packages |
 | `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
 | `//.github/scripts:check_legion_release_paths`, `:go_release_notices` | the legion release's version paths, and the Go release archives' notices and cross builds |
+| `//.github/scripts:dispatch_envoy_boundary` | Dispatch reaches Envoy through public packages |
 | `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |
 | `//.github/scripts:check_private_names_public` | the public private-name scan, the lint job's second job before |
 | `//packages/claude-envoy:check_private_names_public` | the public private-name scan of the Claude Code plugin's built dist/ and legion/, the claude-envoy job's private-names job before, which scanned them in the packed tarball |
@@ -272,28 +285,56 @@ A dispatch on any ref may name it; its concurrency group adds the input (#what-a
 
 ## The commit a change is measured against
 
-A check that reads a base (the migration check and the pmdoc differential, the move registry, the daemon API contract, the clone gate) reads CI_BASE_SHA, which `bazel-shards plan` writes into the shard plan and each job of the plan exports before Bazel runs.
-It is the first parent of the commit the run checks out, read off that commit's object, so a checkout one commit deep has it: on a pull request, the base its merge commit was made on, main as GitHub merged the branch into it; on a merge group, the group's base; on a dispatch, the commit's own first parent, or the commit its `migration-base` input names.
-A configuration whose tests read the base passes it with `--test_env=CI_BASE_SHA`, so only those targets' keys follow the base, and every other target keeps one key whatever the base.
+Every base-reading check reads one CI_BASE_SHA: the migration check, the pmdoc differential,
+the move registry, the daemon API contract, ShellCheck and the clone gate.
+The changes job runs `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole
+commit, and gives it to `bazel-shards plan --base`; each job exports that commit from the plan.
+The script is the only base policy:
+- on a pull request and on a schedule, the checked-out commit's first parent;
+- on a merge group, the merge base of HEAD with main, under every queued entry ahead of it;
+- on a dispatch with a migration-base input, that commit;
+- on a dispatch off main without the input, the merge base with main;
+- on a dispatch of main without the input, no base: the script keeps its existing exit 2.
+
+A configuration whose tests read the base passes it with `--test_env=CI_BASE_SHA`, so only those
+targets' keys follow the base. No target reads an event file or chooses another base.
+The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` only
+for a dispatch of main, `head` otherwise, including merge groups. Its Head and MergedRange operations stay unchanged.
+Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head. MergedRange
+reads that commit, and Head mode must report that same head: two histories with the same final
+tree can have different committed-move results, so the tree and base alone cannot key the check.
+The migration target builds and runs the existing edited-migrations command against that base,
+with both stores' migrations declared as data. The clone target runs the existing check:clones
+command in the checkout with the pinned Bun/install and its inherited four-minute bound.
 
 The `pull_request` event's own `base.sha` is not that commit. It is the commit the branch was cut
 from, older than the merge commit's first parent whenever main has moved since. Measured against
 it, a base-reading check would read main's own commits since then as the pull request's.
 
-A merge group's base is the head of the group ahead of it, since the queue builds each group on that head, and once the group ahead has merged it is main's tip.
-So a merge group is served a base-reading check's pull-request result only where main has not moved between the two runs, and runs the check again where it has.
-The steps whose purpose is the group's own entry read the event's `base_sha` too: the ci-ok
-job's hold, which waits until the queue's branch is at the group's parent, ci-ok's report
-(.github/actions/ci-ok-report), which names the group's parent and the queue's branch, and
-.github/scripts/priority-conflicts.sh, which names the pull requests the group's own commits carry.
+A merge group's event names the head of the group ahead as base_sha, but that is not the base
+these checks use. They compare with main under the whole group: otherwise a passing group could
+merge an earlier group's unchecked change under the queue's HEADGREEN rule.
+A merge group reuses a base-reading check's pull-request result only where main has not moved
+between the runs; otherwise the changed CI_BASE_SHA makes the check run again.
+The ci-ok job's hold and ci-ok's report read the event's `base_sha` for the queue's mechanics:
+the hold waits until the queue's branch is at the group's parent, and the report
+(.github/actions/ci-ok-report) names that parent and the queue's branch.
+The priority-conflicts and pr-title checks instead read every pull request from main's commit
+under the group to its head through `.github/scripts/merge-group-entries.sh`.
+That script runs `.github/scripts/edited-migrations-base.sh` with a 180-second bound to find
+main's commit under the group, so both checks cover the entries ahead that the queue can merge
+with a passing group (#why-a-change-that-conflicts-with-a-priority-pull-request-fails,
+#the-pr-title-job-what-it-checks-and-why-it-posts-nothing).
 `changelog-fragments` checks the fragments a pull request adds against its merge commit's first parent, which `.github/scripts/edited-migrations-base.sh` finds.
 
 ## The commit main pointed at before the push the bypass check read
 
 The commit main pointed at before the push the bypass check read, which main-bypass-check.yaml passes as `migration-base`.
-`bazel-shards plan --migration-base` takes it as CI_BASE_SHA in place of the first parent of the checked-out commit, so every base-reading check of the run compares the range the push landed with this run's tree.
-A full 40-hexadecimal commit is taken as it is; a shorter name must resolve in the checkout.
-A dispatch without it reads the first parent of the commit it checks out.
+The changes job passes that input to `.github/scripts/edited-migrations-base.sh`, then gives
+the script's answer to `bazel-shards plan --base`. Every base-reading check compares the range
+the push merged with this run's tree. A full 40-hexadecimal commit is written into the plan.
+Without the input, a dispatch off main takes its merge base with main; a dispatch of main has
+no base and the script exits 2, as before.
 
 ## What a newer push cancels, and what is never cancelled
 
@@ -438,7 +479,19 @@ requests, and the next run reads it. Only a priority pull request that is approv
 queue is held against other changes: one still in review may change much before it lands, and
 holding every other pull request to a head that may not merge would block work for nothing. A
 change whose every pull request is labelled `priority` is not held to the others; a priority pull
-request in a merge group with other pull requests is judged with them.
+request in a merge group with other pull requests is judged with them. In a merge group the change
+is every squash commit from main's commit under the group to its head
+(#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh lists:
+the group's own pull request and each entry ahead of it, which the queue lands with the group. So
+a group behind an entry that conflicts with a priority pull request fails too, and a priority
+pull request that is itself an entry of that range is passed over as one of the change's own,
+since it lands with the group. Where the group conflicts with a priority pull request, the script
+judges each commit of the range on the commit before it, and the failure names the pull requests
+whose own commits add the conflict, each to merge main. A priority entry is never one of them:
+priority pull requests are not held to each other, so a conflict that only a priority entry's
+commit adds, such as an entry ahead that conflicts with another approved priority pull request,
+fails neither that entry's group nor the groups behind it. Where no one commit adds the conflict
+alone, the failure names every pull request of the group that is not labelled `priority`.
 
 A priority pull request that has fallen behind main does not fail every other change in the
 conflicts it already has with main. The plain merge of a change with such a head carries every one
@@ -670,6 +723,71 @@ Knip) when the lint job waited more than 5 minutes for its runner, which it read
 job's record, and says so in their rows. The repository variable `QUALITY_REPORT=off` (Settings,
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
+
+## Dispatch reaches Envoy through public packages
+
+The lint configuration's `//.github/scripts:dispatch_envoy_boundary` target runs golangci-lint
+from packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch's server (the
+second pattern does not reach cmd/dispatch-seed), with the configuration
+`packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
+packages/envoy/internal that is neither Dispatch's own nor on the file's allow list, and its
+forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and `Connection` and
+the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
+methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
+take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
+fails the lint job, and with it ci-ok, on the pull request and in the merge group: Dispatch
+reaches Envoy only through its public packages. A file that has such an import or handle is
+excluded there by its path and by a `text:` that names only the packages it imports or the
+handles it uses, one rule per linter, with a comment naming the issue that removes them: a new
+denied import or a new raw handle in that file still fails the step. The pull request that
+removes one of them takes it out of that text, and deletes the exclusion with the last one. The
+root .golangci.yml stays the quality report's, which blocks nothing
+(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none of the
+report's counts.
+
+Each rule names its own files in the configuration, not through the step's package patterns
+alone: a later change can widen those patterns to more of Dispatch's packages and add rules of
+its own, and a rule must keep to its files whatever the step loads. depguard's rule has a
+`files` list: the files under internal/dispatch and cmd/dispatch, less `$test`. forbidigo has no
+list of files, so two exclusion rules, each matching that rule's own message, set its files: one
+drops its findings outside internal/dispatch/ and cmd/dispatch/ (`path-except`), the other those
+in a `_test.go` file (`path`). Another forbidigo rule, with a message of its own, keeps its own
+files. The configuration sets `run.tests` to false, which keeps the step from loading and
+type-checking the test files while no rule reads them; a rule set that reads test files turns it
+on, and these two rules leave the test files out by their own file lists either way. While the
+step reads only Dispatch's server, the `path-except` rule matches no finding, and while
+`run.tests` is false neither does the `path` rule, so golangci-lint warns that each is unused;
+those warnings name no stale exclusion.
+
+It is a target of the existing lint job, not a job of its own, so it adds no checkout or runner.
+The plan requests it on pull requests and merge groups, and Bazel's cache decides whether it
+runs. An audit-mode run runs it again, as it does the other lint targets.
+
+The target reads golangci-lint's version from
+`tools/quality/internal/tools/golangci.go#GolangciVersion`, the quality report's pin, and refuses a
+missing version with an `::error` on that file.
+It finds the pinned module's tree in the module cache with `go list -m`, which fetches nothing,
+and runs `go mod download` only when the cache holds no tree, as
+`packages/envoy/scripts/forced-order.sh` finds nats-server's. It then builds
+`./cmd/golangci-lint` there with the Go SDK the target holds, `GOWORK=off` and
+`GOFLAGS=-mod=readonly`, so the module's own go.mod and go.sum pin every dependency and nothing
+writes to the cache. `go install <package>@<version>` would also look up the module's latest
+version for a deprecation notice, and no module cache answers that under `GOPROXY=off`. The
+binary goes in the test's temporary directory: a build from a module tree reports its version as
+`(devel)`, so it does not go in the quality report's cache, whose binary prints the release.
+The target then runs the same boundary command that lint ran before.
+The target is listed among the runtime fetchers in `bazel/fetch/targets.json` and holds its
+outage-drill marker.
+
+Its data hold the `tree` and `go_tree` aggregates of packages/envoy/internal/dispatch and
+packages/envoy/cmd/dispatch, which `bazel/tree-aggregates.sh` writes and checks.
+The first pair holds every file under those directories, tests and fixtures included; the second
+holds every Go package there and the sources of the repository packages it imports.
+It also holds `//:go_work`, the boundary configuration and the file that pins golangci-lint.
+The step-transitive-reads case of `.github/scripts/ci-bazel-jobs.test.sh` holds those inputs to
+the target, including internal/pgmigrate and the internal/testpg/testdb helper that only the
+tests import. A change to a test therefore invalidates this target too, though `run.tests: false`
+keeps golangci-lint from loading it.
 
 ## Why every Biome step prints every warning and error
 
@@ -928,6 +1046,15 @@ runner already holds, on port 5433, with the settings those checks name, and hol
 preloading the module before Bazel runs; `api_pg_stat_test`'s configuration names it in
 DISPATCH_PG_STAT_DATABASE_URL. A shard starts it whichever labels the plan gave it, since any
 arm64 entry can hold that target. Its 3 minutes bound the seconds a server takes to start.
+
+## Why envoy-go-alone pulls no test image
+
+The `envoy-go/alone` pattern set in `.github/ci/configurations.json` runs no row that starts a
+container. Its `arm64-timeout-600` configuration sets no `TESTCONTAINERS_RYUK_DISABLED` and no
+build tag, so the NATS rig's `natslive` container half is not compiled. The starters of the two
+rigs an untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have no
+caller in these rows' packages. No target adds the old job's image pull: at main it cost 7 to 8 s
+per run (jobs 140853846659 and 140850239615 of runs 46104362970 and 46103162044).
 
 ## The envoy-infra module, its workspace and its live tests
 
@@ -1378,9 +1505,15 @@ green in another workflow's suite and the merge queue refusing to enqueue
 (.github/scripts/post-check-run.sh's header holds those measurements). So no step here calls
 that script, and the job holds no `checks: write`.
 
-A merge group carries no pull request, only the queue branch it runs on, so
-find-pr-payload.sh reads the pull request that branch names and writes it in the shape
-check-pr-text.sh wants. pr-title.yaml runs on an edit alone, whose payload carries the pull
+A merge group carries no pull request, only the queue branch it runs on, so find-pr-payload.sh
+reads every pull request the group lands, the squash commits from main's commit under the group to
+its head (#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh
+lists: the one that branch names and each entry ahead of it, which the queue lands with the group.
+It writes each in the shape check-pr-text.sh wants;
+the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over each, names each
+whose text fails, and fails when any fails, so a group behind an entry whose title is no
+conventional commit subject fails too. pr-title.yaml runs on an
+edit alone, whose payload carries the pull
 request, so a pull request that is opened, reopened or pushed to gets its
 pr-title from this job, and a fork's head gets one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
@@ -1402,7 +1535,7 @@ pull request's commits, from GitHub's comparison of its base branch with its hea
 commits of its base branch that touch .github/issue-key-cutoff (`contents: read`; the REST
 compare route reads the commits instead when that comparison is short, as it is past 1000
 commits), the pull request itself, its reviews and its review comments (`pull-requests: read`,
-which find-pr-payload.sh's read of the pull request a queue branch names needs too), and its
+which find-pr-payload.sh's read of each pull request a merge group lands needs too), and its
 issue comments (`issues: read`). The issue-key rule's releases and diffs are REST reads, made
 only once that rule is active (`contents: read`, and `pull-requests: read` for the pull request's
 files). No
@@ -1424,8 +1557,11 @@ once it has failed.
 
 ## What the pr-title job checks out
 
-The job reads nothing of the tree but find-pr-payload.sh, check-pr-text.sh and the
-check-private-names.sh that one runs, so the .github cone is the whole checkout it needs.
+The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
+check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private-names.sh that
+check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
+runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
+is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
@@ -1434,8 +1570,9 @@ workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-p
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
 header). The deployment's own list is checked on each pull request's head and text by
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
-`private-names` (.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
-check-pr-text.sh runs check-private-names.sh from its own directory.
+`private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
+checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
+check-private-names.sh from its own directory.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 
@@ -1924,7 +2061,7 @@ The lines it adds to `~/.bazelrc`, each `common` so every command that takes it 
 | `--remote_cache=grpc://127.0.0.1:9092` | the job's own bazel-remote |
 | `--remote_upload_local_results=false` | the job writes nothing to the cache; the upload job does |
 | `--remote_download_minimal` | a served action's outputs stay in the cache unless a later action reads them |
-| `--remote_download_regex=.*testlogs/.*` | a served test's reports (`test.log`, `test.xml` and its undeclared outputs) still land under bazel-testlogs, where the job's steps read them |
+| `--remote_download_regex=.*testlogs/.*` | a served test's reports still land under bazel-testlogs for the job's steps. These include the log named `test.log`. They also include the JUnit report named `test.xml` and the test's undeclared outputs. |
 | `--remote_timeout=10s` | a read the bucket does not answer ends within it; Bazel 8.9.0's default is 60 s |
 | `--remote_retries=1` | one retry of a read; the default is 5 |
 | `--remote_retry_max_delay=1s` | the wait before that retry |

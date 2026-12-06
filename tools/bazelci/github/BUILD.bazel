@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "github",
+    srcs = [
+        "github.go",
+        "member.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/github",
+    visibility = ["//visibility:public"],
+)

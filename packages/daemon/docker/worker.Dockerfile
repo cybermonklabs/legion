@@ -152,7 +152,7 @@ ARG OMP_TOOL
 # archive of jj (jj-v<version>-x86_64-unknown-linux-musl.tar.gz, the jj row's primary_digest; its
 # digest is the jj binary's), the linux amd64 archive of gh (gh_<version>_linux_amd64.tar.gz of
 # cli/cli, the gh row's digest) and the linux-amd64 binary of gh-stack (the gh-stack row's digest).
-ARG OMP_SHA256=ccba0b8cd590158e1a2dd44de7450e19ff3e740384b0a44215d6250ac5a28bfa
+ARG OMP_SHA256=a462fd269f342b5bffd00801f5ba48d171d308f21e7031550545145d44f809f4
 ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256

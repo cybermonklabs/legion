@@ -41,15 +41,11 @@ _LANE_DATA = glob(
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
 # (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
-# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), and the base
-# script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
-# merge-group row's repository.
+# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts).
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
-    "//.github/scripts:edited-migrations-base.sh",
-    "//.github/scripts:fetch-depth-if-shallow.sh",
     "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
@@ -206,6 +202,37 @@ step_test(
         "names",
     ],
     data = ["//:tree"],
+    directory = "packages/dispatch",
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
+)
+
+# dispatch-ui's clone ratchet, formerly its four-minute workflow step. The command scans the
+# dashboard and proof editor sources, and reads the base's baseline at CI_BASE_SHA, passed only
+# by its base-reading configuration. The checkout supplies git's tracked-file inventory.
+step_test(
+    name = "check_clones",
+    timeout = "moderate",
+    command = [
+        "timeout",
+        "--kill-after=5",
+        "240",
+        "bun",
+        "run",
+        "check:clones",
+    ],
+    data = glob(["web/src/**"]) + [
+        "package.json",
+        "web/scripts/clone-gate.ts",
+        "web/scripts/jscpd-baseline.json",
+        "//packages/proof-editor:srcs",
+    ],
     directory = "packages/dispatch",
     tags = [
         "manual",

@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",

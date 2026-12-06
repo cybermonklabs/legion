@@ -817,6 +817,26 @@
       ]
     },
     {
+      "name": "arm64-registry",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=900",
+        "--test_env=CI_BASE_SHA",
+        "--test_env=REGISTRY_MODE",
+        "--test_env=REGISTRY_HEAD_SHA"
+      ],
+      "pattern_sets": [
+        {
+          "from": "text-checks/registry",
+          "patterns": [
+            "//tools/moves/registry:registry_test"
+          ]
+        }
+      ]
+    },
+    {
       "name": "x86-64-base",
       "architecture": "x86-64",
       "job": "shard",
@@ -829,6 +849,12 @@
           "from": "envoy-go-build/differential",
           "patterns": [
             "//packages/envoy/internal/dispatch/pmdoc/gen:differential"
+          ]
+        },
+        {
+          "from": "envoy-go-build/edited-migrations",
+          "patterns": [
+            "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check"
           ]
         }
       ]
@@ -885,7 +911,17 @@
           "from": "envoy-go-build/services",
           "patterns": [
             "//packages/envoy/cmd/dispatch:dispatch",
-            "//packages/envoy/cmd/listener:listener"
+            "//packages/envoy/cmd/listener:listener",
+            "//packages/envoy/internal/cipher/wake:wake",
+            "//packages/envoy/internal/dispatch/envoy:envoy",
+            "//packages/envoy/internal/testnats/cmd/refillrig:refillrig",
+            "//packages/envoy/loadtest/listenerclient:listenerclient"
+          ]
+        },
+        {
+          "from": "text-checks/capture-build",
+          "patterns": [
+            "//tools/bazelci/cmd/bazel-capture:bazel-capture"
           ]
         }
       ]
@@ -1477,6 +1513,7 @@
             "//.github/scripts:gofmt_check",
             "//.github/scripts:check_legion_release_paths",
             "//.github/scripts:go_release_notices",
+            "//.github/scripts:dispatch_envoy_boundary",
             "//.github/scripts:quality_class_check",
             "//.github/scripts:check_private_names_public",
             "//packages/dispatch:census_names",
@@ -1517,6 +1554,12 @@
           "patterns": [
             "//.github/scripts:check_daemon_api_contract",
             "//.github/scripts:shellcheck_check"
+          ]
+        },
+        {
+          "from": "dispatch-ui/clones",
+          "patterns": [
+            "//packages/dispatch:check_clones"
           ]
         }
       ]

@@ -172,7 +172,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	q := &fakeQuery{answers: answers}
 	var stdout, stderr bytes.Buffer
-	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "3", "--shards-arm64", "2", "--out", out}, &stdout, &stderr, deps{query: q.query})
+	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "3", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
 	if status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
@@ -317,9 +317,9 @@ func lessPair(a, b [2]string) bool {
 }
 
 // TestPlanReadsNoEventInput: the plan is the same whatever event, ref, commit or dispatch input the
-// environment of a GitHub run names, so a pull-request run, a merge-group run and a dispatch of the
-// same commit plan the same keys; its base is the first parent of the checked-out commit, read
-// from git, and a dispatch's values reach it only as flags.
+// environment of a GitHub run names. Its base and registry mode reach it only as flags, normalized
+// before Bazel runs: a pull-request run, a merge-group run and a dispatch of the same commit plan
+// the same keys where those inputs agree.
 func TestPlanReadsNoEventInput(t *testing.T) {
 	root, commits := gitRepo(t, "older", "base", "head")
 	configs, answers := sampleConfigurations(t, root)
@@ -336,7 +336,7 @@ func TestPlanReadsNoEventInput(t *testing.T) {
 		}
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "2", "--shards-arm64", "2", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[1], "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("exit %d: %s", status, stderr.String())
 		}
 		p, err := readPlan(out)
@@ -357,16 +357,19 @@ func TestPlanReadsNoEventInput(t *testing.T) {
 		}
 	}
 	if quiet.Head != commits[2] || quiet.CIBaseSHA != commits[1] {
-		t.Errorf("head %s, base %s; want the checked-out commit %s and its first parent %s", quiet.Head, quiet.CIBaseSHA, commits[2], commits[1])
+		t.Errorf("head %s, base %s; want the checked-out commit %s and the base the flag names, %s", quiet.Head, quiet.CIBaseSHA, commits[2], commits[1])
+	}
+	if quiet.RegistryMode != "head" {
+		t.Errorf("the normalized mode is %q, want head even under a merge-group event", quiet.RegistryMode)
 	}
 	if quiet.TwoBuildsPrevious != nil {
 		t.Errorf("a plan no flag names a previous build for holds %+v", quiet.TwoBuildsPrevious)
 	}
 
-	// A dispatch names its base as a flag, and the plan writes it in place of the first parent.
+	// Another base and the manual-main mode come only through their flags, not the event.
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "2", "--shards-arm64", "2", "--migration-base", commits[0][:12], "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[0][:12], "--registry-mode", "merged-range", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
 	p, err := readPlan(out)
@@ -374,7 +377,33 @@ func TestPlanReadsNoEventInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.CIBaseSHA != commits[0] {
-		t.Errorf("with --migration-base the base is %s, want %s", p.CIBaseSHA, commits[0])
+		t.Errorf("with --base the base is %s, want %s", p.CIBaseSHA, commits[0])
+	}
+	if p.RegistryMode != "merged-range" {
+		t.Errorf("registry mode is %q, want merged-range", p.RegistryMode)
+	}
+}
+
+func TestPlanRequiresDeclaredBaseAndMode(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	configs, _ := sampleConfigurations(t, root)
+	for _, flags := range [][]string{
+		{"--registry-mode", "head"},
+		{"--base", "", "--registry-mode", "head"},
+		{"--base", "HEAD^"},
+		{"--base", "HEAD^", "--registry-mode", "event-name"},
+	} {
+		out := filepath.Join(t.TempDir(), "shard-plan.json")
+		args := []string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "1", "--shards-arm64", "1", "--out", out}
+		q := &fakeQuery{}
+		var stdout, stderr bytes.Buffer
+		status := runWith(append(args, flags...), &stdout, &stderr, deps{query: q.query})
+		if status != 2 || q.calls != 0 {
+			t.Errorf("flags %q: exit %d after %d queries, want 2 before any: %s", flags, status, q.calls, stderr.String())
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("flags %q wrote a plan without a declared base or mode: %v", flags, err)
+		}
 	}
 }
 
@@ -385,7 +414,7 @@ func TestShardPlanRoundTrip(t *testing.T) {
 	configs, answers := sampleConfigurations(t, root)
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
 	first, err := readPlan(out)
@@ -454,7 +483,7 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 		writeJSON(t, path, configurationsFile{Configurations: []configuration{bad}})
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
 		if status != 2 || q.calls != 0 {
 			t.Errorf("a configuration that %s: exit %d after %d queries, want 2 before any; stderr %s", c.why, status, q.calls, stderr.String())
 		}
@@ -462,14 +491,14 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "configurations.json")
 	writeJSON(t, path, configurationsFile{Configurations: []configuration{good, good}})
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
 		t.Errorf("two configurations of one name: exit %d, want 2", status)
 	}
 	// A configuration whose query gives no target fails the run: a pattern that names nothing is a
 	// mistake, never an empty job.
 	writeJSON(t, path, configurationsFile{Configurations: []configuration{good}})
 	q := &fakeQuery{answers: map[string][]target{good.expression(): nil}}
-	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
 		t.Errorf("a configuration of no target: exit %d, want 1", status)
 	}
 }

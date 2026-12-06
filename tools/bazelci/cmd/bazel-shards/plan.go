@@ -17,6 +17,7 @@ import (
 type shardPlan struct {
 	Head              string         `json:"head"`
 	CIBaseSHA         string         `json:"ci_base_sha"`
+	RegistryMode      string         `json:"registry_mode"`
 	TwoBuildsPrevious *previousBuild `json:"two_builds_previous,omitempty"`
 	QuerySeconds      float64        `json:"query_seconds"`
 	Shard             []entry        `json:"shard"`
@@ -60,7 +61,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
 	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
-	migrationBase := flags.String("migration-base", "", "a dispatch's migration-base: the base of the base-reading checks, in place of the first parent of the checked-out commit")
+	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
+	registryMode := flags.String("registry-mode", "", "head, or merged-range only for a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
@@ -69,6 +71,14 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	}
 	if flags.NArg() != 0 || *configs == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
 		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
+		return 2
+	}
+	if *base == "" {
+		fmt.Fprintf(stderr, "bazel-shards plan: takes the run's base as --base <commit>; the base helper must succeed before planning\n%s", usage)
+		return 2
+	}
+	if !slices.Contains(registryModes, *registryMode) {
+		fmt.Fprintf(stderr, "bazel-shards plan: takes --registry-mode head or --registry-mode merged-range, not %q\n%s", *registryMode, usage)
 		return 2
 	}
 	file, err := readConfigurations(fromWorkingDirectory(*configs))
@@ -86,10 +96,11 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		d.query = func(expr string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expr) }
 	}
 	p, err := plan(file, planOptions{
-		root:          *root,
-		shards:        map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
-		migrationBase: *migrationBase,
-		previous:      *previous,
+		root:         *root,
+		shards:       map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
+		base:         *base,
+		registryMode: *registryMode,
+		previous:     *previous,
 	}, d, stderr)
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
@@ -108,11 +119,16 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	return 0
 }
 
+// registryModes are the values of --registry-mode: TestRegistryMoves's head mode, and its
+// committed-range mode only for a dispatch of main.
+var registryModes = []string{"head", "merged-range"}
+
 type planOptions struct {
-	root          string
-	shards        map[string]int // the shard entries of each architecture
-	migrationBase string
-	previous      string
+	root         string
+	shards       map[string]int // the shard entries of each architecture
+	base         string         // the commit --base names
+	registryMode string
+	previous     string
 }
 
 // plan reads git, queries each configuration and splits the labels into the jobs' entries.
@@ -121,8 +137,8 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 	if err != nil {
 		return nil, err
 	}
-	p := &shardPlan{Head: head, Shard: []entry{}, Browser: []entry{}, Lint: []entry{}}
-	if p.CIBaseSHA, err = baseCommit(opts.root, head, opts.migrationBase); err != nil {
+	p := &shardPlan{Head: head, RegistryMode: opts.registryMode, Shard: []entry{}, Browser: []entry{}, Lint: []entry{}}
+	if p.CIBaseSHA, err = baseCommit(opts.root, opts.base); err != nil {
 		return nil, err
 	}
 	if opts.previous != "" {
@@ -328,6 +344,9 @@ func readPlan(path string) (*shardPlan, error) {
 	var p shardPlan
 	if err := decoder.Decode(&p); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	if !slices.Contains(registryModes, p.RegistryMode) {
+		return nil, fmt.Errorf("%s: registry_mode is %q, neither head nor merged-range", path, p.RegistryMode)
 	}
 	for _, list := range [][]entry{p.Shard, p.Browser, p.Lint} {
 		for i := range list {

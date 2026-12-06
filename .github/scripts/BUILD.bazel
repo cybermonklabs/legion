@@ -337,7 +337,10 @@ harness_test(
     ],
 )
 
-# Job test: the private-name check.
+# Job test: the private-name check. Its merge-group case runs the pr-title step's script,
+# pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
+# merge-group-entries.sh that one runs for the group's pull requests, and the
+# edited-migrations-base.sh that one runs, which fetches through fetch-depth-if-shallow.sh.
 harness_test(
     name = "check_private_names_test",
     src = "check-private-names.test.sh",
@@ -345,7 +348,12 @@ harness_test(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "find-pr-payload.sh",
         "gh-read.sh",
+        "merge-group-entries.sh",
+        "pr-title-check.sh",
         "test-lib.sh",
     ],
 )
@@ -592,23 +600,33 @@ harness_test(
     ],
 )
 
-# Job test: the pull request payload both pr-title checks read (a stand-in gh).
+# Job test: the pull request payload both pr-title checks read (a stand-in gh), and
+# merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on its
+# own; that script runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
 harness_test(
     name = "find_pr_payload_test",
     src = "find-pr-payload.test.sh",
     data = [
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "find-pr-payload.sh",
         "gh-read.sh",
+        "merge-group-entries.sh",
         "test-lib.sh",
     ],
 )
 
-# Job test: the priority pull request conflict check (a fixture git origin; a stand-in gh).
+# Job test: the priority pull request conflict check (a fixture git origin; a stand-in gh). On a
+# merge group the check runs merge-group-entries.sh for the group's pull requests, which runs
+# edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
 harness_test(
     name = "priority_conflicts_test",
     src = "priority-conflicts.test.sh",
     data = [
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "gh-read.sh",
+        "merge-group-entries.sh",
         "priority-conflicts.sh",
         "test-lib.sh",
     ],
@@ -1256,6 +1274,50 @@ step_test(
     tools = ["go"],
 )
 
+# "Dispatch reaches Envoy through public packages": the boundary check from lint, with the same
+# golangci-lint pin and command. It loads Dispatch's two package trees and their Go dependencies.
+# The tool builds from the pinned module's own tree, found as forced-order.sh finds nats-server's
+# (`go list -m`, which fetches nothing, then `go mod download` on a cold cache), with its go.mod and
+# go.sum read-only. `go install <package>@<version>` would also look up the module's latest version
+# for a deprecation notice, which no module cache answers under GOPROXY=off. A build from a module
+# tree stamps no release version, so the binary stays in TEST_TMPDIR, not the quality report's cache.
+step_test(
+    name = "dispatch_envoy_boundary",
+    command = [
+        "bash",
+        "-euc",
+        "version=$$(sed -n 's/^const GolangciVersion = \"\\(v[0-9][0-9.]*\\)\"$$/\\1/p' " +
+        "../../tools/quality/internal/tools/golangci.go) || true; " +
+        "[ -n \"$$version\" ] || { echo '::error file=tools/quality/internal/tools/golangci.go::" +
+        "GolangciVersion names no pinned golangci-lint version'; exit 1; }; " +
+        "module=github.com/golangci/golangci-lint/v2; " +
+        "dir=$$(cd \"$$TEST_TMPDIR\" && GOWORK=off go list -m -f '{{.Dir}}' \"$$module@$$version\" 2>/dev/null) || dir=; " +
+        "if [ -z \"$$dir\" ]; then " +
+        "(cd \"$$TEST_TMPDIR\" && GOWORK=off go mod download \"$$module@$$version\"); " +
+        "dir=$$(cd \"$$TEST_TMPDIR\" && GOWORK=off go list -m -f '{{.Dir}}' \"$$module@$$version\"); fi; " +
+        "[ -d \"$$dir\" ] || { echo \"::error::the module cache holds no tree of $$module@$$version\"; exit 1; }; " +
+        "bin=\"$$TEST_TMPDIR/golangci-lint\"; " +
+        "(cd \"$$dir\" && GOWORK=off GOFLAGS=-mod=readonly go build -o \"$$bin\" ./cmd/golangci-lint); " +
+        "\"$$bin\" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...",
+    ],
+    directory = "packages/envoy",
+    data = [
+        "//:go_work",
+        "//packages/envoy:.golangci-boundaries.yml",
+        "//packages/envoy/cmd/dispatch:go_tree",
+        "//packages/envoy/cmd/dispatch:tree",
+        "//packages/envoy/internal/dispatch:go_tree",
+        "//packages/envoy/internal/dispatch:tree",
+        "//tools/quality/internal/tools:golangci.go",
+    ],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
 # "Check the legion release's version paths cover every package the binary links": go list over
 # ./cmd/legion with the Go SDK the target holds, through release-build-legion.sh, for each legion
 # release target, against release.yaml's LEGION_VERSION_ARGS. It asks git which files are tracked,
@@ -1650,9 +1712,11 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+        "//tools/moves/registry:__pkg__",
     ],
 )
 

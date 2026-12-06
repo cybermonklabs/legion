@@ -151,11 +151,12 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
+CI's arm64 registry configuration runs it with CI_BASE_SHA, the immutable base recorded in the shard plan. It applies each map the head adds over that base and requires the head to be exactly that tree, the map's own directory aside. The target fetches the keyed base and range, not a moving origin/main.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 For a manual CI run on `main`, the supplied base must be on the tested commit's first-parent history.
-The registry test checks each commit on that line that changes the registry against its first parent.
+The changes job selects the committed-range mode before Bazel only for a dispatch of main; only this target's configuration declares REGISTRY_MODE. The registry test checks each commit on that line that changes the registry against its first parent. Every other run, merge groups included, uses head mode, so a branch can commit the map before applying it as described above. The target reads no event or event file.
+REGISTRY_HEAD_SHA is the immutable head from the same plan, declared only for this check. The committed-range mode reads that commit, and head mode verifies it checked that same head; identical final trees with different intermediate histories do not share a result.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move

@@ -7,8 +7,8 @@
 // ($BUILD_WORKING_DIRECTORY):
 //
 //	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
-//	                  [--migration-base <commit>] [--two-builds-previous <commit or tag>]
-//	                  [--root <checkout>] [--bazel <command>]
+//	                  --base <commit> --registry-mode <head|merged-range>
+//	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
@@ -33,9 +33,16 @@
 // left out. Each browser configuration goes whole to its browser job (alone, multiprocess,
 // embedder, visual), and each lint configuration to the lint job.
 //
-// The base commit of a base-reading check is the first parent of the checked-out commit, read
-// from its commit object (so a checkout of depth 1 has it too), or the commit --migration-base
-// names: a dispatch's migration-base input. A dispatch's two-builds-previous input reaches the
+// The base commit of a base-reading check is the commit --base names: the one
+// .github/scripts/edited-migrations-base.sh printed in the changes job, whose header gives the rule
+// for each event (a pull request's and a schedule's first parent, a merge group's merge base with
+// main, a dispatch's migration-base, else its merge base with main off main). A full commit is
+// written as it is; another name must resolve in the checkout. A run without a base never reaches
+// plan: the base helper keeps its existing failure for a dispatch of main with no migration-base.
+// --registry-mode is the normalized check operation, not another base: merged-range only for a
+// dispatch of main, head for every other run, merge groups included. Only that check's
+// configuration declares its value.
+// A dispatch's two-builds-previous input reaches the
 // plan as --two-builds-previous: the plan refuses a name that is no commit of the checkout, a
 // commit outside the history of the checked-out commit and one older than the release
 // legion-envoy-v30.11.0, the oldest either two-build test can run as the earlier side
@@ -43,8 +50,8 @@
 // main's history and the release tags; then it downloads GitHub's archive of the commit once and
 // writes the commit and the archive's SHA-256. The plan reads no event of a GitHub run (no
 // $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF, $GITHUB_SHA or input): a pull-request run,
-// a merge-group run and a dispatch of one commit plan the same keys, and a dispatch's values come
-// only as these flags.
+// a merge-group run and a dispatch of one commit plan the same keys for the same base, and a run's
+// values come only as these flags.
 //
 // # The configuration file
 //
@@ -80,6 +87,7 @@
 //	{
 //	  "head": "<the checked-out commit>",
 //	  "ci_base_sha": "<the base commit of a base-reading check>",
+//	  "registry_mode": "<head or merged-range>",
 //	  "two_builds_previous": {"named": "<as the dispatch named it>", "commit": "<40 hex>", "sha256": "<64 hex>"},
 //	  "query_seconds": <the time the queries took>,
 //	  "shard": [<entry>, ...],
@@ -125,7 +133,9 @@
 // group's configuration and its one command's ordinal), so no invocation replaces another's, and
 // run copies into that directory's testlogs/ the testlogs directory of each test result the build
 // events name, after a failure too. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
-// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. Where
+// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. It also
+// holds REGISTRY_MODE=<registry_mode> and REGISTRY_HEAD_SHA=<head>, forwarded only by the registry
+// check's configuration: intermediate commit history is an input even when final trees match. Where
 // two_builds_previous is present, run first writes its commit and sha256, one a line, into
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
 // the commit. A group whose command fails leaves the others to run; run then names each failed
@@ -175,7 +185,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> [--migration-base <commit>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
 

@@ -601,7 +601,7 @@ GROUPS = [
         "TestIssueAskListWithoutAsksIsAnEmptyArray",
         "TestIssueBlockedByCountLimitOnCreateAndPatch",
         "TestIssueBlockedByIgnoresIndirectRowActivity",
-        "TestIssueCollaboratorsAnswersWithoutTheRegistry",
+        "TestIssueCollaboratorsAskNoListener",
         "TestIssueCollaboratorsFoldsLoginsAndSortsSessions",
         "TestIssueCollaboratorsOfAnUnknownIssueIs404",
         "TestIssueCollaboratorsTakesEachEventTypesReason",

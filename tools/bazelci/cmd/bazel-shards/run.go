@@ -59,7 +59,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	keepDir := fromWorkingDirectory(*keep)
-	env := append(os.Environ(), "CI_BASE_SHA="+p.CIBaseSHA)
+	env := append(os.Environ(), "CI_BASE_SHA="+p.CIBaseSHA, "REGISTRY_MODE="+p.RegistryMode, "REGISTRY_HEAD_SHA="+p.Head)
 	var failed []string
 	for _, g := range e.Groups {
 		// One command a group, so the command ordinal of each invocation token is 0000.
