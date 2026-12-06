@@ -549,7 +549,11 @@ scored_pattern=$(IFS='|' && printf '%s' "${scored_scenarios[*]}")
 
 # is_scored_scenario NAME holds when NAME is one of scored_scenarios.
 is_scored_scenario() {
-  [[ " ${scored_scenarios[*]} " == *" $1 "* ]]
+  local each
+  for each in "${scored_scenarios[@]}"; do
+    [ "$1" = "$each" ] && return 0
+  done
+  return 1
 }
 
 mkdir -p "$work"

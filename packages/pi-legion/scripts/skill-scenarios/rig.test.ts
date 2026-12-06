@@ -6566,6 +6566,33 @@ describe("score.ts cells", () => {
   });
 });
 
+describe("rig.sh score", () => {
+  // Catches: matching one argument against the scored names joined by spaces, which takes a
+  // joined name as scored and silently succeeds without scoring any run.
+  test.each(["owner-walk separate-pod", "owner"])(
+    "rig.sh score refuses joined or partial scenario '%s'",
+    (scenario) => {
+      const work = freshDir("score-args");
+      const refused = childSpawn(
+        { ...RIG_STEP, part: "rig.sh score" },
+        ["bash", path.join(scenarios, "rig.sh"), "score", scenario],
+        { SKILL_SCENARIOS_WORK: work }
+      );
+      expect({
+        scenario,
+        code: refused.exitCode,
+        stderr: refused.stderr.toString(),
+        stdout: refused.stdout.toString(),
+      }).toEqual({
+        scenario,
+        code: 2,
+        stderr: expect.stringContaining(`score.ts: '${scenario}' is no scenario score.ts scores`),
+        stdout: "",
+      });
+    }
+  );
+});
+
 describe("rig.sh batch", () => {
   // Catches: a general batch that runs owner-walk beside batch-scored, with its own copies of
   // batch-scored's owner-walk steps.
