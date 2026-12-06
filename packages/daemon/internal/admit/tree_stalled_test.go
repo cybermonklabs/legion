@@ -787,8 +787,8 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// The cap is exactly the slots the fixture holds, so the two issues below that hold none —
 		// the one owing its worker a start and the one waiting for its first phase — wait behind a
 		// full cap, which is the fourth wait in each of its shapes. The two trees the daemon holds
-		// itself, below, each add a slotted root and no slot of their own members. The parent
-		// waiting on its children and the mixed tree's root in its retro hold none.
+		// itself, below, each add a slotted root and no slot of their own members. The parent in
+		// awaiting_children and the mixed tree's unbound root in retro do not add slots.
 		admission := quiet(t, 10)
 		admission.UseStalledTreeNotice(bound)
 		registerController(t, pool)
@@ -1213,11 +1213,10 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// between turns in ready, holding no task, its last step older than
 	// `worker_silence_minutes` (workflow.SilentPhaseWorker) — makes no phase change and no
 	// status change, so it gives no slot back and keeps the line moving no more than an idle
-	// claim does. silentWorkerProject seeds the deadlocked project above with one tree more: a
-	// root in merging, which holds no slot, as merging keeps none (record.SlotRule.PhaseKeepsSlot), so no
-	// slot holder of the project is added, and whose merger is that worker, its last step two
-	// hours before the movement the clock is measured from. silence is the
-	// `worker_silence_minutes` the admission registers, zero for an admission that registers none.
+	// claim does. silentWorkerProject adds a tree with an unbound root in merging. Its root
+	// needs no slot (record.KeepsSlot), so the project gains no slot holder. The root's merger
+	// is that worker, with its last step two hours before the movement the clock measures
+	// from. silence is the `worker_silence_minutes` admission registers, zero if it registers none.
 	const deadMerging = "LEGION-820"
 	silentWorkerProject := func(t *testing.T, silence, background time.Duration) (*pgxpool.Pool, *Admission) {
 		t.Helper()
@@ -1229,7 +1228,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		merger := putWorkerClaim(t, silentPool, deadMerging, deadMerging, claim.RoleMerger, merging.Generation,
 			supervise.StateReady, "")
 		if _, silentSlots := passFacts(t, silentPool); len(silentSlots) != 2 {
-			t.Fatalf("the project holds %#v, want the two slots of the deadlocked project alone: the root in merging must hold none", silentSlots)
+			t.Fatalf("the project holds %#v, want the two slots of the deadlocked project alone: the unbound root needs no slot", silentSlots)
 		}
 		silentSettled := settleMovements(t, silentPool, deadAwaiting, deadParent, deadChild, deadMerging)
 		steppedAt(t, silentPool, merger, silentSettled.Add(-2*time.Hour))
@@ -1379,11 +1378,11 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 // no word of record.HeldReason (silencedTree's doc says why the table gains no row for it). Its
 // tree is told to nobody while the project's line can move, and, since the link is work outside
 // the tree, where the line cannot move as well (lineHolds.waitsOnWorkOutsideItsTree,
-// TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped). The same link on an issue in merging
-// (or in accepting or retro) is no such wait: that issue holds no slot by the phase rule
-// (record.KeepsSlot), needs none and stands in no line, so the walk leaves it behind as an issue
-// already started that has stopped, and its tree is told. A third tree that has simply stopped
-// holds a slot no wait silences, which keeps the project's line moving and is told as the control.
+// TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped). Under the daemon's rule, a link on
+// an issue in accepting, retro or merging does not release a slot (blockers.waitsOf). The
+// merging issue here has no live binding and needs no slot (record.KeepsSlot). It stands in no
+// line, so the walk reads it as stopped and its tree is told. A third tree has simply stopped
+// and holds a slot no wait silences. That keeps the project's line moving and the tree is told.
 //
 // The release runs on a first pass at the moment the movements settle, and the measure is read
 // on a second pass seven hours later, so a release that marked a movement could not hide the
@@ -1416,15 +1415,14 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	admission.now = func() time.Time { return settled }
 	tick(t, pool, admission, "release")
 
-	// The premise, read after the release: the issue at work in implementing gave its row back
-	// for the wait and stands in the line as the waiting kind; the issue in merging holds no
-	// row, carries no mark of a release for a wait and stands in no line.
+	// The implementing issue gave its row back for the wait and stands in the line. The unbound
+	// merging issue needs no slot, carries no mark of a release for a wait and stands in no line.
 	if at := issue(t, pool, released).ReleasedForWaitAt; at == nil || !at.Equal(settled) || holdsSlot(t, pool, released) {
 		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait at %v and holding none", released,
 			issue(t, pool, released), holdsSlot(t, pool, released), settled)
 	}
 	if marked := issue(t, pool, pastRev).ReleasedForWaitAt; marked != nil || holdsSlot(t, pool, pastRev) {
-		t.Fatalf("%s carries a release for a wait at %v and holds a slot %t, want neither: in merging it holds no slot to give back",
+		t.Fatalf("%s carries a release for a wait at %v and holds a slot %t, want neither: the unbound issue needs no slot",
 			pastRev, marked, holdsSlot(t, pool, pastRev))
 	}
 	facts, slots := passFacts(t, pool)
@@ -1702,11 +1700,11 @@ func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 	}
 }
 
-// A queued root in accepting, retro or merging holds no row and keeps none (slotFor), so its
-// promotion opens its tree whatever the cap says. The liveness clause's free-slot term reads that
-// same decision (capLets): a project whose only slot holder waits by design under a full cap, and
-// whose only line entry is such a root, can still move, and its waiting tree is told to nobody on
-// the pass that opens the carried root's tree.
+// A queued root without a live binding needs no slot in accepting, retro or merging (slotFor).
+// The carried root here is unbound, so its promotion opens its tree even at a full cap.
+// The liveness clause's free-slot term reads that same decision (capLets). The project's only
+// slot holder waits by design, but the line can move. The pass that opens the carried root's
+// tree does not report the waiting tree as stalled.
 //
 // What fails without the rule: a free-slot term that answers false at a full cap before it
 // reads the line reads the project as unable to move on the very pass that opens the carried
