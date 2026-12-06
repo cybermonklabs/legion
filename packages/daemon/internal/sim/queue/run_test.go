@@ -199,3 +199,140 @@ func TestAQueueTakesTheSettingsOfItsOwnBranchAndOfItsOwnTime(t *testing.T) {
 		})
 	}
 }
+
+// rebuildFixture is a window whose record shows no group built again, of issues that each plan
+// for an hour from their arrival and then merge for a quarter of an hour, each with one pull
+// request of acme/repo-1 that asks to enter the queue ten minutes into that merging: ACME-1's
+// #10 at 11:10, ACME-3's #30 at 11:40 and, where conflicting is set, ACME-2's #20 at 11:45. An
+// approving review stands on each head from its issue's arrival, but on #20's only from 11:42,
+// after #30 asked. The record holds one group run of each pull request, of forty minutes for
+// #10, which fails, and of ten minutes for each other, which passes, and git's verdict between
+// each two heads, of which only #20's and #30's conflict. It shows #10 leaving the queue at
+// 11:50 for its failed checks, with ACME-1 left open, and closes each other issue as its pull
+// request leaves the queue merged, so a run closes it at its own merge.
+func rebuildFixture(t *testing.T, conflicting bool) window.Window {
+	t.Helper()
+	w := window.Window{
+		Format:       window.Format,
+		Project:      "ACME",
+		From:         at(t, "08:00"),
+		To:           at(t, "20:00"),
+		Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 3}},
+		TickInterval: window.Duration(2 * time.Hour),
+		Issues:       map[string]*window.Issue{},
+	}
+	repo := &window.Repository{
+		BaseBranch: "main",
+		HeadSHAs:   []string{"a1", "b2", "c3"},
+		PairVerdicts: []window.PairVerdict{
+			{PR1: 10, Head1: 0, PR2: 20, Head2: 1},
+			{PR1: 10, Head1: 0, PR2: 30, Head2: 2},
+			{PR1: 20, Head1: 1, PR2: 30, Head2: 2, Conflict: true, PathCount: 1},
+		},
+	}
+	w.Repositories = map[string]*window.Repository{"acme/repo-1": repo}
+	for _, each := range []struct {
+		key, head, arrives, approved string
+		number                       int
+		group                        time.Duration
+		conclusion                   string
+		// exited is the moment the record shows the pull request leaving the queue, merged
+		// where merged says so, which is also the moment it closes the issue.
+		exited string
+		merged bool
+	}{
+		{"ACME-1", "a1", "10:00", "10:00", 10, 40 * time.Minute, "failure", "11:50", false},
+		{"ACME-3", "c3", "10:30", "10:30", 30, 10 * time.Minute, "success", "13:30", true},
+		{"ACME-2", "b2", "10:35", "11:42", 20, 10 * time.Minute, "success", "14:00", true},
+	} {
+		if each.number == 20 && !conflicting {
+			continue
+		}
+		arrives := at(t, each.arrives)
+		planned := arrives.Add(time.Hour)
+		issue := &window.Issue{
+			Key: each.key, Project: "ACME", Repo: "acme/repo-1",
+			Status: []window.StatusAt{{At: arrives, Status: "todo"}},
+			Labels: []window.LabelsAt{{At: arrives, Labels: []string{"legion"}}},
+			Timeline: window.IssueTimeline{
+				Segments: []window.WorkSegment{
+					{Phase: string(phase.Planning), Start: arrives, End: planned, EndedBy: "move"},
+					{Phase: string(phase.Merging), Start: planned, End: planned.Add(15 * time.Minute), EndedBy: "move"},
+				},
+			},
+		}
+		stay := window.QueueStay{Entered: planned.Add(10 * time.Minute), Exited: at(t, each.exited), ExitCause: "failed-checks"}
+		if each.merged {
+			stay.Merged, stay.ExitCause = true, "merged"
+			issue.Timeline.Leaves = []window.Leave{{At: at(t, each.exited), Status: "done"}}
+		}
+		w.Issues[each.key] = issue
+		repo.PullRequests = append(repo.PullRequests, window.PullRequest{
+			Number: each.number, Issue: each.key, Base: "main",
+			Heads:      []window.PRHead{{SHA: each.head, At: at(t, "09:00"), PathSet: -1}},
+			Reviews:    []window.Review{{At: at(t, each.approved), Actor: "person-1", Head: each.head, State: "approved"}},
+			QueueStays: []window.QueueStay{stay},
+		})
+		repo.MergeGroups = append(repo.MergeGroups, window.MergeGroup{
+			PullRequest: each.number, Base: "main", Start: at(t, "09:00"), End: at(t, "09:00").Add(each.group),
+			Conclusion: each.conclusion,
+		})
+	}
+	return w
+}
+
+// R4's count of the groups a queue built again is the run's own under the merge window, as it is
+// under GitHub's queue: the groups that the queue behind the window built, and never the
+// record's. In a run of rebuildFixture, #10's group, built at 11:10:10, fails at 11:50:10, and #10
+// leaves the queue. #30 entered at 11:40, its merge adding no conflict to #10's, and its group,
+// built on #10 at 11:40:10, is taken back then; the queue builds it again at 11:50:30, once the
+// rebuild lag has run, and #30 merges at 12:00:43.5. #20 ranks above #30, since the line orders
+// work that came back with no moment due by its issue's key, and its merge would add a conflict
+// to #30's entry, so the merge window holds it out of the queue from its ask at 11:45 to #30's
+// merge (R25 of the merge window's spec, version 37), and the queue builds no group of it before
+// then. GitHub's queue alone takes #20 in at 11:45, builds its group on #10 and #30 at 11:45:10,
+// and builds that group again at 11:50:30 too.
+func TestARunCountsTheGroupsItsQueueBuiltAgain(t *testing.T) {
+	t.Parallel()
+	const name = "queue[acme/repo-1].rebuiltGroups"
+	measured := func(t *testing.T, card sim.Scorecard) float64 {
+		t.Helper()
+		for _, each := range sim.MeasuresOf(card) {
+			if each.Name == name {
+				return each.Value
+			}
+		}
+		t.Fatalf("the %s's scorecard holds no measure %s", card.Source, name)
+		return 0
+	}
+	for _, row := range []struct {
+		name        string
+		rule        string
+		conflicting bool
+		want        float64
+	}{
+		{name: "the queue behind the merge window builds #30's group again", rule: "merge-window", want: 1},
+		{
+			name: "the queue behind the merge window builds #30's group again while the window holds #20 out",
+			rule: "merge-window", conflicting: true, want: 1,
+		},
+		{name: "github's queue alone builds the groups of #30 and #20 again", rule: "github-queue", conflicting: true, want: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := rebuildFixture(t, row.conflicting)
+			if recorded := measured(t, sim.Score(w)); recorded != 0 {
+				t.Fatalf("the record gives %s as %g; want 0, so that a run's own count stands apart from it", name, recorded)
+			}
+			got, err := sim.Run(w, sim.Options{
+				Admission: "test-start-every-issue", Merge: row.rule, Priority: "rank", Seed: 1,
+			})
+			if err != nil {
+				t.Fatalf("the run under %s: %v", row.rule, err)
+			}
+			if count := measured(t, got.Scorecard); count != row.want {
+				t.Errorf("the run under %s gives %s as %g; want %g", row.rule, name, count, row.want)
+			}
+		})
+	}
+}

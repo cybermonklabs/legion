@@ -37,6 +37,10 @@ type WindowRule struct {
 	readings map[*window.Repository]*reading
 }
 
+// The window builds no group of its own, and it holds GitHub's queue in a field rather than
+// embedding it, so it answers R4's groups built again from that queue itself (RebuiltGroups).
+var _ sim.GroupsBuilt = (*WindowRule)(nil)
+
 // recordIndex is what the window reads of one repository's record: its pull requests by
 // number, the first of a number as a walk of the record in its own order answers with, and
 // every moment a fact the window reads of a pull request changes, by its number, in order.
@@ -108,6 +112,13 @@ func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 		step.Watch = watch
 	}
 	return step
+}
+
+// RebuiltGroups is the start of each group of the repository repo that GitHub's queue behind the
+// window built again (GitHubRule.RebuiltGroups): every group of a run of the window is that
+// queue's, so R4's measure of the groups a queue rebuilt reads them there (sim.GroupsBuilt).
+func (w *WindowRule) RebuiltGroups(repo string) []time.Time {
+	return w.queue.RebuiltGroups(repo)
 }
 
 // allows is the pull requests of those waiting that the window lets into the queue now, and
