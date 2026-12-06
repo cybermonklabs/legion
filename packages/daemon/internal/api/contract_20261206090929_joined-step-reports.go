@@ -22,9 +22,10 @@ package api
 // clone. The built-in reviewer keeps its path; custom review roles use validated _<role> siblings.
 // A task branch keeps its branch identity but uses the review role's private checkout, never a
 // writer's task working copy. Review-head reads carry the role and select its recorded StepTask PR.
-// LEGION_REVIEW_CLONE=1 is a runtime-owned pod signal: role-init provisions that role's clone, and
-// the image's git wrapper applies the review safety rule. An older daemon sends no signal; a new
-// image still recognizes the built-in reviewer. Custom review starts wait for an old pod's normal
+// LEGION_REVIEW_CLONE=1 is a runtime-owned pod signal by which the image's git wrapper applies the
+// review safety rule; role-init recognizes a review clone by its LEGION_WORKSPACE layout and checks
+// it against the step's role, LEGION_ROLE. An older daemon sends no signal; a new image still
+// recognizes the built-in reviewer. Custom review starts wait for an old pod's normal
 // update round until its recorded contract carries DaemonAPIReviewRoles, rather than falling back
 // to the shared checkout. This is a targeted capability, not a project-wide API floor increase.
 // Workspace reads through any isolated review role use the launcher's shared-workspace read.

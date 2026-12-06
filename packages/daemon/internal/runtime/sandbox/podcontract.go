@@ -18,10 +18,10 @@ var (
 // contractAnnotation records on a pod template's metadata the daemon API contract of the daemon
 // that made the pod (Contracts.Daemon, api.DaemonAPIVersion()). It is written where the template is
 // built (podTemplate), so every pod this release makes carries it, and read against the floor
-// (floorDrift). A template that carries none was made by a daemon before the record existed.
+// (Contracts.Below). A template that carries none was made by a daemon before the record existed.
 const contractAnnotation = "legion.dev/daemon-api-version"
 
-// Contracts is what a pod's record of its maker is read against (floorDrift). Daemon is the
+// Contracts is what a pod's record of its maker is read against (Contracts.Below). Daemon is the
 // contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
 // (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
@@ -47,17 +47,10 @@ func templateContract(annotations map[string]string) PodContract {
 	return PodContract{Recorded: raw, Present: present}
 }
 
-// floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
-// whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
-// runtime's contracts.
-func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason, bool) {
-	return r.contracts.Below(templateContract(annotations))
-}
-
-// reviewCloneDrift adds each review role's missing-clone-capability reason to drifted, without an
-// intermediate reasons slice. The built-in reviewer uses the floor alone.
-func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, annotations map[string]string, roles []claim.Role) runtime.DriftReasons {
-	pod := templateContract(annotations)
+// reviewCloneDrift adds to drifted a reason for each of roles that needs the ReviewRoles capability
+// (needsReviewRolesCapability) of a pod whose template records pod. The built-in reviewer uses the
+// floor alone.
+func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, pod PodContract, roles []claim.Role) runtime.DriftReasons {
 	for _, role := range roles {
 		if r.needsReviewRolesCapability(role) && r.contracts.BelowReviewRoles(pod) {
 			drifted = drifted.Union(runtime.DriftReason{Kind: runtime.DriftRoles,
@@ -76,7 +69,7 @@ func (r *Runtime) needsReviewRolesCapability(role claim.Role) bool {
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
+// the pod was made below c's floor: the one floor rule, which the drift read (Runtime.drift), a
 // reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
 // reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
 // the move onto the release that began the record replaces no pod, and a later floor above the

@@ -23,7 +23,7 @@ import (
 // The launcher's workspace read: the daemon releases a pod no claim owns, or closes
 // a left pod with no live claim, only after a read of the issue workspace found nothing that
 // origin does not hold, and it reads the issue workspace through the pod's launcher wherever no
-// role's shim reads it: where no role process runs, and through the reviewer, whose shim reads
+// role's shim reads it: where no role process runs, and through a review role, whose shim reads
 // only its own clone (internal/runtime/sandbox's WorkspaceWork). The launcher runs there for the
 // pod's whole life, and its working directory is the issue's workspace (internal/runtime/sandbox's
 // rolesDirLauncher, WorkingDir). It makes the read a shim makes, the working copy of each task of
@@ -60,7 +60,7 @@ import (
 // is counted (R5).
 //
 // Second, the guards and jj's read are two steps, and a role whose process runs beside the read —
-// the reviewer, whose read this is, or a sibling — can write a legacy file again between them, which
+// a review role, whose read this is, or a sibling — can write a legacy file again between them, which
 // jj then loads. So an issue pod's launcher, which runs a roles directory, makes the read in a
 // namespace of its own, never in the launcher's (workspaceReadInNamespace): the launcher's own
 // child, started as `legion launcher workspace-read` (WorkspaceReadSubcommand) in its own user,
@@ -68,12 +68,12 @@ import (
 // (roleNamespaceAttr, as a role generation and the trimmer's deleter are), which covers every path
 // a role's namespace covers with an empty filesystem of its own before it reads anything — the
 // roles directory, where every role's launcher token is, among them — and the volume's reviews
-// directory beside the workspace, which every role but the reviewer covers apart, mounts a procfs
+// directory beside the workspace, which every role's namespace covers, mounts a procfs
 // of its own PID namespace in a gVisor pod and keeps the container's /proc in a microVM pod, as a
 // microVM role does (containWorkspaceRead), and runs each jj in the role's own unprivileged user
 // namespace nested in it (enterRoleUserNamespace), where those covers are locked. A program a
 // configuration names that jj runs all the same sees none of what no role may read, writes no
-// reviewer's clone, and can neither unmount nor remount a cover. The rest of /legion stays as the
+// review clone, and can neither unmount nor remount a cover. The rest of /legion stays as the
 // container mounted it, since the workspace is there. A launcher in its single-role form runs its
 // one role in its own namespace, where that role already reaches all the launcher holds, so it
 // reads in its own process (workspaceWork).

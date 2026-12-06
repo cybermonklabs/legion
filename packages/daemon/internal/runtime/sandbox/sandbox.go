@@ -187,7 +187,7 @@ type Runtime struct {
 	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by mainEnvironment.
 	gitHubSessionRESTBudget int
 	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
-	// floor and first floor a pod's record is read against (floorDrift).
+	// floor and first floor a pod's record is read against (Contracts.Below).
 	contracts Contracts
 	// volumeTrim is Options.VolumeTrim: the cache trimmer settings an issue pod's launcher is
 	// handed on the answer to its hello (LauncherResolver), nil for a deployment that runs none.
@@ -956,7 +956,7 @@ func terminal(p *corev1.Pod) bool {
 // another image keeps working, however old, until its idle release (the image is drift that
 // drains, runtime.DriftImage), and a launch into it keeps it (relaunch); a release whose daemon
 // can no longer serve such a pod raises the floor, and the round that the floor kind opens
-// replaces it (floorDrift). The controller's pod, which no round covers, is replaced by the next
+// replaces it (Contracts.Below). The controller's pod, which no round covers, is replaced by the next
 // launch into it, an installing one included (roundCovers, podImageDrift), and the repository
 // cache's own pod, which holds no worker, by its next sweep (reconcileCachePod). ReconcileOrphans
 // warns of each one it finds. A nil pod holds no drift: it is replaced for being absent.
@@ -1505,7 +1505,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // and current values, as ReconcileOrphans says, so a pod holding several is named once for each,
 // at every orphan sweep. Each warning says what ends that drift for the pod's kind (podKindOf): an
 // issue pod keeps its image and its leak check until its idle release, unless the floor rises
-// above it (floorDrift), and is replaced for its account by the update round that kind opens; the
+// above it (Contracts.Below), and is replaced for its account by the update round that kind opens; the
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,

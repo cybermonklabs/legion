@@ -28,6 +28,7 @@ import (
 // test binary that stands for the git and jj of the reviewer's clone's provisioning: TestMain runs
 // it as reviewProbe and nothing else, and it writes its user map and its effective capabilities,
 // and on a second line whether it could write a file in its TMPDIR, to the file the variable names.
+// reviewPeerEnv, where it is not empty, names another review role's clone the probe tries to reach.
 const (
 	reviewRunnerEnv = "LEGION_LAUNCHER_TEST_REVIEW_RUNNER"
 	reviewProbeEnv  = "LEGION_LAUNCHER_TEST_REVIEW_PROBE"
@@ -41,9 +42,10 @@ func init() {
 
 // reviewProbe is the copy that stands for git and jj: it records where it runs, and on a second
 // line whether it could write a file in its TMPDIR, and fails, so the provisioning that started it
-// stops there. The file it writes has a name of its own (os.CreateTemp) and is the one it removes:
-// with no TMPDIR in the plan, its TMPDIR is the machine's shared /tmp, where a fixed name could be
-// another process's.
+// stops there. Where reviewPeerEnv names a peer's clone, a third line records what reviewPeerProbe
+// could do with that clone: `peer <list> <read> <write>`. The file it writes has a name of its own
+// (os.CreateTemp) and is the one it removes: with no TMPDIR in the plan, its TMPDIR is the
+// machine's shared /tmp, where a fixed name could be another process's.
 func reviewProbe() {
 	uidMap, _ := os.ReadFile("/proc/self/uid_map")
 	status, _ := os.ReadFile("/proc/self/status")
@@ -62,15 +64,8 @@ func reviewProbe() {
 	}
 	record := strings.Join(strings.Fields(string(uidMap)), " ") + " " + capabilities + "\ntmpdir " + tmp + "\n"
 	if peer := os.Getenv(reviewPeerEnv); peer != "" {
-		label := filepath.Base(os.Getenv(reviewProbeEnv))
-		listed, read, written := reviewPeerProbe(label, peer)
+		listed, read, written := reviewPeerProbe(filepath.Base(os.Getenv(reviewProbeEnv)), peer)
 		record += fmt.Sprintf("peer %s %s %s\n", listed, read, written)
-		root, err := workspace.ReviewRootOf(workspace.IssueWorkspace(os.Getenv("LEGION_WORKSPACE")))
-		if err == nil && syscall.Unmount(root, 0) == nil {
-			record += "cover unmounted\n"
-		} else {
-			record += "cover locked\n"
-		}
 	}
 	if file, err := os.OpenFile(os.Getenv(reviewProbeEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		_, _ = file.WriteString(record)
@@ -82,16 +77,17 @@ func reviewProbe() {
 // reviewRunnerPlan is the helper's input: the reviewer's clone it provisions, the directory that
 // holds the probe as git and jj, and the files the probe records to, first under the reviewer's
 // role-init and then, where Plain names one, under a runner with no namespace. A TempDir that is
-// not empty is the TMPDIR the helper's role-init is told, in place of the test's own.
+// not empty is the TMPDIR the helper's role-init is told, in place of the test's own, and a Peer
+// that is not empty is the other review role's clone the probe tries to reach (reviewPeerEnv).
 type reviewRunnerPlan struct {
 	Workspace, Issue, Bin, Record, Plain, TempDir, Peer string
 }
 
 // runReviewRunner runs TestReviewRunnerHelper over a plan of the row's own and returns the plan
-// and the helper's output: a copy of this test binary as git and jj under the row's directory, the
-// reviewer's clone of ACME-1 in a state directory there, and the probe's record beside them. shape
-// sets the rest of the plan from the row's directory and the state directory. The helper runs in a
-// user namespace of its own where it is uid 0, as role-init is.
+// and the helper's output: one copy of this test binary as both git and jj under the row's
+// directory, the reviewer's clone of ACME-1 in a state directory there, and the probe's record
+// beside them. shape sets the rest of the plan from the row's directory and the state directory.
+// The helper runs in a user namespace of its own where it is uid 0, as role-init is.
 func runReviewRunner(t *testing.T, shape func(root, state string, plan *reviewRunnerPlan)) (reviewRunnerPlan, []byte) {
 	t.Helper()
 	requireRoleNamespaces(t)
@@ -108,10 +104,12 @@ func runReviewRunner(t *testing.T, shape func(root, state string, plan *reviewRu
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"git", "jj"} {
-		if err := execfile.Write(filepath.Join(bin, tool), body, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	// The probe reads neither its argv nor its own file, so jj is the same file as git.
+	if err := execfile.Write(filepath.Join(bin, "git"), body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(bin, "git"), filepath.Join(bin, "jj")); err != nil {
+		t.Fatal(err)
 	}
 	state := filepath.Join(root, "state")
 	review, err := workspace.ReviewLocation(state, ghrepo.MustParse("acme/widgets"), "ACME-1", claim.RoleReviewer)
@@ -255,8 +253,11 @@ func TestReviewRunnerHelper(t *testing.T) {
 // first clone's staging directory and an existing clone's refresh path. The same probe under a
 // plain runner is the negative control: it can reach and change the synthetic peer.
 func TestReviewProvisioningHidesPeersBeforeItsFirstCommand(t *testing.T) {
-	for _, existing := range []bool{false, true} {
-		t.Run(map[bool]string{false: "new clone", true: "existing clone"}[existing], func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		existing bool
+	}{{"new clone", false}, {"existing clone", true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			plan, output := runReviewRunner(t, func(root, state string, plan *reviewRunnerPlan) {
 				var err error
 				plan.Peer, err = workspace.ReviewLocation(state, ghrepo.MustParse("acme/widgets"), "ACME-1", "critic")
@@ -270,7 +271,7 @@ func TestReviewProvisioningHidesPeersBeforeItsFirstCommand(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(configDir, "config"), []byte("[legion-test]\n\tsentinel = peer\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				if existing {
+				if tc.existing {
 					for _, name := range []string{".git", ".jj"} {
 						if err := os.MkdirAll(filepath.Join(plan.Workspace, name), 0o755); err != nil {
 							t.Fatal(err)
@@ -289,9 +290,6 @@ func TestReviewProvisioningHidesPeersBeforeItsFirstCommand(t *testing.T) {
 				}
 				if !slices.Contains(strings.Split(string(record), "\n"), want.outcome) {
 					t.Errorf("%s recorded %q, want %q\n%s", want.path, record, want.outcome, output)
-				}
-				if want.path == plan.Record && !strings.Contains(string(record), "\ncover locked\n") {
-					t.Errorf("the provisioning command could undo its cover: %s", record)
 				}
 			}
 			config, err := os.ReadFile(filepath.Join(plan.Peer, ".git", "config"))

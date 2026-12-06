@@ -17,7 +17,7 @@ The built-in reviewer's path is unchanged, and custom review roles use validated
 A task branch keeps its identity but runs in that private clone at its own task PR head.
 Launch and head-move reads carry the role and select the task on its current phase row.
 Each clone provision uses a private temporary jj home and an empty jj configuration.
-In pods, the runtime-owned `LEGION_REVIEW_CLONE=1` signal selects role-init provisioning and the image's hardened Git behavior.
+In pods, role-init recognizes a review clone by its `LEGION_WORKSPACE` layout and checks it against the step's role, `LEGION_ROLE`, and the runtime-owned `LEGION_REVIEW_CLONE=1` signal selects the image's hardened Git behavior.
 Custom review starts, tasks and held messages require the targeted image capability and wait for the pod's normal update round.
 The general API floor does not rise.
 Held messages also require each review role's process to match its current task PR head.
