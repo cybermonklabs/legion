@@ -1628,12 +1628,13 @@ func (row pullRequestRow) ofSet() bool {
 
 // ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
 // the branch task holds in the issue's repository (held, Task), linked or not, the one pickOwnRow
-// chooses, so a merged pull request stays the task's own after its merge, and no later or other
-// open row takes its place. An issue with no plan rows holds its own branch there
-// (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch, linked or
-// not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in every
-// run); only where no row stands on that branch is it chosen among its unlinked rows of its
-// repository on any branch (noPlan).
+// chooses. A pull request that merged as the issue's merge (IssueMerged) keeps its place there
+// against each pull request that opens or reopens from its branch onto its base after that merge
+// (followsMerge); against any other row the ranking decides, as it does where none merged. An
+// issue with no plan rows holds its own branch there (StoredPlan.HoldsBranch), so the pull request
+// of its run is the one on that branch, linked or not, beside any other row of its repository
+// (dispatch://INFRA-5910 D2, which holds in every run); only where no row stands on that branch is
+// it chosen among its unlinked rows of its repository on any branch (noPlan).
 func ownPullRequest(rows []pullRequestRow, task string) int {
 	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
 		return at
@@ -1642,13 +1643,14 @@ func ownPullRequest(rows []pullRequestRow, task string) int {
 }
 
 // pickOwnRow picks one row from the rows that match by the ranking of a task's own pull request
-// (ownPullRequest): among rows not closed unmerged, the lowest number whose base is the task's base
-// (taskBase, the issue's default branch), else the lowest number on any base; where every row
-// closed unmerged, the highest number.
+// (ownPullRequest). It passes over a row that follows the issue's merge (followsMerge), which
+// takes that merge's place in nothing. Of the others: among rows not closed unmerged, the lowest
+// number whose base is the task's base (taskBase, the issue's default branch), else the lowest
+// number on any base; where every row closed unmerged, the highest number.
 func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 	own, open, onBase := -1, -1, -1
 	for at, row := range rows {
-		if !match(row) {
+		if !match(row) || followsMerge(rows, match, &rows[at]) {
 			continue
 		}
 		if row.State == PullRequestClosed {
@@ -1671,6 +1673,31 @@ func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 		return open
 	}
 	return own
+}
+
+// followsMerge says whether row, an open pull request, opened or reopened after the issue's merge
+// among the rows that match: a row of its repository, its branch and its base that merged, and not
+// into another issue's branch (IssueMerged). GitHub holds one open pull request of a branch onto a
+// base at a time and reopens no merged one, so row stood closed, or was not yet opened, while that
+// one stood open, and stands open only since its merge. Nothing the record holds says which of two
+// rows of different bases opened first, so a merged row passes over no open row of another base:
+// the merge of a second pull request of the branch, onto a base of its own, while the task's own
+// stands open is no merge of the task (workflow's mergedNotOwn). A row whose base the record does
+// not hold follows none, since nothing says the two share a base. A merge into another issue's
+// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, whose work a later pull
+// request may still carry, so no row follows it.
+func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *pullRequestRow) bool {
+	if row.State != PullRequestOpen || row.Base == "" {
+		return false
+	}
+	for at := range rows {
+		merged := &rows[at]
+		if IssueMerged(&merged.PullRequest) && merged.Branch == row.Branch && merged.Base == row.Base &&
+			strings.EqualFold(merged.Repo, row.Repo) && match(*merged) {
+			return true
+		}
+	}
+	return false
 }
 
 // issueRows is every row of issues, by issue key, each in branch and number order, read by one
