@@ -158,9 +158,7 @@ type Outcome =
   | { readonly kind: "left out"; readonly reason: string };
 
 /** The words of an outcome. A session that is not running gets the message if it runs again
- *  while the stream still keeps it, which is what Dispatch stores it for: a queued attempt reads
- *  `Queued.` and then the one wording of a queued attempt (`queuedWait`), after the recipient the
- *  line names. */
+ *  while the stream still keeps it, which is what Dispatch stores it for. */
 function outcomeWords(outcome: Outcome): string {
   switch (outcome.kind) {
     case "sent":

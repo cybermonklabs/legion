@@ -37,4 +37,4 @@ Each new mark appends a quiet `message.withdrawn` event with `{message_id, attem
 Dispatch keeps the event in the log and the browser feed. Envoy does not deliver it.
 HTTP delivery responses omit `withdrawn_at` on attempts a stop did not withdraw and include the withdrawal time on attempts it withdrew.
 The bus decoder accepts absence or `null` as no withdrawal.
-The live view reads the newest attempt that names the viewed session or, for a message to a role, names no session and is queued or carries a withdrawal. A second viewer or a reload shows the same mark.
+The live view reads the newest attempt that names the viewed session or, for a message to a role, names no session and carries a withdrawal. A second viewer or a reload shows the same mark.

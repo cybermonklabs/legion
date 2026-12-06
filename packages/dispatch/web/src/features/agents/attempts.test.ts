@@ -3,7 +3,7 @@ import type { MessageDelivery } from "../../api/types";
 import { withdrawnFromSession } from "./attempts";
 import { messageDeliveryFields } from "./delivery-fixture";
 
-// INFRA-6630, R5 of its spec. A stop marks the message's newest attempt that names the session
+// A stop marks the message's newest attempt that names the session
 // or, when the message's target is a role the session holds, that is queued and names no session
 // (`recordWithdrawals` in packages/envoy/internal/dispatch/api/agent_interrupts.go). The view reads
 // the same attempt, taking a role target as one the session holds, since it cannot know which
@@ -49,6 +49,21 @@ test("a newer attempt queued for the message's role that names no session decide
 test("an attempt that names no session does not decide when the target is a session", () => {
   const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "queued", true)];
   expect(withdrawnFromSession(deliveries, "X", "session:X")).toBe(false);
+});
+
+// Message M to role:R reached X, then a newer attempt was queued for the role and names no
+// session. X does not hold R when it stops, or the read of its roles fails, so the server marks
+// attempt 1. Attempt 2 carries no mark and does not decide: attempt 1 to X does.
+test("an unmarked attempt that names no session leaves the decision to the marked attempt to the session", () => {
+  const deliveries = [attempt(1, "X", "sent", true), attempt(2, "", "queued")];
+  expect(withdrawnFromSession(deliveries, "X", "role:R")).toBe(true);
+});
+
+// The same rows with no mark on either attempt: attempt 2 does not decide, and attempt 1 to X
+// does, which no stop marked.
+test("an unmarked attempt queued for the role beside an unmarked attempt to the session was not withdrawn", () => {
+  const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "queued")];
+  expect(withdrawnFromSession(deliveries, "X", "role:R")).toBe(false);
 });
 
 // A stop marks an attempt that names no session only while it is queued, so a failed one with no

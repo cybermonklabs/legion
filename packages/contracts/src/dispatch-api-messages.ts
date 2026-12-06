@@ -62,8 +62,8 @@ export const messageDeliveryFields = {
   accepted_at: z.string().nullable().optional(),
   /**
    * When a stop withdrew this message from the session it was handed to: the session the attempt
-   * names or, for a queued attempt that names no session, the holder of the role the message
-   * targets. `null` or an absent field means no stop withdrew it.
+   * names or, for an attempt that names no session and was queued when the stop marked it, the
+   * holder of the role the message targets. `null` or an absent field means no stop withdrew it.
    */
   withdrawn_at: z.string().nullable().optional(),
 };

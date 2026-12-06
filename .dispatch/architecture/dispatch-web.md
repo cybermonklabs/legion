@@ -119,11 +119,11 @@ depends on the streamed messages and tool results, stored reads, session ID and 
 settings, commands and context frames do not rebuild it.
 
 The live view reads `withdrawn_at` only on the newest attempt that names this session or, for a
-message to a role, names no session and is queued or carries a withdrawal. It shows the mark on
+message to a role, names no session and carries a withdrawal. It shows the mark on
 the stored message or the streamed user turn that replaces it, using the same `dispatch:<id>`
 key. A stopped answer refreshes that session's stored read. A
 `message.withdrawn` receipt refreshes the stopped session's read and any cached agent conversation
 containing the message ID as a root or reply. Issue message reads, or broadcast reads for an
 issue-less receipt, still refresh. Send again creates a new message in the selected mode. The Inbox
 thread also decides whether to show withdrawal from the newest attempt that names the viewed
-session or, for a message to a role, names no session and is queued or carries a withdrawal.
+session or, for a message to a role, names no session and carries a withdrawal.

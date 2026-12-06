@@ -4290,8 +4290,9 @@ type MessageDelivery struct {
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
 	// WithdrawnAt is when a stop withdrew this message from the session it was handed to: the
-	// session the attempt names or, for an attempt that is queued and names no session, the holder
-	// of the role the message targets. Nil, which the JSON omits, means no stop withdrew it.
+	// session the attempt names or, for an attempt that names no session and was queued when the
+	// stop marked it, the holder of the role the message targets. Nil, which the JSON omits, means
+	// no stop withdrew it.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 
