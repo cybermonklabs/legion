@@ -16,6 +16,7 @@ import {
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
 /**
@@ -145,7 +146,7 @@ for (const view of VIEWS) {
           const url = new URL(route.request().url());
           if (url.searchParams.get("state") === "inbox") inboxReads += 1;
           await route.fulfill({
-            body: '{"error":{"code":"TEST_REFUSED","message":"test refusal"}}',
+            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
             contentType: "application/json",
             status: 500,
           });
@@ -189,19 +190,16 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
   const [audit, digest] = seeded.replies;
   if (audit === undefined || digest === undefined) throw new Error("the seed wrote no Reply rows");
   const both = [audit, digest].sort();
-  // The Inbox thread read is refused from here on; while `holding` is set, each read of it waits
-  // at the route first, until `held` is resolved, so a read that reaches it stays out.
   const held = Promise.withResolvers<void>();
   let holding = false;
   let inboxReads = 0;
-  // The first dismiss waits at the route until `firstDismiss` is resolved; each is refused.
-  const firstDismiss = Promise.withResolvers<void>();
-  let dismisses = 0;
   try {
     await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
     await holdReadMarks(page);
     await page.goto("/?type=reply");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows: both });
+    // Each Inbox thread read is refused; while `holding` is set, it waits at the route first,
+    // until `held` is resolved, so a read that reaches it stays out.
     await page.route(
       (url) => url.pathname === "/api/v1/me/replies",
       async (route) => {
@@ -214,25 +212,16 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
         // A read the page gave up meanwhile has no request left to answer.
         await route
           .fulfill({
-            body: '{"error":{"code":"TEST_REFUSED","message":"test refusal"}}',
+            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
             contentType: "application/json",
             status: 500,
           })
           .catch(() => undefined);
       }
     );
-    await page.route(
-      (url) => url.pathname === "/api/v1/me/inbox/dismiss",
-      async (route) => {
-        dismisses += 1;
-        if (dismisses === 1) await firstDismiss.promise;
-        await route.fulfill({
-          body: '{"error":{"code":"TEST_REFUSED","message":"test refusal"}}',
-          contentType: "application/json",
-          status: 422,
-        });
-      }
-    );
+    // Each dismiss waits at the route until `refuseDismisses` is called, and is refused; one sent
+    // after that call is refused at once.
+    const refuseDismisses = await refusePosts(page, "**/api/v1/me/inbox/dismiss");
 
     // A refetch refused after its retries draws the line over the rows the read answered before.
     await createComment(
@@ -246,9 +235,14 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     // Dismiss the digest's row: its apply takes the row out by hand, and its request waits. The
     // column moves on to the audit thread.
     await selectRow(page, digest);
+    const firstDismissSent = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss"
+    );
     await page.locator(`[data-inbox-dismiss="${digest}"]`).first().click();
     await page.mouse.move(0, 0);
-    await expect.poll(() => dismisses).toBe(1);
+    await firstDismissSent;
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: [audit] });
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", audit);
 
@@ -267,18 +261,21 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
 
     // Dispatch refuses the dismiss: its rollback writes the row back by hand while that read is
     // out, and the read goes on to the route, which holds it.
-    firstDismiss.resolve();
-    await expect(page.locator("[data-inbox-dismiss-refused]")).toBeVisible();
+    const firstRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
+    refuseDismisses();
+    await firstRefused;
+    await expect(page.locator("[data-inbox-dismiss-refused]")).toContainText(WRITE_REFUSED.error);
     await expect.poll(() => inboxReads).toBeGreaterThan(readsBefore);
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
 
     // Dismiss the audit row: its apply gives up the read still out before it writes, and Dispatch
     // refuses this dismiss too. No thread read has answered since the refusal, so the line stands.
     await selectRow(page, audit);
+    const secondRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
     await page.locator(`[data-inbox-dismiss="${audit}"]`).first().click();
     await page.mouse.move(0, 0);
-    await expect.poll(() => dismisses).toBe(2);
-    await expect(page.locator("[data-inbox-dismiss-refused]")).toBeVisible();
+    await secondRefused;
+    await expect(page.locator("[data-inbox-dismiss-refused]")).toContainText(WRITE_REFUSED.error);
     await expect
       .poll(() => listState(page), {
         message: "a read given up after a write by hand and a refused dismiss keep the line",
@@ -286,7 +283,6 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       .toEqual({ empty: [], refused: true, rows: both });
   } finally {
     held.resolve();
-    firstDismiss.resolve();
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });

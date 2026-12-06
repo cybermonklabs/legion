@@ -1,5 +1,5 @@
 /**
- * `useInboxThreadRows` over the Dismissed view's paged read (INFRA-450): the pages are flattened
+ * `useInboxThreadRows` over the Dismissed view's paged read: the pages are flattened
  * once per set of pages, so the rows the hook hands the motion hold keep their identity between
  * renders.
  *
@@ -207,12 +207,11 @@ test("a refused thread read stays refused through a write by hand, a refetch and
   }
 });
 
-// R2 and R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 00:23Z. Each
-// Inbox read keeps the rows it held through a failed refetch, so a post's correction
-// writes its own facts into the rows the cache holds (`markCorrectedPost`). A row whose root is
-// the post reads as edited, then, once deleted, as the deleted line with no word of its subject;
-// a row whose latest reply is the post keeps no first line of it. The Inbox list holds a comment
-// thread's row and the Dismissed list a message thread's, and every refetch fails.
+// Each Inbox read keeps the rows it held through a failed refetch, so a post's correction writes
+// its own facts into the rows the cache holds (`markCorrectedPost`). A row whose root is the post
+// reads as edited, then, once deleted, as the deleted line with no word of its subject; a row whose
+// latest reply is the post keeps no first line of it. The Inbox list holds a comment thread's row
+// and the Dismissed list a message thread's, and every refetch fails.
 
 const COMMENT_ROOT = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const MESSAGE_ROOT = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
