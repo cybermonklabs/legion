@@ -3492,6 +3492,68 @@ A process reads the record at its first priorities read, again at most once a se
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its functions, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
 
+Migration `20261205101959_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
+It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
+It sorts before the stored fields' migrations so that every twin exists by the commit of `20261205102001`, which creates the first triggers that take the lock shared.
+
+Migrations `20261205102000_priority_members_fields`, `20261205102001_priority_members_fields_trigger` and `20261205102002_priority_members_fields_fill` store on each row of `priority_members` the values of its issue that the priorities read counts, narrows and dates by:
+`project_key`, `status`, `closed_at`, `claimed` (whether `claimed_by` is set), `last_seq`, and the newest-event pair `last_event_at` and `last_event_at_seq`, the same on every row of one issue.
+`20261205102000` adds the seven as nullable columns, which writes the catalog alone and holds `priority_members` `ACCESS EXCLUSIVE` for that write under a 500 ms `lock_timeout`, and replaces `priority_members_recompute` so every row it writes takes the seven from its issue.
+`20261205102001` creates three deferred constraint triggers on `issues`, under `SHARE ROW EXCLUSIVE` on `issues` alone:
+after an update that changes the project, the status, the close or whether the issue is claimed, it writes the four onto that issue's own rows in place;
+after an update that changes `last_seq` or the pair, which every event append makes whichever build appends, it writes the three onto that issue's rows;
+and after a delete of an issue, it deletes that issue's rows, since the table declares no foreign key to `issues` (`TestADeletedIssueLeavesNoRowOfPriorityMembers`).
+None inserts a row: `priority_members_recompute` stays the one writer that inserts rows.
+Each firing runs at the commit of the write, in the order of the writes, so the last one writes what the transaction leaves.
+The same migration creates the immediate twins of the two triggers `20261203101732` puts on `issues`, and replaces `events_session_title` (`20261117100015`) by the same function that first takes `priority_members_lock` as its three triggers take it; `create or replace function` locks no table, so the migration still locks `issues` alone.
+The paragraphs of the lock below explain both.
+`20261205102002` creates `priority_members_fields_fill`, the fill's one progress row, with its own `migration_xid`.
+The fill, `store.FillPriorityMembersFields`, run from boot in the background by `api.RunPriorityMembersFieldsFill` with no lease, is the membership's fill (above) over its own record:
+it waits past `migration_xid`, then updates every issue's rows in place, in batches of 500 that take the lock exclusive, where they hold other values than the issue's, which writes the seven onto the rows stored before.
+Its last batch, in the transaction that records it done, deletes every row whose issue is gone: a row of an issue deleted before `20261205102001` created the delete trigger holds its values null, and the read over the stored values, which reads the table with no join to `issues`, would count it under no status (`TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers`, `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`).
+It logs `dispatch: the priority_members fields fill began`, `… is filling`, `… finished`, `… is waiting for transactions older than the migration` and `… has nothing to do: every row stored before this release has its issue's fields`.
+Once both fills' records read `done`, the full read and the summary take the seven from the table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
+until the fields' fill is done they send the read over `issues` that this release's predecessor sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`, `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
+`graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too, printing `census: priority_members fields_differing=N` and each row that differs.
+Each census answers `0`; a rollback leaves the columns, the functions and the triggers, which keep the rows right whichever build writes.
+
+Migration `20261205102003_issues_in_flight` creates `issues_in_flight` on `issues (key)`, partial on the open issues in flight (`closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')`, `model.IssueStatusesInFlight` in its order), which the first fault of the priorities read and its summary read through it in place of a scan of `issues` (`TestTheInFlightIndexHoldsTheStatusesInFlight` holds the two to one list).
+An issue enters and leaves it as its status or close changes; an event append changes neither its key nor a column of its predicate.
+It is built `concurrently`, outside the runner's transaction, as `20261117100010` is, and its census answers `0`.
+
+The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
+`priority_members_recompute`, whichever trigger calls it, and each batch of the two fills take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
+The three triggers of `20261205102001` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
+So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
+The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
+`events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261205102001`; the paragraphs below say why).
+Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
+So a message, a document's event or a project's event of an agent waits at its commit, as an append to an issue does, for each recompute and each batch of the two fills that holds the lock or asked for it first, the fields fill's last batch included, which reads all of `priority_members` to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock exclusive and waits for every holder.
+An event of a person, or of a session whose origin carries no title, takes the lock only where it is an issue's, through `issues_priority_members_pair`.
+
+A transaction waits for the lock once, at the first of its triggers that takes it, and in the strongest mode any of them takes.
+Each write that queues a deferred trigger whose function takes the lock exclusive also fires an immediate twin, on the same table and columns with the same `WHEN` condition, which sets the transaction-local setting `dispatch.priority_members_exclusive` (`set_config(…, true)`): `issues_priority_members_insert_exclusive` and `issues_priority_members_parent_exclusive` (`20261205102001`), and `priority_tuples_priority_members_exclusive` (`20261205101959`).
+`priority_members_lock_shared` takes the lock exclusive in a transaction that set it, so a transaction whose first trigger takes it shared and a later one exclusive (a status move or an append, then a child made, a reparent or an assert) never asks to raise a shared hold to exclusive, which two such transactions, each waiting for the other's shared hold to end, would deadlock on (`TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst`).
+`TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin` reads the catalog and fails on a deferred trigger whose function takes the lock exclusive with no twin, and on a twin of no such trigger.
+The setting ends with its transaction and leaves nothing set on the connection (`TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone`).
+
+Why no deadlock forms: a transaction waits for the lock once, so a cycle needs a transaction that holds the lock and waits for a row that another transaction locked before it asked for the lock.
+At its commit a holder locks rows of `priority_members`, which only holders write;
+rows of `issue_sessions` (`20261204124951`), each of one issue, whose events every writer appends holding the issue's row (`events/broker.go`, `lockEventOwner`), so two transactions never commit events of one issue at once;
+counter rows of `comment_watermarks` (`20261106020619`), each of one issue's or one document's comments: a write of comments that takes the lock appends an event of that issue or document and so holds its row too, and one that appends none (a delivery's claim) never asks for the lock;
+and the row of `session_titles` (`20261117100015`) of the session whose event it appends, which two writes of one session on two issues reach at once.
+So `events_session_title` takes the lock before that row (`20261205102001`), and no transaction holds a session's title row while it waits for the lock.
+That closes the two forms the row made: a status, claim or close patch whose trigger took the lock, beside an append of the same session on another issue that had locked the title row and then asked for the lock (`TestAStatusPatchAndACommentOfOneSessionCommitAtOnce`); and a transaction whose recompute took the lock exclusive (a child made under a parent, a reparent, an assert) before its own title row, beside such an append (`TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce`).
+`projects_made_private_reached` (`20261121173500`) inserts rows of `session_reached_projects` at the commit of a project's move to private, a write that queues no recompute, so its transaction never holds the lock exclusive: a shared request never waits for a shared hold, and one queued behind a waiting recompute is let ahead of it by Postgres's deadlock check, which reorders a wait queue to break such a cycle once `deadlock_timeout` has passed.
+
+Every stop of the deploy keeps that order.
+The runner commits each migration in its own transaction while the release before serves, so writes run on the schema after each of `20261205101959` to `20261205102003`, the concurrent build of `issues_in_flight` included.
+Before `20261205102001` commits, no trigger takes the lock shared and `events_session_title` takes no lock, as before this release.
+That commit creates, at once, the triggers that take the lock shared, the twins on `issues` and the title that takes the lock before the session's row; the twin on `priority_tuples` exists already (`20261205101959`).
+Shared triggers beside the title of `20261117100015` would let a commit hold the session's title row while it waits for the lock, beside a holder of the lock that waits for that row.
+A shared trigger, or the new title, before the twin of a trigger that takes the lock exclusive would let a commit raise a shared hold to exclusive: a status move that asserts a priority, or an append and then a child made under a member.
+`TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy` migrates a database through each stop in turn and commits two transactions of one session at once there, in four forms: a child made under a member beside a comment, two status moves that each assert a priority, a status move that asserts beside a status patch, and an append and then a child made under a member beside a comment.
+
 Migration `0147_message_deliveries_session_created` created `message_deliveries_session_created` on `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`, for the same route's read of the session's sent message deliveries created since an hour before its window, and `20261114081436_drop_message_deliveries_session_created` drops it:
 the route reads queued deliveries too now and takes that window through `message_deliveries_session_taken` (`20261114081435`, below) instead.
 `message_deliveries_session` (`0051`) keys `session_id` alone, so through it that read fetched the session's whole delivery history and filtered it by time:
@@ -6045,7 +6107,7 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
+The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
 The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 

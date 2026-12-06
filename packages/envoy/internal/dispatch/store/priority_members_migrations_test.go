@@ -305,28 +305,15 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		t.Fatalf("write the parent issue: %v", err)
 	}
 
-	open := func(name string) (*pgx.Conn, pgx.Tx) {
-		t.Helper()
-		conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatalf("connect the %s: %v", name, err)
-		}
-		t.Cleanup(func() { conn.Close(context.Background()) })
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the %s: %v", name, err)
-		}
-		return conn, tx
-	}
 	const appendAdvances = `
 		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('issue', $1, 'advances', 'priority', $2, now(), '{"kind":"user","id":"alice"}', 0, true)`
 
-	priorityConn, priorityWrite := open("priority write")
+	priorityConn, priorityWrite := openWriteTx(t, ctx, db, "priority write")
 	if _, err := priorityWrite.Exec(ctx, appendAdvances, "PMLO-1", "lock-order-a"); err != nil {
 		t.Fatalf("the priority write's tuple: %v", err)
 	}
-	issueConn, issueWrite := open("issue write")
+	issueConn, issueWrite := openWriteTx(t, ctx, db, "issue write")
 	if _, err := issueWrite.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		values ('PMLO-2', 'PMLO', 2, 'Child', 'PMLO-1', '{"kind":"user","id":"alice"}', '00000002')
@@ -335,26 +322,7 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 	}
 	priorityPID, issuePID := priorityConn.PgConn().PID(), issueConn.PgConn().PID()
 
-	migrations := shippedMigrations(t)
-	type attempt struct {
-		name string
-		err  error
-	}
-	migrated := make(chan []attempt, 1)
-	go func() {
-		var attempts []attempt
-		for _, migration := range migrations {
-			if migration.Version < priorityMembersTableVersion || migration.Version > priorityMembersFillVersion {
-				continue
-			}
-			err := db.applyMigrationOnce(ctx, migrations, migration)
-			attempts = append(attempts, attempt{migration.Name, err})
-			if err != nil {
-				break
-			}
-		}
-		migrated <- attempts
-	}()
+	migrated := applyMigrationsAsync(t, ctx, db, priorityMembersTableVersion, priorityMembersFillVersion)
 
 	behindIssueWrite := testwait.Until(t, "a migration to wait behind the issue write", func() (bool, bool) {
 		if len(migrated) == 1 {
@@ -406,24 +374,7 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 	attempts := testwait.Receive(t, "the priority_members migrations to end", migrated)
 	priority := testwait.Receive(t, "the priority write to commit", priorityEvent)
 
-	applied := 0
-	for _, a := range attempts {
-		var pgErr *pgconn.PgError
-		switch {
-		case a.err == nil:
-			applied++
-			t.Logf("%s applied beside both writes", a.name)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
-		default:
-			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
-		}
-	}
-	if applied != len(priorityMembersMigrationFiles) {
-		t.Errorf("%d of the %d priority_members migrations applied", applied, len(priorityMembersMigrationFiles))
-	}
+	requireMigrationsApplied(t, attempts, len(priorityMembersMigrationFiles), "priority_members migrations")
 	for _, w := range []struct {
 		name string
 		step
@@ -442,5 +393,76 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		if w.took > priorityWriteWaitBound {
 			t.Errorf("%s took %s beside the migrations, want at most %s (priorityWriteWaitBound)", w.name, w.took, priorityWriteWaitBound)
 		}
+	}
+}
+
+// openWriteTx opens a connection of its own to db, which the test's cleanup closes, and begins a
+// transaction on it, for the write name names.
+func openWriteTx(t *testing.T, ctx context.Context, db *Store, name string) (*pgx.Conn, pgx.Tx) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the %s: %v", name, err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the %s: %v", name, err)
+	}
+	return conn, tx
+}
+
+// migrationAttempt is one attempt of a migration as the runner applies it, and what it answered.
+type migrationAttempt struct {
+	name string
+	err  error
+}
+
+// applyMigrationsAsync applies each shipped migration from version from through version through,
+// in order, each in one attempt as the runner applies it (applyMigrationOnce), in a goroutine,
+// stopping at the first that fails, and sends the attempts on the channel it answers once done.
+func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, through int) chan []migrationAttempt {
+	t.Helper()
+	migrations := shippedMigrations(t)
+	migrated := make(chan []migrationAttempt, 1)
+	go func() {
+		var attempts []migrationAttempt
+		for _, migration := range migrations {
+			if migration.Version < from || migration.Version > through {
+				continue
+			}
+			err := db.applyMigrationOnce(ctx, migrations, migration)
+			attempts = append(attempts, migrationAttempt{migration.Name, err})
+			if err != nil {
+				break
+			}
+		}
+		migrated <- attempts
+	}()
+	return migrated
+}
+
+// requireMigrationsApplied fails t for each attempt that gave up on its lock wait (55P03),
+// deadlocked (40P01) or failed otherwise beside the two writes, and where fewer than want of the
+// migrations kind names applied.
+func requireMigrationsApplied(t *testing.T, attempts []migrationAttempt, want int, kind string) {
+	t.Helper()
+	applied := 0
+	for _, a := range attempts {
+		var pgErr *pgconn.PgError
+		switch {
+		case a.err == nil:
+			applied++
+			t.Logf("%s applied beside both writes", a.name)
+		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
+			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
+		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
+			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
+		default:
+			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
+		}
+	}
+	if applied != want {
+		t.Errorf("%d of the %d %s applied", applied, want, kind)
 	}
 }

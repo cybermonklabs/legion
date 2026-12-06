@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,27 +26,77 @@ type PriorityMemberDifference struct {
 	Inherited  bool
 }
 
+// PriorityMemberFields are the issue values priority_members stores on each row (migration
+// 20261205102000), as a row stores them or as its issue holds them: the project, the status,
+// when it closed, whether a session holds it (claimed_by is not null), its last_seq and its
+// newest-event pair (last_event_at, last_event_at_seq). A row written before that migration and
+// not yet filled holds them null.
+type PriorityMemberFields struct {
+	Project        *string
+	Status         *string
+	ClosedAt       *time.Time
+	Claimed        *bool
+	LastSeq        *int64
+	LastEventAt    *time.Time
+	LastEventAtSeq *int64
+}
+
+func (f PriorityMemberFields) String() string {
+	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s",
+		fieldText(f.Project), fieldText(f.Status), fieldText(f.ClosedAt), fieldText(f.Claimed),
+		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq))
+}
+
+// scanTargets are f's targets in the order priorityMemberFieldsDifferingQuery answers them.
+func (f *PriorityMemberFields) scanTargets() []any {
+	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq}
+}
+
+// fieldText is the value p points to as the census prints it, and null for none.
+func fieldText[T any](p *T) string {
+	if p == nil {
+		return "null"
+	}
+	if at, isTime := any(*p).(time.Time); isTime {
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprint(*p)
+}
+
+// PriorityMemberFieldsDifference is a row of priority_members whose stored fields are not its
+// issue's: the pair, what the row stores and what the issue holds.
+type PriorityMemberFieldsDifference struct {
+	PriorityID string
+	IssueKey   string
+	Stored     PriorityMemberFields
+	Issue      PriorityMemberFields
+}
+
 // PriorityMembersReport is the census of priority_members against the recursive walk over its two
-// sources (`priority_tuples` and `issues.parent_key`), taken in one read-only repeatable-read
-// transaction so both sides read one snapshot.
+// sources (`priority_tuples` and `issues.parent_key`), and of the fields each row stores against
+// its issue's, taken in one read-only repeatable-read transaction so both sides read one snapshot.
 type PriorityMembersReport struct {
-	TableCount          int64
-	WalkCount           int64
-	TableDigest         string
-	WalkDigest          string
-	OnlyInTable         int64
-	OnlyInWalk          int64
-	ReportedOnlyInTable []PriorityMemberDifference
-	ReportedOnlyInWalk  []PriorityMemberDifference
+	TableCount              int64
+	WalkCount               int64
+	TableDigest             string
+	WalkDigest              string
+	OnlyInTable             int64
+	OnlyInWalk              int64
+	ReportedOnlyInTable     []PriorityMemberDifference
+	ReportedOnlyInWalk      []PriorityMemberDifference
+	FieldsDiffering         int64
+	ReportedFieldsDiffering []PriorityMemberFieldsDifference
 }
 
-// Differences is the total number of disagreements in both directions.
+// Differences is the total number of disagreements: the pairs of each direction, and the rows
+// whose stored fields are not their issue's.
 func (r *PriorityMembersReport) Differences() int64 {
-	return r.OnlyInTable + r.OnlyInWalk
+	return r.OnlyInTable + r.OnlyInWalk + r.FieldsDiffering
 }
 
-// Equal answers whether priority_members matches the walk: zero differences in either direction.
-// That alone makes the two counts and the two digests equal. Each side holds one row per
+// Equal answers whether priority_members matches the walk and its issues: zero differences in
+// either direction and no row whose fields are not its issue's. Zero differences of the pairs alone
+// makes the two counts and the two digests equal. Each side holds one row per
 // (priority_id, issue_key), the table by its primary key and the walk by its group by, so two
 // sides of which neither holds a row the other lacks hold the same rows, and both digests read
 // them in the same order. Write still prints both counts and both digests.
@@ -61,6 +112,12 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 		pgmigrate.Thousands(r.OnlyInTable), pgmigrate.Thousands(r.OnlyInWalk))
 	writePriorityMemberDifferences(w, "only_in_table", r.OnlyInTable, r.ReportedOnlyInTable)
 	writePriorityMemberDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)
+	fmt.Fprintf(w, "census: priority_members fields_differing=%s\n", pgmigrate.Thousands(r.FieldsDiffering))
+	for _, d := range r.ReportedFieldsDiffering {
+		fmt.Fprintf(w, "census: priority_members fields_differ priority=%s issue=%s stored=(%s) issue=(%s)\n",
+			d.PriorityID, d.IssueKey, d.Stored, d.Issue)
+	}
+	writeNotPrinted(w, "fields_differ", r.FieldsDiffering, len(r.ReportedFieldsDiffering))
 	if r.Equal() {
 		fmt.Fprintln(w, "census: priority_members ok")
 	} else {
@@ -75,9 +132,15 @@ func writePriorityMemberDifferences(w io.Writer, side string, total int64, found
 		fmt.Fprintf(w, "census: priority_members %s priority=%s issue=%s own=%t inherited=%t\n",
 			side, d.PriorityID, d.IssueKey, d.Own, d.Inherited)
 	}
-	if total > int64(len(found)) {
+	writeNotPrinted(w, side, total, len(found))
+}
+
+// writeNotPrinted prints how many more of side's total than the printed it does not print, where
+// there are more.
+func writeNotPrinted(w io.Writer, side string, total int64, printed int) {
+	if total > int64(printed) {
 		fmt.Fprintf(w, "census: priority_members and %s more %s not printed\n",
-			pgmigrate.Thousands(total-int64(len(found))), side)
+			pgmigrate.Thousands(total-int64(printed)), side)
 	}
 }
 
@@ -134,9 +197,23 @@ only_walk as (
 	   or w.inherited is distinct from t.inherited
 )`
 
+// priorityMemberFieldsDifferingQuery reads the rows of priority_members whose stored fields are not
+// their issue's (PriorityMemberFields), each with both: the census counts them and takes its
+// samples from them, so the count and the samples read one predicate. A row whose issue is gone has
+// no issue to differ from, and the pairs' census names it (only_in_table).
+const priorityMemberFieldsDifferingQuery = `
+	select m.priority_id, m.issue_key,
+	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq,
+	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq
+	from priority_members m
+	join issues i on i.key = m.issue_key
+	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
+	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq)`
+
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
-// and issues on database, in one repeatable-read read-only transaction. Zero differences means
-// the projection equals its sources, counted and digested.
+// and issues on database, and the fields each of its rows stores against its issue's, in one
+// repeatable-read read-only transaction. Zero differences means the projection equals its sources,
+// counted and digested.
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
@@ -149,13 +226,16 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 	var report PriorityMembersReport
 	if err := tx.QueryRow(ctx, priorityMembersWalkCTE+priorityMembersDifferenceTerms+`,
 		`+priorityMembersSummary("tbl_summary", "tbl")+`,
-		`+priorityMembersSummary("walk_summary", "walk")+`
+		`+priorityMembersSummary("walk_summary", "walk")+`,
+		fields_differing as (`+priorityMemberFieldsDifferingQuery+`
+		)
 		select (select cnt from tbl_summary),
 		       (select digest from tbl_summary),
 		       (select cnt from walk_summary),
 		       (select digest from walk_summary),
 		       (select count(*) from only_tbl),
-		       (select count(*) from only_walk)
+		       (select count(*) from only_walk),
+		       (select count(*) from fields_differing)
 	`).Scan(
 		&report.TableCount,
 		&report.TableDigest,
@@ -163,6 +243,7 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 		&report.WalkDigest,
 		&report.OnlyInTable,
 		&report.OnlyInWalk,
+		&report.FieldsDiffering,
 	); err != nil {
 		return nil, fmt.Errorf("read priority_members census summary: %w", err)
 	}
@@ -181,7 +262,31 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 		}
 		report.ReportedOnlyInWalk = diffs
 	}
+	if report.FieldsDiffering > 0 {
+		diffs, err := readPriorityMemberFieldsDiffs(ctx, tx)
+		if err != nil {
+			return nil, fmt.Errorf("read priority_members fields_differ samples: %w", err)
+		}
+		report.ReportedFieldsDiffering = diffs
+	}
 	return &report, nil
+}
+
+// readPriorityMemberFieldsDiffs reads the first reportedDifferences rows of
+// priorityMemberFieldsDifferingQuery in the order the report prints them.
+func readPriorityMemberFieldsDiffs(ctx context.Context, tx pgx.Tx) ([]PriorityMemberFieldsDifference, error) {
+	rows, err := tx.Query(ctx, priorityMemberFieldsDifferingQuery+`
+		order by m.priority_id collate "C", m.issue_key collate "C"
+		limit `+strconv.Itoa(reportedDifferences))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PriorityMemberFieldsDifference, error) {
+		var d PriorityMemberFieldsDifference
+		targets := append([]any{&d.PriorityID, &d.IssueKey}, d.Stored.scanTargets()...)
+		err := row.Scan(append(targets, d.Issue.scanTargets()...)...)
+		return d, err
+	})
 }
 
 // priorityMembersSummary is the term name, which counts the rows of the term from, one of the two
