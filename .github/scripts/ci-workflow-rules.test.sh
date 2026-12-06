@@ -28,9 +28,10 @@ trap 'rm -rf "$work"' EXIT
 source "$script_dir/test-lib.sh"
 
 # fixture <name>: a router, ci.yaml with the shape its rules read - the changes job with the ref
-# step and the output ref_is_main, the jobs app, image (a pull request's alone) and lint, each
-# ending with the ci-ok report, and pr-title, private-names and ci-ok, the jobs main's ruleset
-# requires - with check-workflow-files.sh and ci-ok-classes.jq linked in. Echoes the fixture root.
+# step and the output ref_is_main, the jobs app, image and lint, each ending with the ci-ok report
+# and gated on no output of changes, and pr-title, private-names and ci-ok, the jobs main's
+# ruleset requires - with check-workflow-files.sh and ci-ok-classes.jq linked in. Echoes the
+# fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -64,7 +65,7 @@ jobs:
         run: echo app=true >> "$GITHUB_OUTPUT"
   app:
     needs: changes
-    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name != 'schedule' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Test the app
@@ -78,7 +79,7 @@ jobs:
           job-status: ${{ job.status }}
   image:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Build
@@ -166,7 +167,7 @@ calls_workflow() {
   cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   suite:
     needs: changes
-    if: needs.changes.outputs.suite == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/suite.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -206,15 +207,15 @@ check "and says what rules 12 to 19 held" \
 echo "case: a ci.yaml with no changes job is no router"
 root=$(fixture no-router)
 replace "$root/.github/workflows/ci.yaml" "  changes:" "  setup:"
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
-  "    if: needs.changes.outputs.app == 'true'"
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name != 'schedule' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
+  "    if: github.event_name != 'schedule'"
 run_check "$root"
 check "holds it to no rule of the router: the app job's missing re-run term passes" \
   "$(is "$(contains "$out" "job app's if: has no")" false)"
 
 echo "case: a job joins ci-ok's classes by its if: alone"
-# The fixture writes no list of the classes: ci-ok-classes.jq reads app and image off their if:s,
-# each selected by its own output, and lint and changes as the jobs that run on every change.
+# The fixture writes no list of the class: ci-ok-classes.jq reads app, image, lint and changes off
+# their if:s, each of which tests no output of changes, as the jobs ci-ok holds to success.
 root=$(fixture ci-ok-classes-read)
 run_check "$root"
 check "passes with CI_OK_EXEMPT the only list in the env" "$(is "$status" 0)"
@@ -232,31 +233,29 @@ for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_ALWAYS_RUN; do
     "$(contains "$out" "the env binds $list, a list of ci-ok's classes, which ci-ok reads off each job's if: (.github/scripts/ci-ok-classes.jq): delete it")"
 done
 
+echo "case: a job whose if: tests an output of changes for 'true'"
+# No output of changes selects a job: every job runs on every run, and ci-ok.sh fails a job in no
+# class.
+root=$(fixture ci-ok-one-output)
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name != 'schedule' && " \
+  "    if: needs.changes.outputs.app == 'true' && "
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, the output and the way out" \
+  "$(contains "$out" "job app's if: tests output app of changes, and no output of changes selects a job: changes plans every target into the shard, browser and lint jobs, every job runs on every run and ci-ok.sh fails a job in no class; drop the term, or name the job in CI_OK_EXEMPT")"
+
 echo "case: a job whose if: tests two outputs of changes"
-# ci-ok.sh judges a job by the one output that selects it, so a second one leaves it in no class.
 root=$(fixture ci-ok-two-outputs)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name != 'schedule' && " \
   "    if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.site == 'true') && "
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and both outputs" \
-  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, site), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
+  "$(contains "$out" "job app's if: tests outputs app, site of changes, and no output of changes selects a job")"
 
-echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
-# The second output skips the job on a run that selects both, where ci-ok, which reads the job as
-# selected by the first, fails its skip: a job with such a term must be named in CI_OK_EXEMPT,
-# outside ci-ok's accounting.
-root=$(fixture ci-ok-not-true-beside)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
-  "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and both outputs" \
-  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, image), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
-
-echo "case: a job whose if: tests one output for not 'true' and none for 'true'"
-# The term skips the job on exactly the runs that output selects, so ci-ok, reading the job as
-# selected by it or as running on every change, fails that skip: the job is in no class.
+echo "case: a job whose if: tests one output for not 'true'"
+# The term skips the job on exactly the runs that output is 'true', where ci-ok, which holds every
+# job to success, fails that skip.
 root=$(fixture ci-ok-not-true-alone)
 replace "$root/.github/workflows/ci.yaml" "  lint:
     needs: changes
@@ -266,7 +265,7 @@ replace "$root/.github/workflows/ci.yaml" "  lint:
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job, the output and the way out" \
-  "$(contains "$out" "job lint's if: tests output image of changes for not 'true', which skips the job on a run that output selects, so ci-ok cannot judge it by a class and ci-ok.sh fails its result; gate it on an output tested for 'true', or name it in CI_OK_EXEMPT")"
+  "$(contains "$out" "job lint's if: tests output image of changes, and no output of changes selects a job: changes plans every target into the shard, browser and lint jobs, every job runs on every run and ci-ok.sh fails a job in no class; drop the term, or name the job in CI_OK_EXEMPT")"
 
 echo "case: ci-ok-classes.jq that cannot run"
 root=$(fixture ci-ok-program-broken)
@@ -319,8 +318,8 @@ check "names the job and what its last step must be" \
 echo "case: a job with no term holding it back on a re-run attempt of a merge-group run"
 root=$(fixture rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
-  "    if: needs.changes.outputs.app == 'true'"
+  "    if: github.event_name != 'schedule' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
+  "    if: github.event_name != 'schedule'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the term it lacks" \
@@ -636,17 +635,17 @@ check "says where such work belongs instead" \
 
 echo "case: a job of ci.yaml gated on main's ref"
 root=$(fixture push-gated-job)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' &&" \
-  "    if: needs.changes.outputs.app == 'true' && github.ref != 'refs/heads/main' &&"
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name != 'schedule' &&" \
+  "    if: github.event_name != 'schedule' && github.ref != 'refs/heads/main' &&"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the comparison" \
-  "$(contains "$out" "job app has \`if: needs.changes.outputs.app == 'true' && github.ref != 'refs/heads/main' && (github.event_name != 'merge_group' || github.run_attempt == '1')\`, which tests \`github.ref != 'refs/heads/main'\`")"
+  "$(contains "$out" "job app has \`if: github.event_name != 'schedule' && github.ref != 'refs/heads/main' && (github.event_name != 'merge_group' || github.run_attempt == '1')\`, which tests \`github.ref != 'refs/heads/main'\`")"
 
 echo "case: github.ref_name, and github.ref outside such a comparison, are no push gate"
 root=$(fixture push-gate-free)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' &&" \
-  "    if: needs.changes.outputs.app == 'true' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') &&"
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name != 'schedule' &&" \
+  "    if: github.event_name != 'schedule' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') &&"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
@@ -713,63 +712,14 @@ check "fails" "$(is "$status" 1)"
 check "names both path lists" \
   "$(contains "$out" 'job fill saves family go-app from ~/go/pkg/mod, ~/.cache/go-build, but job app of .github/workflows/ci.yaml restores it into ~/go/pkg/mod, ~/.cache/go-build, ~/.cache/legion')"
 
-echo "case: a family ci-caches.yaml fills that ci.yaml and the workflows it calls restore nowhere"
+echo "case: a family ci-caches.yaml fills that no workflow of the directory restores"
 root=$(fixture cache-unrestored)
 cache_workflow "$root"
 replace "$root/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' 'key: go-other-${{ runner.os }}'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the family nothing restores" \
-  "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
-
-# changes_cache_workflow <root>: cache_workflow's shape with the second fill workflow,
-# ci-caches-changes.yaml, which alone saves the family go-changes, under the key ci.yaml's second
-# restore names followed by the commit, as that workflow saves changes-git. Rule 14 reads every
-# fill workflow's saves (CACHE_WORKFLOWS), so a drift of this one is refused naming its file.
-changes_cache_workflow() {
-  cache_workflow "$1"
-  cat > "$1/.github/workflows/ci-caches-changes.yaml" <<'YAML'
-name: CI caches (changes job)
-on:
-  push:
-    branches: [main]
-jobs:
-  fill:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git
-          key: go-changes-${{ runner.os }}-${{ github.sha }}
-YAML
-  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
-    $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: .git\n          key: go-changes-${{ runner.os }}\n      - name: Test the app'
-}
-
-echo "case: a family only ci-caches-changes.yaml saves, under the key and path ci.yaml restores"
-root=$(fixture cache-changes-round-trip)
-changes_cache_workflow "$root"
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: a save of ci-caches-changes.yaml whose key drifted from the key ci.yaml restores"
-root=$(fixture cache-changes-key-drift)
-changes_cache_workflow "$root"
-replace "$root/.github/workflows/ci-caches-changes.yaml" 'key: go-changes-${{ runner.os }}-${{ github.sha }}' \
-  'key: go-changes-${{ runner.arch }}-${{ github.sha }}'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the family and both keys" \
-  "$(contains "$out" '::error file=.github/workflows/ci-caches-changes.yaml::job fill saves family go-changes under key .*runner.arch.*, but job app of .github/workflows/ci.yaml restores it under ')"
-
-echo "case: a save of ci-caches-changes.yaml whose path drifted from the path ci.yaml restores"
-root=$(fixture cache-changes-path-drift)
-changes_cache_workflow "$root"
-replace "$root/.github/workflows/ci-caches-changes.yaml" '          path: .git' '          path: .git2'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the family and both paths" \
-  "$(contains "$out" '::error file=.github/workflows/ci-caches-changes.yaml::job fill saves family go-changes from .git2, but job app of .github/workflows/ci.yaml restores it into .git:')"
+  "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml, of a workflow it calls or of any other workflow of .github/workflows reads, so it is a fill nobody reads')"
 
 # A restore of a family no workflow saves misses on every run and fails nothing. A misspelled
 # family name (go-envoy-tests- for go-envoy-test) is such a family: the paired-key rules above
@@ -916,14 +866,14 @@ check "names the release workflow's job and both keys" \
   "$(contains "$out" 'job fill saves family go-app under key .*, but job build of .github/workflows/release.yaml restores it under .*-v2')"
 
 echo "case: a family only a release workflow restores"
+# A fill serves the release and nightly workflows that restore it as well as ci.yaml's run.
 root=$(fixture cache-release-only)
 cache_workflow "$root"
 release_restore "$root" 'go-app-${{ runner.os }}'
 replace "$root/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' 'key: go-other-${{ runner.os }}'
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "still names the family ci.yaml restores nowhere" \
-  "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
+check "names no family nothing restores, since the release workflow reads it" \
+  "$(is "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore')" false)"
 
 echo "case: a lookup of ci-caches.yaml whose key drifted from the key its own save writes"
 root=$(fixture cache-lookup-drift)
@@ -1033,32 +983,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the family, the file of each save and what the bare entry does" \
   "$(contains "$out" "family go-app is saved both under \`-\\\${{ github.sha }}\` (in .github/workflows/ci-caches.yaml) and without it (in .github/workflows/ci-caches.yaml): the entry under the restores' own key wins every restore")"
-
-# The same hazard with the two saves in two fill workflows: rule 14 reads the saves of every one
-# (CACHE_WORKFLOWS), and the bare entry wins every restore whichever file saved it.
-echo "case: a family ci-caches.yaml saves without the commit and ci-caches-changes.yaml saves under it"
-root=$(fixture cache-both-across-files)
-cache_workflow "$root"
-cat > "$root/.github/workflows/ci-caches-changes.yaml" <<'YAML'
-name: CI caches (changes job)
-on:
-  push:
-    branches: [main]
-jobs:
-  fill:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-app-${{ runner.os }}-${{ github.sha }}
-YAML
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the family and both files" \
-  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::family go-app is saved both under \`-\\\${{ github.sha }}\` (in .github/workflows/ci-caches-changes.yaml) and without it (in .github/workflows/ci-caches.yaml)")"
 
 echo "case: a save of ci-caches.yaml under the key ci.yaml restores and another suffix"
 root=$(fixture cache-refill-other-suffix)

@@ -384,8 +384,8 @@ happy_page() {
 }
 
 # outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
-# named run 46163941895's, read 2026-11-28: `.github/workflows/large-pr-lanes.yaml#approval`
-# calls ci.yaml, so
+# named run 46163941895's, read 2026-11-28: the large pull request's approval workflow called
+# ci.yaml then, so
 # every job of the run is named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
 # lane's jobs it holds the legs of ci.yaml's other caller of this workflow under the same

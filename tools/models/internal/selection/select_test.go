@@ -184,7 +184,7 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 	for _, m := range catalog() {
 		models = append(models, Model{Model: m})
 	}
-	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml", ".github/actions/go-test-events-upload/action.yml", "tools/go.mod", "tools/go.sum"} {
+	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml", "tools/go.mod", "tools/go.sum"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
 			t.Errorf("%s selected %+v", p, got)
 		}

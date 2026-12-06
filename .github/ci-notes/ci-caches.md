@@ -837,8 +837,8 @@ On a branch, `gh workflow run ci-caches.yaml -R cybermonklabs/legion --ref <bran
 | Fill (job) | Key | Path | Restored by |
 | --- | --- | --- | --- |
 | repository cache and repository contents cache (`bazel-repository`) | `bazel-repository-<os>-<arch>-<sha>` | `/tmp/legion-bazel/repository-cache`, `/tmp/legion-bazel/repo-contents-cache` | setup-bazel, prefix `bazel-repository-<os>-<arch>-` |
-| Go module cache (`go-modules`) | `go-modules-<os>-<hash>`: `go.work`, `go.work.sum`, each module's `go.mod` and `go.sum`, the two release pin files, `packages/envoy/scripts/forced-order.sum` and `packages/envoy/infra/gcp/clusteredhub_live_test.go` | `/tmp/legion-bazel/gomodcache` | setup-bazel, prefix `go-modules-<os>-`, unless `restore-fills: 'false'` |
-| Bun's install cache (`bun-cache`) | `bun-cache-<os>-<arch>-<hash>`: `.bun-version`, `bun.lock` and the two release pin files | `/tmp/legion-bazel/bun-cache` | setup-bazel, prefix `bun-cache-<os>-<arch>-`, unless `restore-fills: 'false'` |
+| Go module cache (`go-modules`) | `go-modules-<os>-<hash>`: the workspace files (`go.work` and `go.work.sum`), each module's `go.mod` and `go.sum`, the two release pin files, `packages/envoy/scripts/forced-order.sum` and `packages/envoy/infra/gcp/clusteredhub_live_test.go` | `/tmp/legion-bazel/gomodcache` | setup-bazel, prefix `go-modules-<os>-`, unless `restore-fills: 'false'` |
+| Bun's install cache (`bun-cache`) | `bun-cache-<os>-<arch>-<hash>`: `bun.lock`, the two release pin files and `.bun-version` | `/tmp/legion-bazel/bun-cache` | setup-bazel, prefix `bun-cache-<os>-<arch>-`, unless `restore-fills: 'false'` |
 
 go-modules and bun-cache are looked up first (`lookup-only`), fill from nothing on a miss (setup-bazel with `restore-fills: 'false'`), and save under the lookup's key ([Why a lookup's save takes the lookup's key](#why-a-lookups-save-takes-the-lookups-key)); `input-fills-superseded` then deletes the ref's older entries of each family whose fill saved (`cache-superseded.sh hash`).
 The sizes of each fill against the repository's Actions cache limit are measured after the first `only=bazel` dispatch on the branch of INFRA-7803, and a fill that does not fit moves to the bucket (the plan's "Fetched inputs" section).
@@ -860,7 +860,7 @@ One entry serves both architectures: a module's files are the same on each.
 
 ### The Bun install cache
 
-MODULE.bazel's `bun_install` runs `bun install --frozen-lockfile --ignore-scripts --cache-dir=/tmp/legion-bazel/bun-cache` and keeps the cache (Bun 1.4.4 takes `BUN_INSTALL_CACHE_DIR` over `--cache-dir`, so the rule sets both to that path), and the release builds read it through `--action_env=BUN_INSTALL_CACHE_DIR`, which setup-bazel sets to the same path.
+`MODULE.bazel#bun_install` runs `bun install --frozen-lockfile --ignore-scripts --cache-dir=/tmp/legion-bazel/bun-cache` and keeps the cache (Bun 1.4.4 takes `BUN_INSTALL_CACHE_DIR` over `--cache-dir`, so the rule sets both to that path), and the release builds read it through `--action_env=BUN_INSTALL_CACHE_DIR`, which setup-bazel sets to the same path.
 The bun-cache job fills it from nothing on each architecture, whose optional packages are its own: `bazel fetch --repo=@bun_deps`, the root `bun.lock`, then each pinned release's `bun.lock` with the same Bun.
 This is the plan's departure 1: Bun reads no tarball Bazel's downloader fetched, and the installed `node_modules` is read at run time and is no action input.
 

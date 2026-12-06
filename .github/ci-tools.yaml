@@ -29,7 +29,7 @@
 # Bun's own assets do, and answer to .bun-version each.
 # .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
 # shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
-# `.github/workflows/ci.yaml#ci-images` job, the one copy path this repository has.
+# ci.yaml's changes job, the one copy path this repository has.
 #
 # Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
 # answer to move together.
@@ -46,11 +46,9 @@
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
 # reason.
 #
-# One commit races nothing: `.github/workflows/ci.yaml#tool-fallback` and
-# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each declare
-# `needs: [changes, ci-images]`, so the copy of the new row is filled before either reads it, and
-# no other job waits on that copy, because an install reaches the copy only where its primary did
-# not serve the bytes.
+# One commit races nothing: every shard needs ci.yaml's changes job, so the copy of the new row is
+# filled before any target reads it, and no other job waits on that copy, because an install
+# reaches the copy only where its primary did not serve the bytes.
 # The one window it leaves, said out loud: a raise merged while that tool's release asset is
 # down and its copy is not yet filled. In that window the tool has exactly the single source it
 # has today, which is what every install of it had before this file existed.
@@ -109,7 +107,7 @@
 # able to state that rather than force a fiction (dispatch://INFRA-1974).
 # A `tools:` row cannot carry it, and the reason is what a row says rather than any field of it:
 # a row is the statement that two sources serve these bytes, which is the one thing a decline
-# denies. The gate reads that statement as a shape — `.github/workflows/ci.yaml#tool-fallback` job fails for a
+# denies. The gate reads that statement as a shape — .github/scripts/tool-fallback-row-call-sites.sh fails a
 # row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
 # none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
 # at all — so a row of one source is refused whichever way it is written.
@@ -935,7 +933,7 @@ pins:
     debian_digest_of: Ubuntu's tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz, whole
 
   # The Lean toolchain the airlock's model is built with, which its lean-toolchain file names
-  # (packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, `leanprover/lean4:v` and this
+  # (the line of packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain that holds `leanprover/lean4:v` and this
   # version): the `lean_toolchain` ci_tool of MODULE.bazel fetches it for
   # //packages/envoy/internal/cipher/proxyrules:airlock_model, whose lake and lean come from it,
   # and refuses a row whose version is not the file's. elan, which fetched it from the same

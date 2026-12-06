@@ -34,18 +34,18 @@ from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIR
                             merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
-# The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
+# The workflow that fills, on a push to main, the Go and Bazel cache families the jobs of WORKFLOW
+# and of the release and nightly workflows restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
-# The fill workflows rule 14 (check_cache_round_trip) holds to WORKFLOW's restores: CACHE_WORKFLOW,
-# one run at a time, and the changes job's changes-git entry, one run per commit, so that no
-# commit's entry waits for the Go fills or is lost to a newer push that replaced its run
-# (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores). Not every workflow that fills
-# a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
-CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
+# The fill workflows rule 14 (check_cache_round_trip) holds to the restores that read them. Not
+# every workflow that fills a cache on a push: docs-pages.yaml saves go-docs from the build job it
+# shares with the docs job.
+CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
-# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
-# test's fixture of another rule) is held to none of ROUTER_RULES.
+# The job of WORKFLOW that plans every required target into the shard, browser and lint jobs,
+# which every job but pr-title, private-names, changelog-fragments and cancel-started needs, and
+# which makes it the router: a ci.yaml without it (a test's fixture of another rule) is held to
+# none of ROUTER_RULES.
 ROUTER_JOB = "changes"
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
@@ -379,10 +379,9 @@ def comparison(left: str, right: str) -> str:
 PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
-PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
-                f"holds only the changes job's changes-git entry, which must land once per commit; a job that must "
+PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; a job that must "
                 f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
-                f"and in the daily scheduled run, which both select every job")
+                f"and in the daily scheduled run, which both run every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
@@ -731,10 +730,10 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
 
 
 def check_cache_round_trip(documents: dict, problems: list) -> None:
-    """The fill workflows (CACHE_WORKFLOWS: ci-caches.yaml, and ci-caches-changes.yaml, which fills
-    the changes job's changes-git entry in a concurrency group of its own) fill on a push to main the entries
-    ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
-    so each family's save must carry
+    """The fill workflow (CACHE_WORKFLOWS: ci-caches.yaml) fills on a push to main the entries
+    ci.yaml's run restores - its own jobs' restores, those of the local workflows they call and
+    those of the composite actions they use - and the entries the release and nightly workflows
+    restore, so each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
     COMMIT_SUFFIX: a key or a path that drifts apart makes every restore miss, and nothing fails -
     each job just rebuilds from nothing what the fill already built. A save under the key and the
@@ -774,12 +773,13 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
 
     The key and the paths are held for every other workflow of the directory too: a release
     build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
-    browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
-    and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
-    the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
-    another workflow restores is still a fill ci.yaml does not read. A family a composite action
-    restores for a job of ci.yaml's run counts as read there, with its paths paired and its key
-    paired too where it holds no `inputs.` (action_restores).
+    browser re-record (go-envoy, and dispatch-browser.yaml's go-browser-binaries and go-envoy-test,
+    which the nightly calls), the results workflow (go-envoy-test) and the fill workflows' own
+    restores read the entries they fill, and a restore there that drifts from the save misses as
+    silently as one of ci.yaml's. A family that a restore of ci.yaml's run or of any other workflow
+    of the directory reads is a fill someone reads. A family a composite action restores for a job
+    of ci.yaml's run counts as read there, with its paths paired and its key paired too where it
+    holds no `inputs.` (action_restores).
 
     A family a job without a `container:` saves and a job with one restores (container_restores:
     its own restore, or a composite action's it uses, in any workflow of the directory) names no
@@ -796,6 +796,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     read_by_actions = action_restores(documents)
     elsewhere = restores_of({path: document for path, document in directory_workflows().items()
                              if path not in documents})
+    # The restores that read a fill's entry for a job's own use: a fill's lookup of the key it is
+    # about to save reads nothing for anyone.
+    readers_elsewhere = restores_of({path: document for path, document in directory_workflows().items()
+                                     if path not in documents and path not in fills})
     in_containers = container_restores({**directory_workflows(), **documents})
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
     saves = [(where, *save) for where, file_saves in per_file.items() for save in file_saves]
@@ -835,14 +839,13 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                               f"restore as an exact match, so the fills under the commit reach nobody"))
     for where, job_id, family, key, given in saves:
         paths = path_lines(given.get("path", ""))
-        if family not in restores and family not in read_by_actions:
+        if family not in restores and family not in read_by_actions and family not in readers_elsewhere:
             problems.append(error(where, f"job {job_id} saves cache family {family}, which no "
-                                         f"actions/cache/restore of {WORKFLOW} or of a workflow it calls "
-                                         f"reads; this workflow exists to fill what {WORKFLOW} restores, so a "
-                                         f"family nothing restores is a fill nobody reads: restore it there, "
-                                         f"or drop the save"))
+                                         f"actions/cache/restore of {WORKFLOW}, of a workflow it calls or of any "
+                                         f"other workflow of {WORKFLOW_DIR} reads, so it is a fill nobody reads: "
+                                         f"restore it where a job needs it, or drop the save"))
             continue
-        for restore_where, restored in restores[family] + elsewhere.get(family, []):
+        for restore_where, restored in restores.get(family, []) + elsewhere.get(family, []):
             restored_key = str(restored.get("key", "")).rstrip()
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
@@ -1850,10 +1853,9 @@ def check_ci_results_workflow(problems: list) -> None:
 
 
 # ------------------------------------------------- the jobs ci-ok's accounting reads
-# Rule 16. ci-ok.sh fails a job its classes say the first job selected unless the job succeeded,
-# and ci-ok-report.sh reads every selected job's result for the verdict it posts; both read each
-# job's class off its own if: (ci-ok-classes.jq). What they read only holds while ci.yaml's jobs
-# keep the shape below.
+# Rule 16. ci-ok.sh fails a job of the always-run list ci-ok-classes.jq reads off each job's own
+# if: unless the job succeeded, and ci-ok-report.sh reads every one of those jobs' results for the
+# verdict it posts. What they read only holds while ci.yaml's jobs keep the shape below.
 #
 # Lists of ci-ok's classes, which nothing reads: ci-ok-classes.jq reads each job's class off its
 # own if:. A list of every job beside the jobs is the line two pull requests that each add a job
@@ -1938,11 +1940,11 @@ def quoted_names(named: str) -> set:
 
 
 def check_ci_ok(documents: dict, problems: list) -> None:
-    """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
-    tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
-    and fails a job in no class; this rule refuses each such job, and works no class out again.
-    The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
-    with the report step, or a merge-group run that job's failure decides posts no ci-ok until
+    """Rule 16. ci-ok-classes.jq leaves unclassified each job CI_OK_EXEMPT does not name whose if:
+    tests an output of changes, since no output selects a job (every job runs on every run, and
+    ci-ok.sh fails a job in no class); this rule refuses each such job, and works no class out
+    again. The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must
+    end with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls a workflow must hand that
     workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
     file that carries the name DISPATCH_NAMES gives it, or for a MERGE_GROUP_CHECKS name the one
@@ -1954,7 +1956,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
     workflow's report step reads.
 
-    It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
+    It judges ci.yaml's jobs alone: the class is read off ci.yaml's jobs, and a job that gives
     its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
     one the report step of the called file names. What that called file owes is checked from here
     all the same, through the caller's `uses:`, read out of the document set."""
@@ -1985,15 +1987,11 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                                f"classes can: {one_line(str(refusal))}"))
         return
     for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
-        if len(outputs) > 1:
-            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests {len(outputs)} outputs of changes "
-                                            f"({', '.join(outputs)}), so ci-ok cannot say which one selects it and ci-ok.sh "
-                                            f"fails its result; gate it on one"))
-        else:
-            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output {', '.join(outputs)} of changes for not "
-                                            f"'true', which skips the job on a run that output selects, so ci-ok cannot "
-                                            f"judge it by a class and ci-ok.sh fails its result; gate it on an output "
-                                            f"tested for 'true', or name it in {EXEMPT_LIST}"))
+        problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output{'s' if len(outputs) > 1 else ''} "
+                                        f"{', '.join(outputs)} of changes, and no output of changes selects a job: "
+                                        f"changes plans every target into the shard, browser and lint jobs, every "
+                                        f"job runs on every run and ci-ok.sh fails a job in no class; drop the term, "
+                                        f"or name the job in {EXEMPT_LIST}"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:

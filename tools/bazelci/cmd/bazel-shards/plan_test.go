@@ -444,7 +444,7 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 		{"names no target", func(c *configuration) { c.PatternSets = nil }},
 		{"takes its value from the workflow", func(c *configuration) { c.Flags = []string{"--test_env=X=${{ github.sha }}"} }},
 		{"names a filter and a tag", func(c *configuration) { c.Tag, c.Flags = "memory", []string{"--test_filter=^(TestA)$"} }},
-		{"is no tag of go-tagged-tests.sh", func(c *configuration) { c.Tag = "demo" }},
+		{"is no tag a configuration may run alone", func(c *configuration) { c.Tag = "demo" }},
 		{"starts with a subtraction", func(c *configuration) { c.PatternSets[0].Patterns = []string{"-//a:b"} }},
 	} {
 		bad := good

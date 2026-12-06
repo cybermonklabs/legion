@@ -44,8 +44,8 @@ var architectures = []string{"x86-64", "arm64"}
 // browserJobs is the browser jobs, in their order in the plan.
 var browserJobs = []string{"alone", "multiprocess", "embedder", "visual"}
 
-// tags is the build tags whose tests a configuration may run alone: those
-// .github/scripts/go-tagged-tests.sh's callers named.
+// tags is the build tags whose tests a configuration may run alone, each a configuration of
+// .bazelrc of the same name.
 var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}
 
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)

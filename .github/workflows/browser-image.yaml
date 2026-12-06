@@ -316,10 +316,8 @@ jobs:
       # it is written there, and the short of it is that the term reads the hash of the recipe
       # itself — the build context directory and this workflow — so every path the trigger
       # selects is a path the term reads, and rule 10 of .github/scripts/check-ci-images.sh
-      # refuses a row whose published image was built from other bytes. Whether this job runs at
-      # all is the changes job's Bazel answer (`.github/workflows/ci.yaml#browser_image`), which
-      # that check reads as the image target //:browser_image and holds that target's data to
-      # every file this build receives.
+      # refuses a row whose published image was built from other bytes. That check reads the image
+      # target //:browser_image and holds that target's data to every file this build receives.
       - name: Build and push
         id: build
         if: steps.decide.outputs.publish == 'true'

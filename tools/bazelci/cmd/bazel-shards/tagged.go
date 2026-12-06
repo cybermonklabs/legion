@@ -72,7 +72,7 @@ func directoryOf(root, input string) (string, error) {
 	case strings.HasPrefix(input, "@"):
 		return "", fmt.Errorf("%s is another repository's target, and a tag's filter reads this checkout's files", input)
 	case strings.HasSuffix(input, "...") || strings.Contains(input, "/...:"):
-		return "", fmt.Errorf("%s names a tree, and a tag's filter reads one directory a target, as go-tagged-tests.sh did", input)
+		return "", fmt.Errorf("%s names a tree, and a tag's filter reads one directory a target", input)
 	}
 	path := input
 	if rest, ok := strings.CutPrefix(input, "//"); ok {
@@ -98,8 +98,7 @@ var (
 
 // taggedNames is the sorted tests of the *_test.go files directly in dir whose constraint is the
 // bare tag, and whether dir holds a *_test.go file at all. It refuses a constraint that names the
-// tag in another shape, test files none of which is the tag's, and tagged files of no test, as
-// go-tagged-tests.sh refuses them.
+// tag in another shape, test files none of which is the tag's, and tagged files of no test.
 func taggedNames(dir, tag string) ([]string, bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

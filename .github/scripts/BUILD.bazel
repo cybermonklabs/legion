@@ -110,11 +110,8 @@ harness_test(
 
 # Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
 # stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
-# fixture Go modules it writes, and its R0 cases hold the reader's job and step names to the
-# workflows: ci-job-envoy-go.yaml's Postgres jobs and steps match, each harness a Bazel run leaves
-# to a step of its own is that step's run line in ci-job-test.yaml or ci-job-lint.yaml, the pool's
-# wait step it keeps for older runs is in no step of ci-job-test.yaml, and the forced-order job it
-# names is a job of ci-job-envoy-go-race.yaml.
+# fixture Go modules it writes, and its R0 cases hold the targets and the line the reader reads a
+# Bazel run's verdicts by to the BUILD files and .github/actions/bazel-test.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -123,10 +120,6 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//:.github/workflows/ci-job-envoy-go.yaml",
-        "//:.github/workflows/ci-job-envoy-go-race.yaml",
-        "//:.github/workflows/ci-job-lint.yaml",
-        "//:.github/workflows/ci-job-test.yaml",
         "//.github/actions/bazel-test:action.yml",
         "//packages/envoy/cmd/cipher:BUILD.bazel",
         "//packages/envoy/internal/cipher/api:BUILD.bazel",
@@ -571,34 +564,19 @@ harness_test(
     ],
 )
 
-# Job test: the build-tag test lister. A case lists the tagged tests of Envoy's listener.
-harness_test(
-    name = "go_tagged_tests_test",
-    src = "go-tagged-tests.test.sh",
-    data = [
-        "go-tagged-tests.sh",
-        "test-lib.sh",
-        "//packages/envoy/cmd/listener:test_files",
-    ],
-)
-
-# Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
-# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
-# evaluates the verdict step's EVENT with ci_router_outputs.py's evaluator.
+# Job test: ci-ok's verdict. The last cases read ci-ok's always-run jobs off ci.yaml through
+# ci-ok-classes.sh.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
     data = [
-        "ci-ok.jq",
         "ci-ok.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
-        "ci_ok_classes.py",
-        "ci_router_outputs.py",
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
-        "//:github_workflows",
+        "//:.github/workflows/ci.yaml",
     ],
 )
 
@@ -608,7 +586,6 @@ harness_test(
     name = "ci_ok_report_test",
     src = "ci-ok-report.test.sh",
     data = [
-        "ci-ok.jq",
         "ci-ok.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
@@ -630,19 +607,6 @@ harness_test(
         "ci-ok-reconcile.sh",
         "gh-read.sh",
         "test-lib.sh",
-    ],
-)
-
-# Job test: the large pull request's label and its approval-time ci-ok (a stand-in gh).
-harness_test(
-    name = "large_pr_lanes_test",
-    src = "large-pr-lanes.test.sh",
-    data = [
-        "gh-read.sh",
-        "large-pr-lanes.sh",
-        "test-lib.sh",
-        "//:.github/workflows/large-pr-label.yaml",
-        "//:.github/workflows/large-pr-lanes.yaml",
     ],
 )
 
@@ -686,16 +650,6 @@ harness_test(
         "cancel-started-act.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the check and the masks of the CI results secret (placeholder values).
-harness_test(
-    name = "ci_results_private_forms_test",
-    src = "ci-results-private-forms.test.sh",
-    data = [
-        "ci-results-private-forms.sh",
         "test-lib.sh",
     ],
 )
@@ -978,29 +932,6 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
-# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
-# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
-# worker-image's report and dispatch-browser's reference rows) and ci.yaml's own jobs, over the
-# select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and ci-ok-classes.sh
-# beside them, on copies of those files where a case changes one. One case reads every workflow
-# ci.yaml calls, for any gate that reads the event's pull request.
-harness_test(
-    name = "ci_router_outputs_test",
-    timeout = "long",
-    src = "ci-router-outputs.test.sh",
-    data = [
-        "ci-ok-classes.jq",
-        "ci-ok-classes.sh",
-        "ci_ok_classes.py",
-        "ci_router_outputs.py",
-        "lane-verdicts.py",
-        "test-lib.sh",
-        "//:github_workflows",
-        "//bazel:bazel-select.sh",
-    ],
-)
-
 # Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
 # tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so
 # it runs in the checkout and reads the whole tree, on every change, as lint runs it. It holds the
@@ -1272,7 +1203,6 @@ exports_files(
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
         "ci-ok-report.sh",
-        "ci-ok.jq",
         "ci-ok.sh",
         "ci-tools-proof.sh",
         "ci-tools.sh",
@@ -1304,14 +1234,12 @@ exports_files(
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
-        "go-tagged-tests.sh",
         "go_build_tags.py",
         "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
-        "postgres-roundtrips.sh",
         "postgres-service-settings.sh",
         "race_memory.py",
         "release-build-legion.sh",

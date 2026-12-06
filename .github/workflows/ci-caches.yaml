@@ -17,9 +17,8 @@ on:
           all runs every job. bazel runs the Bazel fills alone: bazel-units, bazel-repository (the
           repository and repository contents caches), go-modules (the Go module cache), bun-cache
           (Bun's install cache), and bazel-superseded and input-fills-superseded, as the fill of a
-          branch before a measured run of ci.yaml there asks: that run must restore the go-*,
-          architecture-check and spec-check entries from main, as a merge group does, so the fill
-          saves none of them on the branch.
+          branch before a measured run of ci.yaml there asks: that run must restore the go-*
+          entries from main, as a merge group does, so the fill saves none of them on the branch.
         type: choice
         options: [all, bazel]
         default: all
@@ -325,42 +324,11 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
 
-  # architecture-check-<os>-<arch>-go<version>-<hash>: the action restores and saves it itself.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  architecture-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    # The action takes seconds: 13 s with its own Go download and a cache miss, in ci.yaml's
-    # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of.
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the architecture-check action's cache and check main's notes
-        uses: ./.github/actions/architecture-check
-
-  # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  spec-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the spec-check action's cache and check main's spec files
-        uses: ./.github/actions/spec-check
-        with:
-          allow-empty: 'true'
-
-  # The repository cache each job of ci.yaml restores through .github/actions/setup-bazel: one
-  # shared entry per OS and architecture (platforms), read from the units the workflows write. No
-  # fill saves a job's disk cache: a job reads the remote cache instead, and its disk cache holds
-  # only what its own actions make.
+  # The repository cache each Bazel job restores through .github/actions/setup-bazel: one shared
+  # entry per OS and architecture (platforms), one for each architecture
+  # .github/ci/configurations.json names and for ci.yaml's changes job. No fill saves a job's disk
+  # cache: a job reads the remote cache instead, and its disk cache holds only what its own actions
+  # make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
     runs-on: ubuntu-24.04-arm

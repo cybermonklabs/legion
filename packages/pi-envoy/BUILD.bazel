@@ -84,11 +84,9 @@ bun_script_test(
 # smoke below, start the natsd and listener the job links before Bazel runs
 # (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
+# The envoy-session-stall pattern set's stall test of
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
-# the script's own is the suite's guard: bun takes the
-# last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
-# comment on its Bazel step says how it was sized).
+# the script's own is the suite's guard: bun takes the last `--timeout` of its command line.
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],

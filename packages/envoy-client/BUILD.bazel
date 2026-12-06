@@ -100,7 +100,7 @@ bun_script_test(
     ],
 )
 
-# The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
+# The session-stall suites, one target
 # each. They run against real stacks the test files start: the host go builds each stack's
 # commands in packages/envoy (test/envoy-stack.ts,
 # test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack

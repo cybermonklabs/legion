@@ -8,6 +8,7 @@ go_library(
         "main.go",
         "plan.go",
         "query.go",
+        "run.go",
         "tagged.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "dispatch_test.go",
         "plan_test.go",
+        "run_test.go",
         "tagged_test.go",
     ],
     embed = [":bazel-shards_lib"],

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The rig of `.github/workflows/ci.yaml#tool-fallback` and `.github/workflows/ci.yaml#tool-fallback-arm` jobs, the live
+# The rig of the tool-fallback and tool-fallback-arm proofs, the live
 # proof that every tool install of this repository reads the second source .github/ci-tools.yaml
 # names when the first source does not serve the bytes, and that no unverified byte is ever
 # installed (dispatch://INFRA-1873).
@@ -299,7 +299,7 @@ STAGED_ROWS="crane changie mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cl
 # row, which is what a primary that answered after all leaves behind.
 FAULT_HOSTS="github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh"
 
-# The address `.github/workflows/ci.yaml#tool-fallback` job writes at every seam and every
+# The address the tool-fallback proof writes at every seam and every
 # dead proxy that stands for a second source that cannot be reached: the CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE of its controls, and the http_proxy and https_proxy
 # of its base-pulumi control, each of them `http://127.0.0.1:1`.
@@ -330,7 +330,7 @@ LADDER_CEILING=150
 
 # How many fetches of one run may carry CI_TOOLS_PROOF_FULL_LADDER, read by `ladder-report`
 # over the log the stand-in wrote.
-# That variable is set at exactly one step, `.github/workflows/ci-job-tool-fallback.yaml#CI_TOOLS_PROOF_FULL_LADDER: crane-head`, the head's install-crane step, so one install
+# That variable is set at exactly one step, the head's install-crane step (CI_TOOLS_PROOF_FULL_LADDER: crane-head), so one install
 # keeps the pinned ladder. That one install makes four fetches through the stand-in: the
 # release asset behind the fault, which ci_tools__fetch_release reads
 # (`.github/scripts/ci-tools.sh#ci_tools__fetch_release`), and then the pull token, the blob request to the package

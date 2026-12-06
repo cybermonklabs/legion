@@ -1158,23 +1158,20 @@ go test -timeout 20m ./internal/dispatch/legion/
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
 Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target
-Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each unit whose `BAZEL_TARGETS` patterns
-hold that target (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with
-Bazel"). When you add, remove, rename or move a package of either module, run
-`bazel run //:gazelle` in the same change. A new package needs no other edit: `daemon-go/legs`
-holds `//packages/daemon/...` and `envoy-go/legs` holds `//packages/envoy/...`, less what each
-subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads a unit's reached targets over
-its legs, so no list names a package's leg. A package that runs in two units is in the patterns
-of each, as envoy's `internal/cipher/natscallout` is in `envoy-go/legs` and, under the race
-detector, in `envoy-go-race/packages`. A new package under envoy's `internal/dispatch/delivery`
-or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds
-both trees with `/...`, and `envoy-go/legs` subtracts both. A package you rename or move changes,
-in the same change, each pattern that names it by its label (such as a `-//...:all` line of
-`envoy-go/legs`). The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case
-`every-test-target-in-a-unit`) fails on a test target that no unit holds, and
-`bazel/bazel-select.sh units` prints each unit with its patterns and the sub-job that runs it.
-`.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why envoy's Go tests run
-in legs", say why each unit has the legs it has.
+Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each configuration of
+`.github/ci/configurations.json` whose pattern sets hold that target (`.github/ci-notes/ci.md`,
+"What the changes job does: the image copy and the shard plan"). When you add, remove, rename or
+move a package of either module, run `bazel run //:gazelle` in the same change. A new package
+needs no other edit: the pattern set `daemon-go/legs` holds `//packages/daemon/...` and
+`envoy-go/legs` holds `//packages/envoy/...`, less what each subtracts with a `-` pattern, and
+`bazel-shards plan` splits each architecture's targets over its shards, so no list names a
+package's shard. A package that runs in two configurations is in the pattern sets of each, as
+envoy's `internal/cipher/natscallout` is in `envoy-go/legs` and, under the race detector, in
+`envoy-go-race/packages`. A new package under envoy's `internal/dispatch/delivery` or
+`internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both
+trees with `/...`, and `envoy-go/legs` subtracts both. A package you rename or move changes, in the
+same change, each pattern that names it by its label (such as a `-//...:all` line of
+`envoy-go/legs`). `bazel-shards plan` fails on a configuration whose patterns name no target.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package. CI runs it only
 under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit,
@@ -1231,9 +1228,9 @@ It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable fro
 The rule covers the cleanup's argument as well as its closure, so an argument that reaches the object is the same defect: the room load `keepInstance` passed reached a document of its own, which is the finding this job made on a head where the closure itself was already weak, and the comment on that cleanup names the path it took (dispatch://INFRA-1085).
 A run that reports nothing is no proof on its own: the check runs at a garbage collection, so a short run can pass with the path present.
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
-CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), under `--config=race`: `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
-The same `env` reaches the package's targets in two plain units of `envoy-go` for what the race build leaves out or shrinks: `envoy-go/race-impossible` ("Test what the race build cannot run at all or at full size") for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` ("Test the timing-sensitive and xid-window rows, alone") for the xid window rows.
-Both are slow suites: the merge queue runs each when Bazel reaches one of its targets against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
+CI runs it in the `envoy-go-race-docs` pattern set, under `--config=race`: `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
+The same `env` reaches the package's targets in two plain pattern sets of `envoy-go` for what the race build leaves out or shrinks: `envoy-go/race-impossible` for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` for the xid window rows.
+Every run requests both, and the remote cache serves each where a run of `main`'s code already tested its inputs (`.github/ci-notes/ci.md`, "The shard, browser and lint jobs run the plan's entries").
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
@@ -1955,18 +1952,12 @@ time of each job's browser step instead:
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
 ```
 
-To measure a new spec before it merges, run the full lane on its pull request and read that
-run's report with the same commands. Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and
-each later push runs the full lane again, so take the label off once the run passes
-(`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`). Then set
-`run` to the passed ci.yaml run of the pull request's head, and run the commands above from the
-`attempt=` line on:
+To measure a new spec before it merges, read the report of its pull request's run: every run
+requests the full lane's targets, in the shards and the browser jobs. Set `run` to the passed
+ci.yaml run of the pull request's head, and run the commands above from the `attempt=` line on:
 
 ```bash
 pr=<number>
-gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
-# after the next push, once the CI run of the new head has passed:
 head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
 run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
 ```

@@ -2664,7 +2664,7 @@ check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since j
 check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
 
 echo "case: a gate on the changes job's pull_request output admits pull_request alone, as the event term does"
-# .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request: ci.yaml's worker-image job runs
+# .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs: ci.yaml's worker-image job runs
 # where the run selects as a pull request, which the event step (bazel/bazel-select.sh
 # event-fields) says; the other run that selects so is a dispatch, on which no coverage is owed.
 pull_request_output() { # pull_request_output <root> <the output's expression>

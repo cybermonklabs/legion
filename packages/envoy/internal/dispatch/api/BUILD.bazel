@@ -1841,7 +1841,7 @@ go_test_part(
     ],
 )
 
-# The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
+# The source guards of the text-checks pattern set: the //go:build !race guards and
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
 # api_test parts. The guards' graph lists and type-checks cmd/dispatch with the host go

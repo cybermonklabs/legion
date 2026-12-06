@@ -13,44 +13,26 @@ on:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+          The commit main pointed at before the push this run tests: the base every base-reading
+          check reads (CI_BASE_SHA). A run on main must name it. With none, the base is the first
+          parent of the commit the run checks out.
         type: string
         required: false
-      every-job:
-        description: Run every job on a branch too, as a run on main does.
-        type: boolean
-        default: false
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       two-builds-previous:
         description: >-
-          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
-          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+          A commit or tag in this ref's history: the two-build tests take it as the previous
+          build in place of the pinned release. release-envoy-listener.yaml names the release
+          before each one it tags.
         type: string
         required: false
-      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
-      as-pull-request-labels:
+      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+      audit:
         description: >-
-          A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
-          branch with those labels would, to measure a pull request's selection on a scratch
-          branch. It holds slow suites back, takes the pull-request fuzz and property counts, runs
-          the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
-          Empty selects as any dispatch of a branch does.
-        type: string
-        required: false
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
-      round-trips:
-        description: >-
-          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
-          merge groups and the daily run. plain adds a control outside the alone job.
-          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
-          and enables the sampler in the alone job.
-        type: choice
-        options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
-        default: default
-  workflow_call:
+          Run every build, test and lint command in the daily audit mode (--config=audit), as the
+          scheduled run does: every action runs again and no result is read from a cache.
+        type: boolean
+        default: false
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
@@ -72,6 +54,10 @@ env:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   GOPROXY: https://proxy.golang.org
   GOTOOLCHAIN: local
+  # The remote cache's bucket, for setup-bazel, set here once from the secret of that name: a
+  # fork's run gets no secret, so its jobs read no cache and run every target.
+  # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
+  LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
@@ -83,264 +69,403 @@ env:
     ]
 
 jobs:
-  # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
+  # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
   changes:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 32 minutes: the query's 10 (bazel-diff's bound,
-    # past which the job cannot answer and every job runs whole), 3 each for the cache restore,
-    # the checkout, the base and the answer, 2 for the Bazel setup, and 1 each for the ref, the
-    # scope, the event fields, the plan, the three uploads and the statement of what decided each
-    # slow suite.
-    timeout-minutes: 40
+    # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries: 49 of
+    # 2 to 5 s each, 156 s in a pod of two shared CPUs, with Bazel's setup.
+    timeout-minutes: 35
+    # why: .github/ci-notes/ci.md#why-the-changes-job-holds-packages-write
+    permissions:
+      contents: read
+      packages: write
     outputs:
-      # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
-      # and .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
-      typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
-      test: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && steps.select.outputs.test || 'false' }}
-      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
-      tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tooling_checks }}
-      # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-has-an-output-of-its-own
-      daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:daemon_go_tests')) && steps.select.outputs.daemon_go_tests || 'false' }}
-      # why: .github/ci-notes/ci.md#why-the-plugin-pack-has-an-output-of-its-own
-      plugin_pack: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.plugin_pack }}
-      # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
-      step_models_chain: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:step_models_chain')) && steps.select.outputs.step_models_chain || 'false' }}
-      # why: .github/ci-notes/ci.md#why-the-private-name-port-harness-has-an-output-of-its-own
-      private_names_port: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.private_names_port }}
-      # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
-      sessions_script: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.sessions_script }}
-      # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
-      docs: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.docs }}
-      worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
-      # why: .github/ci-notes/ci.md#why-the-browser-images-build-carries-no-label-term
-      browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.browser_image }}
-      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
-      merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.merge_window_image }}
-      contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.contracts }}
-      test_fixtures: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.test_fixtures }}
-      conflicts_script: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.conflicts_script }}
-      broker_client: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.broker_client }}
-      envoy_client: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_client }}
-      pi_shared: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_shared }}
-      pi_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_envoy }}
-      pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
-      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
-      pi_legion_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_legion_build }}
-      # The dashboard's and the proof editor's fast checks: no label term, only the
-      # every-job one above, so they come back on every push.
-      dispatch_ui: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_ui }}
-      # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
-      # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(steps.event.outputs.pull_request && contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && steps.select.outputs.dispatch_browser_pr || 'false' }}
-      claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go')) && steps.select.outputs.envoy_go || 'false' }}
-      # why: .github/ci-notes/ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
-      envoy_go_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_go_build }}
-      envoy_go_checks: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_checks')) && steps.select.outputs.envoy_go_checks || 'false' }}
-      envoy_infra_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_infra_go')) && steps.select.outputs.envoy_infra_go || 'false' }}
-      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
-      envoy_infra_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_infra_build }}
-      # The checks whose subject is text, in a job with no database: no label term, only
-      # the every-job one above, since it is one of the cheapest jobs of the file.
-      text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
-      envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
-      envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
-      envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
-      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && steps.select.outputs.envoy_go_race_docs || 'false' }}
-      dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_memory')) && steps.select.outputs.dispatch_memory || 'false' }}
-      dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_multiprocess')) && steps.select.outputs.dispatch_multiprocess || 'false' }}
-      # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
-      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_two_builds')) && steps.select.outputs.dispatch_two_builds || 'false' }}
-      # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
-      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
-      listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.listener_server_change }}
-      broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.broker_multiprocess }}
-      # The Lean model's own job, which is minutes rather than tens of them: no label term,
-      # so it comes back on every push that selects it, as the two suites above do.
-      airlock_lean: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.airlock_lean }}
-      envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_smoke')) && steps.select.outputs.envoy_smoke || 'false' }}
-      envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_e2e_local }}
-      envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_session_stall }}
-      envoy_refill: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_refill }}
-      go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.go_notices }}
-      ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_filters }}
-      ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_images }}
-      # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
-      tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
-      proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}
-      # bazel/bazel-select.sh's answer beside the outputs above: each unit of each job that runs,
-      # with its legs (the called workflows read it), and whether the first job could not answer,
-      # which ci-ok fails.
-      bazel_units: ${{ steps.select.outputs.bazel_units }}
-      selector_failed: ${{ steps.select.outputs.selector_failed }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
-      pull_request: ${{ steps.event.outputs.pull_request }}
-      # The commit the base step found, which a dispatch that selects as a pull request hands the
-      # pull request's steps in place of the base its event would carry.
-      base: ${{ steps.base.outputs.sha }}
+      # Each matrix's entries, as the plan writes them: {entry, architecture, runs_on, groups}.
+      shard: ${{ steps.plan.outputs.shard }}
+      browser: ${{ steps.plan.outputs.browser }}
+      lint: ${{ steps.plan.outputs.lint }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - name: Read whether this run selects every job
-        id: scope
-        timeout-minutes: 1
-        env:
-          IS_MAIN: ${{ steps.ref.outputs.is_main }}
-          EVERY_JOB: ${{ inputs.every-job }}
-          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-        run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
-          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
-            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
-            exit 1
-          fi
-          [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-          echo "every_job=$v" >> "$GITHUB_OUTPUT"
-          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
-      # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        timeout-minutes: 3
-        with:
-          path: .git
-          key: changes-git-${{ runner.os }}-${{ runner.arch }}
+      # One commit deep, which the plan's base (the first parent, read off the commit object)
+      # needs; a dispatch that names a previous build takes main's whole history and the release
+      # tags, which the plan's check of that commit reads.
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
           persist-credentials: false
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
-      - name: Find the commit this run's change is measured against
-        id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
-        timeout-minutes: 3
-        # A dispatch that names migration-base is measured against that commit, as its
-        # envoy-go-build and text-checks are: the script reads the input from this variable alone.
+          fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
+      # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/install-crane
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Copy every image the package does not hold
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: .github/scripts/mirror-ci-images.sh
+      - name: Fill the copy of every tool asset the package does not hold
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The fields of the event the answer reads, kept as the artifact event-fields, and whether
-      # this run selects as a pull request and with which labels: the outputs pull_request and
-      # labels, which the label terms above and every pull-request gate after this job read.
-      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
-      - name: Keep the event fields this job reads, and whether this run selects as a pull request
-        id: event
-        timeout-minutes: 1
-        run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
-      # How this run answers: two-builds, every-job, no-workspace, bazel-version, workflow or
-      # query. A failure here means the job cannot answer, which the answer step reads from its
-      # outcome. BASE is the base step's commit alone, on a merge group main's commit under it.
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
-      - name: Decide how this run answers
-        id: plan
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          EVENT_FIELDS: ${{ runner.temp }}/event-fields/event-fields.json
-          BASE: ${{ steps.base.outputs.sha }}
-          HEAD: ${{ github.sha }}
-          EVERY_JOB: ${{ steps.scope.outputs.every_job }}
-          TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
-        run: bazel/bazel-select.sh plan
-      # Each Bazel step runs only where the plan queries: never on a run that selects every job,
-      # so a broken BUILD.bazel at main's tip cannot fail the scheduled run's first job, and
-      # never where the plan runs every job whole, whose answer calls no Bazel; any failure means
-      # the job cannot answer, which the answer step reads. The graph checks run in lint, on every
-      # run.
-      - id: setup
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 2
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/mirror-ci-tools.sh
+      - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
-          bazel-diff: true
-          # changes runs only bazel query and bazel mod (bazel-diff, bazel/affected.sh), which
-          # execute no actions and never read the disk cache.
-          restore-disk-cache: 'false'
-      - name: Ask bazel-diff which tests the change reaches
-        id: affected
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 10
+      # The plan reads no event: a dispatch's values reach it as the two flags alone.
+      # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
+      - name: Plan every required target into the shard, browser and lint jobs
+        id: plan
+        timeout-minutes: 15
         env:
-          BASE: ${{ steps.plan.outputs.base }}
-          HEAD: ${{ steps.plan.outputs.head }}
-          BAZEL_AFFECTED_DIR: ${{ runner.temp }}/bazel-affected
-        run: mkdir -p "$BAZEL_AFFECTED_DIR" && bazel/affected.sh "$BASE" "$HEAD" > "$BAZEL_AFFECTED_DIR/reached.txt"
-      - name: Answer which jobs and units run, and on which targets
-        id: select
-        timeout-minutes: 3
-        env:
-          OUTCOMES: plan=${{ steps.plan.outcome }} setup=${{ steps.setup.outcome }} affected=${{ steps.affected.outcome }}
-        run: bazel/bazel-select.sh answer
-      - name: Keep the targets each unit's leg runs
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+        run: |
+          bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+            --configurations .github/ci/configurations.json --shards-x64 6 --shards-arm64 4 \
+            --out "$RUNNER_TEMP/shard-plan.json" \
+            ${MIGRATION_BASE:+--migration-base "$MIGRATION_BASE"} \
+            ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
+          for job in shard browser lint; do
+            echo "$job=$(jq -c --arg job "$job" '[.[$job][] | {entry, architecture, runs_on}]' "$RUNNER_TEMP/shard-plan.json")" >> "$GITHUB_OUTPUT"
+          done
+      - name: Keep the shard plan
         timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: bazel-reached
-          path: ${{ runner.temp }}/bazel-reached
-          retention-days: 7
-      - name: Keep bazel-diff's answer
-        if: ${{ steps.affected.outcome == 'success' || steps.affected.outcome == 'failure' }}
-        timeout-minutes: 1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-affected
-          path: ${{ runner.temp }}/bazel-affected
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Keep the event fields
-        timeout-minutes: 1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: event-fields
-          path: ${{ runner.temp }}/event-fields
-          retention-days: 7
-      # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
-      - name: Say what decided each slow suite on this run
-        if: ${{ !steps.scope.outputs.two_builds_alone }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          EVERY_JOB: ${{ steps.scope.outputs.every_job }}
-          LABELS: ${{ steps.event.outputs.labels }}
-          PULL_REQUEST: ${{ steps.event.outputs.pull_request }}
-          SELECT: ${{ toJSON(steps.select.outputs) }}
-          ANSWER_FILE: ${{ runner.temp }}/bazel-select/answer.json
-        run: .github/scripts/lane-verdicts.py
+          name: shard-plan
+          path: |
+            ${{ runner.temp }}/shard-plan.json
+            ${{ runner.temp }}/shard-plan-labels
+          if-no-files-found: error
+          retention-days: 30
 
-  # Reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
-  lint:
+  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+  shard:
+    name: shard (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-lint.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-      changes-result: ${{ needs.changes.result }}
-      go_notices: ${{ needs.changes.outputs.go_notices }}
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ${{ matrix.entry.runs_on }}
+    # A cold entry runs its share of every configuration of its architecture one group after
+    # another; the replay measures what each takes cold and warm (the issue's task replay).
+    timeout-minutes: 90
+    strategy:
+      # One entry's failure leaves the others running, so each reports its own targets.
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJSON(needs.changes.outputs.shard) }}
+    # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      nats:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
+        ports: ["4222:4222"]
+    # Every value a test reads from the job is a fixed string, the same in every run of an
+    # architecture, so it keeps each key (.bazelrc's ci configuration and the configurations'
+    # bare --test_env flags name them).
+    # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
+    env:
+      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+      AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: shard
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres
+      - name: Start a Postgres that preloads pg_stat_statements
+        timeout-minutes: 3
+        run: |
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+          for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
+          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
+      - name: Download the shard plan
+        timeout-minutes: 2
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shard-plan
+          path: ${{ runner.temp }}/shard-plan
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      - name: Run this entry's configuration groups
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+          # Paths under the runner's temporary directory, the same string on every runner of an
+          # architecture; the runner context is a step's, not a job's env.
+          LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
+          LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: >-
+          bazel run //tools/bazelci/cmd/bazel-shards -- run
+          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
+          --keep "$RUNNER_TEMP/bazel-kept" ${AUDIT:+--audit}
+      - name: Keep each invocation's build events, execution log and test logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-kept-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-kept
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      # The blob report of a browser target this entry ran, for browser-report.
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-blob-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leg-report
+          if-no-files-found: ignore
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
 
-  # Runs on every non-draft run, also when `changes` failed, as lint does.
+  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+  browser:
+    name: browser (${{ matrix.entry.entry }})
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ${{ matrix.entry.runs_on }}
+    # The alone entry's four exclusive targets, one after another, at the 18 minutes each ran
+    # under on a runner of its own: the longest of the four entries.
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJSON(needs.changes.outputs.browser) }}
+    env:
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: browser
+      - name: Download the shard plan
+        timeout-minutes: 2
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shard-plan
+          path: ${{ runner.temp }}/shard-plan
+      - name: Run this entry's configuration groups
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+          # The runner context is a step's, not a job's env.
+          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
+        run: >-
+          bazel run //tools/bazelci/cmd/bazel-shards -- run
+          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
+          --keep "$RUNNER_TEMP/bazel-kept" ${AUDIT:+--audit}
+      - name: Keep each invocation's build events, execution log and test logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-kept-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-kept
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-blob-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leg-report
+          if-no-files-found: ignore
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+
+  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+  lint:
+    name: lint
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ${{ matrix.entry.runs_on }}
+    # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
+    # most on green pull-request runs, with the Runner.Worker case and the uploads.
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        entry: ${{ fromJSON(needs.changes.outputs.lint) }}
+    env:
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: lint
+      - name: Download the shard plan
+        timeout-minutes: 2
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shard-plan
+          path: ${{ runner.temp }}/shard-plan
+      - name: Run this entry's configuration groups
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+        run: >-
+          bazel run //tools/bazelci/cmd/bazel-shards -- run
+          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
+          --keep "$RUNNER_TEMP/bazel-kept" ${AUDIT:+--audit}
+      # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
+      # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
+      # bazel, so no Runner.Worker is among its parents. Its target passes over that case, and this
+      # step runs it alone.
+      - name: Read the job's start off the real Runner.Worker
+        if: ${{ !cancelled() }}
+        run: .github/scripts/gh-read.test.sh --runner-worker
+      - name: Keep each invocation's build events, execution log and test logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-kept-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-kept
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+
+  # why: .github/ci-notes/ci.md#the-browser-report-job
+  browser-report:
+    needs: [changes, shard, browser]
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
+    runs-on: ubuntu-24.04-arm
+    # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
+      - name: Download every browser target's blob report
+        id: download-blobs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: browser-blob-*
+          path: ${{ runner.temp }}/blobs
+      # why: .github/ci-notes/dispatch-browser.md#why-only-the-newest-attempt-of-each-leg-is-merged
+      - name: Take the newest attempt of each job's blob report
+        id: select-blobs
+        run: .github/scripts/dispatch-browser-latest-blobs.sh "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" browser
+      # A target the cache served ran no row and wrote no blob, so a run whose every browser target
+      # was served has no report to merge, and the job says so and ends.
+      # why: .github/ci-notes/ci.md#the-browser-report-job
+      - name: Find whether any browser target ran its rows here
+        id: ran
+        run: |
+          if [ -n "$(ls -A "$RUNNER_TEMP/selected-blobs/blob-report" 2>/dev/null)" ]; then
+            echo "ran=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No browser target ran its rows on this run (each was served from the cache), so there is no report to merge"
+          fi
+      - if: steps.ran.outputs.ran == 'true'
+        uses: ./.github/actions/setup-bun
+      - if: steps.ran.outputs.ran == 'true'
+        run: bun install --frozen-lockfile
+      - name: Merge the blob reports into one report
+        if: steps.ran.outputs.ran == 'true'
+        # why: .github/ci-notes/dispatch-browser.md#what-the-merged-reports-three-outputs-are-for
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-merge-reports.sh"
+        working-directory: packages/dispatch
+      - name: Upload the merged report
+        if: always() && steps.ran.outputs.ran == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-report-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/report-html
+            ${{ runner.temp }}/report.json
+          if-no-files-found: ignore
+      # Read from the merged JSON report with jq, and nowhere else: a flake is a row that failed
+      # and passed on its retry, which only the report of the whole run holds.
+      - name: Reading two, the flake rate
+        if: always() && steps.ran.outputs.ran == 'true'
+        run: .github/scripts/dispatch-browser-reading-flake-rate.sh
+      # why: .github/ci-notes/dispatch-browser.md#what-reading-four-measures-and-which-rows-it-reads
+      - name: Reading four, the row durations
+        if: always() && steps.ran.outputs.ran == 'true'
+        run: .github/scripts/dispatch-browser-reading-row-durations.sh
+      # The shard and browser jobs' results are ci-ok's to judge, which needs both; the verdict
+      # here reads the merged report alone, so the job gates nothing the targets do not.
+      - name: Fail when the merged report holds a failed row
+        if: always() && steps.ran.outputs.ran == 'true'
+        run: .github/scripts/dispatch-browser-verdict.sh --no-reading-three success success success skipped skipped skipped
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+
+  # Runs on every non-draft run, also when `changes` failed.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes
@@ -373,652 +498,6 @@ jobs:
         with:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
-
-  # why: .github/ci-notes/ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point
-  ci-images:
-    needs: changes
-    if: needs.changes.outputs.ci_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: .github/ci-notes/ci.md#why-the-ci-images-job-holds-packages-write
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-ci-images.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
-  tool-fallback:
-    needs: [changes, ci-images]
-    if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-the-tool-fallback-job-needs-no-packages-scope
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-tool-fallback.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof
-  tool-fallback-arm:
-    needs: [changes, ci-images]
-    if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-the-tool-fallback-arm-job-needs-no-other-scope
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-tool-fallback-arm.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken
-  typecheck:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-typecheck.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-
-  # why: .github/ci-notes/ci.md#what-the-test-job-runs-and-how-each-harness-step-is-gated
-  test:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-test.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: test
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
-  tooling-checks:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-test.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: tooling-checks
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-is-a-job-of-its-own
-  daemon-go:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-daemon-go.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
-  plugin-pack:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-plugin-pack.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: plugin-pack
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
-  step-models-chain:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-plugin-pack.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: step-models-chain
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-private-names-port-job-and-the-closure-it-took-off-the-test-filter
-  private-names-port:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-private-names-port.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-docs-job-builds-and-why-it-declares-no-timeout-minutes
-  docs:
-    needs: changes
-    if: needs.changes.outputs.docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: .github/ci-notes/ci.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/docs-site.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  contracts:
-    needs: changes
-    if: needs.changes.outputs.contracts == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-contracts.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # The shared test fixtures package has no build: nothing imports it at run time, and its
-  # consumers read its sources through the workspace.
-  test-fixtures:
-    needs: changes
-    if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-test-fixtures.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  conflicts-script:
-    needs: changes
-    if: needs.changes.outputs.conflicts_script == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-conflicts-script.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-carries-a-database-of-its-own
-  sessions-script:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-sessions-script.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # The secrets broker's TypeScript client, which packages/envoy-client's broker credential
-  # imports. It has no build: its consumers read its sources through the workspace.
-  broker-client:
-    needs: changes
-    if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-broker-client.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  envoy-client:
-    needs: changes
-    if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-client.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  pi-shared:
-    needs: changes
-    if: needs.changes.outputs.pi_shared == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-pi-shared.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  pi-envoy:
-    needs: changes
-    if: needs.changes.outputs.pi_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-pi-envoy.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
-  pi-legion:
-    needs: changes
-    if: needs.changes.outputs.pi_legion == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-pi-legion.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: pi-legion
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
-  pi-legion-build:
-    needs: changes
-    if: needs.changes.outputs.pi_legion_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-pi-legion.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: pi-legion-build
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
-  dispatch-ui:
-    needs: changes
-    if: needs.changes.outputs.dispatch_ui == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-dispatch-ui.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
-  dispatch-browser:
-    needs: changes
-    if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/dispatch-browser.yaml
-    with:
-      # why: .github/ci-notes/ci.md#what-the-lane-input-reads
-      lane: full
-      job: dispatch-browser
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
-  # why: .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
-  dispatch-browser-pr:
-    needs: changes
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/dispatch-browser.yaml
-    with:
-      # why: .github/ci-notes/ci.md#what-the-lane-input-reads
-      lane: pull-request
-      job: dispatch-browser-pr
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  claude-envoy:
-    needs: changes
-    if: needs.changes.outputs.claude_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-claude-envoy.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks
-  envoy-go-build:
-    needs: changes
-    if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go-build.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-      migration-base: ${{ inputs.migration-base }}
-
-  # why: .github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only
-  envoy-go-checks:
-    needs: changes
-    if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-envoy-go-job-runs
-  envoy-go:
-    needs: changes
-    if: needs.changes.outputs.envoy_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-      round-trips: ${{ inputs.round-trips }}
-
-  # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
-  envoy-infra-go:
-    needs: changes
-    # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
-    if: needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: envoy-infra-go
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
-  envoy-infra-build:
-    needs: changes
-    if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: envoy-infra-build
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
-  text-checks:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-text-checks.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-      migration-base: ${{ inputs.migration-base }}
-
-  # why: .github/ci-notes/ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it
-  envoy-go-race:
-    needs: changes
-    if: needs.changes.outputs.envoy_go_race == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go-race.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it
-  envoy-go-race-api:
-    needs: changes
-    if: needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-mention-senders-claim-model-alone-on-a-runner-of-its-own
-  envoy-go-claim-model:
-    needs: changes
-    if: needs.changes.outputs.envoy_go_claim_model == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go-claim-model.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector
-  envoy-go-race-docs:
-    needs: changes
-    if: needs.changes.outputs.envoy_go_race_docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
-  dispatch-memory:
-    needs: changes
-    if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-dispatch-memory.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-dispatch-servers-two-process-tests
-  dispatch-multiprocess:
-    needs: changes
-    if: needs.changes.outputs.dispatch_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts
-  dispatch-two-builds:
-    needs: changes
-    if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-      dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
-      previous: ${{ inputs.two-builds-previous }}
-
-  # why: .github/ci-notes/ci.md#the-server-change-soak
-  listener-server-change:
-    needs: changes
-    if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-listener-server-change.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-secrets-brokers-two-process-tests
-  broker-multiprocess:
-    needs: changes
-    if: needs.changes.outputs.broker_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes
-  airlock-lean:
-    needs: changes
-    if: needs.changes.outputs.airlock_lean == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-airlock-lean.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
-  envoy-smoke:
-    needs: changes
-    if: needs.changes.outputs.envoy_smoke == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-smoke.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-local-end-to-end-job-runs
-  envoy-e2e-local:
-    needs: changes
-    if: needs.changes.outputs.envoy_e2e_local == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: envoy-e2e-local
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
-  envoy-session-stall:
-    needs: changes
-    if: needs.changes.outputs.envoy_session_stall == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-refill-live-proof-shows
-  envoy-refill:
-    needs: changes
-    if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: envoy-refill
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-four-checks-the-ci-filters-job-runs
-  ci-filters:
-    needs: changes
-    if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-ci-filters.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-proof-editors-offline-proof-shows
-  proof-sdk-offline:
-    needs: changes
-    if: needs.changes.outputs.proof_sdk_offline == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-proof-sdk-offline.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # The worker image's pull-request build: worker-image.yaml builds the head and publishes its
-  # sha- tag only. Main's image builds are release.yaml's call of the same workflow.
-  worker-image:
-    needs: changes
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    uses: ./.github/workflows/worker-image.yaml
-    # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#why-the-browser-images-build-runs-on-a-merge-group-too
-  browser-image:
-    needs: changes
-    if: needs.changes.outputs.browser_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    uses: ./.github/workflows/browser-image.yaml
-    # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
-  merge-window-image:
-    needs: changes
-    if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-merge-window-image.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
@@ -1085,13 +564,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # A draft runs it too, though `changes` is skipped there; on any other run it starts where
-  # `changes` says the run selects as a pull request
-  # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
+  # A pull request's draft runs it too.
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
-    needs: changes
-    if: ${{ !cancelled() && (github.event.pull_request.draft || needs.changes.outputs.pull_request == 'true') && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     continue-on-error: true
@@ -1103,10 +579,6 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Warn about added changelog fragments
-        # A dispatch that names migration-base checks the fragments added since that commit, the
-        # base its changes job measured it against: the script reads the input from this variable.
-        env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
@@ -1139,58 +611,11 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
+      - shard
+      - browser
       - lint
+      - browser-report
       - priority-conflicts
-      - ci-images
-      - tool-fallback
-      - tool-fallback-arm
-      - typecheck
-      - test
-      - tooling-checks
-      - daemon-go
-      - plugin-pack
-      - step-models-chain
-      - private-names-port
-      - docs
-      - contracts
-      - test-fixtures
-      - conflicts-script
-      - sessions-script
-      - broker-client
-      - envoy-client
-      - pi-shared
-      - pi-envoy
-      - pi-legion
-      - pi-legion-build
-      - dispatch-ui
-      - dispatch-browser
-      - dispatch-browser-pr
-      - claude-envoy
-      - envoy-go-build
-      - envoy-go-checks
-      - envoy-go
-      - envoy-infra-go
-      - envoy-infra-build
-      - text-checks
-      - envoy-go-race
-      - envoy-go-race-api
-      - envoy-go-claim-model
-      - envoy-go-race-docs
-      - dispatch-memory
-      - dispatch-multiprocess
-      - dispatch-two-builds
-      - listener-server-change
-      - broker-multiprocess
-      - airlock-lean
-      - envoy-smoke
-      - envoy-e2e-local
-      - envoy-session-stall
-      - envoy-refill
-      - ci-filters
-      - proof-sdk-offline
-      - worker-image
-      - browser-image
-      - merge-window-image
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
@@ -1203,7 +628,7 @@ jobs:
       actions: read
       checks: write
     steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
+      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1213,7 +638,7 @@ jobs:
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
         run: |
-          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
+          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run of every job and concludes a real verdict over it."
           exit 1
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
@@ -1238,11 +663,7 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
-          # A run that selects as a pull request is judged as one: `changes` says so, and a real
-          # pull request whose `changes` wrote nothing is still read off its event.
-          EVENT: ${{ needs.changes.outputs.pull_request == 'true' && 'pull_request' || github.event_name }}
-          SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
-          PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
+          EVENT: ${{ github.event_name }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

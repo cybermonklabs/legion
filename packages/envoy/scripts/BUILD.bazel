@@ -749,9 +749,9 @@ exports_files(
 # The pin files. The first-rollout pin's commit is the one the two-build tests hold the
 # first-rollout build to: firstRolloutRelease in //packages/envoy/cmd/dispatch's
 # twobuild_harness_test.go, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT of
-# //packages/dispatch:e2e_cross_build_first_rollout. The steps of ci-job-dispatch-two-builds.yaml
-# check the first-rollout tag against it, and write a dispatched commit into the previous pin
-# (//.github/ci/jobs:dispatch-two-builds_steps).
+# //packages/dispatch:e2e_cross_build_first_rollout. A dispatch of ci.yaml that names a previous
+# build has `bazel-shards run` write that commit into the previous pin before Bazel runs
+# (tools/bazelci/cmd/bazel-shards; //.github/ci/jobs:dispatch-two-builds_steps holds both pins).
 # keep
 exports_files(
     ["dispatch-first-rollout-commit.txt"],
@@ -780,9 +780,8 @@ exports_files(
 # runs its own build alone. release-envoy-listener.yaml's release_publish pushes the branch
 # release-pin/<tag>, which moves the previous pin to each release it tags and whose pull request
 # the deployment's Legion controller opens; a dispatch of ci.yaml that names a previous build
-# writes that commit into the checkout's pin file before Bazel runs
-# (ci-job-dispatch-two-builds.yaml). The first-rollout pin stays at the release tagged
-# legion-envoy-v30.20.2.
+# writes that commit into the checkout's pin file before Bazel runs (`bazel-shards run`). The
+# first-rollout pin stays at the release tagged legion-envoy-v30.20.2.
 dispatch_build(
     name = "dispatch_previous_build",
     archive = "@dispatch_previous_source//:source.tar.gz",

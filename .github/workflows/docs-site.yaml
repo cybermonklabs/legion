@@ -7,7 +7,7 @@ name: Docs site
 # built.
 #
 # Three inputs carry the only difference between the callers. Two booleans each add one trailing
-# step that only docs-pages.yaml needs, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok report its own
+# step that only docs-pages.yaml needs, and the input ci-ok-changes adds the ci-ok report its own
 # jobs end with. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do

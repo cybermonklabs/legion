@@ -433,16 +433,7 @@ exports_files(
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/browser-image.yaml",
-        ".github/workflows/ci-job-daemon-go.yaml",
-        ".github/workflows/ci-job-dispatch-two-builds.yaml",
-        ".github/workflows/ci-job-envoy-go.yaml",
-        ".github/workflows/ci-job-envoy-go-race.yaml",
-        ".github/workflows/ci-job-lint.yaml",
-        ".github/workflows/ci-job-test.yaml",
-        ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
-        ".github/workflows/large-pr-label.yaml",
-        ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
@@ -465,8 +456,6 @@ exports_files(
         ".github/agent-secrets-client-targets.json",
         ".github/ci-notes/ci-job-daemon-go.md",
         ".github/envoy-infra-targets.json",
-        ".github/workflows/ci-job-envoy-smoke.yaml",
-        ".github/workflows/ci-job-tool-fallback.yaml",
         ".github/workflows/private-names.yaml",
         "docs/plans/2026-10-14-dispatch-gcp-plan.md",
         "docs/plans/2026-10-14-envoy-infra-plan.md",
@@ -481,18 +470,16 @@ exports_files(
     ],
 )
 
-# What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
-# "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
-# package where a place or a citation now stands: the workflows whose steps run a script of
+# What the census of the Dispatch web package's guides and scripts (the step "Check the web
+# package's guides and scripts", whose files //.github/ci/jobs:dispatch-ui_steps holds) reads in
+# this package where a place or a citation now stands: the workflows whose steps run a script of
 # packages/dispatch (the scripts group's first kind), docs/testing.md, the guide of both packages'
 # tests, whose commands are places of the fourth kind, and the files that cite a section of
-# packages/dispatch/README.md (the guidance group). The daily run of every job finds a new one.
+# packages/dispatch/README.md (the guidance group). The daily run finds a new one.
 # keep
 filegroup(
     name = "reads_dispatch_census",
     srcs = [
-        ".github/workflows/ci-job-dispatch-two-builds.yaml",
-        ".github/workflows/ci-job-lint.yaml",
         ".github/workflows/dispatch-browser.yaml",
         ".github/workflows/dispatch-browser-nightly.yaml",
         ".github/workflows/dispatch-unit-repeat.yaml",
@@ -605,22 +592,16 @@ filegroup(
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
         "//.github/actions/dispatch-results:all_files",
-        "//.github/actions/go-cpu-report:all_files",
-        "//.github/actions/go-cpu-start:all_files",
-        "//.github/actions/go-test-events-upload:all_files",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-claude-code:all_files",
         "//.github/actions/install-crane:all_files",
-        "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",
         "//.github/actions/install-helm:all_files",
         "//.github/actions/install-jj:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
         "//.github/actions/install-pulumi:all_files",
-        "//.github/actions/install-tmux:all_files",
         "//.github/actions/install-uv:all_files",
-        "//.github/actions/install-zsh:all_files",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
         "//.github/actions/pull-test-images:all_files",

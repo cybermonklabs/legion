@@ -445,11 +445,10 @@ exports_files(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
-# Job merge-window-image: its step "Build the merge window worker's image"
-# (.github/workflows/ci-job-merge-window-image.yaml), its image target, which runs that
-# step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
-# runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
-# so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
+# Job merge-window-image: the build of the merge window worker's image, its image target: the root
+# context through its .dockerignore, this Dockerfile, loaded into the runner's Docker under the
+# job's tag (--test_env=MERGE_WINDOW_IMAGE). The image is published nowhere, so this target is its
+# build. Its data are the Dockerfile, the .dockerignore and each COPY
 # source: the two notices scripts, go.mod and go.sum, and the directories the command's build
 # reads, which the command's go_srcs declares (the non-test Go files of each, the files the
 # .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
@@ -488,11 +487,10 @@ step_test(
     ],
 )
 
-# Job envoy-smoke: its step "Build the listener image the smoke test runs against"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
-# the smoke test and the held-port image read. The job publishes nothing, so this target is the
-# job's build; its unit runs it before the tests that read the image, which hold it in their data
+# Job envoy-smoke: the build of the listener image the smoke test runs against, its image target:
+# loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which the
+# smoke test and the held-port image read. The image is published nowhere, so this target is its
+# build, which the tests that read the image hold in their data
 # (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
@@ -540,7 +538,7 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
+# Job envoy-go (pattern set envoy-go/skips): the modellive vet of
 # agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
 # (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for
 # them, and no nogo, which would run in every Go compile of every job. The host go reads the
@@ -719,9 +717,8 @@ step_test(
     ],
 )
 
-# Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# Job envoy-go-build: the vet of envoy for darwin, its tagged tests included (bazel/go/defs.bzl,
+# go_vet_darwin). It passes its own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 

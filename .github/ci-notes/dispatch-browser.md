@@ -1381,7 +1381,7 @@ stands after the go-envoy-test restore, as every step that runs go does
 The job runs neither the release's server nor its `dispatch` command, which the build holds too,
 so a miss pays for those as well. This job names no other previous build: a dispatch that names
 another runs the dispatch-two-builds job alone
-(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build).
 
 ## Why the two-process job builds contracts
 

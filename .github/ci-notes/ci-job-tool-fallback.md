@@ -11,7 +11,7 @@ In the text moved here, "this file" refers to the workflow,
 
 ## The steps of ci.yaml's tool-fallback job, in a file of their own
 
-The steps of `.github/workflows/ci.yaml#tool-fallback` job, in a file of its own.
+The steps of ci.yaml's tool-fallback job, in a file of its own.
 ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
 and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
 own. The notes on that job,

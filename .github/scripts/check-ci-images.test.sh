@@ -394,7 +394,7 @@ YAML
 run_check tree "$root"
 check "a services: image the string does not name fails" "$(is "$status" 1)"
 check "names the line and the string to write" \
-  "$(contains "$out" "^.bazelrc:1: LEGION_SERVICE_IMAGES is nats=$REGISTRY@$NATS, and the workflows' \`services:\` images are nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS")"
+  "$(contains "$out" "^[.]bazelrc:1: LEGION_SERVICE_IMAGES is nats=$REGISTRY@$NATS, and the workflows' \`services:\` images are nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS")"
 
 root=$(fixture service-images-missing)
 : > "$root/.bazelrc"
@@ -576,9 +576,8 @@ echo "case: rule 10 — a built row whose image was built by another build workf
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
 # recipe: the workflow's own `labels:`, `outputs:`, `platforms:`, `provenance:`, build-args and
 # action pin decide the bytes that get pushed, so a change to the build step with the
-# Dockerfile untouched is a change the published image does not carry. The
-# `.github/workflows/ci.yaml#browser_image` output selects the build for it, and a build that read
-# the one file's hash would find it unchanged and push nothing.
+# Dockerfile untouched is a change the published image does not carry. Whatever selects the
+# build for it, a build that read the one file's hash would find it unchanged and push nothing.
 root=$(fixture built-label-workflow-moved)
 browser_row "$root"
 browser_job "$root" "$BROWSER"

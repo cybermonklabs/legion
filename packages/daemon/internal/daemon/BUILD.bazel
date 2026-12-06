@@ -973,10 +973,10 @@ _PLUGIN_PACK_TOOLS = [
     "uv",
 ]
 
-# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
+# The plugin-pack pattern set's tests: the real Oh My Pi over the
 # packed plugins (`packedPlugin` in promptreferences_omp_test.go and `shippedPromptPlugin` in
-# agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs. Beside the daemon's tools (bazel/tools/defs.bzl,
+# agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits give daemon_test and its
+# race runs no new key. Beside the daemon's tools (bazel/tools/defs.bzl,
 # go_tools), it holds the pinned Bun, first on its PATH, and @bun_deps' install, placed in the
 # checkout where it has none: `bun pm pack` runs each plugin's prepack over the installed workspace.
 # keep

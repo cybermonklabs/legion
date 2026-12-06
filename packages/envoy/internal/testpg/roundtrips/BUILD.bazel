@@ -15,9 +15,7 @@ go_library(
 go_binary(
     name = "roundtrips",
     embed = [":roundtrips_lib"],
-    # .github/scripts/postgres-roundtrips.sh builds this command in envoy-go's Postgres jobs
-    # (//.github/ci/jobs:envoy_go_roundtrips_go_srcs).
-    visibility = ["//.github/ci/jobs:__pkg__"],  # keep
+    visibility = ["//visibility:public"],
 )
 
 go_test(

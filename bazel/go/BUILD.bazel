@@ -5,8 +5,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The status command of daemon-go's merge-order unit (--workspace_status_command), which a step of
-# ci-job-daemon-go.yaml names in its flags, for the step target //.github/ci/jobs:daemon-go_steps.
+# The status command of daemon-go's merge-order targets (--workspace_status_command), which the
+# flags of their configuration in .github/ci/configurations.json name, held by the step target
+# //.github/ci/jobs:daemon-go_steps.
 # keep
 exports_files(
     ["contract-order-status.sh"],

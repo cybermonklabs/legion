@@ -12,9 +12,9 @@
 # {id, name, conclusion, leg} that the merge jobs' readings consume - reading one for the
 # legs that owed a blob report, reading three for the legs that did not succeed. <job> is the id
 # of the job that calls dispatch-browser.yaml, the merge jobs' `${{ inputs.job }}`: GitHub names
-# each job of a called workflow `<caller> / <job>`, and `<outer> / <caller> / <job>` where ci.yaml
-# is itself called, as `.github/workflows/large-pr-lanes.yaml#approval` calls it; one run holds
-# the jobs of ci.yaml's other callers and of the outer workflow too, so only the jobs named under
+# each job of a called workflow `<caller> / <job>`, and `<outer> / <caller> / <job>` where the
+# caller is itself called; one run holds
+# the jobs of the caller's other callees and of the outer workflow too, so only the jobs named under
 # this caller are this lane's.
 #
 # `blobs-refused` writes no file and makes no request. It prints the one `::error::` line for a
@@ -283,8 +283,8 @@ case "$mode" in
     #
     # Only the jobs named under this caller are this lane's: `<caller> / <job>`, or
     # `<outer> / <caller> / <job>` where ci.yaml is itself a called workflow.
-    # `.github/workflows/large-pr-lanes.yaml#approval` calls ci.yaml, so the legs of an
-    # approval-time run are named `approval / dispatch-browser / shard (1)` and the like, and a
+    # Where the caller is itself called, the legs are named `<outer> / dispatch-browser / shard (1)`
+    # and the like, and a
     # filter that held the name to start with `<caller> / ` would keep none of them: the merge job
     # would find no shard or alone leg and fail ci-ok. So the caller is read as a segment of the
     # name, the text between two ` / `: the name's first segment, or its second under one outer

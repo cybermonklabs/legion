@@ -1,6 +1,6 @@
 // Command bazel-shards plans what each build and test job of ci.yaml runs: ci.yaml's first job
 // (changes) runs `plan`, which writes the shard plan, and each shard, browser and lint job runs
-// the configuration groups of its entry of that plan.
+// `run`, which runs the configuration groups of its entry of that plan.
 //
 // Usage, from the root of the checkout, or through `bazel run`, which names the checkout
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
@@ -8,6 +8,8 @@
 //
 //	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
 //	                  [--migration-base <commit>] [--two-builds-previous <commit or tag>]
+//	                  [--root <checkout>] [--bazel <command>]
+//	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
@@ -106,22 +108,33 @@
 // The groups of an entry are in the order of their configurations' names. labels_file is relative
 // to the plan's directory: the plan writes the label files into a directory beside itself, named
 // after it (<stem>-labels for <stem>.json), which must not hold any file yet; each holds the
-// group's labels, sorted, one a line. A job runs each group of its entry as
+// group's labels, sorted, one a line.
+//
+// # run
+//
+// run reads the plan and runs each group of the entry --entry names in the matrix --job names, in
+// the root of the checkout, one after another, as
 //
 //	bazel <startup_flags> <command> --config=ci <flags> --target_pattern_file=<plan directory>/<labels_file>
 //
-// (with --config=audit after --config=ci in an audit-mode run, and, for a run_under,
-// --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second --run_under
-// replaces .bazelrc's). Before Bazel runs it exports CI_BASE_SHA=<ci_base_sha>, which a
-// configuration whose tests read the base passes with --test_env=CI_BASE_SHA, and, where
-// two_builds_previous is present, writes its commit and sha256, one a line, into
+// with --config=audit after --config=ci where --audit is given (the daily audit mode), for a
+// run_under --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second
+// --run_under replaces .bazelrc's, and for a test command --nozip_undeclared_test_outputs. Each
+// invocation writes its build events and its compact execution log into a directory of its own,
+// <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
+// group's configuration and its one command's ordinal), so no invocation replaces another's, and
+// run copies into that directory's testlogs/ the testlogs directory of each test result the build
+// events name, after a failure too. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
+// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. Where
+// two_builds_previous is present, run first writes its commit and sha256, one a line, into
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
-// the commit.
+// the commit. A group whose command fails leaves the others to run; run then names each failed
+// group and exits 1.
 //
 // # tagged-tests
 //
 // tagged-tests prints the --test_filter that runs only the tests one Go build tag adds, read from
-// the Go files as .github/scripts/go-tagged-tests.sh reads them, with no go command: for each
+// the Go files with no go command: for each
 // directory, its *_test.go files directly in it whose `//go:build` line is the bare tag, and their
 // top-level Test, Fuzz and Example functions but TestMain, as the anchored alternation `^(A|B)$`
 // of the names sorted. A target names its package's directory, and a directory is taken from the
@@ -133,8 +146,8 @@
 // bare one; a directory whose test files hold none of the tag's; tagged files that declare no
 // test. plan computes each tag's filter the same way, from its configuration's patterns.
 //
-// Exit codes: 0 done; 1 a refusal or a failure of git, the query, the download or a write; 2 a
-// usage or configuration file error.
+// Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, or a
+// group's Bazel command that failed; 2 a usage or configuration file error.
 package main
 
 import (
@@ -163,6 +176,7 @@ type deps struct {
 }
 
 const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> [--migration-base <commit>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
@@ -173,6 +187,8 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	switch args[0] {
 	case "plan":
 		return runPlan(args[1:], stderr, d)
+	case "run":
+		return runRun(args[1:], stdout, stderr)
 	case "tagged-tests":
 		return runTaggedTests(args[1:], stdout, stderr)
 	}

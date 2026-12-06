@@ -66,8 +66,8 @@ exports_files(
     ],
 )
 
-# Job envoy-infra-build (unit envoy-infra-build/envoy-infra-build,
-# .github/workflows/ci-job-envoy-infra-go.yaml): the vet of envoy-infra, its live-test tags
+# Job envoy-infra-build (pattern set envoy-infra-build/envoy-infra-build): the vet of envoy-infra,
+# its live-test tags
 # included, a go vet with its analyzers in the checkout: no compile-only build stands in for it,
 # and no nogo, which would run in every Go compile of every job. The host go reads this module
 # and, through the root go.work (//:go_work), the envoy module, with the module cache. Exclusive,

@@ -154,6 +154,7 @@
             "-//.github/scripts:testcontainers_links",
             "-//.github/scripts:check_workflow_secrets",
             "//.github/actions/architecture-check:check_test",
+            "//.github/actions/setup-bazel:remote_cache_test",
             "//scripts:daemon_contract_order_test",
             "//scripts:red_at_base_test",
             "//scripts:bun_test_third_party_notices",
@@ -1459,7 +1460,7 @@
           ]
         },
         {
-          "from": "lint: the bazel test steps of .github/workflows/ci-job-lint.yaml",
+          "from": "lint/bazel-test-steps",
           "patterns": [
             "//.github/scripts:ci_citations_test",
             "//.github/scripts:ci_citations_check",

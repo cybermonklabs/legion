@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// goFile writes a Go file as go-tagged-tests.test.sh's gofile does: the `//go:build` line when the
+// goFile writes a Go file: the `//go:build` line when the
 // constraint is not empty, a blank line, `package main`, a blank line, then each body line.
 func goFile(t *testing.T, path, constraint string, body ...string) {
 	t.Helper()
@@ -28,13 +28,11 @@ func goFile(t *testing.T, path, constraint string, body ...string) {
 	}
 }
 
-// TestTaggedTestsMatchesGoTaggedTests runs tagged-tests on the cases of
-// .github/scripts/go-tagged-tests.test.sh, each fixture built as that harness builds it, and
-// expects what that harness expects of go-tagged-tests.sh: the same line on standard output, or a
-// refusal that prints nothing there and names the same thing on standard error. The harness's
-// cases of the argument count become this command's own (a tag and at least one directory), and
-// its case over this repository's tree is the plan's first run, which checks the filter of each
-// configuration that names a tag against the script's output.
+// TestTaggedTestsMatchesGoTaggedTests runs tagged-tests on fixtures of each shape a tag's files can
+// take, the cases .github/scripts/go-tagged-tests.test.sh held before this command replaced that
+// script, and expects the same line on standard output, or a refusal that prints nothing there and
+// names the same thing on standard error. The cases of the argument count are this command's own
+// (a tag and at least one directory).
 func TestTaggedTestsMatchesGoTaggedTests(t *testing.T) {
 	type fixture func(t *testing.T, root string)
 	cases := []struct {
