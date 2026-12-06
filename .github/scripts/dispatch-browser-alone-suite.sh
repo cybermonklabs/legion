@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One `-alone` leg of the Dispatch browser suite: the stack's binaries, the Playwright run of
-# one unsharded project one row at a time, the row count the merge job reads, and the memory and
+# one unsharded project one row at a time, the row count this leg's own check and the report job
+# read, and the memory and
 # CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
@@ -31,7 +32,8 @@
 # Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
 #   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone 100
 # CI runs it in dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
-# (${{ matrix.project }})".
+# (${{ matrix.project }})"; the leg's later step "Check this leg's own blob report and row lists"
+# (.github/scripts/dispatch-browser-leg-check.sh) reads what it writes.
 set -euo pipefail
 
 usage() {
@@ -73,8 +75,8 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # directory that holds them.
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
-# The blob report this leg hands the merge job. Its name carries the leg, so the legs'
-# reports keep their own names when the merge job downloads them into one directory.
+# The blob report this leg hands its own check and the report job. Its name carries the leg, so
+# the legs' reports keep their own names when the report action downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `--project` and `--workers=1` are the whole selection, and the first of them selects
@@ -110,7 +112,7 @@ rm -f "$RUNNER_TEMP/suite-status"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
 kill "$sampler" 2>/dev/null || true
-# The row count this leg printed, for the merge job's first reading. It travels beside
+# The row count this leg printed, for its own check and the report's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
   tail -n 1 > "$RUNNER_TEMP/leg-report/rows/alone-$project.txt"

@@ -1893,8 +1893,9 @@ decides when it finishes. So the time a spec adds to its leg is time each change
 queue waits.
 
 A spec's cost here is the row time of its rows on the lane's shard and alone legs, which the
-merge job of `.github/workflows/dispatch-browser.yaml` joins into one Playwright report and
-uploads as `dispatch-browser-report-<attempt>`. The multiprocess, embedder and visual jobs write
+`dispatch-browser-report` job of `.github/workflows/ci.yaml` joins into one Playwright report with
+`.github/actions/dispatch-browser-report/action.yml` and uploads as
+`dispatch-browser-report-<attempt>`. The multiprocess, embedder and visual jobs write
 no row into that report (`.github/ci-notes/dispatch-browser.md`), so a spec that only they run is
 not in it. A row is one test in one project. Its time is the duration of every attempt it ran,
 summed, since a retry is time its leg spent. An attempt Playwright skipped counts no time, and a
@@ -1939,8 +1940,9 @@ time of each job's browser step instead:
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
 ```
 
-To measure a new spec before it merges, request `dispatch-browser` at the pull request's head
-and read that request's own run with the same commands
+To measure a new spec before it merges, request `dispatch-browser-report` at the pull request's
+head, which runs `dispatch-browser` with it (a request of `dispatch-browser` alone runs no report
+job), and read that request's own run with the same commands
 (`.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request`). First check
 whether a pass already stands at that head; if not, request the job on the pull request's head
 branch, wait for that `workflow_dispatch` run to pass, and run the commands above from the
@@ -1951,17 +1953,17 @@ head):
 pr=<number>
 branch="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName --jq .headRefName)"
 head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
-passes="$(gh api "repos/cybermonklabs/legion/commits/$head/check-runs?check_name=dispatch-browser%20%2F%20merge" \
+passes="$(gh api "repos/cybermonklabs/legion/commits/$head/check-runs?check_name=dispatch-browser-report" \
   --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
 if [ "$passes" -eq 0 ]; then
   gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
-    -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" \
+    -f job=dispatch-browser-report -f pull-request="$pr" -f head-sha="$head" \
     -f issue="<KEY>" -f check="<check id>"
 fi
 # once that workflow_dispatch run passes at $head:
 run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch \
   --commit "$head" --status success --limit 10 --json databaseId,displayTitle \
-  --jq '.[] | select(.displayTitle | contains("job=dispatch-browser ")) | .databaseId' | head -n 1)"
+  --jq '.[] | select(.displayTitle | contains("job=dispatch-browser-report ")) | .databaseId' | head -n 1)"
 ```
 
 One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread

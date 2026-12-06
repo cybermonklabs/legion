@@ -17,8 +17,9 @@
 # cites a step must name a workflow file that still holds it,
 # ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
 # two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
-# those CI_OK_EXEMPT names must end with the ci-ok
-# report step, the ci-ok job must need every job but itself and the exempt ones, each check
+# those CI_OK_EXEMPT names must end with the ci-ok report step, and so must each job of a
+# workflow such a job calls that it runs, but one whose permissions: grant id-token: write, the
+# ci-ok job must need every job but itself and the exempt ones, each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
 # dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
@@ -2074,6 +2075,10 @@ PY
   replace "$1/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
 }
 
+# called_report_step: the report step a job of called.yaml ends with, under its caller's id, as
+# every job of a called file that a reporting caller runs does.
+called_report_step=$'      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: called\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n'
+
 echo "case: a step of a called workflow gated on an input the caller passes a changes output in"
 root=$(fixture called-input-gate)
 called_input_gate "$root"
@@ -2111,14 +2116,15 @@ check "and says nothing about resolving the value" \
 
 # A job of the called file gated on an input the caller builds from the event, with no gate
 # declared on it. The suite runs behind the caller job's own `if:`, and the input only chooses
-# what it runs, so this rule reads it as no gate and nothing else fires.
+# what it runs, so this rule reads it as no gate and nothing else fires. It ends with the report
+# step, as each job of the file its caller runs must.
 echo "case: a called job gated on an input the caller builds from the event"
 root=$(fixture called-input-event)
 called_input_gate "$root"
 replace "$root/.github/workflows/called.yaml" "      ci-ok-changes:" \
   $'      mode:\n        type: string\n        required: false\n        default: ""\n      ci-ok-changes:'
 replace "$root/.github/workflows/called.yaml" "  called:" \
-  $'  mode-only:\n    if: inputs.mode == \'full\'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo the full mode\n  called:'
+  $'  mode-only:\n    if: inputs.mode == \'full\'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo the full mode\n'"$called_report_step"'  called:'
 replace "$root/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
   $'      app: ${{ needs.changes.outputs.app }}\n      mode: ${{ github.event_name == \'pull_request\' && \'pull-request\' || \'full\' }}'
 run_check "$root"
@@ -3573,6 +3579,53 @@ replace "$root/.github/workflows/suite.yaml" "        run: go build ./cmd/app" \
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+# check_ci_ok holds each job of a workflow that a reporting job of ci.yaml calls, and that the
+# caller runs, to end with the ci-ok report step under the caller's id: a merge-group run that
+# job's failure decides then posts its failing ci-ok at once, not after the ci-ok job has waited
+# for every other job. The one job it leaves out is one whose permissions: grant id-token: write,
+# which runs no script of its own (.github/scripts/check-release-credentials.sh), and whose
+# failure the ci-ok job still judges at the end of the run.
+# second_suite_job <root> <job>: a second job of suite.yaml, whose one job, rows, ends with the
+# report step as calls_workflow writes it.
+second_suite_job() { printf '%s\n' "$2" >> "$1/.github/workflows/suite.yaml"; }
+suite_report_step=$'      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: suite\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}'
+no_report_end="does not end with \`uses: ./.github/actions/ci-ok-report\`"
+
+echo "case: K1 a called workflow of two jobs that both end with the report step passes"
+root=$(fixture called-report-both)
+calls_workflow "$root"
+second_suite_job "$root" $'  pages:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Count the pages\n        run: echo pages\n'"$suite_report_step"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "naming no job of the called file" "$(is "$(has "$out" "$no_report_end")" false)"
+
+echo "case: K2 a job of a called workflow that does not end with the report step fails, naming it, its file and its caller"
+root=$(fixture called-report-one-missing)
+calls_workflow "$root"
+second_suite_job "$root" $'  pages:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Count the pages\n        run: echo pages'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, its file and the job of ci.yaml that runs it" \
+  "$(has "$out" "::error file=.github/workflows/suite.yaml::.github/workflows/suite.yaml's job pages, which job suite runs, $no_report_end")"
+check "and not the job that ends with it" "$(is "$(has "$out" "suite.yaml's job rows, ")" false)"
+
+echo "case: K3 a job of a called workflow whose permissions: grant id-token: write passes without the report step"
+root=$(fixture called-report-id-token)
+calls_workflow "$root"
+second_suite_job "$root" $'  attest:\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: write\n      attestations: write\n    steps:\n      - name: Attest the build\n        run: echo attest'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "naming no job of the called file" "$(is "$(has "$out" "$no_report_end")" false)"
+
+echo "case: K4 a job of a called workflow without that grant and without the report step fails"
+root=$(fixture called-report-no-id-token)
+calls_workflow "$root"
+second_suite_job "$root" $'  attest:\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: none\n      attestations: write\n    steps:\n      - name: Attest the build\n        run: echo attest'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, its file and the job of ci.yaml that runs it" \
+  "$(has "$out" "::error file=.github/workflows/suite.yaml::.github/workflows/suite.yaml's job attest, which job suite runs, $no_report_end")"
+
 # A workflow two jobs of ci.yaml call holds a job named for each (ci-job-test.yaml holds test and
 # tooling-checks), and the check reads each such job as its own caller's alone, holding its go
 # commands, its env and its gated steps to that caller's filter. That reading holds only while the
@@ -3694,9 +3747,9 @@ for written in "expression:\${{ inputs.job == 'tooling-checks' }}" "conjunction:
     "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks of .github/workflows/shared.yaml, which jobs test, tooling-checks of .github/workflows/ci.yaml all call, carries \`if: ${written#*:}\`: give it \`if: inputs.job == 'tooling-checks'\`")"
 done
 
-# dispatch-browser.yaml's merge job reports under whichever of its callers ran it by reading
-# `job:` from the input, and a shared file's jobs may do the same, since each caller passes its
-# own id there.
+# A job of dispatch-browser.yaml reports under whichever of its callers ran it by reading `job:`
+# from the input, and a shared file's jobs may do the same, since each caller passes its own id
+# there.
 echo "case: a shared workflow's report steps that read the caller's id from the input"
 root=$(fixture shared-file-report-input)
 shared_file "$root" test tooling-checks
@@ -3710,7 +3763,7 @@ check "fails once a caller passes another's" "$(is "$status" 1)"
 check "names the caller and the id it passes" \
   "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which other jobs of this file call too, and passes \`job: test\`: pass \`job: tooling-checks\`")"
 check "and says no report goes out under the caller's own id" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::./.github/workflows/shared.yaml, which job tooling-checks calls, has no job whose last step is")"
+  "$(has "$out" "::error file=.github/workflows/shared.yaml::.github/workflows/shared.yaml's job tooling-checks, which job tooling-checks runs, does not end with \`uses: ./.github/actions/ci-ok-report\`")"
 
 # The fixture above puts both callers on one filter, so it cannot tell a job held to its own
 # caller's filter from one held to the other's. split_callers <root> puts shared_file's two
@@ -4004,7 +4057,7 @@ run_check "$root"
 check "passes while no job of the file writes the path" "$(is "$status" 0)"
 check "reducing the script's command" "$(is "$(contains "$out" 'which this check does not reduce')" false)"
 replace "$root/.github/workflows/called.yaml" "  called:" \
-  $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n'"$path_write"'  called:'
+  $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n'"$path_write$called_report_step"'  called:'
 run_check "$root"
 check "and widens it once another job of the file writes the path" \
   "$(contains "$out" 'build.sh, which job called runs, runs `go build ./cmd/app`, which this check does not reduce (step "Put a tool on the path of the steps after" runs `$GITHUB_PATH`, which every later step inherits)')"
@@ -4132,9 +4185,10 @@ check "names the step of ci.yaml" \
   "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build the app" build.sh app)")"
 
 # shared_callers <root> <a filter> <b filter>: shared.yaml, whose work job runs build.sh behind
-# `if: inputs.enabled == 'true'`, called by ci.yaml's called-a and called-b; each caller's if:
-# tests the filter given ("" for none: the job runs on every change), and passes 'true' for
-# enabled. Each also has the job of shared.yaml named for it, which a file two jobs call needs.
+# `if: inputs.enabled == 'true'` and ends with the report step under the id of the caller that
+# runs it, called by ci.yaml's called-a and called-b; each caller's if: tests the filter given (""
+# for none: the job runs on every change), and passes 'true' for enabled. Each also has the job of
+# shared.yaml named for it, which a file two jobs call needs.
 shared_callers() {
   local root=$1 caller filter caller_if
   write_build_script "$root" build.sh
@@ -4145,6 +4199,7 @@ shared_callers() {
       printf '      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: %s\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n' "$caller"
     done
     printf '  work:\n    if: inputs.enabled == '"'"'true'"'"'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build the app\n        run: sh build.sh\n'
+    printf '      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: ${{ inputs.job }}\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n'
   } > "$root/.github/workflows/shared.yaml"
   # Each caller's class is read off its if: (ci-ok-classes.jq), as ci.yaml's jobs' are.
   for caller in called-a called-b; do
@@ -7973,6 +8028,43 @@ check "filter_verdicts without the scope step's term fails" "$(is "$status" 1)"
 check "  naming the value it must have" \
   "$(has "$out" "the changes job's output filter_verdicts is \${{ toJSON(steps.filter.outputs) }}, and it must be exactly $verdicts_value")"
 
+# same_head_output <root> [<value>|none]: the fixture's changes job with the output same_head_run,
+# its value the scope step's (or <value>), in place of any same_head_run output it holds; `none`
+# leaves it without one.
+same_head_value="\${{ steps.scope.outputs.same_head_run }}"
+same_head_output() {
+  python3 - "$1/.github/workflows/ci.yaml" "${2:-$same_head_value}" <<'PY'
+import re
+import sys
+
+path, value = sys.argv[1:]
+lines = [line for line in open(path).read().split("\n") if not re.match(r"\s{6}same_head_run:", line)]
+if value != "none":
+    lines.insert(lines.index("    outputs:") + 1, f"      same_head_run: {value}")
+open(path, "w").write("\n".join(lines))
+PY
+}
+echo "case: same_head_run is the scope step's value alone, and the changes job hands it on"
+# Plan of INFRA-7844, D2 "Rule 19, rules 2 and 3, and the classes": same_head_run joins the scope
+# step's request outputs, each held to its one value. Negative control: the rule without
+# same_head_run among them, which refuses its one value as an output that opens with no flag.
+root=$(fixture output-same-head-run)
+same_head_output "$root"
+run_check "$root"
+check "same_head_run with its one value passes" "$(is "$status" 0)"
+root=$(fixture output-same-head-run-other)
+same_head_output "$root" "\${{ steps.scope.outputs.same_head_run || 'none' }}"
+run_check "$root"
+check "same_head_run with a value of its own beside the step's fails" "$(is "$status" 1)"
+check "  naming the value it must have" \
+  "$(has "$out" "the changes job's output same_head_run is \${{ steps.scope.outputs.same_head_run || 'none' }}, and it must be exactly $same_head_value")"
+root=$(fixture output-no-same-head-run)
+same_head_output "$root" none
+run_check "$root"
+check "a changes job without same_head_run fails" "$(is "$status" 1)"
+check "  naming the output and its value" \
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::the changes job has no output same_head_run: give it \`same_head_run: $same_head_value\`")"
+
 # fallback_tree <root>: a filter tool_fallback, declared by hand, its output in its one value, and
 # the schedule step that value reads, between the ref step and the scope step.
 fallback_value="\${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || steps.filter.outputs.tool_fallback }}"
@@ -8544,6 +8636,19 @@ check "passes" "$(is "$status" 0)"
 check "  and names neither as a filter" \
   "$(is "$(contains "$out" "gated on filter \(requested_jobs\|refusal\)")" false)"
 
+echo "case: a job testing the scope step's same_head_run is gated on no filter"
+# Rules 2 and 3 read same_head_run, one of the scope step's request outputs (plan of INFRA-7844, D2
+# "Rule 19, rules 2 and 3, and the classes"), as no filter's verdict: lint here carries the skip
+# term, as ci.yaml's lint does. Negative control: the rules without same_head_run among those
+# outputs, which name it as a filter the gates do not declare.
+root=$(fixture same-head-run-no-filter)
+same_head_output "$root"
+replace "$root/.github/workflows/ci.yaml" "    if: \${{ (github.event_name != 'merge_group'" \
+  "    if: \${{ !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group'"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  and names same_head_run as no filter" "$(is "$(contains "$out" "gated on filter same_head_run")" false)"
+
 # Rules 28 and 29 read ci.yaml, the workflows its jobs call and the producers file, and run the job
 # graph the scope step's selector runs (ci-job-graph.jq). Their cases run the two rules alone, as
 # the check's main() runs them, over a tree that holds a copy of ci.yaml with one change, links to
@@ -8761,6 +8866,28 @@ refused_by "$root" unguarded-exempt \
   "job unguarded-exempt's \`if:\` starts on a dispatch by the dispatch term with its own id alone" \
   "with no skip guard for dispatch-browser" "$rule29_list"
 
+echo "case: rule 29 passes guarded-exempt, the skip guard on a job of its own needs:"
+# dispatch-browser-report's form (Decision 13 of dispatch://INFRA-7843): unguarded-exempt above
+# with the skip guard on its caller, so it is skipped wherever dispatch-browser is, the release
+# comparison among them. unguarded-exempt is its negative control.
+root=$(rules_root guarded-exempt)
+with_jobs "$root" "$(job_block guarded-exempt "[changes, dispatch-browser]" "\${{ !cancelled() && $(id_term guarded-exempt) && needs.dispatch-browser.result != 'skipped' && $rerun }}")" \
+  "$exempt_text" "$exempt_text"$'      "guarded-exempt",\n'
+request_rules "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+
+echo "case: rule 29 refuses outside-guard, a skip guard on a job outside its needs:"
+# guarded-exempt with the guard of dispatch-browser-pr-report copied in: dispatch-browser-pr is no
+# need of it, so GitHub reads that result as empty and the guard holds where dispatch-browser was
+# skipped.
+root=$(rules_root outside-guard)
+with_jobs "$root" "$(job_block outside-guard "[changes, dispatch-browser]" "\${{ !cancelled() && $(id_term outside-guard) && needs.dispatch-browser-pr.result != 'skipped' && $rerun }}")" \
+  "$exempt_text" "$exempt_text"$'      "outside-guard",\n'
+refused_by "$root" outside-guard \
+  "job outside-guard's \`if:\` holds \`needs.dispatch-browser-pr.result != 'skipped'\`, and dispatch-browser-pr is no job of its \`needs:\` (changes, dispatch-browser)" \
+  "$rule29_list"
+
 echo "case: rule 29 refuses release-report, naming the release comparison"
 root=$(rules_root release-report)
 with_jobs "$root" "$(job_block release-report "[changes, dispatch-two-builds]" "\${{ $(id_term release-report) }}")" \
@@ -8803,6 +8930,74 @@ echo '{"after-no-dispatch": ["no-dispatch"]}' > "$root/.github/wait-in-place-pro
 refused_by "$root" producer-only \
   "job after-no-dispatch is refused on a request only through .github/wait-in-place-producers.yaml: its closure holds no-dispatch"
 check "producer-only: and rule 28 passes its wait step and entry" "$(is "$(has "$out" "waits in place for")" false)"
+
+# The skip term (plan of INFRA-7844, D3 "What a skip starts"): `!needs.changes.outputs.same_head_run`
+# on lint and priority-conflicts, which run on every non-draft run, keeps a skip run from starting
+# them. skip_term_on <root> <job>...: the root's ci.yaml with that term opening the `if:` of each
+# job that lacks it, and the changes job's output same_head_run (its one value) where it has none.
+skip_term_on() {
+  python3 - "$1/.github/workflows/ci.yaml" "${@:2}" <<'PY'
+import re
+import sys
+
+path, jobs = sys.argv[1], sys.argv[2:]
+lines = open(path).read().split("\n")
+term = "!needs.changes.outputs.same_head_run"
+for job in jobs:
+    start = lines.index(f"  {job}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.fullmatch(r"  [A-Za-z0-9_-]+:\s*", lines[i])), len(lines))
+    at = next(i for i in range(start + 1, end) if lines[i].startswith("    if: "))
+    if term not in lines[at]:
+        lines[at] = lines[at].replace("${{ ", "${{ " + term + " && ", 1)
+if not any(re.match(r"\s{6}same_head_run:", line) for line in lines):
+    lines.insert(lines.index("    outputs:") + 1, "      same_head_run: ${{ steps.scope.outputs.same_head_run }}")
+open(path, "w").write("\n".join(lines))
+PY
+}
+# conjunct_on <root> <job> <conjunct>: the root's ci.yaml with <conjunct> added to the `if:` of <job>.
+conjunct_on() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" <<'PY'
+import re
+import sys
+
+path, job, conjunct = sys.argv[1:]
+lines = open(path).read().split("\n")
+start = lines.index(f"  {job}:")
+at = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("    if: "))
+head, _, tail = lines[at].rpartition(" }}")
+lines[at] = f"{head} && {conjunct} }}}}{tail}"
+open(path, "w").write("\n".join(lines))
+PY
+}
+
+echo "case: rule 29 accepts the skip term on lint and priority-conflicts"
+# Negative controls: the rule as it stands at the base, which refuses the term as no form of its
+# list; and the term on a job that does not need changes, which the next case holds refused.
+root=$(rules_root skip-term)
+skip_term_on "$root" lint priority-conflicts
+request_rules "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+
+echo "case: rule 29 refuses the skip term on a job that does not need changes"
+# skip-no-changes needs ci-images alone, so needs.changes reads nothing there. Negative control: a
+# rule that accepts the term on any job, which passes it.
+root=$(rules_root skip-no-changes)
+with_jobs "$root" "$(job_block skip-no-changes ci-images "\${{ needs.changes.outputs.skip_no_changes == 'true' && !needs.changes.outputs.same_head_run && $rerun }}")" \
+  "$outputs_text" "$outputs_text$(flag_output skip_no_changes)"$'\n'
+skip_term_on "$root"
+refused_by "$root" skip-no-changes "job skip-no-changes's \`if:\`" "\`!needs.changes.outputs.same_head_run\`" \
+  "does not need changes"
+
+echo "case: rule 29 refuses another test of same_head_run on lint, one a skip run passes"
+# needs.changes.outputs.same_head_run != 'true' holds on a skip run, whose same_head_run is a run id,
+# so lint would start there. Negative control: a rule that accepts any conjunct naming
+# same_head_run, which passes it.
+root=$(rules_root same-head-not-true)
+skip_term_on "$root"
+conjunct_on "$root" lint "needs.changes.outputs.same_head_run != 'true'"
+refused_by "$root" same-head-not-true \
+  "job lint's \`if:\` holds the conjunct \`needs.changes.outputs.same_head_run != 'true'\`" "$rule29_list"
 
 # Rule 28: the producers file names, for each job, the producers its wait steps name. waits_for
 # <root> <producers> gives priority-conflicts' step, in ci.yaml's own text, the env that names them.

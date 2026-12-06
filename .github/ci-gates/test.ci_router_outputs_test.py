@@ -14,7 +14,9 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
     (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests"),
     (".github/wait-in-place-producers.yaml", "ci_router_outputs.py places it in its run root, and the inventory case "
                                              "walks each closure through it"),
-    (f"{SCRIPTS}/testdata/ci-scope/**", "the stand-in gh ci_router_outputs.py puts first on PATH and the pulls API "
+    (f"{SCRIPTS}/testdata/ci-replacement/**", "the stand-in gh ci_router_outputs.py puts first on PATH, the stand-in "
+                                              "classifier --classifier links, and the replaced run's answers they serve"),
+    (f"{SCRIPTS}/testdata/ci-scope/**", "the stand-in gh the first one hands every other call to and the pulls API "
                                         "answers it serves; the harness builds its own fixture jobs"),
     (".github/workflows/ci-job-*.yaml", "--steps, --all-steps and --concurrency read the jobs of the workflow each job of "
                                         "ci.yaml calls, and the inventory reads every step of each"),

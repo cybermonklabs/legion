@@ -1,0 +1,87 @@
+name: Merge one browser call's blob reports and read the merged report
+description: >-
+  The report of one call of .github/workflows/dispatch-browser.yaml: it downloads every leg's blob
+  report of that call, takes the newest attempt of each leg, merges them into one report, uploads
+  that report as <job>-report-<run attempt> and runs the four readings of it: the rows, the flake
+  rate, the legs that did not succeed and the row durations. Each caller's report job runs it
+  (ci.yaml's dispatch-browser-report, dispatch-browser-pr-report and dispatch-references-report,
+  and the nightly's dispatch-browser-report) after the job's own step "Read this run's jobs",
+  which writes the jobs list that readings one and three read. No verdict waits for it: each leg
+  of the call fails on its own failed row, its own output and the comparison of the shard legs'
+  row ids (.github/ci-notes/dispatch-browser.md#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them).
+  Each step carries a condition of its own, so a refused jobs read before the action skips none
+  of them. A composite step takes no timeout-minutes, so the job's limit bounds every one.
+
+inputs:
+  job:
+    description: >-
+      The id of the browser call whose report this makes, the job input that call passed to the
+      browser workflow: dispatch-browser, dispatch-browser-pr or dispatch-references. Every artifact
+      name of the call starts with it.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+    - uses: ./.github/actions/setup-bun
+      if: ${{ !cancelled() }}
+    - name: Install the workspace
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: bun install --frozen-lockfile
+    # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
+    - name: Download every leg's blob report
+      id: download-blobs
+      if: ${{ !cancelled() }}
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        pattern: ${{ inputs.job }}-blob-*
+        path: ${{ runner.temp }}/blobs
+    # why: .github/ci-notes/dispatch-browser.md#why-a-refused-blob-download-is-reported-as-a-refused-read
+    - name: Report a refused blob download as a refused read
+      if: ${{ !cancelled() && steps.download-blobs.conclusion == 'failure' }}
+      shell: bash
+      run: .github/scripts/dispatch-browser-run-reads.sh blobs-refused
+    # why: .github/ci-notes/dispatch-browser.md#why-only-the-newest-attempt-of-each-leg-is-merged
+    - name: Take the newest attempt of each leg's blob report
+      id: select-blobs
+      if: ${{ !cancelled() && steps.download-blobs.conclusion == 'success' }}
+      shell: bash
+      run: .github/scripts/dispatch-browser-latest-blobs.sh "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" "${{ inputs.job }}"
+    # why: .github/ci-notes/dispatch-browser.md#what-the-merged-reports-three-outputs-are-for
+    - name: Merge the legs' blob reports into one report
+      if: ${{ !cancelled() && steps.select-blobs.conclusion == 'success' }}
+      shell: bash
+      working-directory: packages/dispatch
+      run: |
+        "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-merge-reports.sh"
+    - name: Upload the merged report
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: ${{ inputs.job }}-report-${{ github.run_attempt }}
+        path: |
+          ${{ runner.temp }}/report-html
+          ${{ runner.temp }}/report.json
+        if-no-files-found: ignore
+    # why: .github/ci-notes/dispatch-browser.md#why-each-reading-goes-to-the-step-summary-and-to-the-log
+    - name: Reading one, the rows
+      if: always()
+      shell: bash
+      run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}"
+    # why: .github/ci-notes/dispatch-browser.md#why-reading-two-reads-the-merged-report-alone
+    - name: Reading two, the flake rate
+      if: always()
+      shell: bash
+      run: .github/scripts/dispatch-browser-reading-flake-rate.sh
+    # why: .github/ci-notes/dispatch-browser.md#why-a-leg-that-exits-red-with-no-failed-row-is-named-apart
+    - name: Reading three, the leg exits with no failed row
+      if: always()
+      shell: bash
+      run: .github/scripts/dispatch-browser-reading-leg-exits.sh
+    # why: .github/ci-notes/dispatch-browser.md#what-reading-four-measures-and-which-rows-it-reads
+    - name: Reading four, the row durations
+      if: always()
+      shell: bash
+      run: .github/scripts/dispatch-browser-reading-row-durations.sh

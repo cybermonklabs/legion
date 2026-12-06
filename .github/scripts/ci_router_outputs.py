@@ -17,10 +17,13 @@ hands it runs: the harness holds each test-job step gated on the one list of mat
 running exactly when its own filter matched
 (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and also prints a
 `job <id>=<true|false>` row for each job of the called workflow whose `if:` reads an input filled
-from the changes job. With --jobs it evaluates every top-level job of the workflow in `needs:`
+from the changes job; for a job that calls no workflow, --steps reads the job's own `if:` and each
+of its steps. With --jobs it evaluates every top-level job of the workflow in `needs:`
 order and prints the id of each job that starts; with --run-name it evaluates the workflow's
-`run-name`; and with --step-limits it prints the changes job's timeout, each of its steps that
-runs with that step's own, and their sum
+`run-name`; with --concurrency the top-level group of any workflow file, `tests-closed.yaml`'s
+among them; with --caller <job> and --step-env or --step-if one step of the workflow that job calls;
+and with --step-limits it prints the changes job's timeout, each of its steps that runs with that
+step's own, and their sum
 (.github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
@@ -29,36 +32,51 @@ a step's `if:`, `env:` and `with:` are evaluated when it starts, over the output
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
 step that carries an `id` runs in bash inside a run root built once per invocation (this script's
 own `.github/scripts`, the workflow under test as `.github/workflows/ci.yaml`, a producers file
-at `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git` at `--checkout-sha`, and a
-stand-in `gh` first on `PATH`) with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_NAME,
-GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, RUNNER_TEMP and GITHUB_OUTPUT set, and its
-outputs are what it wrote there in either `name=value` or `name<<DELIM` form. Three steps it models
-instead of running: the `filter` step's outputs are the verdicts given and the list below; the
+at `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git` at `--checkout-sha`, the event's
+payload at `_event.json`, and the stand-in `gh` testdata/ci-replacement/gh first on `PATH`, which
+hands every call it does not answer to testdata/ci-scope/gh) with its `env:` and GITHUB_EVENT_NAME,
+GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_REF_NAME, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT,
+GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, RUNNER_TEMP and
+GITHUB_OUTPUT set, and its outputs are what it wrote there in either `name=value` or `name<<DELIM`
+form. The payload holds what the expressions read of the event: on a workflow_dispatch `inputs`
+(every declared input, as `github.event.inputs` gives it) and `ref`, on a pull request `number`
+and `pull_request`, on a merge group `merge_group` (`base_sha`, `head_sha`, `head_ref`), and
+`repository` on every event. Three steps it models
+instead of running: the `filter` step's outputs are the verdicts given and the list below, or
+under --history the verdicts the Git history gives; the
 `base` step's `sha` is the --base given, since that step fetches main's history to find it; and
 the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
 falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
-job and step runs, here, under --jobs, under --steps and under --step-limits. It evaluates the
-subset of GitHub's expression language those use:
+job and step runs, here, under --jobs, under --steps, under --step-if and under --step-limits. It
+evaluates the subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
 `github.sha`, `github.run_id`, `github.run_attempt`, `github.token`, `github.repository`,
 `github.repository_owner`, `github.event.pull_request.number`, `github.event.pull_request.draft`,
 `github.event.pull_request.labels.*.name`, `github.event.pull_request.base.sha`,
-`github.event.merge_group.base_sha`, `runner.temp` (the
+`github.event.pull_request.head.sha` (--pull-head), `github.event.merge_group.base_sha` (--base),
+`github.event.merge_group.head_sha` (--sha) and `github.event.merge_group.head_ref` (the ref), each
+null on any other event, `github.event.inputs.<name>` (a declared workflow_dispatch input as text,
+a boolean as 'true' or 'false'; null on any other event), `runner.temp` (the
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
 workflow_dispatch input this workflow declares, and under --steps an input of the called
 workflow), `steps.<id>.outputs.<name>`, `steps.<id>.outputs` and `steps.<id>.outcome`, and under
 --jobs and --steps
-`needs.<job>.result`, `needs.<job>.outputs.<name>` and `needs.<job>`; `!`, `==`, `!=`, `&&`,
-`||` and parentheses; the functions `contains`, `toJSON` and `format`; and in job and step `if:`
+`needs.<job>.result`, `needs.<job>.outputs.<name>` and `needs.<job>`; a property read as
+`a.b['c']` is the read `a.b.c`, and a property of a value a call or parentheses gave
+(`fromJSON(x).name`, `fromJSON(x)[0]`) is found as GitHub finds one, null where the value holds
+none; `!`, `==`, `!=`, `&&`,
+`||` and parentheses; the functions `contains`, `toJSON`, `fromJSON` and `format`; and in job and
+step `if:`
 conditions the status functions `always()`, `cancelled()`, `success()` and `failure()`, with
 GitHub's implicit `success()` when an `if:` holds no status function. `&&` and `||` yield
 an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare
 strings without regard to case, `contains` of an array asks whether an element equals the item,
-and `contains` of a string whether it holds the item, without regard to case. `format` is
+and `contains` of a string whether it holds the item, without regard to case. `fromJSON` reads its
+text as JSON and refuses text that is none, as GitHub fails the expression. `format` is
 GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}` the one
 after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past the
-arguments given, is refused. The paths-filter
+arguments given, is refused. A property of null reads as null. The paths-filter
 step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
 filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
 An output a step of the changes job did not write, or a `needs.<job>.outputs.<name>` that job did
@@ -66,31 +84,80 @@ not publish, is empty, as GitHub reads one. Anything else, an unknown function o
 not model, is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
-  [--checkout-sha <sha>] [--run-id <id>] [--run-attempt <n>] [--draft] [--base <sha>]
-  [--pull-base <sha>] [--producers <file>] [--pulls <file>] [--pull <file>] [--pulls-fail]
-  [--pull-fail] [--gh-log <file>] [--input <name>=<value>]... [--label <name>]...
-  [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
+  [--checkout-sha <sha>] [--run-id <id>] [--run-attempt <n>] [--actor <login>]
+  [--triggering-actor <login>] [--draft] [--base <sha>] [--pull-base <sha>] [--pull-head <sha>]
+  [--producers <file>] [--pulls <file>] [--pull <file>] [--pulls-fail] [--pull-fail]
+  [--replaced-run <file>] [--replaced-run-fail] [--replaced-jobs <file>] [--replaced-jobs-fail]
+  [--work-record <file>] [--work-record-fail] [--pull-request-runs <dir>] [--classifier <file>]
+  [--gh-log <file>] [--input <name>=<value>]... [--label <name>]...
+  [--verdict <filter>=<value>]... [--verdicts <true|false>] [--history <repository>]
+  [--step-outputs <id>=<file>]...
   [--fail-step <step> [--kept-outputs <names|none>]] [--no-outputs] [--changes-result <result>]
   [--filter-step | --generate-step | --concurrency | --run-name | --step-env <step name>
-   | --steps <job> | --all-steps <job> | --jobs | --step-limits] [--job <id>]
+   | --step-if <step name> | --steps <job> | --all-steps <job> | --jobs | --step-limits] [--job <id>]
+  [--caller <job>]
        ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
 the changes job's filters, which it computes when it runs (.github/scripts/ci-filters-generate.sh)
 and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
-verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref (on
+verdict (default true); --verdict overrides one. --history <repository> computes the verdicts
+instead, refusing --verdict and --verdicts beside it: when the filter step starts, its `with:` is
+evaluated, and the files `git diff --no-renames --name-only <base> <ref>` names in that
+repository are matched against each filter's patterns of --filters by ci_filter_coverage.py's
+PathsFilter under the step's predicate-quantifier, as dorny/paths-filter v4.0.3 finds them with
+no API: on a merge group an empty `base` and `ref` are the event's base_sha and head_sha, an empty
+`ref` is otherwise github.ref and an empty `base` main, each loses refs/heads/ or refs/tags/, and a
+`base` that is no 40-character SHA is diffed from its merge base with the ref (`<base>...<ref>`);
+a base of HEAD or equal to the ref, a pull-request event (where the action lists the pull
+request's files through the API) and a filter that is no list of patterns are refused (the
+History class says what it reads). --ref defaults to a pull request's merge ref (on
 pull_request and pull_request_review, whose payload carries the pull request as well), the
 queue's branch, or refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's
-`github.run_id`, to eleven 1s; --run-attempt, `github.run_attempt`, to 1; --draft sets
-`github.event.pull_request.draft` to true (default false); --checkout-sha sets the run root's
-detached `.git/HEAD` (default --sha). --producers names the file placed at
+`github.run_id`, to eleven 1s; --run-attempt, `github.run_attempt`, to 1; --actor sets a `run:`
+step's GITHUB_ACTOR (default `stand-in-actor`, no actor any check accepts) and
+--triggering-actor its GITHUB_TRIGGERING_ACTOR (default the actor, as on a run's first attempt);
+neither is a context an expression may read; --draft sets
+`github.event.pull_request.draft` to true (default false); --pull-head sets
+`github.event.pull_request.head.sha` on a pull request (default forty 2s); --checkout-sha sets the
+run root's detached `.git/HEAD` (default --sha). --producers names the file placed at
 `.github/wait-in-place-producers.yaml` in the run root (default the file in the tree of <workflow>,
 else this script's own repository's, else `{}`, as at f3f6e061, which has none). --pulls, --pull,
---pulls-fail, --pull-fail and --gh-log configure the stand-in `gh` (testdata/ci-scope/gh) first on
-`PATH` for `run:` steps: --pulls answers the open-pulls list (default `[]`), --pull a direct read of
+--pulls-fail, --pull-fail and --gh-log configure testdata/ci-scope/gh, behind the stand-in gh,
+for `run:` steps: --pulls answers the open-pulls list (default `[]`), --pull a direct read of
 `pulls/<n>`, --pulls-fail and --pull-fail fail that read as gh does on a refused one (the captured
 404), and --gh-log appends the arguments of each call, one call a line, to <file>; a CI_SCOPE_GH_*
 variable in this process's environment reaches that gh as well (its header lists them), and a
-refused read costs no wait (GH_RETRY_SECONDS is 0 in a step's environment). --base is the commit
+refused read costs no wait (GH_RETRY_SECONDS is 0 in a step's environment). The flags below
+configure testdata/ci-replacement/gh itself (its header gives each route and how it answers),
+each naming a file or directory whose path it resolves:
+  --replaced-run <file>       a run object (`gh api repos/<o>/<r>/actions/runs/<id>`), answering
+                              the read of the run whose id is its own `id`; another id reads 404
+  --replaced-jobs <file>      a jobs file, one JSON array of job objects, answering every
+                              `repos/<o>/<r>/actions/runs/<id>/jobs` read
+  --work-record <file>        an artifacts list (`repos/<o>/<r>/actions/runs/<id>/artifacts`),
+                              answered through the query's `name=`; the zip an artifact's
+                              archive_download_url reads holds every file of the directory
+                              `zip-<artifact id>` beside the list, and reads 404 without one
+  --pull-request-runs <dir>   a case's answers about a pull request and its runs:
+                              `pull-<k>.json` the k-th answered read of `pulls/<n>`;
+                              `snapshot-<k>/<status>.json` the k-th answered runs list of a live
+                              status (requested, queued, pending, waiting, in_progress);
+                              `completed.json` the runs list of status completed; `head.json` a
+                              runs list with no status (the runs at a head); `run-<id>.json`;
+                              `jobs-<id>.json` (a jobs file); `cancel-<id>.http` the HTTP answer of
+                              each force-cancel of run <id> (a force-cancel with no file exits 2);
+                              `compare-<base>...<head>.json`; and beside any of them a `.refused`
+                              file in place of the `.json` for a read refused at every attempt.
+                              A refused read is not counted, so it stays refused; the counters live
+                              in the run root's `_gh_state` (CI_RUNS_GH_STATE), fresh each call
+  --replaced-run-fail, --replaced-jobs-fail, --work-record-fail
+                              refuse every read of that kind as gh does on a refused one (the
+                              captured 404), as --pulls-fail does
+--classifier <file> makes the run root's `.github/scripts` a directory of links to this script's
+own, where `ci-ok-replace.sh` is the stand-in classifier testdata/ci-replacement/ci-ok-replace.sh,
+which answers `classify <jobs file> <job name>` from <file>, one JSON object of job name to class,
+and exits 1 for a name it does not hold; CI_REPLACEMENT_CLASSIFY_LOG in this process's environment
+reaches it. --base is the commit
 the run is measured against, forty 3s by default: a merge group's base, or the commit the `base`
 step finds - the first parent of a pull request's merge commit, the merge base with main on a
 dispatch. --pull-base is the pull request event's own base.sha, --base by default, which is older
@@ -110,28 +177,44 @@ setup). --filter-step prints whether the filter step
 runs and the `base`, `ref` and `filters` it is handed when it starts; --generate-step prints the
 CI_FILTERS_BASE the filter generation step is handed when it starts, its whole `env:` evaluated
 there; --step-env prints, as one JSON object, the whole `env:` of the changes job's step of that
-name, evaluated when it starts, and refuses a step that is skipped; --concurrency prints the
-workflow's concurrency `group` and `cancel-in-progress`, and with `--job <id>` also prints
-`job.<called_id>.group` and `job.<called_id>.cancel-in-progress` for each job with a `concurrency:`
-of its own in the workflow `<id>` calls; --run-name prints the workflow's `run-name` evaluated
-(empty when it has none). --step-limits prints `job changes: timeout-minutes=<n>` with the job's
-JOB_TIMEOUT_MINUTES beside it, both evaluated before any step starts; then
-`step <label>: timeout-minutes=<n>` for each step of the changes job that runs, in order, with its
-STEP_TIMEOUT_MINUTES beside it where it sets one, both evaluated when the step starts (its label is
-its id, else its name, else the action it uses without its ref, else its `run:`'s first line);
-then `sum=<n>`, those steps' timeout-minutes added up. A step its `if:` skips takes no time, so it
-is neither printed nor counted. The job, or a step that runs, with no timeout-minutes, or one that
-evaluates to no number, is refused, and so is --step-limits beside --no-outputs. --steps <job>
-prints instead, for the workflow that job of <workflow>
-calls, `job <id>=<true|false>` for each called job whose `if:` reads an input the caller fills from
-the changes job and `<step>=<true|false>` for each step of a running called job whose `if:` reads
-such an input, with that job's `with:` evaluated over those outputs and needs.changes.result
-(default success). --all-steps <job> prints, for <job> and each job of the workflow it calls that
-the caller runs, one row per step, literal matrix combination, course (passing, failed, cancelled)
-and assignment of each free read (`steps.<id>.outcome`, `.conclusion` and `.outputs.<name>`,
-`needs.<job>.result` and `.outputs.<name>`, `vars.<name>`, `job.<name>`), as
-`<called job>[<matrix values>]/<step>[<assignment>]=true|false`, with the called job's own `if:`
-among the rows (`<called job>/<job>[<assignment>]=true|false`). --jobs evaluates every top-level
+name, evaluated when it starts, and refuses a step that is skipped; --step-if prints `true` or
+`false`, whether the changes job's step of that name runs. --caller <job>, a job of <workflow> that
+calls a workflow of this repository, makes --step-env and --step-if read instead the step of that
+name of the job of the called file that this caller runs, with the caller's `with:` evaluated over
+the changes job's outputs as its inputs, as --steps reads that file; that job's earlier steps are
+read as walk_steps says (each that runs passed and wrote no output), the caller's own `if:` is not
+read (--jobs says whether it starts), and --caller is refused without one of the two, as is a step
+no job of the file holds or two jobs the caller runs both hold. --concurrency prints the
+workflow's concurrency `group` and `cancel-in-progress`, and `queue` where the workflow sets one,
+for any workflow file (one with no changes job needs no --filters); with `--job <id>` it also
+prints `job.<called_id>.group`, `job.<called_id>.cancel-in-progress` and, where set,
+`job.<called_id>.queue` for each job with a `concurrency:` of its own in the workflow `<id>` calls;
+a `concurrency:` that is a string is a group that never cancels. --run-name prints the workflow's
+`run-name` evaluated (empty when it has none). --step-limits prints
+`job changes: timeout-minutes=<n>` with the job's JOB_TIMEOUT_MINUTES beside it, both evaluated
+before any step starts; then `step <label>: timeout-minutes=<n>` for each step of the changes job
+that runs, in order, with its STEP_TIMEOUT_MINUTES beside it where it sets one, both evaluated when
+the step starts (its label is its id, else its name, else the action it uses without its ref, else
+its `run:`'s first line); then `sum=<n>`, those steps' timeout-minutes added up. A step its `if:`
+skips takes no time, so it is neither printed nor counted. The job, or a step that runs, with no
+timeout-minutes, or one that evaluates to no number, is refused, and so is --step-limits beside
+--no-outputs. --steps <job> prints instead, for the workflow that
+job of <workflow> calls, `job <id>=<true|false>` for each called job whose `if:` reads an input the
+caller fills from the changes job and `<step>=<true|false>` for each step of a running called job
+whose `if:` reads such an input, with that job's `with:` evaluated over those outputs and
+needs.changes.result (default success). For a <job> that calls no workflow, --steps prints
+`job <job>=<true|false>`, its own `if:` read as --jobs reads it (each needed job's result as --jobs
+gives it, success where it starts and skipped where it does not), then every step of it in order
+as `<step>=<true|false>`, each named as --all-steps names it: the steps of changes as this script
+ran them, any other job's on the course on which each step before it that ran passed and wrote no
+output, and none in a job that does not run. --all-steps <job> prints, for <job> and each job of
+the workflow it calls that the caller runs, one row per step, literal matrix combination, course
+(passing, failed, cancelled) and assignment of each free read (`steps.<id>.outcome`,
+`.conclusion` and `.outputs.<name>`, `needs.<job>.result` and `.outputs.<name>`, `vars.<name>`,
+`job.<name>`), as `<called job>[<matrix values>]/<step>[<assignment>]=true|false`, with each
+job's own `if:` among the rows (`<called job>/<job>[<assignment>]=true|false`), an inline job's
+as well, read with each needed job's result and outputs as --jobs gives them rather than as free
+reads, and no step of a job whose `if:` is false in every row. --jobs evaluates every top-level
 job of <workflow> in `needs:` order (with `failure()` read over the job's whole `needs:` closure)
 and prints the id of each job that starts, one per line. --held-back prints, one per line, the
 outputs a pull request holds back, the slow suites'. It finds each by the bare
@@ -162,10 +245,16 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from ci_ok_classes import classes  # noqa: E402
 
+# The stand-in gh and the stand-in classifier the run root puts in place of GitHub and of
+# INFRA-7845's ci-ok-replace.sh (testdata/ci-replacement/README.md says what each answers).
+STAND_INS = SCRIPT_DIR / "testdata" / "ci-replacement"
+
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
   | (?P<number>-?\d+(?:\.\d+)?)
   | (?P<op>==|!=|&&|\|\||!|\(|\)|,)
+  | (?P<index>\[\s*(?:'(?:[^']|'')*'|\d+|\*)\s*\])
+  | (?P<prop>\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))
   | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
 )""", re.X)
 
@@ -176,15 +265,19 @@ class Refused(Exception):
 
 # The contexts an expression may read, whole: the event's name, the run's ref, commit and id, the
 # run attempt, token, repository and repository owner, the pull request's number, draft flag, label
-# names and base commit, the merge group's base commit, the runner's temporary directory, an input,
-# and a step's outputs or one of them, or its outcome; and under --jobs and --steps a needed job's
-# result and outputs, which only those modes' contexts hold. A read of anything else,
+# names, base commit and head commit, the merge group's base commit, head commit and head ref, a
+# workflow_dispatch input as the event carries it (`github.event.inputs.<name>`, or
+# `github.event.inputs['<name>']`, which reads the same), the runner's temporary directory, an
+# input, and a step's outputs or one of them, or its outcome; and under --jobs and --steps a needed
+# job's result and outputs, which only those modes' contexts hold. A read of anything else,
 # `github.event.pull_request` or `github.event` as a whole among them, is refused.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id"
                       r"|github\.run_attempt|github\.token|github\.repository|github\.repository_owner"
                       r"|github\.event\.pull_request\.number|github\.event\.pull_request\.labels\.\*\.name"
-                      r"|github\.event\.pull_request\.draft"
+                      r"|github\.event\.pull_request\.draft|github\.event\.pull_request\.head\.sha"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|github\.event\.merge_group\.head_sha|github\.event\.merge_group\.head_ref"
+                      r"|github\.event\.inputs\.[A-Za-z0-9_-]+"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
@@ -303,7 +396,7 @@ class Evaluator:
         if value == "(":
             inner = self.either()
             self.take(")")
-            return inner
+            return self.property_of(inner)
         if kind == "string":
             return value[1:-1].replace("''", "'")
         if kind == "number":
@@ -314,11 +407,41 @@ class Evaluator:
             if value == "null":
                 return None
             if self.peek() == "(":
-                return self.call(value)
-            if not self.modelled.fullmatch(value):
-                raise Refused(f"context {value} is outside the modelled contexts")
-            return self.lookup(value)
+                return self.property_of(self.call(value))
+            # `a.b['c']` and `a.b.c` are one read, checked and looked up as `a.b.c`.
+            parts = value.split(".") + self.postfix()
+            path = ".".join(parts)
+            if not self.modelled.fullmatch(path):
+                raise Refused(f"context {path} is outside the modelled contexts")
+            return self.lookup_parts(parts, path)
         raise Refused(f"cannot read {value!r} here")
+
+    def postfix(self):
+        """The property names of the `.name` and `['name']` (or `[0]`) accesses that follow."""
+        parts = []
+        while self.at < len(self.items) and self.items[self.at][0] in ("prop", "index"):
+            kind, value = self.take()
+            if kind == "prop":
+                parts.append(value[1:])
+            else:
+                inner = value[1:-1].strip()
+                parts.append(inner[1:-1].replace("''", "'") if inner.startswith("'") else inner)
+        return parts
+
+    def property_of(self, value):
+        """A value a call or parentheses gave, with the property accesses after it applied as GitHub
+        applies them: a property is found in any case, an element by its index, and a property of
+        null, or one an object does not hold, is null."""
+        for part in self.postfix():
+            if part == "*":
+                raise Refused("a `*` filter after a call or parentheses is not modelled")
+            if isinstance(value, dict):
+                value = next((v for k, v in value.items() if str(k).lower() == part.lower()), None)
+            elif isinstance(value, list) and part.isdigit():
+                value = value[int(part)] if int(part) < len(value) else None
+            else:
+                value = None
+        return value
 
     def call(self, function):
         self.take("(")
@@ -339,20 +462,31 @@ class Evaluator:
             return text_of(item).lower() in text_of(search).lower()
         if function == "tojson" and len(args) == 1:
             return json.dumps(args[0], indent=2)
+        if function == "fromjson" and len(args) == 1:
+            # GitHub fails the expression on text that is no JSON, so this refuses it.
+            try:
+                return json.loads(text_of(args[0]))
+            except json.JSONDecodeError as error:
+                raise Refused(f"fromJSON of {text_of(args[0])!r} is no JSON: {error}") from None
         if function == "format":
             return formatted(args[0], args[1:])
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
 
     def lookup(self, path):
-        parts = path.split(".")
+        return self.lookup_parts(path.split("."), path)
+
+    def lookup_parts(self, parts, path):
         value = self.context
         for at, part in enumerate(parts):
             if part == "*":
                 if not isinstance(value, list):
                     raise Refused(f"{'.'.join(parts[:at])} is no array in {path}")
-                rest = ".".join(parts[at + 1:])
-                return [Evaluator(element, self.status, self.modelled).lookup(rest) if rest else element for element in value]
-            if isinstance(value, Skipped):
+                rest = parts[at + 1:]
+                return [Evaluator(element, self.status, self.modelled).lookup_parts(rest, path) if rest else element
+                        for element in value]
+            # A property of null is null, as GitHub reads one: `github.event.inputs.<name>` on any
+            # event but workflow_dispatch, whose payload carries no inputs.
+            if isinstance(value, Skipped) or value is None:
                 return None
             # A property is found in any case, as GitHub's context dictionaries find it.
             key = next((k for k in value if str(k).lower() == part.lower()), None) if isinstance(value, dict) else None
@@ -510,14 +644,22 @@ def parse_github_output(text, where, allow_incomplete=False):
 class RunRoot:
     """Lazy per-invocation fixture root for `run:` steps of the changes job:
     `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, the producers file at
-    `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and
-    `_bin/gh` stand-in on PATH. Built at most once per invocation."""
+    `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, the
+    event's payload at `_event.json` for GITHUB_EVENT_PATH, an empty `_gh_state` for the stand-in
+    gh's read counters (CI_RUNS_GH_STATE), and the stand-in `_bin/gh`
+    (testdata/ci-replacement/gh, which hands what it does not answer to testdata/ci-scope/gh) first
+    on PATH. With `classifier`, `.github/scripts` is a directory of links to each entry of this
+    script's own directory, but `ci-ok-replace.sh`, which links to the stand-in classifier
+    testdata/ci-replacement/ci-ok-replace.sh. Built at most once per invocation."""
 
-    def __init__(self, workflow, producers, checkout_sha, gh_env):
+    def __init__(self, workflow, producers, checkout_sha, gh_env, runner_env, event_payload, classifier=False):
         self.workflow = Path(workflow).resolve()
         self.producers = Path(producers).resolve() if producers else None
         self.checkout_sha = checkout_sha
         self.gh_env = gh_env
+        self.runner_env = runner_env
+        self.event_payload = event_payload
+        self.classifier = classifier
         self._stack = ExitStack()
         self._root = None
         self._bin_dir = None
@@ -531,7 +673,15 @@ class RunRoot:
         workflows_dir = github_dir / "workflows"
         workflows_dir.mkdir(parents=True)
         shutil.copyfile(self.workflow, workflows_dir / "ci.yaml")
-        os.symlink(SCRIPT_DIR, github_dir / "scripts")
+        if self.classifier:
+            scripts_dir = github_dir / "scripts"
+            scripts_dir.mkdir()
+            for entry in SCRIPT_DIR.iterdir():
+                if entry.name != "ci-ok-replace.sh":
+                    os.symlink(entry, scripts_dir / entry.name)
+            os.symlink(STAND_INS / "ci-ok-replace.sh", scripts_dir / "ci-ok-replace.sh")
+        else:
+            os.symlink(SCRIPT_DIR, github_dir / "scripts")
         producers_dst = github_dir / "wait-in-place-producers.yaml"
         if self.producers is not None:
             shutil.copyfile(self.producers, producers_dst)
@@ -548,9 +698,11 @@ class RunRoot:
         (git_dir / "objects").mkdir(parents=True)
         (git_dir / "refs").mkdir(parents=True)
         (git_dir / "HEAD").write_text(f"{self.checkout_sha}\n", encoding="utf-8")
+        (root / "_event.json").write_text(json.dumps(self.event_payload, indent=2) + "\n", encoding="utf-8")
+        (root / "_gh_state").mkdir()
         bin_dir = root / "_bin"
         bin_dir.mkdir()
-        stand_in_gh = SCRIPT_DIR / "testdata" / "ci-scope" / "gh"
+        stand_in_gh = STAND_INS / "gh"
         if stand_in_gh.is_file():
             os.symlink(stand_in_gh, bin_dir / "gh")
         temp_dir = root / "_temp"
@@ -573,14 +725,19 @@ def run_step(step, env, context, run_root, allow_nonzero=False):
     child_env = {
         "PATH": path,
         "GITHUB_EVENT_NAME": github["event_name"],
+        "GITHUB_EVENT_PATH": str(root / "_event.json"),
         "GITHUB_REF": github["ref"],
         "GITHUB_REF_NAME": ref_name_of(github["ref"]),
         "GITHUB_SHA": github["sha"],
+        "GITHUB_RUN_ID": github["run_id"],
+        "GITHUB_RUN_ATTEMPT": github["run_attempt"],
         "GITHUB_REPOSITORY": github["repository"],
         "GITHUB_REPOSITORY_OWNER": github["repository_owner"],
         "RUNNER_TEMP": str(temp_dir),
         "TMPDIR": os.environ.get("TMPDIR", str(temp_dir)),
         "GH_RETRY_SECONDS": os.environ.get("GH_RETRY_SECONDS", "0"),
+        "CI_RUNS_GH_STATE": str(root / "_gh_state"),
+        **run_root.runner_env,
         **run_root.gh_env,
         **env,
     }
@@ -616,7 +773,88 @@ def match_fail_step(steps, target):
     return matches[0]
 
 
-def run_steps(job, context, filter_outputs, base, given, run_root, fail_step=None, kept_outputs=None):
+def filter_outputs_of(verdicts):
+    """The paths-filter step's outputs for these verdicts: each filter's verdict, and the action's own
+    list of the filters that matched, which it writes only while no filter has its name;
+    JSON.stringify writes it without spaces."""
+    outputs = dict(verdicts)
+    if "changes" not in verdicts:
+        outputs["changes"] = json.dumps([name for name, value in verdicts.items() if value == "true"],
+                                        separators=(",", ":"))
+    return outputs
+
+
+# dorny/paths-filter's git.isGitSha, and the events on which it reads a pull request's files through
+# the API (src/main.ts, getChangedFiles, at the pinned ceb8a2b8).
+GIT_SHA = re.compile(r"[a-z0-9]{40}")
+PULL_REQUEST_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_target")
+
+
+def short_name(ref):
+    """dorny/paths-filter's git.getShortName: a ref with refs/heads/ or refs/tags/ taken off."""
+    for prefix in ("refs/heads/", "refs/tags/"):
+        if ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
+
+
+class History:
+    """--history <repository>: the paths-filter step's verdicts from the files `git diff` names in
+    that repository, as dorny/paths-filter v4.0.3 (ceb8a2b8, src/main.ts getChangedFiles and
+    getChangedFilesFromGit, src/git.ts getChanges) finds them with no API, matched against each
+    filter of --filters by ci_filter_coverage.py's PathsFilter under the step's
+    predicate-quantifier (`some` when it names none). The step's `with:` is evaluated when it
+    starts. On a merge group an empty `base` is the event's base_sha and an empty `ref` its
+    head_sha; on any event an empty `ref` is github.ref and an empty `base` is main. Each ref loses
+    refs/heads/ or refs/tags/. A `base` of 40 hexadecimal characters is diffed as
+    `git diff --no-renames --name-only <base> <ref>`; any other `base` from its merge base with the
+    ref, `<base>...<ref>`. Refused: a `base` of HEAD (uncommitted changes), a pull-request event
+    (the action lists such a pull request's files through the API), a `base` equal to the ref
+    (the action reads a push's `before` there), and a filter that is no list of patterns."""
+
+    def __init__(self, repository, filters):
+        from ci_filter_coverage import PathsFilter
+        self.repository = repository
+        self.filters = filters
+        self.matcher = PathsFilter
+        for name, patterns in filters.items():
+            if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+                raise Refused(f"--history: filter {name} is no list of patterns")
+
+    def outputs(self, step, evaluator):
+        github = evaluator.context["github"]
+        with_ = {str(key): text_of(interpolate(value, evaluator)) for key, value in (step.get("with") or {}).items()}
+        base, ref = with_.get("base", ""), with_.get("ref", "")
+        if base == "HEAD":
+            raise Refused("--history: the filter step's base is HEAD, the working tree's changes, which no history holds")
+        if github["event_name"] in PULL_REQUEST_EVENTS:
+            raise Refused(f"--history: on a {github['event_name']} event the filter step lists the pull request's "
+                          "files through the API, not through git")
+        if github["event_name"] == "merge_group":
+            base = base or text_of(github["event"]["merge_group"]["base_sha"])
+            ref = ref or text_of(github["event"]["merge_group"]["head_sha"])
+        head = short_name(ref or github["ref"])
+        base = short_name(base or "main")
+        if GIT_SHA.fullmatch(base):
+            spec = [base, head]
+        elif base == head:
+            raise Refused(f"--history: the filter step's base {base} is its ref, where it reads a push's before")
+        else:
+            spec = [f"{base}...{head}"]
+        done = subprocess.run(["git", "-C", self.repository, "diff", "--no-renames", "--name-only", *spec],
+                              capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise Refused(f"--history: git diff {' '.join(spec)} in {self.repository} failed: {done.stderr.strip()}")
+        files = [line for line in done.stdout.splitlines() if line]
+        quantifier = with_.get("predicate-quantifier") or "some"
+        verdicts = {}
+        for name, patterns in self.filters.items():
+            matcher = self.matcher(patterns, quantifier)
+            verdicts[str(name)] = "true" if any(matcher.covers(file) for file in files) else "false"
+        return filter_outputs_of(verdicts)
+
+
+def run_steps(job, context, filter_outputs, base, given, run_root, fail_step=None, kept_outputs=None, history=None):
     """Each step of the job in order, as the runner takes them, its outputs into
     context["steps"] under its `id`: a step given with --step-outputs has those outputs, the
     filter, base and generate steps are modelled as the docstring above says, and any other `run:`
@@ -627,7 +865,8 @@ def run_steps(job, context, filter_outputs, base, given, run_root, fail_step=Non
     reader of a step's `env:` or `with:` reads them there and not after every step has run.
     When `fail_step` is named, that step runs (or is modelled), keeps its written outputs (filtered
     by `kept_outputs`), marks the job failed, and later steps are skipped unless their `if:` holds a
-    status function admitting a failed job."""
+    status function admitting a failed job. With `history`, the filter step's outputs are the
+    verdicts History computes when it starts, in place of `filter_outputs`."""
     steps = job.get("steps") or []
     fail_index = match_fail_step(steps, fail_step) if fail_step is not None else None
     job_failed = False
@@ -653,7 +892,7 @@ def run_steps(job, context, filter_outputs, base, given, run_root, fail_step=Non
             if step_id in given:
                 outputs = dict(given[step_id])
             elif step_id == "filter":
-                outputs = dict(filter_outputs)
+                outputs = history.outputs(step, evaluator) if history is not None else dict(filter_outputs)
             elif step_id == "base":
                 outputs = {"sha": base}
             elif step_id == "generate":
@@ -705,7 +944,7 @@ def minutes(value, evaluator, where):
     return number
 
 
-def step_label(step):
+def limit_label(step):
     """A step as --step-limits names it: its id, else its name, else the action it uses without
     its ref, else its `run:`'s first line."""
     for key in ("id", "name"):
@@ -730,7 +969,7 @@ def step_limits(job, context, started):
     for step, at_start, ran in started:
         if not ran:
             continue
-        label = step_label(step)
+        label = limit_label(step)
         evaluator = Evaluator(at_start)
         limit = minutes(step.get("timeout-minutes"), evaluator, f"step {label} of the changes job")
         total += limit
@@ -759,6 +998,27 @@ def dispatch_inputs(document, event, given):
         if event == "workflow_dispatch":
             inputs[name] = value == "true" if (declared[name] or {}).get("type") == "boolean" else value
     return inputs
+
+
+def event_inputs(inputs, event):
+    """`github.event.inputs`: on a workflow_dispatch each declared input as the event carries it,
+    as text (a boolean as 'true' or 'false'), and null on any other event."""
+    return {name: text_of(value) for name, value in inputs.items()} if event == "workflow_dispatch" else None
+
+
+def event_payload(context):
+    """The event's payload at GITHUB_EVENT_PATH, holding what the expressions read of the event: a
+    dispatch's inputs and ref, a pull request's number and pull request, a merge group's base,
+    head and ref, and the repository on every event."""
+    github = context["github"]
+    payload = {"repository": {"full_name": github["repository"], "default_branch": "main"}}
+    if github["event"]["inputs"] is not None:
+        payload.update(inputs=github["event"]["inputs"], ref=github["ref"])
+    if github["event"]["pull_request"]["number"] is not None:
+        payload.update(number=github["event"]["pull_request"]["number"], pull_request=github["event"]["pull_request"])
+    if github["event"]["merge_group"]["base_sha"] is not None:
+        payload["merge_group"] = github["event"]["merge_group"]
+    return payload
 
 
 def called_workflow_and_inputs(workflow, document, job_id, outputs, context, result):
@@ -809,6 +1069,110 @@ def steps_of(workflow, document, job_id, outputs, context, result):
             name = str(step.get("name") or step.get("id") or step.get("run", "")).strip()
             out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}")))
     return out
+
+
+def step_label(step, index):
+    """A step as --all-steps and --steps of an inline job name it: its name, else its position and
+    its id, its `uses:` or the first line of its `run:`."""
+    if step.get("name"):
+        return str(step["name"]).strip()
+    fallback = str(step.get("id") or step.get("uses") or step.get("run", "")).strip()
+    return f"step {index + 1}: {(fallback.splitlines() or [''])[0]}"
+
+
+def walk_steps(job, context, job_ran, where, stop=None):
+    """Each step of a job this script does not run (an inline job of the workflow other than
+    changes, or a job of a called workflow) in order, as (step, the context it starts in, whether it
+    runs), on the course on which every step before it passed: a step that ran reads as outcome
+    success, having written no output (any of its outputs reads empty), a skipped one as skipped,
+    and one that has not started as outcome null. Each `if:` is read by runs() with GitHub's
+    implicit success(). No step runs in a job that does not. Stops after the step `stop` picks."""
+    steps_context = {str(step["id"]): {"outputs": {}, "outcome": None}
+                     for step in job.get("steps") or [] if isinstance(step, dict) and step.get("id") is not None}
+    out = []
+    for index, step in enumerate(job.get("steps") or []):
+        step = step or {}
+        at_start = dict(context, steps=dict(steps_context))
+        ran = job_ran and runs(step, Evaluator(at_start, PASSING), f"step {index + 1} of {where}")
+        out.append((step, at_start, ran))
+        if step.get("id") is not None:
+            steps_context[str(step["id"])] = {"outputs": {} if ran else Skipped(), "outcome": "success" if ran else "skipped"}
+        if stop is not None and stop(step):
+            break
+    return out
+
+
+def caller_step(workflow, document, caller_id, outputs, context, result, name):
+    """--caller <job id> with --step-env or --step-if <name>: the step called <name> of the job of
+    the workflow `caller_id` calls that this caller runs, with the caller's `with:` as its inputs, as
+    steps_of reads that file: (the step, the context it starts in, whether it runs). A file two jobs
+    of the workflow call holds one job per caller, so the step of a job the caller does not run is
+    taken only when no job it runs holds one. The caller's own `if:` is not read (--jobs says whether
+    it starts). None, or two jobs the caller runs, holding the step is refused."""
+    called_path, called, passed, _ = called_workflow_and_inputs(workflow, document, caller_id, outputs, context, result)
+    base = dict(context, inputs=passed)
+
+    def named(step):
+        return str((step or {}).get("name", "")).strip() == name
+
+    found = []
+    for called_id, job in (called.get("jobs") or {}).items():
+        job = job or {}
+        if not any(named(step) for step in job.get("steps") or []):
+            continue
+        where = f"job {called_id} of {called_path.name}"
+        job_ran = runs(job, Evaluator(base, PASSING), where)
+        step, at_start, ran = walk_steps(job, base, job_ran, where, stop=named)[-1]
+        found.append((job_ran, called_id, step, at_start, ran))
+    if not found:
+        raise Refused(f"no job of {called_path.name}, which job {caller_id} calls, holds a step named {name!r}")
+    running = [entry for entry in found if entry[0]]
+    if len(running) > 1:
+        raise Refused(f"jobs {', '.join(entry[1] for entry in running)} of {called_path.name} each hold a step named "
+                      f"{name!r} and job {caller_id} runs each")
+    _, _, step, at_start, ran = (running or found)[0]
+    return step, at_start, ran
+
+
+def inline_needs(document, job_id, context, changes_ran, changes_result, values):
+    """The `needs` context of a job of the workflow as --jobs reads its `if:`, and whether it starts:
+    each needed job's result is the one --jobs gives it, success for a job that starts and skipped
+    for one that does not, and only changes publishes outputs."""
+    started_jobs, results, deps, _ = evaluate_jobs(document, context, changes_ran, changes_result, values)
+    needs = {dep: {"result": results[dep], "outputs": values if dep == "changes" and changes_ran else {}}
+             for dep in deps[job_id]}
+    return needs, job_id in started_jobs
+
+
+def inline_steps(document, job_id, context, changes_ran, changes_result, values, started):
+    """--steps <job> for a job of the workflow that calls no workflow: `job <id>=<true|false>`, its
+    own `if:` read as --jobs reads it (inline_needs), then each of its steps, in order, by
+    step_label. The steps of changes are the ones this script ran (run_steps); any other job's are
+    read by walk_steps."""
+    job = (document.get("jobs") or {})[job_id] or {}
+    if job_id == "changes":
+        ran_of = [entry[2] for entry in started] if started else [False] * len(job.get("steps") or [])
+        return [(f"job {job_id}", changes_ran)] + [
+            (step_label(step or {}, index), ran) for index, (step, ran) in enumerate(zip(job.get("steps") or [], ran_of))]
+    needs, job_ran = inline_needs(document, job_id, context, changes_ran, changes_result, values)
+    walked = walk_steps(job, dict(context, needs=needs), job_ran, f"job {job_id}")
+    return [(f"job {job_id}", job_ran)] + [(step_label(step, index), ran) for index, (step, _, ran) in enumerate(walked)]
+
+
+def concurrency_of(concurrency, evaluator, where):
+    """A `concurrency:` evaluated: (group, cancel-in-progress, queue), queue None where it holds
+    none. A string is a group alone, which never cancels."""
+    if concurrency is None:
+        return "", False, None
+    if isinstance(concurrency, str):
+        return text_of(interpolate(concurrency, evaluator)), False, None
+    if not isinstance(concurrency, dict):
+        raise Refused(f"{where} has concurrency: {concurrency!r}, which is neither a string nor a mapping")
+    queue = text_of(interpolate(concurrency["queue"], evaluator)) if "queue" in concurrency else None
+    return (text_of(interpolate(concurrency.get("group", ""), evaluator)),
+            truthy(interpolate(concurrency.get("cancel-in-progress", False), evaluator)), queue)
+
+
 def called_concurrencies(workflow, document, job_id, outputs, context, result):
     """Evaluate the job-level `concurrency:` of each job in the workflow that `job_id` calls."""
     _, called, passed, _ = called_workflow_and_inputs(workflow, document, job_id, outputs, context, result)
@@ -816,26 +1180,20 @@ def called_concurrencies(workflow, document, job_id, outputs, context, result):
     out = []
     for called_id, job in (called.get("jobs") or {}).items():
         job = job or {}
-        conc = job.get("concurrency")
-        if conc is None:
+        if job.get("concurrency") is None:
             continue
-        if isinstance(conc, str):
-            group = text_of(interpolate(conc, evaluator))
-            cip = False
-        elif isinstance(conc, dict):
-            group = text_of(interpolate(conc.get("group", ""), evaluator))
-            cip = truthy(interpolate(conc.get("cancel-in-progress", False), evaluator))
-        else:
-            raise Refused(f"job {called_id} has concurrency: {conc!r}, which is neither a string nor a mapping")
-        out.append((called_id, group, cip))
+        out.append((called_id, *concurrency_of(job["concurrency"], evaluator, f"job {called_id}")))
     return out
 
 
 def print_concurrency(document, evaluator):
-    """Print the workflow's own `concurrency:` group and cancel-in-progress, as the run evaluates them."""
-    concurrency = document.get("concurrency") or {}
-    print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
-    print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
+    """Print the workflow's own `concurrency:` group, cancel-in-progress and, where it has one, its
+    queue, as the run evaluates them."""
+    group, cancel, queue = concurrency_of(document.get("concurrency"), evaluator, "the workflow")
+    print(f"group={group}")
+    print(f"cancel-in-progress={text_of(cancel)}")
+    if queue is not None:
+        print(f"queue={queue}")
 
 
 def has_embedded_expression(value):
@@ -963,21 +1321,24 @@ ALL_STEPS_COURSES = (
 )
 
 
-def eval_all_courses(holder, base_ctx, matrix_dict, where):
+def eval_all_courses(holder, base_ctx, matrix_dict, where, needs=None):
+    """The rows of one `if:`, every course by every assignment of its free reads. With `needs`,
+    the `needs` context is that one, and no `needs.<job>` read is a free read."""
     raw_if = holder.get("if")
     expr = None
     if isinstance(raw_if, str):
         stripped = raw_if.strip()
         extracted = expression_of(stripped)
         expr = extracted if extracted is not None else stripped
-    specs = free_reads_and_values(expr)
+    specs = [(key, cands) for key, cands in free_reads_and_values(expr)
+             if needs is None or not key.startswith("needs.")]
     keys = [key for key, _ in specs]
     value_lists = [cands for _, cands in specs]
     combos = list(itertools.product(*value_lists)) if specs else [()]
     rows = []
     for course_name, course_status in ALL_STEPS_COURSES:
         for combo in combos:
-            ctx = dict(base_ctx, matrix=dict(matrix_dict), steps={}, needs={}, vars={}, job={})
+            ctx = dict(base_ctx, matrix=dict(matrix_dict), steps={}, needs=dict(needs or {}), vars={}, job={})
             parts_label = [course_name]
             for key, val in zip(keys, combo):
                 parts_label.append(f"{key}={val}")
@@ -998,9 +1359,12 @@ def eval_all_courses(holder, base_ctx, matrix_dict, where):
     return rows
 
 
-def all_steps_of(workflow, document, job_id, outputs, context, result):
+def all_steps_of(workflow, document, job_id, outputs, context, result, changes_ran=True):
     """Evaluate every step and called job of `job_id` over every literal matrix combination, every
-    course (pass, fail, cancel) and every combination of free-read values."""
+    course (pass, fail, cancel) and every combination of free-read values. An inline job (one that
+    calls no workflow) has its own `if:` among the rows, as a called job has, read with each needed
+    job's result and outputs as --jobs gives them (inline_needs), so only its course and its other
+    free reads vary."""
     caller = (document.get("jobs") or {}).get(job_id)
     if not isinstance(caller, dict):
         raise Refused(f"job {job_id} is no job of {workflow}")
@@ -1009,34 +1373,28 @@ def all_steps_of(workflow, document, job_id, outputs, context, result):
         called_path, called, passed, _ = called_workflow_and_inputs(
             workflow, document, job_id, outputs, context, result)
         eval_context = dict(context, inputs=passed)
-        targets = [(cid, cjob or {}, eval_context, called_path.name, False)
+        targets = [(cid, cjob or {}, eval_context, called_path.name, None)
                    for cid, cjob in (called.get("jobs") or {}).items()]
     else:
-        eval_context = dict(context)
-        targets = [(job_id, caller, eval_context, Path(workflow).name, True)]
+        needs, _ = inline_needs(document, job_id, context, changes_ran, result, outputs)
+        targets = [(job_id, caller, dict(context), Path(workflow).name, needs)]
     out = []
-    for target_id, target_job, base_ctx, where_file, is_inline in targets:
-        if not is_inline:
-            job_rows = eval_all_courses(target_job, base_ctx, {}, f"job {target_id} of {where_file}")
-            for assign, ran in job_rows:
-                out.append((f"{target_id}/<job>[{assign}]", ran))
-            if not any(ran for _, ran in job_rows):
-                continue
+    for target_id, target_job, base_ctx, where_file, job_needs_context in targets:
+        job_rows = eval_all_courses(target_job, base_ctx, {}, f"job {target_id} of {where_file}", job_needs_context)
+        for assign, ran in job_rows:
+            out.append((f"{target_id}/<job>[{assign}]", ran))
+        if not any(ran for _, ran in job_rows):
+            continue
         matrix_combos = expand_matrix(target_job.get("strategy"), f"job {target_id} of {where_file}")
         for matrix_dict in matrix_combos:
             matrix_tag = ("[" + ",".join(f"{k}={text_of(v)}" for k, v in matrix_dict.items()) + "]"
                           if matrix_dict else "")
             for index, step in enumerate(target_job.get("steps") or []):
                 step = step or {}
-                if step.get("name"):
-                    step_label = str(step["name"]).strip()
-                else:
-                    fallback = str(step.get("id") or step.get("uses") or step.get("run", "")).strip().splitlines()[0]
-                    step_label = f"step {index + 1}: {fallback}"
                 step_rows = eval_all_courses(
                     step, base_ctx, matrix_dict, f"step {index + 1} of job {target_id} of {where_file}")
                 for assign, ran in step_rows:
-                    out.append((f"{target_id}{matrix_tag}/{step_label}[{assign}]", ran))
+                    out.append((f"{target_id}{matrix_tag}/{step_label(step, index)}[{assign}]", ran))
     return out
 
 
@@ -1074,8 +1432,10 @@ def jobs_in_order(jobs):
     return order, deps
 
 
-def jobs_started(document, context, changes_ran, changes_result, changes_outputs):
-    """Evaluate every top-level job in `needs:` order and return the ids of the jobs that start."""
+def evaluate_jobs(document, context, changes_ran, changes_result, changes_outputs):
+    """Evaluate every top-level job in `needs:` order: (the ids of the jobs that start, each job's
+    result, success for one that starts and skipped for one that does not, each job's `needs:`, and
+    each job's whole `needs:` closure)."""
     jobs = document.get("jobs") or {}
     order, deps = jobs_in_order(jobs)
     closures = {}
@@ -1115,7 +1475,12 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
             started.append(job_id)
         else:
             results[job_id] = "skipped"
-    return started
+    return started, results, deps, closures
+
+
+def jobs_started(document, context, changes_ran, changes_result, changes_outputs):
+    """Evaluate every top-level job in `needs:` order and return the ids of the jobs that start."""
+    return evaluate_jobs(document, context, changes_ran, changes_result, changes_outputs)[0]
 
 
 def held_back(document, read):
@@ -1141,14 +1506,25 @@ def main():
     parser.add_argument("--checkout-sha")
     parser.add_argument("--run-id", default="1" * 11)
     parser.add_argument("--run-attempt", default="1")
+    parser.add_argument("--actor", default="stand-in-actor")
+    parser.add_argument("--triggering-actor")
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
+    parser.add_argument("--pull-head", default="2" * 40)
     parser.add_argument("--producers")
     parser.add_argument("--pulls")
     parser.add_argument("--pull")
     parser.add_argument("--pulls-fail", action="store_true")
     parser.add_argument("--pull-fail", action="store_true")
+    parser.add_argument("--replaced-run")
+    parser.add_argument("--replaced-run-fail", action="store_true")
+    parser.add_argument("--replaced-jobs")
+    parser.add_argument("--replaced-jobs-fail", action="store_true")
+    parser.add_argument("--work-record")
+    parser.add_argument("--work-record-fail", action="store_true")
+    parser.add_argument("--pull-request-runs")
+    parser.add_argument("--classifier")
     parser.add_argument("--gh-log")
     parser.add_argument("--input", action="append", default=[])
     parser.add_argument("--held-back", action="store_true")
@@ -1160,25 +1536,42 @@ def main():
     parser.add_argument("--jobs", action="store_true")
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--verdict", action="append", default=[])
-    parser.add_argument("--verdicts", default="true", choices=["true", "false"])
+    parser.add_argument("--verdicts", choices=["true", "false"])
+    parser.add_argument("--history")
     parser.add_argument("--steps")
     parser.add_argument("--all-steps")
     parser.add_argument("--changes-result", default=None)
     parser.add_argument("--step-outputs", action="append", default=[])
     parser.add_argument("--step-env")
+    parser.add_argument("--step-if")
+    parser.add_argument("--caller")
     parser.add_argument("--step-limits", action="store_true")
     parser.add_argument("--fail-step")
     parser.add_argument("--kept-outputs")
     parser.add_argument("--no-outputs", action="store_true")
     args = parser.parse_args()
     document = load_yaml(args.workflow)
-    outputs = document["jobs"]["changes"]["outputs"]
+    jobs = document.get("jobs") or {}
+    changes = jobs.get("changes")
     if args.held_back:
+        if changes is None:
+            print(f"ci_router_outputs: {args.workflow} has no changes job, whose outputs --held-back reads", file=sys.stderr)
+            return 2
         for name in held_back(document, classes(document)):
             print(name)
         return 0
     if args.job and not args.concurrency:
         print("ci_router_outputs: --job requires --concurrency", file=sys.stderr)
+        return 2
+    if args.caller and not (args.step_env or args.step_if):
+        print("ci_router_outputs: --caller requires --step-env or --step-if", file=sys.stderr)
+        return 2
+    if args.step_env and args.step_if:
+        print("ci_router_outputs: --step-env and --step-if each read one step; give one", file=sys.stderr)
+        return 2
+    if args.history and (args.verdict or args.verdicts):
+        print("ci_router_outputs: --history computes every verdict, so --verdict and --verdicts are refused beside it",
+              file=sys.stderr)
         return 2
     if args.fail_step and args.changes_result is not None:
         print("ci_router_outputs: --fail-step cannot be used beside --changes-result", file=sys.stderr)
@@ -1207,25 +1600,36 @@ def main():
     if not args.event or (needs_filters and not args.filters):
         parser.error("--event is required, and --filters too unless --held-back, --run-name or --concurrency "
                      "without --job is given")
+    if needs_filters and changes is None:
+        print(f"ci_router_outputs: {args.workflow} has no changes job; only --concurrency without --job and "
+              "--run-name read such a workflow", file=sys.stderr)
+        return 2
+    if args.steps is not None and args.steps not in jobs:
+        print(f"ci_router_outputs: --steps {args.steps}: job {args.steps} is no job of {args.workflow}", file=sys.stderr)
+        return 2
+    steps_inline = args.steps is not None and "uses" not in (jobs[args.steps] or {})
+    all_steps_inline = isinstance(jobs.get(args.all_steps), dict) and "uses" not in jobs[args.all_steps]
+    outputs = (changes or {}).get("outputs") or {}
     filter_outputs = {}
+    history = None
     if args.filters:
         filters = load_yaml(args.filters)
-        verdicts = {name: args.verdicts for name in filters}
+        verdicts = {name: args.verdicts or "true" for name in filters}
         for pair in args.verdict:
             name, _, value = pair.partition("=")
             if name not in verdicts:
                 print(f"ci_router_outputs: --verdict {pair} names no filter of {args.filters}", file=sys.stderr)
                 return 2
             verdicts[name] = value
-        # The action's own list of the filters that matched, which it writes only while no filter has
-        # its name; JSON.stringify writes it without spaces.
-        filter_outputs = dict(verdicts)
-        if "changes" not in filters:
-            filter_outputs["changes"] = json.dumps([name for name, value in verdicts.items() if value == "true"],
-                                                   separators=(",", ":"))
-    changes = document["jobs"]["changes"]
+        filter_outputs = filter_outputs_of(verdicts)
+        if args.history:
+            try:
+                history = History(args.history, filters)
+            except Refused as refusal:
+                print(f"ci_router_outputs: {refusal}", file=sys.stderr)
+                return 2
     # Every step of the changes job that has an id, its outputs empty until a step writes one.
-    ids = {str(step["id"]) for step in changes.get("steps") or [] if isinstance(step, dict) and step.get("id")}
+    ids = {str(step["id"]) for step in (changes or {}).get("steps") or [] if isinstance(step, dict) and step.get("id")}
     given = {}
     for pair in args.step_outputs:
         step_id, _, path = pair.partition("=")
@@ -1240,25 +1644,33 @@ def main():
             print(f"ci_router_outputs: {refusal}", file=sys.stderr)
             return 2
     # The stand-in gh's own variables (testdata/ci-scope/gh) in this process's environment reach it
-    # too, CI_SCOPE_GH_EXPECT_HEAD among them; the flags below set or override the rest.
-    gh_env = {name: value for name, value in os.environ.items() if name.startswith("CI_SCOPE_GH_")}
-    if args.pulls:
-        gh_env["CI_SCOPE_GH_PULLS"] = str(Path(args.pulls).resolve())
-    if args.pull:
-        gh_env["CI_SCOPE_GH_PULL"] = str(Path(args.pull).resolve())
-    if args.pulls_fail:
-        gh_env["CI_SCOPE_GH_PULLS_FAIL"] = "1"
-    if args.pull_fail:
-        gh_env["CI_SCOPE_GH_PULL_FAIL"] = "1"
-    if args.gh_log:
-        gh_env["CI_SCOPE_GH_LOG"] = str(Path(args.gh_log).resolve())
-    run_root = RunRoot(args.workflow, args.producers, args.checkout_sha or args.sha, gh_env)
+    # too, CI_SCOPE_GH_EXPECT_HEAD among them, and so does the stand-in classifier's log; the flags
+    # below set or override the rest.
+    gh_env = {name: value for name, value in os.environ.items()
+              if name.startswith("CI_SCOPE_GH_") or name == "CI_REPLACEMENT_CLASSIFY_LOG"}
+    for flag, name in ((args.pulls, "CI_SCOPE_GH_PULLS"), (args.pull, "CI_SCOPE_GH_PULL"),
+                       (args.gh_log, "CI_SCOPE_GH_LOG"), (args.replaced_run, "CI_RUNS_GH_REPLACED_RUN"),
+                       (args.replaced_jobs, "CI_RUNS_GH_REPLACED_JOBS"), (args.work_record, "CI_RUNS_GH_WORK_RECORD"),
+                       (args.pull_request_runs, "CI_RUNS_GH_PULL_REQUEST_RUNS"),
+                       (args.classifier, "CI_REPLACEMENT_CLASSES")):
+        if flag:
+            gh_env[name] = str(Path(flag).resolve())
+    for flag, name in ((args.pulls_fail, "CI_SCOPE_GH_PULLS_FAIL"), (args.pull_fail, "CI_SCOPE_GH_PULL_FAIL"),
+                       (args.replaced_run_fail, "CI_RUNS_GH_REPLACED_RUN_FAIL"),
+                       (args.replaced_jobs_fail, "CI_RUNS_GH_REPLACED_JOBS_FAIL"),
+                       (args.work_record_fail, "CI_RUNS_GH_WORK_RECORD_FAIL")):
+        if flag:
+            gh_env[name] = "1"
+    runner_env = {"GITHUB_ACTOR": args.actor, "GITHUB_TRIGGERING_ACTOR": args.triggering_actor or args.actor}
     # A review's event carries the pull request it reviews, and its run checks out that pull
     # request's merge ref, as a pull request's own run does.
     pull_request = args.event in ("pull_request", "pull_request_review")
+    merge_group = args.event == "merge_group"
     ref = args.ref or ("refs/pull/1/merge" if pull_request else
                        {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
+    run_root = None
     try:
+        inputs = dispatch_inputs(document, args.event, args.input)
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
             "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
@@ -1267,12 +1679,18 @@ def main():
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "draft": args.draft if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
-                                                 "base": {"sha": (args.pull_base or args.base) if pull_request else None},
-                                                 "head": {"repo": {"full_name": REPOSITORY if pull_request else ""}}},
-                                 "merge_group": {"base_sha": args.base if args.event == "merge_group" else None}}},
-            "inputs": dispatch_inputs(document, args.event, args.input),
+                                                  "base": {"sha": (args.pull_base or args.base) if pull_request else None},
+                                                  "head": {"sha": args.pull_head if pull_request else None,
+                                                           "repo": {"full_name": REPOSITORY if pull_request else ""}}},
+                                 "merge_group": {"base_sha": args.base if merge_group else None,
+                                                 "head_sha": args.sha if merge_group else None,
+                                                 "head_ref": ref if merge_group else None},
+                                 "inputs": event_inputs(inputs, args.event)}},
+            "inputs": inputs,
             "steps": {step_id: {"outputs": {}, "outcome": None} for step_id in ids},
         }
+        run_root = RunRoot(args.workflow, args.producers, args.checkout_sha or args.sha, gh_env, runner_env,
+                           event_payload(context), classifier=bool(args.classifier))
         evaluator = Evaluator(context)
         if args.concurrency and not args.job:
             print_concurrency(document, evaluator)
@@ -1281,12 +1699,13 @@ def main():
             run_name = document.get("run-name")
             print(text_of(interpolate(run_name, evaluator)) if run_name is not None else "")
             return 0
-        changes_ran = runs(changes, Evaluator(context, PASSING), "job changes") if args.jobs else True
+        changes_ran = (runs(changes, Evaluator(context, PASSING), "job changes")
+                       if args.jobs or steps_inline or all_steps_inline else True)
         if args.no_outputs or not changes_ran:
             started = []
         else:
             started = run_steps(changes, context, filter_outputs, args.base, given, run_root,
-                                fail_step=args.fail_step, kept_outputs=kept_outputs)
+                                fail_step=args.fail_step, kept_outputs=kept_outputs, history=history)
         if args.filter_step:
             step, at_start, ran = started_step(started, lambda s: s.get("id") == "filter", "step of id filter")
             with_ = step.get("with") or {}
@@ -1299,8 +1718,11 @@ def main():
                            "step that runs ci-filters-generate.sh")
             print(f"filters-base={env.get('CI_FILTERS_BASE', '')}")
             return 0
-        if args.step_env:
+        if args.step_env and not args.caller:
             print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
+            return 0
+        if args.step_if and not args.caller:
+            print(text_of(started_step(started, lambda s: s.get("name") == args.step_if, f"step named {args.step_if!r}")[2]))
             return 0
         if args.step_limits:
             for line in step_limits(changes, context, started):
@@ -1310,10 +1732,11 @@ def main():
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)
         return 2
     finally:
-        run_root.close()
+        if run_root is not None:
+            run_root.close()
     values = {}
     if not args.no_outputs and changes_ran:
-        for name, expression in (outputs or {}).items():
+        for name, expression in outputs.items():
             text = expression_of(expression)
             if text is None:
                 print(f"ci_router_outputs: output {name} is no expression: {str(expression).strip()}", file=sys.stderr)
@@ -1326,12 +1749,28 @@ def main():
     if args.concurrency and args.job:
         try:
             print_concurrency(document, evaluator)
-            for called_id, group, cip in called_concurrencies(
+            for called_id, group, cip, queue in called_concurrencies(
                     args.workflow, document, args.job, values, context, changes_result):
                 print(f"job.{called_id}.group={group}")
                 print(f"job.{called_id}.cancel-in-progress={text_of(cip)}")
+                if queue is not None:
+                    print(f"job.{called_id}.queue={queue}")
         except Refused as refusal:
             print(f"ci_router_outputs: --concurrency --job {args.job}: {refusal}", file=sys.stderr)
+            return 2
+        return 0
+    if args.caller:
+        name = args.step_env or args.step_if
+        try:
+            step, at_start, ran = caller_step(args.workflow, document, args.caller, values, context, changes_result, name)
+            if args.step_if:
+                print(text_of(ran))
+            elif not ran:
+                raise Refused(f"the step named {name!r} is skipped, so it is handed no env")
+            else:
+                print(json.dumps(evaluated_env(step, Evaluator(at_start))))
+        except Refused as refusal:
+            print(f"ci_router_outputs: --caller {args.caller}: {refusal}", file=sys.stderr)
             return 2
         return 0
     if args.jobs:
@@ -1344,7 +1783,9 @@ def main():
         return 0
     if args.steps:
         try:
-            for name, ran in steps_of(args.workflow, document, args.steps, values, context, changes_result):
+            rows = (inline_steps(document, args.steps, context, changes_ran, changes_result, values, started)
+                    if steps_inline else steps_of(args.workflow, document, args.steps, values, context, changes_result))
+            for name, ran in rows:
                 print(f"{name}={'true' if ran else 'false'}")
         except Refused as refusal:
             print(f"ci_router_outputs: --steps {args.steps}: {refusal}", file=sys.stderr)
@@ -1352,7 +1793,8 @@ def main():
         return 0
     if args.all_steps:
         try:
-            for name, ran in all_steps_of(args.workflow, document, args.all_steps, values, context, changes_result):
+            for name, ran in all_steps_of(args.workflow, document, args.all_steps, values, context, changes_result,
+                                          changes_ran):
                 print(f"{name}={'true' if ran else 'false'}")
         except Refused as refusal:
             print(f"ci_router_outputs: --all-steps {args.all_steps}: {refusal}", file=sys.stderr)

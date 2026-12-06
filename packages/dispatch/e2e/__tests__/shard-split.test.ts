@@ -16,23 +16,26 @@
  *  so a second fixture config holds the two keys against each other in shapes the real config has
  *  none of either: a `describe` with no title, one inside it, and a title that holds a newline.
  *  Its reporter writes each row as `rowOf` builds it, so the keys held there are the ones
- *  `preprocess` places by.
+ *  `preprocess` places by. A third fixture config is run, not listed, leg by leg as the shard job
+ *  runs a leg, so the two row lists the reporter writes (DISPATCH_E2E_LEG_ROWS_DIR) are read
+ *  against Playwright's own listing and json report rather than against the reporter's choice.
  *
  *  The listings of a selection run one after the other, and the two selections side by side, so
  *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to
  *  500 MiB, and this file once started ten at once, four of which a Legion pod's memory guard
  *  killed at 6.8 to 7.1 of its 8 GiB. `bun test` runs the file's tests one at a time, in a random
  *  order drawn from its seed (packages/dispatch/bunfig.toml sets `randomize`), so a fixture's test
- *  may run while both selections are still listing. Each of the two fixture tests therefore waits
- *  for both selections to end, fulfilled or rejected, before it starts a listing of its own, and
- *  its own listings run one after the other. A selection that fails fails its own test and no
- *  fixture's.
+ *  may run while both selections are still listing. Each of the fixture tests therefore waits
+ *  for both selections to end, fulfilled or rejected, before it starts a listing or a run of its
+ *  own, and its own listings and runs go one after the other. A selection that fails fails its own
+ *  test and no fixture's.
  */
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
   busProjectNames,
@@ -43,7 +46,7 @@ import {
   tagged,
   titleSeparator,
 } from "../configurations";
-import { legRowFaults } from "../leg-rows";
+import { legRowFaults, rowId } from "../leg-rows";
 import {
   dependencyProjects,
   placeUnits,
@@ -54,7 +57,7 @@ import {
   type Unit,
   unitKey,
 } from "../shard-split";
-import { rowLimit } from "./bounded-subprocess";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
 const weights = JSON.parse(
@@ -483,6 +486,120 @@ test(
     // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
     ...Array.from({ length: legs + 1 }, () => "listing" as const),
     // Then the fixture's one listing.
+    "listing"
+  )
+);
+
+/** The config the writer's row runs, relative to packages/dispatch as a listing's is, and that
+ *  directory, which its runs work in as `listing` does. */
+const writerConfig = "e2e/__tests__/fixtures/writer-rows.config.ts";
+const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+
+/** The directories of the writer's row: each leg's lists and each run's output. */
+const writerScratch = temporaryDirectories("writer-rows");
+
+/** One suite of a json report or listing of Playwright's. */
+type ReportSuite = NonNullable<Listing["suites"]>[number];
+
+/** Each row a json report or listing holds, as the reporter writes a row (`rowId`,
+ *  e2e/leg-rows.ts): its project, its file and its titles, sorted. */
+function reportedRows(report: Listing): string[] {
+  const rows: string[] = [];
+  const walk = (suite: ReportSuite, titles: readonly string[]): void => {
+    for (const spec of suite.specs ?? []) {
+      for (const run of spec.tests ?? []) {
+        rows.push(rowId(["", run.projectName ?? "", ...titles, spec.title]));
+      }
+    }
+    for (const child of suite.suites ?? []) walk(child, [...titles, child.title ?? ""]);
+  };
+  for (const file of report.suites ?? []) walk(file, [file.title ?? ""]);
+  return rows.sort();
+}
+
+/** Leg `leg` of two of the writer's config, run as the shard job runs a leg: through
+ *  e2e/shard-reporter.ts, which writes the leg's two lists into `rowsDirectory`
+ *  (DISPATCH_E2E_LEG_ROWS_DIR), beside the json reporter, whose report is what Playwright ran. */
+async function writerLeg(leg: number, rowsDirectory: string, output: string): Promise<Listing> {
+  const { code, named, stderr, stdout } = await runBounded({
+    argv: [
+      "bunx",
+      "playwright",
+      "test",
+      "--config",
+      writerConfig,
+      `--shard=${leg}/2`,
+      "--reporter=./e2e/shard-reporter.ts,json",
+    ],
+    // A run of these rows, which start no browser, is a listing of them and one worker's start.
+    bound: "listing",
+    cwd: dispatchPackage,
+    env: {
+      DISPATCH_E2E_LEG_ROWS_DIR: rowsDirectory,
+      HOME: process.env.HOME ?? "",
+      PATH: process.env.PATH ?? "",
+      WRITER_ROWS_OUTPUT: output,
+    },
+    from: import.meta.url,
+  });
+  if (code !== 0) {
+    throw new Error(
+      `leg ${leg} of the writer's config, ${named}, exited ${code}:\n${stderr}\n${stdout}`
+    );
+  }
+  return JSON.parse(stdout) as Listing;
+}
+
+/** The rows of `shard-<leg>.<kind>.jsonl` in `directory`, one a line, as the reporter wrote them. */
+function writtenRows(directory: string, leg: number, kind: "ran" | "selection"): string[] {
+  return readFileSync(join(directory, `shard-${leg}.${kind}.jsonl`), "utf8")
+    .split("\n")
+    .filter((row) => row !== "");
+}
+
+test(
+  "each leg writes the whole listing as its selection and the rows Playwright ran on it as its ran list, and the two ran lists split the selection",
+  async () => {
+    // The full config's listings end first, whichever way (the file's header says why).
+    await Promise.allSettled(Object.values(selections));
+    const whole = reportedRows(
+      await listing(import.meta.url, writerConfig, {
+        WRITER_ROWS_OUTPUT: writerScratch("listing"),
+      })
+    );
+    expect(whole).toHaveLength(6);
+    const ran: string[][] = [];
+    for (const leg of [1, 2]) {
+      const rowsDirectory = writerScratch(`shard-${leg}-rows`);
+      const report = await writerLeg(leg, rowsDirectory, writerScratch(`shard-${leg}-output`));
+      expect(
+        writtenRows(rowsDirectory, leg, "selection").sort(),
+        `shard-${leg}.selection.jsonl against the whole listing`
+      ).toEqual(whole);
+      const legRan = writtenRows(rowsDirectory, leg, "ran").sort();
+      expect(
+        legRan,
+        `shard-${leg}.ran.jsonl against the rows leg ${leg}'s json report holds`
+      ).toEqual(reportedRows(report));
+      expect(legRan.length, `the rows leg ${leg} ran`).toBeGreaterThan(0);
+      ran.push(legRan);
+    }
+    const [first = [], second = []] = ran;
+    expect(
+      first.filter((row) => second.includes(row)),
+      "the rows both legs ran"
+    ).toEqual([]);
+    expect(
+      [...first, ...second].sort(),
+      "the rows the two legs ran against the whole listing"
+    ).toEqual(whole);
+  },
+  rowLimit(
+    // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
+    ...Array.from({ length: legs + 1 }, () => "listing" as const),
+    // Then the writer's config listed whole, and run leg by leg, one after another.
+    "listing",
+    "listing",
     "listing"
   )
 );

@@ -1,0 +1,65 @@
+{
+  "total_count": 3,
+  "artifacts": [
+    {
+      "id": 15805860071,
+      "node_id": "MDg6QXJ0aWZhY3QxNTgwNTg2MDA3MQ==",
+      "name": "go-test-events-144773560318",
+      "size_in_bytes": 250672,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15805860071",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15805860071/zip",
+      "expired": false,
+      "digest": "sha256:1579beb388126fa03c32236cc19c4aec9cf0ee8e4d6354f323d7f79391580918",
+      "created_at": "2026-12-04T03:08:23Z",
+      "updated_at": "2026-12-04T03:08:23Z",
+      "expires_at": "2027-03-04T02:22:39Z",
+      "workflow_run": {
+        "id": 47251097814,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+        "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9"
+      }
+    },
+    {
+      "id": 15805780147,
+      "node_id": "MDg6QXJ0aWZhY3QxNTgwNTc4MDE0Nw==",
+      "name": "go-test-events-144773562068",
+      "size_in_bytes": 411078,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15805780147",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15805780147/zip",
+      "expired": false,
+      "digest": "sha256:3764915fda0a8ed47163799f09cae1852f192e5d5d072ad66c919e5de48bd658",
+      "created_at": "2026-12-04T03:08:04Z",
+      "updated_at": "2026-12-04T03:08:04Z",
+      "expires_at": "2027-03-04T02:22:39Z",
+      "workflow_run": {
+        "id": 47251097814,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+        "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9"
+      }
+    },
+    {
+      "id": 15805601513,
+      "node_id": "MDg6QXJ0aWZhY3QxNTgwNTYwMTUxMw==",
+      "name": "go-test-events-144773562122",
+      "size_in_bytes": 1065328,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15805601513",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15805601513/zip",
+      "expired": false,
+      "digest": "sha256:609f87332e3e9997ee5d44550dfd6eaa25e0adea920d78caf16aa1561f4c3099",
+      "created_at": "2026-12-04T03:09:58Z",
+      "updated_at": "2026-12-04T03:09:58Z",
+      "expires_at": "2027-03-04T02:22:39Z",
+      "workflow_run": {
+        "id": 47251097814,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+        "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9"
+      }
+    }
+  ]
+}

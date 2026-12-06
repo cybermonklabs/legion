@@ -117,9 +117,11 @@
 #      no class on every run; or an env that still binds CI_OK_SELECTED_BY,
 #      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
-#      calls a workflow with no such step reporting for it, since a merge-group run that job's
-#      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
-#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
+#      calls a workflow of which a job it runs does not end with that step reporting for it (every
+#      such job must, but one whose permissions: grant id-token: write, which runs no script of
+#      its own), since a merge-group run that job's own result decides then gets no failing ci-ok
+#      until the ci-ok job has waited for every other job of the run; a job CI_OK_EXEMPT names that
+#      does report to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
@@ -610,11 +612,14 @@
 #      needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs ||
 #      contains(needs.changes.outputs.requested_jobs, '"<id>"')))`; and beside it `!cancelled()`,
 #      `always()`, `!github.event.pull_request.draft`, rule 12's rerun term, the bare dispatch term
-#      `(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')`, and
+#      `(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')`,
 #      `needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too (the two
 #      fallbacks' tool_fallback) beside the dispatch term with its own id, which is then its start
 #      gate: a request of the job writes every flag its closure tests, and a request of the other
-#      job leaves this one's dispatch term false. It refuses, naming the job, the conjunct and the
+#      job leaves this one's dispatch term false; and the skip guard `needs.<id>.result !=
+#      'skipped'` of a job <id> of the job's own `needs:` (dispatch-browser-report's on
+#      dispatch-browser), which holds on a successful request of the job, since <id> is in its
+#      closure. It refuses, naming the job, the conjunct and the
 #      list: a top-level `||`; any other conjunct (a negated output test, a term no dispatch
 #      passes, an event test of another shape); a test of an output that is no flag (ref_is_main,
 #      and the other outputs rule 19 holds to one value), or of a step gate - a flag a job reads by
@@ -624,14 +629,16 @@
 #      two; `!cancelled()` or `always()` without a dispatch term, which would start the job on a
 #      dispatch whose scope step published its flag and whose changes then failed; the fail-open
 #      term without the bare dispatch term; the dispatch term with an id on a job that does not
-#      need changes; and a job whose one gate is that term, whose `if:` holds a status function
-#      and that needs a job but changes, which would start beside that need skipped on the release
-#      comparison. Read on a passing release comparison (two-builds-previous and no job) as GitHub
-#      decides - a flag test holds there only for dispatch_two_builds and dispatch_two_builds_go,
-#      which the scope step writes there, every other conjunct of the list holds, and only an
-#      `if:` with no status function needs each of its needs but changes to start there - a job
-#      that starts there but lint, priority-conflicts and dispatch-two-builds, the work jobs of run
-#      47314027746, is refused, naming it and the release comparison. A job that dispatch_reason
+#      need changes; a skip guard whose <id> is no job of the job's own `needs:`, which reads the
+#      result of no job it waits for; and a job whose one gate is that term, whose `if:` holds a
+#      status function and that needs a job but changes that no skip guard names, which would
+#      start beside that need skipped on the release comparison. Read on a passing release
+#      comparison (two-builds-previous and no job) as GitHub decides - a flag test holds there only
+#      for dispatch_two_builds and dispatch_two_builds_go, which the scope step writes there, every
+#      other conjunct of the list holds, an `if:` with no status function needs each of its needs
+#      but changes to start there, and one with a status function each need a skip guard names - a
+#      job that starts there but lint, priority-conflicts and dispatch-two-builds, the work jobs of
+#      run 47314027746, is refused, naming it and the release comparison. A job that dispatch_reason
 #      does not refuse and whose closure holds a job it refuses is not reached by the list, and
 #      must be one GitHub skips on every dispatch: one whose closure holds a job refused by name,
 #      or no job, is refused; it must reach a job refused by its `if:` through `needs:` alone,
