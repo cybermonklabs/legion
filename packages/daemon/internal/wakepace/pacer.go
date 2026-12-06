@@ -7,7 +7,29 @@ import (
 	"time"
 )
 
-// Queue is which of a Pacer's two queues a wake waits in.
+// Class is the resolved-priority class of a paced wake.
+type Class int
+
+const (
+	Below Class = iota
+	P0
+)
+
+func (c Class) String() string {
+	if c == P0 {
+		return "p0"
+	}
+	return "below"
+}
+
+// Priority is the committed Dispatch observation the scheduler applied to a wake.
+// ResolvedPriority uses Dispatch's names, P0 through P3, or "" for none.
+type Priority struct {
+	ResolvedPriority string
+	Seq              int64
+}
+
+// Queue is which of a class's two queues a wake waits in.
 type Queue int
 
 const (
@@ -38,11 +60,24 @@ func (q Queue) String() string {
 	return "Queue(" + strconv.Itoa(int(q)) + ")"
 }
 
-// Pacer is two FIFO queues in front of one Limiter. The limiter's token bucket gives the turns and
-// so keeps the rate; the pacer decides only which waiting wake takes each turn. A turn goes to the
-// head of First, except that while both queues hold places the turn after three First let-outs in
-// a row goes to the head of Second. A First place with k First places ahead of it is so let out
-// within k+2+floor(k/3) turns of its Join, whatever Second holds.
+// Pacer holds First and Second queues in each of two classes, P0 and below P0, in
+// front of one unchanged Limiter. While both classes wait, P0 takes three turns
+// then Below takes one; a class alone takes every turn. Within each class, First
+// takes three turns then Second takes one while both queues wait.
+//
+// A place below P0 in First is let out within 4(k+2+floor(k/3)) total turns of the moment it
+// entered First in its class: its join, a later message mark (Mark), or a change to that class
+// (Reclassify). The bound holds while the place stays in that class and queue until its let-out,
+// and k counts the First places of its class let out in that interval, returned kept places among
+// them. A change of class starts the count again, so a place whose class changes before each of
+// its turns has no bound. Below's Second queue gets at least one turn in 16 while all four queues
+// wait.
+//
+// Let captures class, p0Waiting, belowWaiting and p0Run before the turn, together
+// with letOutAt (At), resolvedPriority and prioritySeq actually used. A returned
+// kept place retains its sequence and old JoinedAt, and its Let names keptPlace.
+// JoinedAt and Turns always count from the place's original join, whatever moved it
+// since; they are its record, not the start of the bound.
 //
 // The pacer reserves one turn at a time, the pending turn, and only while a place waits, so a
 // waiting place has drawn no token: a message wake that passes it, or a Leave that drops it, moves
@@ -56,13 +91,13 @@ type Pacer struct {
 	at      func(time.Time, func())
 
 	mu sync.Mutex
-	// queues holds each queue's waiting places, head first, indexed by Queue.
-	queues [2][]*Place
-	// run is how many First let-outs came in a row since the last Second let-out. It goes on
-	// counting while Second is empty, but buys Second no more than its next turn: a share that
-	// built credit would give a Second that fills after a long First run a row of turns, and hold
-	// back the message wakes the pacer exists to let ahead.
-	run int
+	// queues is indexed by Class, then Queue. Each class has its own queue run.
+	queues [2][2][]*Place
+	run    [2]int
+	// p0Run counts every consecutive P0 let-out, including while Below is empty,
+	// and resets at every Below let-out. Neither share rule banks extra credit.
+	p0Run int
+	seq   uint64
 	// turns is how many turns have come, which is how a place counts the turns it waited.
 	turns int
 	// pending is the moment of the one turn reserved and not yet come, while held says one is. A
@@ -87,10 +122,14 @@ func NewPacer(l *Limiter, now func() time.Time, at func(time.Time, func())) *Pac
 type Place struct {
 	pacer *Pacer
 
-	// Every field below is the pacer's, read and written under its mu.
-	queue Queue
-	state placeState
-	// joined is the pacer's turns at the Join, from which Let.Turns counts.
+	class    Class
+	queue    Queue
+	priority Priority
+	state    placeState
+	seq      uint64
+	joinedAt time.Time
+	kept     bool
+	// joined is the pacer's turns at the original Join, from which Turns counts.
 	joined  int
 	let     Let
 	release func(Let)
@@ -113,56 +152,107 @@ type Let struct {
 	// Queue is the queue the place was let out of: First for a place Mark moved there.
 	Queue Queue
 	// Turns is how many turns came from the place's Join to its let-out, the turn that let it out
-	// among them: 0 for a place let out at its Join, 1 for one let out at the turn pending then.
-	Turns int
+	// among them: 0 for a fresh place let out at Join. A kept place counts from its original join.
+	Turns            int
+	Class            Class
+	P0Waiting        int
+	BelowWaiting     int
+	P0Run            int
+	ResolvedPriority string
+	PrioritySeq      int64
+	KeptPlace        bool
+	JoinedAt         time.Time
 }
 
-// Join takes a place at the back of q. On a pacer with both queues empty and no turn pending it
-// reserves a turn, and when that turn is now — a fresh limiter, a burst still open, a bucket that
-// refilled while nothing waited, the pacing off — the place is let out at once, which Bind and Let
-// then report. Otherwise the place waits: the turn it reserved becomes the pending turn, or the
-// turn already pending stands.
-func (p *Pacer) Join(q Queue) *Place {
-	pl := &Place{pacer: p, queue: q}
-	now := p.now().Round(0)
+// Join takes a place at the back of class's queue q, with the committed priority
+// observation used by the scheduler. An idle pacer reserves its next turn and
+// lets the place out immediately when that turn is already due.
+func (p *Pacer) Join(class Class, q Queue, priority Priority) *Place {
+	return p.join(class, q, priority, nil)
+}
 
+// KeptPlace is a waiting launch's memory-only position after a suspension or
+// stop. Keeping removes the place without spending a turn; rejoining restores
+// its sequence and original join time, in the issue's current class.
+type KeptPlace struct {
+	pacer    *Pacer
+	Class    Class
+	Queue    Queue
+	Sequence uint64
+	JoinedAt time.Time
+	joined   int
+}
+
+func (kept KeptPlace) Rejoin(class Class, q Queue, priority Priority) *Place {
+	return kept.pacer.join(class, q, priority, &kept)
+}
+
+func (p *Pacer) join(class Class, q Queue, priority Priority, kept *KeptPlace) *Place {
+	now := p.now().Round(0)
 	p.mu.Lock()
-	if p.held || len(p.queues[First])+len(p.queues[Second]) > 0 {
-		p.wait(pl)
+	p.seq++
+	pl := &Place{pacer: p, class: class, queue: q, priority: priority,
+		seq: p.seq, joinedAt: now, joined: p.turns}
+	if kept != nil {
+		pl.seq, pl.joinedAt, pl.joined, pl.kept = kept.Sequence, kept.JoinedAt, kept.joined, true
+	}
+	p.enqueue(pl)
+	if p.held {
 		p.mu.Unlock()
 		return pl
 	}
 	turn := p.limiter.Reserve(now)
 	if !turn.After(now) {
-		p.letOut(pl, now, 0)
+		p.letOut(pl, now, p.turns-pl.joined)
 		p.mu.Unlock()
 		return pl
 	}
 	p.pending, p.held = turn, true
-	p.wait(pl)
 	p.mu.Unlock()
-
-	// The timer is armed outside the lock: an at whose moment has passed may call the turn on this
-	// goroutine, and the turn takes the lock.
+	// at may call turn on this goroutine, so arm outside the lock.
 	p.at(turn, p.turn)
 	return pl
 }
 
-// wait puts pl at the back of its queue. The caller holds mu.
-func (p *Pacer) wait(pl *Place) {
-	pl.joined = p.turns
-	p.queues[pl.queue] = append(p.queues[pl.queue], pl)
+// waiting counts a class's two queues. The caller holds mu.
+func (p *Pacer) waiting(class Class) int {
+	return len(p.queues[class][First]) + len(p.queues[class][Second])
 }
 
-// letOut lets pl out at now, turns turns after its Join, and counts it in the share's run. The
-// caller holds mu, and pl is in no queue.
+// enqueue puts pl in its class's queue: at the back, or, for a returned kept place, before the
+// first place there that joined after its original join, so it goes before every later join of
+// its class and queue. The caller holds mu.
+func (p *Pacer) enqueue(pl *Place) {
+	queue := p.queues[pl.class][pl.queue]
+	i := len(queue)
+	if pl.kept {
+		if later := slices.IndexFunc(queue, func(other *Place) bool { return other.seq > pl.seq }); later >= 0 {
+			i = later
+		}
+	}
+	p.queues[pl.class][pl.queue] = slices.Insert(queue, i, pl)
+}
+
+// letOut snapshots the complete turn before removing its place or counting it.
+// The caller holds mu, and pl still waits in its queue.
 func (p *Pacer) letOut(pl *Place, now time.Time, turns int) {
+	pl.let = Let{At: now, Queue: pl.queue, Turns: turns, Class: pl.class,
+		P0Waiting: p.waiting(P0), BelowWaiting: p.waiting(Below), P0Run: p.p0Run,
+		ResolvedPriority: pl.priority.ResolvedPriority, PrioritySeq: pl.priority.Seq,
+		KeptPlace: pl.kept, JoinedAt: pl.joinedAt}
+	queue := p.queues[pl.class][pl.queue]
+	queue[0] = nil
+	p.queues[pl.class][pl.queue] = queue[1:]
 	pl.state = stateLetOut
-	pl.let = Let{At: now, Queue: pl.queue, Turns: turns}
-	if pl.queue == First {
-		p.run++
+	if pl.class == P0 {
+		p.p0Run++
 	} else {
-		p.run = 0
+		p.p0Run = 0
+	}
+	if pl.queue == First {
+		p.run[pl.class]++
+	} else {
+		p.run[pl.class] = 0
 	}
 }
 
@@ -190,7 +280,7 @@ func (p *Pacer) turn() {
 		p.letOut(pl, now, p.turns-pl.joined)
 		release, let, pl.release = pl.release, pl.let, nil
 	}
-	if len(p.queues[First])+len(p.queues[Second]) > 0 {
+	if p.waiting(P0)+p.waiting(Below) > 0 {
 		next = p.limiter.Reserve(now)
 		p.pending, p.held, arm = next, true, true
 	}
@@ -217,39 +307,59 @@ func share(first, second, run int) (Queue, bool) {
 	return Second, false
 }
 
-// head takes the place this turn goes to off its queue, or returns nil when both are empty. The
-// caller holds mu.
+// classShare is the one class-selection rule, used by head and ahead.
+func classShare(p0, below, run int) (Class, bool) {
+	switch {
+	case p0 > 0 && (below == 0 || run < firstRun):
+		return P0, true
+	case below > 0:
+		return Below, true
+	}
+	return Below, false
+}
+
+// head reads the place this turn goes to. letOut removes it after its snapshot.
 func (p *Pacer) head() *Place {
-	q, ok := share(len(p.queues[First]), len(p.queues[Second]), p.run)
+	class, ok := classShare(p.waiting(P0), p.waiting(Below), p.p0Run)
 	if !ok {
 		return nil
 	}
-	pl := p.queues[q][0]
-	p.queues[q][0] = nil
-	p.queues[q] = p.queues[q][1:]
-	return pl
+	q, _ := share(len(p.queues[class][First]), len(p.queues[class][Second]), p.run[class])
+	return p.queues[class][q][0]
 }
 
-// ahead is how many turns the share rule, played forward over the queues as they stand, lets out
-// before the waiting place pl, and false when pl is not waiting. The caller holds mu.
+// ahead plays both share rules forward without copying the queues.
 func (p *Pacer) ahead(pl *Place) (int, bool) {
-	i := slices.Index(p.queues[pl.queue], pl)
+	i := slices.Index(p.queues[pl.class][pl.queue], pl)
 	if i < 0 {
 		return 0, false
 	}
-	first, second, run := len(p.queues[First]), len(p.queues[Second]), p.run
+	var counts [2][2]int
+	for class := range counts {
+		for q := range counts[class] {
+			counts[class][q] = len(p.queues[class][q])
+		}
+	}
+	runs, p0Run := p.run, p.p0Run
 	for n := 0; ; n++ {
-		q, _ := share(first, second, run)
-		if q == pl.queue {
+		class, _ := classShare(counts[P0][First]+counts[P0][Second], counts[Below][First]+counts[Below][Second], p0Run)
+		q, _ := share(counts[class][First], counts[class][Second], runs[class])
+		if class == pl.class && q == pl.queue {
 			if i == 0 {
 				return n, true
 			}
 			i--
 		}
-		if q == First {
-			first, run = first-1, run+1
+		counts[class][q]--
+		if class == P0 {
+			p0Run++
 		} else {
-			second, run = second-1, 0
+			p0Run = 0
+		}
+		if q == First {
+			runs[class]++
+		} else {
+			runs[class] = 0
 		}
 	}
 }
@@ -257,12 +367,12 @@ func (p *Pacer) ahead(pl *Place) (int, bool) {
 // remove takes the waiting place pl off its queue, and is false when pl is not waiting. The caller
 // holds mu.
 func (p *Pacer) remove(pl *Place) bool {
-	q := p.queues[pl.queue]
+	q := p.queues[pl.class][pl.queue]
 	i := slices.Index(q, pl)
 	if i < 0 {
 		return false
 	}
-	p.queues[pl.queue] = slices.Delete(q, i, i+1)
+	p.queues[pl.class][pl.queue] = slices.Delete(q, i, i+1)
 	return true
 }
 
@@ -315,14 +425,66 @@ func (pl *Place) Mark() bool {
 		return false
 	}
 	pl.queue = First
-	p.queues[First] = append(p.queues[First], pl)
+	p.queues[pl.class][First] = append(p.queues[pl.class][First], pl)
 	return true
+}
+
+// Reclassify applies a committed priority observation to a waiting place, and reports whether the
+// place still waits. A changed class puts it in the same queue of that class (enqueue): at the
+// back, or, for a returned kept place, at its kept sequence, ahead of every later join there. An
+// already-let-out place is immutable, even if its release has not yet run, and neither it nor one
+// that left or was kept changes.
+func (pl *Place) Reclassify(class Class, priority Priority) bool {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pl.state != stateWaiting {
+		return false
+	}
+	pl.priority = priority
+	if class != pl.class {
+		p.remove(pl)
+		pl.class = class
+		p.enqueue(pl)
+	}
+	return true
+}
+
+// Keep atomically removes a waiting place and returns its position. A let-out
+// that won the lock first is spent and cannot be kept.
+func (pl *Place) Keep() (KeptPlace, bool) {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.remove(pl) {
+		return KeptPlace{}, false
+	}
+	pl.state, pl.release = stateGone, nil
+	return KeptPlace{pacer: p, Class: pl.class, Queue: pl.queue,
+		Sequence: pl.seq, JoinedAt: pl.joinedAt, joined: pl.joined}, true
+}
+
+// Class is the place's current class, or its immutable let-out class.
+func (pl *Place) Class() Class {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return pl.class
+}
+
+// JoinedAt is the original join time, including for a returned kept place.
+func (pl *Place) JoinedAt() time.Time {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return pl.joinedAt
 }
 
 // Estimate is the moment the place is let out: its let-out moment once it is, and while it waits,
 // the pending turn plus one interval for each turn the share rule, played over the queues as they
-// stand, gives ahead of it. It holds while the queues stand and the pace is exact; a Join, a Mark,
-// a Leave, the jitter or a late timer moves it. A place that left estimates the zero time.
+// stand, gives ahead of it. It holds while the queues stand and the pace is exact;
+// a join, returned kept place, mark, reclassification, leave, jitter or late timer
+// moves it. A place that left estimates the zero time.
 func (pl *Place) Estimate() time.Time {
 	p := pl.pacer
 	p.mu.Lock()

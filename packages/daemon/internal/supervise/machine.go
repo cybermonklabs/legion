@@ -1250,6 +1250,13 @@ type Deps struct {
 	// WakePace is how fast the daemon lets this machine's launches out (reserveWake); its zero
 	// value is the pacing off.
 	WakePace WakePace
+	// WakeClass and WakePriority are this claim's issue observation as the daemon read it to build
+	// the machine: the class and committed priority every paced place of the claim takes from the
+	// machine's first decision, its boot timers' included, until a later observation is applied
+	// (SetWakePriority). The daemon sets them on the copy of Deps it builds each machine from
+	// (internal/daemon's supervisor.newMachine); their zero is below P0 with no observation.
+	WakeClass    wakepace.Class
+	WakePriority wakepace.Priority
 	// RefreshGate bounds how much of that pacing the stale-plugin refresh lane may hold at once:
 	// a credit per refresh the lane has waiting, K of them, K the same rate WakePace carries
 	// (RefreshGate, NewRefreshGate, and the gate's own file for why the lane is bounded where no
@@ -1850,6 +1857,25 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+
+	// Scheduler observations and a dropped launch's position are memory-only and
+	// survive a refused claim write: that write changes no issue observation.
+	//
+	// priorityMu, never mu, guards wakeClass, wakePriority and classPlaces. The daemon applies a
+	// committed issue observation (SetWakePriority) from that commit's hook, which can run inside
+	// this machine's own decision (internal/daemon's terminal, reached from durableWrite) or while
+	// a decision waits minutes on the runtime; taking mu there would deadlock or stall the writer.
+	// priorityMu is held only around the pacer's own calls (wakepace.Pacer.Join,
+	// wakepace.Place.Reclassify, Mark), never around a store, runtime or daemon callback.
+	// classPlaces is every paced place of this claim that still waits, each moved by every later
+	// observation: the wake's, a place a request carried, and the place the boot holds for the
+	// next launch (HoldWakePlace, JoinWakePlace), two of which can wait at once (takeEarlierPlace).
+	// keptPlace is mu's.
+	priorityMu   sync.Mutex
+	wakeClass    wakepace.Class
+	wakePriority wakepace.Priority
+	classPlaces  []*wakepace.Place
+	keptPlace    *wakepace.KeptPlace
 
 	timers map[TimerKind]armed
 	seq    uint64
@@ -2483,6 +2509,8 @@ type armed struct {
 
 // NewMachine builds the machine for one claim: a new one the spawn route just stored, or one the
 // daemon read back at boot (build). ctx bounds the machine's own work — its timers and its sends.
+// The claim's issue observation (Deps.WakeClass, Deps.WakePriority) is the machine's before build
+// arms a timer, so no decision of the machine ever joins the pacing in a class it was not given.
 func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if err := deps.check(); err != nil {
 		return nil, err
@@ -2490,7 +2518,8 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if deps.Log == nil {
 		deps.Log = slog.Default()
 	}
-	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
+	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token)),
+		wakeClass: deps.WakeClass, wakePriority: deps.WakePriority}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c)
 	return m, nil
@@ -6018,6 +6047,15 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	// The controller's or the operator's suspension or stop keeps a waiting launch's position for
+	// the claim's next launch (keepWakePlace, dispatch://INFRA-8237 R2). Any other end that drops a
+	// waiting launch drops the position that launch held with it: a daemon's park or close, a
+	// pause, a retirement.
+	if cause == endStopped || cause == endSuspended(SuspendedByController) || cause == endSuspended(SuspendedByOperator) {
+		m.keepWakePlace()
+	} else if m.wake != nil {
+		m.keptPlace = nil
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil

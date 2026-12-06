@@ -2337,7 +2337,7 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 	}
 	// A place joined now waits one turn behind this claim's: a second place would have put it a
 	// further turn out.
-	probe := tree.runner.supervisor.deps.WakePace.Pacer.Join(wakepace.Second)
+	probe := tree.runner.supervisor.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	defer probe.Leave()
 	if due := probe.Estimate(); !due.Equal(wake.At.Add(testWakeInterval)) {
 		t.Fatalf("a place joined after the second start is due at %s, %s past this claim's turn, want %s past it: the second start took a place",

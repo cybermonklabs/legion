@@ -187,6 +187,9 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// wakeJitter replaces only the limiter's jitter draw; nil keeps production's
+	// random draw. A fixed-rate proof supplies a callback returning zero.
+	wakeJitter func(time.Duration) time.Duration
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -618,7 +621,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakeInterval time.Duration
 	)
 	if cfg.WorkerWakesPerMinute > 0 {
-		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, rand.N[time.Duration])
+		jitter := o.wakeJitter
+		if jitter == nil {
+			jitter = rand.N[time.Duration]
+		}
+		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
@@ -2559,6 +2566,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	sup.readPriority = func(ctx context.Context, key string) (issueWakePriority, error) {
+		return store.ReadOnly(ctx, st.Pool(), "read the issue priority for a claim machine", func(ctx context.Context, tx pgx.Tx) (issueWakePriority, error) {
+			issue, err := ProjectRecords(cfg.Project).Issue(ctx, tx, key)
+			if err != nil || issue == nil {
+				return issueWakePriority{}, err
+			}
+			return wakePriorityOf(*issue), nil
+		})
+	}
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
 	if err != nil {
@@ -4014,10 +4030,11 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // runs.
 type projectRecords struct {
 	record.Store
-	project  string
-	wake     func(issue string, kind record.OutboxKind)
-	live     func()
-	catchUps *catchUpPacing
+	project         string
+	wake            func(issue string, kind record.OutboxKind)
+	live            func()
+	catchUps        *catchUpPacing
+	priorityChanged func(record.Issue)
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -4034,6 +4051,11 @@ func ProjectRecords(project string) record.Store {
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
 		return err
+	}
+	if s.priorityChanged != nil {
+		store.OnCommit(ctx, func() { s.priorityChanged(issue) })
+	} else if s.catchUps != nil {
+		store.OnCommit(ctx, func() { s.catchUps.priorityChanged(issue) })
 	}
 	s.liveOnCommit(ctx)
 	return nil

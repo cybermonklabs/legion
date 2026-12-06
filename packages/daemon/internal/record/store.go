@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 const maxInt64 = uint64(^uint64(0) >> 1)
@@ -5882,20 +5883,22 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	return ids, nil
 }
 
-// ReleaseHeldCatchUp makes the held catch-up row id due at at, the moment the wake pacing let its
-// place out, and records that let-out on the notice for the line its wake writes: PacedAt becomes
-// at, and PacedTurns turns, the turns it waited (Notice.PacedAt). A row the pacer let out at its
-// join waited no turn (turns 0), so its PacedAt becomes the moment its hold began instead
-// (PacedFrom): the time from the engine's write to the join is the fact's commit, not a wait of
-// the pacing's, and its line says it waited nothing, as a machine's wake let out at its join
-// does. It answers whether the row was held. A row a newer catch-up dropped, or one let out
-// already, is left as it is, so a let-out made twice, or made after the drop, changes nothing.
-func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, at time.Time, turns int) (bool, error) {
+// ReleaseHeldCatchUp makes the held catch-up row id due at let.At and records
+// its immutable turn. PacedAt always records the actual release time, including
+// a zero-turn release, independently of PacedLet. The outbox calculates a
+// zero-turn release's zero wait explicitly rather than changing its timestamp.
+// It answers whether the row was held. A dropped or already-released row is
+// unchanged, so a repeated release cannot replace the original turn.
+func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, let wakepace.Let) (bool, error) {
+	metadata, err := json.Marshal(let)
+	if err != nil {
+		return false, fmt.Errorf("encode catch-up let-out %d: %w", id, err)
+	}
 	tag, err := tx.Exec(ctx, `update outbox set next_at = $3,
-		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_at',
-			case when $4::int = 0 then coalesce(payload->'paced_from', to_jsonb($3::timestamptz)) else to_jsonb($3::timestamptz) end)
+		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_let', $5::jsonb,
+			'paced_at', to_jsonb($3::timestamptz))
 		where id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`,
-		id, CatchUpHeldAt, at.UTC(), turns)
+		id, CatchUpHeldAt, let.At.UTC(), let.Turns, string(metadata))
 	if err != nil {
 		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
 	}

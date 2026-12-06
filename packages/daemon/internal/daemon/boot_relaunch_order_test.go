@@ -154,7 +154,7 @@ func (r *bootRig) wantWaitingAt(i, k int) {
 // gives up again, where it once read the limiter's next reservation.
 func (r *bootRig) wantNextTurn(k int) {
 	r.t.Helper()
-	probe := r.pacer.Join(wakepace.Second)
+	probe := r.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	defer probe.Leave()
 	if next, want := probe.Estimate(), r.start.Add(time.Duration(k)*testWakeInterval); !next.Equal(want) {
 		r.t.Fatalf("the next place is due at %s, want %s", next, want)
@@ -203,7 +203,7 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	// one. The first queue puts it ahead of all four.
 	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
 	dead := n
-	if _, out := r.pacer.Join(wakepace.Second).Let(); !out {
+	if _, out := r.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{}).Let(); !out {
 		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
 	}
 

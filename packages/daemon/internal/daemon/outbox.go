@@ -2334,32 +2334,60 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // attempt would count one wake many times in the minute it lands in (scripts/wake-windows.py
 // counts every paced line and builds a window for each).
 //
-// How long the wake waited is the row's own record, not a clock and not its next_at: the notice
-// carries both the moment the pacing let it out and the moment its hold began, so PacedAt less
-// PacedFrom is what the pacing held this wake for, whatever a retry since has written into
-// next_at (record.Notice.PacedAt, PacedFrom, the store's RetryOutbox). The pair is one clock's:
-// the row's created_at is the database's now() at the start of the fact's transaction, so a wake
-// read against it would be the engine's clock less the database's. A row the pacer let straight
-// out — the first wake of a wave, let out at the instant it joined, after the commit of the fact
-// that wrote it — has PacedAt written as PacedFrom (record.ReleaseHeldCatchUp), so it does not
-// report that transaction's or its commit's duration as a wait. It waited nothing and says so,
-// as supervise's line does; reading the wait from the runner's clock instead would call every
-// such row held, by however long the lane took to pick it up.
+// How long the wake waited is the row's record, not the publication's clock or
+// next_at (catchUpWaited). For a release that waited turns, PacedAt less PacedFrom
+// is its wait. A zero-turn release waited nothing, even if its write, commit or a
+// restart came between the old hold and its join: its wait is explicitly zero,
+// decided by the turn count the release recorded (record.Notice.PacedTurns), which
+// a re-held copy keeps, zero included, so a row whose PacedLet is missing reports it
+// too; PacedAt still records its actual release time. Reading created_at instead
+// would include the skew between the database's and the engine's clocks.
 //
-// The pace the line names is the one the daemon holds its machines to (supervise.WakePace, set in
-// openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
-// catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
-// let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
-// catch-up carries no message, so the line never says it came late for one. A test that builds
-// the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
-// own reading of it.
+// Whether the pacing held the wake is the row's record too, never the pace the
+// daemon runs at now. Every let-out the pacer made records the moment its place
+// joined (wakepace.Let.JoinedAt); a hold released by a daemon pacing nothing joined
+// no place, and its line says paced=false and names no turn, as a machine's unpaced
+// wake's line does, whatever the pace is by its publication. The rate and burst are
+// the current configuration. Everything about a paced turn itself is the immutable
+// PacedLet stored at release, including its class and priority observation, even
+// when publication or its retry comes much later. A notice with no PacedLet is a
+// turn the previous release's pacing made (legacyPacing): it keeps the let-out time
+// and the turn count it stored, and invents nothing else. A catch-up carries no
+// Envoy message, so it never reports lateForMessage.
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
+	paced, let := true, wakepace.Let{}
+	if turn := notice.PacedLet; turn != nil {
+		if paced = !turn.JoinedAt.IsZero(); paced {
+			let = *turn
+		}
+	}
 	fields := append([]any{"claim", string(architect)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, true, notice.PacedAt.Sub(notice.PacedFrom),
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns}, false, pace.Rate, pace.Burst)...)
+		supervise.WakeRanFields(supervise.WakeCatchUp, paced, catchUpWaited(notice),
+			let, false, pace.Rate, pace.Burst)...)
+	if notice.PacedLet == nil {
+		// The older row knows these values, but not a class, priority
+		// observation, pre-turn counts or its place's join. Never substitute
+		// today's issue.
+		fields = append(fields, "letOutAt", notice.PacedAt)
+		if notice.PacedTurns != nil {
+			fields = append(fields, "turnsWaited", *notice.PacedTurns)
+		}
+		fields = append(fields, "legacyPacing", true)
+	}
 	r.log.Info(supervise.WakeRanMessage, fields...)
+}
+
+// catchUpWaited is how long the pacing held the catch-up that notice is: nothing for a release
+// that recorded zero turns (record.Notice.PacedTurns, which every release writes beside paced_at
+// and a re-held copy keeps), and PacedAt less PacedFrom otherwise, which is also the whole record of
+// a row a release before the turn count reserved its moment in.
+func catchUpWaited(notice record.Notice) time.Duration {
+	if turns := notice.PacedTurns; turns != nil && *turns == 0 {
+		return 0
+	}
+	return notice.PacedAt.Sub(notice.PacedFrom)
 }
 
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling

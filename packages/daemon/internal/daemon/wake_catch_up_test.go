@@ -508,9 +508,9 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	// Put the catch-up behind two other places. The first turn was spent before it joined.
 	clock := &waveClock{now: now}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
-	pacing.pacer.Join(wakepace.Second)
-	pacing.pacer.Join(wakepace.Second)
-	pacing.pacer.Join(wakepace.Second)
+	pacing.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
+	pacing.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
+	pacing.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, record.CatchUpHeldAt)
 	pacing.hold(id, "LEGION-1")
 	letOutCatchUps(t, clock, 3)
@@ -528,7 +528,10 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 		"kind": "catch-up", "waited": true, "waitedFor": float64(held), "paced": true,
 		"queue": "other", "turnsWaited": float64(3),
-		"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
+		"class": "below", "p0Waiting": float64(0), "belowWaiting": float64(1), "p0Run": float64(0),
+		"letOutAt": now.UTC().Format(time.RFC3339Nano), "resolvedPriority": "", "prioritySeq": float64(0),
+		"joinedAt": wakeOrigin.UTC().Format(time.RFC3339Nano),
+		"rate":     float64(testWakeRate), "burst": float64(testWakeBurst),
 	}
 	got := lines[0]
 	delete(got, "time")
@@ -537,21 +540,11 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	}
 }
 
-// A catch-up the burst let straight out waited nothing, and its line says so. The engine writes
-// the row held, and the row joins the pacing in the hook of the fact's commit, some time later on
-// the same clock (workflow's claimReady, catchUpPacing.hold); the pacer lets it out at that join.
-// The time between the write and the join is the commit's and no wait of the pacing's, so the
-// let-out records the moment the hold began as the row's PacedAt (record.ReleaseHeldCatchUp), and
-// the wait the line reads is PacedAt less PacedFrom (the outbox's wakeRan) rather than that
-// moment less the row's created_at, which is the database's clock at the start of the fact's
-// transaction. Read either way, the first wake of every wave would say it was held for as long
-// as the transaction and its commit took, and under clock skew for a wait the other way about;
-// the operator's own check counts those lines and builds a window from each
-// (scripts/wake-windows.py).
-//
-// The negative controls are the wait read from row.CreatedAt in wakeRan, and the let-out's own
-// moment written as PacedAt for a row let out at its join: the line then reads waited=true with a
-// quarter of a second as its waitedFor, where this test wants a line that names no wait at all.
+// A catch-up the burst lets straight out reports no wait and one wake line.
+// Time between the engine's held write and its join is not a wait for a turn:
+// the outbox calculates the zero-turn wait explicitly while the row retains
+// its actual release timestamp. Reading created_at or simply subtracting
+// PacedFrom would report transaction time or clock skew as a pacing wait.
 func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -589,7 +582,10 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 		"kind": "catch-up", "waited": false, "paced": true,
 		"queue": "other", "turnsWaited": float64(0),
-		"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
+		"class": "below", "p0Waiting": float64(0), "belowWaiting": float64(1), "p0Run": float64(0),
+		"letOutAt": clock.Now().UTC().Format(time.RFC3339Nano), "resolvedPriority": "", "prioritySeq": float64(0),
+		"joinedAt": clock.Now().UTC().Format(time.RFC3339Nano),
+		"rate":     float64(testWakeRate), "burst": float64(testWakeBurst),
 	}
 	got := lines[0]
 	delete(got, "time")
@@ -628,6 +624,18 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 
 	held := 3 * testWakeInterval
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, now.Add(held))
+	// The turn as this release records it: its place joined at the row's hold, and the release
+	// writes its turn count beside it (record.ReleaseHeldCatchUp).
+	let := wakepace.Let{At: now.Add(held), Queue: wakepace.First, Turns: 3, Class: wakepace.P0,
+		P0Waiting: 4, BelowWaiting: 2, P0Run: 2, ResolvedPriority: "P0", PrioritySeq: 42, JoinedAt: now}
+	metadata, err := json.Marshal(let)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('paced_let', $2::jsonb, 'paced_turns', $3::int) where id = $1`,
+		id, string(metadata), let.Turns); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(held)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the paced catch-up at its moment: %v", err)
@@ -640,6 +648,9 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 		t.Fatalf("the rows after the unconfirmed publish are %+v, want one copy of row %d reserved for %s", copied, id, wakeOrigin.Add(held))
 	}
 
+	changed := recordOf(t, pool, records, "LEGION-1")
+	changed.Resolved, changed.LastDispatchSeq = record.Resolved{Known: true, Priority: record.P3}, 43
+	putOutboxIssue(t, pool, records, changed)
 	publisher.err = nil
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the copy: %v", err)
@@ -652,8 +663,15 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	if waitedFor := lines[0]["waitedFor"]; waitedFor != float64(held) {
 		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave the row this copies", waitedFor, float64(held))
 	}
+	for field, want := range map[string]any{"class": "p0", "queue": "message", "prioritySeq": float64(42), "resolvedPriority": "P0",
+		"letOutAt": let.At.UTC().Format(time.RFC3339Nano), "p0Waiting": float64(4), "belowWaiting": float64(2), "p0Run": float64(2),
+		"paced": true, "turnsWaited": float64(3), "joinedAt": wakeOrigin.UTC().Format(time.RFC3339Nano)} {
+		if got := lines[0][field]; got != want {
+			t.Fatalf("the re-held catch-up's %s = %v, want its immutable turn's %v", field, got, want)
+		}
+	}
 	published := publisher.publishes()
-	if len(published) != 2 || !published[1].payload.(record.Notice).PacedAt.IsZero() {
+	if len(published) != 2 || !published[1].payload.(record.Notice).PacedAt.IsZero() || published[1].payload.(record.Notice).PacedLet != nil {
 		t.Fatalf("the copy published %+v, want a notice carrying no reserved moment: the architect is told what the catch-up says, not what the pacing did", published)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
@@ -784,7 +802,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	// These rows were written before the restart and have no places yet. Their issue order is
 	// not their id order. The fresh pacer's first turn has already been spent.
-	pacing.pacer.Join(wakepace.Second)
+	pacing.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	keys := []string{"LEGION-3", "LEGION-2", "LEGION-1"}
 	var ids []int64
 	for _, key := range keys {

@@ -150,7 +150,7 @@ func (g *letLog) add(name string, let Let) {
 
 // join takes a place in q for the wake name and binds it to the log.
 func (g *letLog) join(p *Pacer, q Queue, name string) *Place {
-	pl := p.Join(q)
+	pl := p.Join(Below, q, Priority{})
 	if let, ok := pl.Bind(func(let Let) { g.add(name, let) }); ok {
 		g.add(name, let)
 	}
@@ -184,7 +184,7 @@ func (g *letLog) check(t *testing.T, want []entry) {
 // fails here.
 func TestAPlaceOnAnIdlePacerIsLetOutAtOnce(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	pl := p.Join(Second)
+	pl := p.Join(Below, Second, Priority{})
 	want := Let{At: origin, Queue: Second}
 	if let, ok := pl.Let(); !ok || !sameLet(let, want) {
 		t.Fatalf("Let() of the first place on an idle pacer = %s, %t, want %s, true", entry{"it", let}, ok, entry{"it", want})
@@ -200,7 +200,7 @@ func TestAPlaceOnAnIdlePacerIsLetOutAtOnce(t *testing.T) {
 		t.Fatalf("the pacer armed %d timers for a place it let out at once, want none", n)
 	}
 
-	next := p.Join(First)
+	next := p.Join(Below, First, Priority{})
 	if let, ok := next.Let(); ok {
 		t.Fatalf("the second place was let out at once (%s), want it to wait a turn", entry{"it", let})
 	}
@@ -475,8 +475,8 @@ func TestEstimateIsTheMomentAWaitingPlaceIsLetOut(t *testing.T) {
 // place back, or let it out into nothing, loses the wake.
 func TestBindAfterTheLetOutReturnsTheLet(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second)
-	pl := p.Join(Second)
+	p.Join(Below, Second, Priority{})
+	pl := p.Join(Below, Second, Priority{})
 	clock.advance(interval)
 
 	want := Let{At: turnAt(1), Queue: Second, Turns: 1}
@@ -494,8 +494,8 @@ func TestBindAfterTheLetOutReturnsTheLet(t *testing.T) {
 // released, whatever is bound to it. A pacer that kept the first release, or called both, fails.
 func TestBindAgainReplacesTheRelease(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second)
-	pl := p.Join(Second)
+	p.Join(Below, Second, Priority{})
+	pl := p.Join(Below, Second, Priority{})
 	if _, ok := pl.Bind(func(Let) { t.Error("the release a second Bind replaced was called") }); ok {
 		t.Fatalf("the first Bind of a waiting place = true")
 	}
@@ -509,7 +509,7 @@ func TestBindAgainReplacesTheRelease(t *testing.T) {
 		t.Fatalf("the second release was called with %v, want once with %s", got, entry{"it", want})
 	}
 
-	left := p.Join(Second)
+	left := p.Join(Below, Second, Priority{})
 	left.Leave()
 	if _, ok := left.Bind(func(Let) { t.Error("the release bound after a Leave was called") }); ok {
 		t.Fatalf("Bind after a Leave = true")
@@ -572,8 +572,8 @@ func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 		go f()
 	}
 	p := NewPacer(New(rate, 1, nil), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
-	p.Join(Second)
-	a, b := p.Join(Second), p.Join(Second)
+	p.Join(Below, Second, Priority{})
+	a, b := p.Join(Below, Second, Priority{}), p.Join(Below, Second, Priority{})
 	bReleased, aReleased := make(chan struct{}), make(chan struct{})
 	if _, out := a.Bind(func(Let) { <-bReleased; close(aReleased) }); out {
 		t.Fatal("a was let out at its join, want it waiting behind the burst's place")
@@ -625,7 +625,7 @@ func TestAReleaseMayJoinAndLeave(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
 	log.join(p, Second, "spent")
-	a := p.Join(Second)
+	a := p.Join(Below, Second, Priority{})
 	log.join(p, Second, "b")
 	c := log.join(p, Second, "c")
 	a.Bind(func(let Let) {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // OutboxKind names one durable side effect.
@@ -538,21 +539,29 @@ type Notice struct {
 	// it drops ResendOf; a re-held copy keeps it for that one line alone, its next_at being the
 	// re-send delay (the daemon's noticeAnswered).
 	PacedAt time.Time `json:"paced_at,omitzero"`
-	// PacedFrom is the moment the engine wrote the row held, on the clock the let-out is read on,
-	// and the two travel together: PacedAt less PacedFrom is how long the pacing held this wake,
-	// which is what the line it writes reports (the daemon's wakeRan). The wait is read from this
-	// pair rather than from PacedAt less the row's created_at, which is two clocks subtracted from
-	// each other: created_at is the database's now() at the start of the fact's transaction
-	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
-	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn, and its let-out writes PacedAt as PacedFrom (ReleaseHeldCatchUp), so the commit
-	// that came between the write and the join is not read as a wait.
+	// PacedFrom is when the engine wrote the row held, on the release's clock.
+	// For a release that waited turns, PacedAt less PacedFrom is its wait. A
+	// zero-turn release reports zero wait explicitly: its actual PacedAt stays
+	// truthful even when an old-held row is released at once after an upgrade.
+	// Reading created_at instead would subtract the database's transaction clock
+	// from the engine's clock and report that skew as part of the wait.
 	PacedFrom time.Time `json:"paced_from,omitzero"`
 	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
 	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
 	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy.
-	PacedTurns int `json:"paced_turns,omitempty"`
+	// at the publish, kept on a re-held copy. It is nil where no count was recorded — a row a
+	// release before the count reserved its moment in — and a recorded zero stays a zero through
+	// every re-held copy, which is what makes a zero-turn release's wait zero whether or not its
+	// PacedLet survived (the daemon's catchUpWaited). The JSON is the count as before, absent for
+	// nil.
+	PacedTurns *int `json:"paced_turns,omitempty"`
+	// PacedLet is the immutable scheduler turn, including its applied priority
+	// observation. It is kept on a re-held copy and dropped at publish with the
+	// older paced fields. Rows written before this field have none: no reader
+	// invents a queue, class or priority observation for them. Earlier releases
+	// decode strictly; rollback removes paced_let before they start, as the
+	// pacing rollback section of docs/kubernetes.md describes.
+	PacedLet *wakepace.Let `json:"paced_let,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
 	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
 	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
@@ -1133,7 +1142,8 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 // its own there, or every re-hold of that kind is refused for want of it
 // (record's TestAPublishedNoticeIsStillAValidOutboxPayload).
 func (n Notice) Published(id int64) (Notice, string) {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, 0
+	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, nil
+	n.PacedLet = nil
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
