@@ -403,10 +403,9 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	comment("tI1", "alice", map[string]any{"body": "The chain's middle.", "reply_to": texts.id("tI")})
 	// The chain's end replies to the chain's middle, a reply, as no writer stores it (writers flatten
 	// reply_to to the root), so it is written by SQL. It is alice's, and the store's own writer
-	// writes its node, made by her at the row's created_at, before the row that names it, as a
-	// comment's request writes it (commentStored), so that a probe reserves it from bob as it
-	// reserves tI1 (scopePageBounds). Its comment.created is a copy of tI1's, whose actor is alice
-	// too.
+	// writes its node before the row that names it, as a comment's request writes it
+	// (commentStored), so that a probe reserves it from bob as it reserves tI1 (scopePageBounds).
+	// Its comment.created is a copy of tI1's, whose actor is alice too.
 	chainEnd := chosenID("c4a1e0d1", 1)
 	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		var at time.Time

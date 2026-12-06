@@ -124,8 +124,6 @@ function openQuestionEntry(ask: IssueAskRow, issueKey: string): DecisionEntry {
     node: { id: ask.id, kind: "ask" },
     options: ask.options,
     question: ask.question,
-    // The document a `#id` in the question resolves against for this reader, as the row names it.
-    ...(ask.question_document === undefined ? {} : { question_document: ask.question_document }),
     readings: [],
     ref: buildDispatchReference({ id: ask.id, key: ask.issue_key ?? issueKey, kind: "ask" }),
     replaced: false,

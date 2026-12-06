@@ -125,9 +125,6 @@ test("a read of the release before is read as entries of its open questions and 
   ).toBe("decisions-id");
 });
 
-// An ask's entry holds the ask's own words, which resolve against the document the read named for
-// this reader (`question_document`): a document, none, or not named, which reads the ask's own
-// binding. A decision's entry holds a block of the document it stands in, which names itself.
 test("an ask's entry is read as the ask's text, and a decision's as its document's", () => {
   const ask = { node: { id: "ask-1", kind: "ask" } };
   expect(decisionTextSource({ ...ask, question_document: "spec-id" }, "notes-id", KEY)).toEqual({

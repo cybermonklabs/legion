@@ -225,7 +225,6 @@ function TabDecision({
   /** Whether the card takes the decision's Keep and Change: in its section, on an open issue. */
   writes: boolean;
 }): ReactNode {
-  // An ask's words are the ask's, named for this reader; a decision's are its document's.
   const source = decisionTextSource(decision, documentId, issueKey);
   // The name links the node that holds the decision, which is not always the spec.
   const path = nodePath(decision.ref);

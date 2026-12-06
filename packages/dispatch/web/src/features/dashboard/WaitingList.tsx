@@ -143,7 +143,6 @@ function DecisionItem({
   palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
-  // An ask's words are the ask's, named for this reader; a decision's are its document's.
   const source = decisionTextSource(decision, documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(

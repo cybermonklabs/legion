@@ -89,7 +89,6 @@ export function DecisionCard({
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
   const unsure = decision.uncertainty === "high";
-  // An ask's words are the ask's, named for this reader; a decision's are its document's.
   const source = decisionTextSource(
     decision,
     item.documentId,
