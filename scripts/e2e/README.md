@@ -3366,7 +3366,7 @@ Its inputs:
 | check | what it holds |
 | :--- | :--- |
 | `arguments` | no argument; `LEGION_TEST_PG_DSN` set; `LEGION_OMP_PATH` an executable, the pod's wrapper read as its `omp.real`; the jj the daemon runs 0.38 or later (`check_jj`); anything else refused with exit 2 |
-| `plan` | the driver, built from the checkout with `-tags e2e` (`build_daemon_driver`), prints the plan of the cases `MERGE_ORDER_CASES` picks under `-merge-order-plan`, with no `LEGION_TEST_PG_DSN`, so it makes no database: one `plan case <case> <standin\|gateway> <minutes>` line for each, in the order it runs them; `plan refused: …` is refused with exit 2 in the driver's words |
+| `plan` | the driver, built from the checkout with `-tags e2e` (`build_daemon_driver`), prints the plan of the cases `MERGE_ORDER_CASES` picks under `-merge-order-plan`, with no `LEGION_TEST_PG_DSN`, so it makes no database: one `plan case <case> <standin\|gateway> <minutes>` line for each, in the order it runs them, and, where it picks `architect-order`, one `plan base <commit>` line for each commit its control runs on; `plan refused: …` is refused with exit 2 in the driver's words; each such commit's `packages/daemon/internal/prompts/roles`, `prompts/go` and `skills/legion-architect` are extracted with `git archive` into a directory of its own for the control, and its dispatch CLI is bundled there from the commit's whole tree with its own `bun install --frozen-lockfile` and `packages/envoy-client/scripts/build-dispatch-cli.sh` (log `dispatch-cli-<commit>.log` in the evidence; the tree is removed once bundled); a clone whose git lacks one of those files is refused with exit 2 |
 | `prerequisites`, `pinned-listener`, `driver`, `proof`, `teardown` | [`lib/live-rig.sh`](#liblive-rigsh)'s, in a subshell of the script's own under the label `merge order runs`, with `EXPECT` `pass` and the model the plan asks for; a refusal of the lib's, exit 2, is the script's exit 2 |
 | `cases` | the driver reads its own output back under `-merge-order-verdict`: for each picked case whose checkpoint passed it prints `checkpoint order-<case> pass`, which the script prints alone on its line; each other picked case is named, failed with the first step that failed, stopped inside, or never reached, and fails the check; a run whose cases all passed fails it too where the rig's run failed in a check of its own |
 
@@ -3395,6 +3395,29 @@ The `unread-predecessor` and `shared-head-unread` cases make that read fail: whi
 The window then reads the order as not read: `Not judged: merge order not read`.
 Each case closes the pull requests it leaves open and moves its issues to `backlog`, so the next case's window holds none of them.
 Each case's comment names its planted fault, the line of the window to break, and the step and assertion where the case then fails.
+
+The cases of `c-guidance-order` (`internal/daemon/merge_order_model_cases_live_test.go`) run real sessions.
+On a run that picks one, only the claims a case names launch a session; every other claim the daemon starts, such as a predecessor's merger or the workers of a child an architect released, launches a placeholder that runs no agent.
+The launcher directory every pane's `PATH` begins with holds the run's own `gh` and `dispatch`, written at each boot before any pane starts: its `gh` is the real gh at the stand-in, as GitHub Enterprise at a loopback host over TLS (`GH_HOST`, `GH_REPO`, `SSL_CERT_FILE`), whose GraphQL answers the pull request and merge queue reads the merger's prompt makes and takes `enqueuePullRequest` and `dequeuePullRequest` on a pull request's node id through the same queue, refused in GitHub's words on a failed `merge-window` run; its `dispatch` is this checkout's CLI, or a control commit's in a run of `architect-order`'s control.
+A case seeds each session as the daemon holds its claim at a boot, with the task it is given, which says what the case asks of it and names no rule of its prompt.
+Each case makes three runs on this checkout's prompts, each of which must pass, and prints `run <case> <arm> <n>.<attempt>: PASS|FAIL|SETUP: <why> in <s>s` for each attempt; a run whose session the model gateway refused a turn of, and which did not pass, is made again, up to three attempts.
+
+- `architect-order`: the root's architect and a child's own architect each decompose an issue whose spec gives three parts: Part B merges after Part A and needs nothing of it to start, and Part C needs Part A's finished work.
+  Each root stands as a root stands once a person approved its spec: the person's approval of its primary document in Dispatch and its design gate open in the daemon's store, without which the tree's gate holds every first phase of the tree, a released child's among them.
+  A run passes when, under each, B has `merge_after [A]` and no `blocked_by`, C has `blocked_by [A]`, and, within three minutes, B reaches its first phase (`planning` or `implementing`) while A is open and C stands at `admitted`, held on A.
+  Its control makes three runs on `main`'s whole architect toolset at `d679cfeb`, whose dispatch CLI's issue command has no `--merge-after`: at the boot that launches a control run, the driver writes `main`'s architect parts of the role prompts over the daemon's prompt snapshot, its `skills/legion-architect` over the installed plugin's, and its bundled dispatch CLI over the installed `pi-envoy`'s and as the launcher's `dispatch` (the next boot puts this checkout's back).
+  Each run holds each architect's launched prompt to its arm.
+  The step `control` fails unless at least one base run fails at its verdict; a setup failure does not count.
+
+- `fold-order`: the root P's architect folds P's child F, which has `merge_after [X]`, into P; F is then done, X is among P's `merge_after`, and P's check, which passed before the fold, is held for X until X merges, and then passes.
+  The fold reason names only P, with no pull request reference.
+  The case waits for the architect's turn to end and stops that session before reading the verdict.
+  Dispatch must attribute the pull request's head to P alone.
+  P's event record must show that the fold added X after its invocation and before F closed; a later manual repair cannot satisfy this assertion.
+
+- `merger-waits`: B's merger starts in `merging` on B's pull request, whose check is held for A: it ends its turn with a `WAITING` line that names A, enqueues nothing and sends nothing back; once A merges and the window passes B's check, which the stand-in settles back to the daemon as GitHub's check run reaches the listener, it starts again and enqueues B, which merges.
+
+Their controls: the control runs above; the fold without its union of the child's `merge_after` targets (`packages/envoy-client`'s fold command), which fails `fold-order` at `held`; and a merger prompt that sends the issue back on a held check, which fails `merger-waits` at `nothing-back`.
 
 Exit 0 is a run in which every picked case passed; exit 2 an input of the caller's the run refuses; exit 1 every other failure.
 The last line reads `merge order e2e: PASS in <n>s (…)`, or `merge order e2e: FAIL at <check> after <n>s (evidence: <dir>)`, and PASS only for a run that reached the script's last statement, `run_end` ([`lib/run-verdict.sh`](#librun-verdictsh)).

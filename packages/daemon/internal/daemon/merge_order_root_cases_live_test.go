@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The root's cases of the merge order's live proof (mergeOrderLiveCases in merge_order_live_test.go):
-// dispatch://INFRA-6534's c-explicit-order (three-pr-cycle, two-pr-cycle, chain,
+// the root's checks c-explicit-order (three-pr-cycle, two-pr-cycle, chain,
 // unread-predecessor, late-order, board-kept) and c-order-grouping (shared-head-order,
 // different-orders, shared-head-unread, stack-run-order, inside-run, unsatisfiable-head,
 // queued-alias). Each puts on the rig the snapshot of a pure row of

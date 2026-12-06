@@ -158,6 +158,11 @@ type rig struct {
 	// root is the top-level test, whose life the daemon's is: a daemon a step restarts must outlive
 	// that step, which r.t is while it runs.
 	root *testing.T
+	// beforePanes, where a proof sets it, runs at each boot once the daemon has written its prompt
+	// snapshot and its panes' launcher directory under stateDir, and before its runtime exists, so
+	// before any pane of the boot starts: a proof that runs a pane on other prompt files writes them
+	// there. Its error fails the boot.
+	beforePanes func(stateDir string) error
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
@@ -511,15 +516,21 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 }
 
 // overrides is the daemon the rig boots: the local runtime's own wiring (daemonOverrides) over the
-// rig's runtime, whose factory also records what the daemon handed it (built), points every shim's
-// worker-shim command at the relay (localRuntime.stream, which agentCommand reads) and hands the
-// daemon's own stream address to the relay; the API listener on the socket the rig holds; the
-// workflow's App tokens stood in for; and the GitHub the proof names (rigOptions.githubAPI).
+// rig's runtime, whose factory runs the proof's beforePanes first, also records what the daemon
+// handed it (built), points every shim's worker-shim command at the relay (localRuntime.stream,
+// which agentCommand reads) and hands the daemon's own stream address to the relay; the API
+// listener on the socket the rig holds; the workflow's App tokens stood in for; and the GitHub the
+// proof names (rigOptions.githubAPI).
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		if r.beforePanes != nil {
+			if err := r.beforePanes(r.cfg.StateDir); err != nil {
+				return nil, err
+			}
+		}
 		rt, err := build(ctx, listener, address, apps, repository, st, cached)
 		if err != nil {
 			return nil, err

@@ -34,16 +34,19 @@ type mergeOrderCase struct {
 // selects: each case of c-merge-order, of c-guidance-order and of the root's c-explicit-order and
 // c-order-grouping (TestExplicitOrderCasesCoverEveryCheckCase). A case with no model turn takes
 // its minutes for its waits on Dispatch's reconcile and evaluator passes; read-gap adds the 16
-// minutes the stand-in answers no read; each case with a model turn runs its sessions 3 times at
-// the head, and architect-order 3 times more on the base's prompts.
+// minutes the stand-in answers no read. Each case with a model turn runs its sessions 3 times at
+// the head, and architect-order 3 times more on main's whole architect toolset. Without gateway
+// refusals, one run took about 2.5 minutes for architect-order, 1 for fold-order and 3 for
+// merger-waits. The full run with gateway refusals took 99 minutes for architect-order and 29 for
+// merger-waits; the minutes leave room for those retries.
 var mergeOrderCases = []mergeOrderCase{
 	{name: "merge-order", check: "c-merge-order", minutes: 30},
 	{name: "merge-completion", check: "c-merge-order", minutes: 30},
 	{name: "remove-order", check: "c-merge-order", minutes: 20},
 	{name: "read-gap", check: "c-merge-order", minutes: 45},
-	{name: "architect-order", check: "c-guidance-order", model: true, minutes: 150},
-	{name: "fold-order", check: "c-guidance-order", model: true, minutes: 75},
-	{name: "merger-waits", check: "c-guidance-order", model: true, minutes: 90},
+	{name: "architect-order", check: "c-guidance-order", model: true, minutes: 110},
+	{name: "fold-order", check: "c-guidance-order", model: true, minutes: 25},
+	{name: "merger-waits", check: "c-guidance-order", model: true, minutes: 40},
 	{name: "three-pr-cycle", check: "c-explicit-order", minutes: 30},
 	{name: "two-pr-cycle", check: "c-explicit-order", minutes: 25},
 	{name: "chain", check: "c-explicit-order", minutes: 30},
@@ -223,8 +226,8 @@ func TestMergeOrderCheckpoints(t *testing.T) {
 	}
 }
 
-// The checks' cases: c-merge-order and c-guidance-order of dispatch://INFRA-7889's Verification,
-// and the root's c-explicit-order and c-order-grouping of dispatch://INFRA-6534's, each with every
+// The checks' cases: the issue's checks c-merge-order and c-guidance-order, and the root's checks
+// c-explicit-order and c-order-grouping, each with every
 // case its run selects. The driver must run each of them (mergeOrderLiveCases), and the test fails
 // for one it does not run, and for a case of the driver that no check names.
 //

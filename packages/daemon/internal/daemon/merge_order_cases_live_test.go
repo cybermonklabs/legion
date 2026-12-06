@@ -31,10 +31,12 @@ import (
 const mergeOrderRelease = 2 * time.Minute
 
 // orderIssue is one issue of a case: its key and rank in Dispatch, the sequence Dispatch's answer
-// carried, and its pull request on the stand-in, once it has one.
+// carried, its pull request on the stand-in, once it has one, and the id of its primary document
+// where the case reads it (modelIssue).
 type orderIssue struct {
 	createdIssue
-	pull orderPull
+	pull   orderPull
+	design string
 }
 
 // ---- merge-order (c-merge-order) -----------------------------------------------------------------

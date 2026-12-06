@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The live proof of the merge order in the merge window: Dispatch's checks c-merge-order and
-# c-guidance-order (dispatch://INFRA-7889's Verification) and the root's c-explicit-order and
-# c-order-grouping (dispatch://INFRA-6534's) run their cases here, each picking them by name. The
+# The live proof of the merge order in the merge window: the issue's checks c-merge-order and
+# c-guidance-order and the root's checks c-explicit-order and c-order-grouping run their cases
+# here, each picking them by name. The
 # driver is packages/daemon/internal/daemon/merge_order_live_test.go (TestMergeOrderLive), which
 # this script builds with `-tags e2e` and runs on the daemon's live-proof rig
 # (packages/daemon/internal/daemon/RIG.md) through lib/live-rig.sh: the whole daemon over a real
@@ -16,6 +16,18 @@
 # (architect-order, fold-order, merger-waits) run real Oh My Pi sessions with this checkout's
 # plugins and prompts on the model gateway; every other case acts as each role itself, and no
 # agent works.
+#
+# architect-order runs its architect turns on this checkout's prompts, and again, as its control,
+# on the architect guidance of each commit its plan names (`plan base <commit>`), each of which
+# records a merge-only wait as a start blocker. When the plan picks architect-order, the plan check
+# extracts each such commit's packages/daemon/internal/prompts/roles,
+# packages/daemon/internal/prompts/go and skills/legion-architect with `git archive | tar -x`
+# into a directory of its own, named by the commit, under one scratch directory, removed on exit,
+# bundles the commit's dispatch CLI there from its whole tree with its own lockfile and bundler,
+# and names that directory to the driver (MERGE_ORDER_BASE_PROMPTS), which writes a commit's
+# prompt files over the daemon's prompt snapshot, its skill over the installed plugin's and its
+# CLI as the sessions' dispatch, for the control's runs on it. A clone whose git holds no such
+# commit is refused with exit 2.
 #
 # MERGE_ORDER_CASES picks the cases: a Go regular expression over their names, matched unanchored,
 # as each check's run anchors its own (`^(merge-order|merge-completion|remove-order|read-gap)$`);
@@ -87,9 +99,16 @@ export LEGION_E2E_REPO_ROOT="$root"
 # The minutes the driver's deadline gives the rig's setup, beyond the plan's minutes for each case.
 setup_minutes=20
 
+# prompts_dir and skill_dir are where each commit keeps the prompt files and the architect skill
+# architect-order's control runs on, and cli_bundler the script that bundles its dispatch CLI.
+prompts_dir=packages/daemon/internal/prompts
+skill_dir=skills/legion-architect
+cli_bundler=packages/envoy-client/scripts/build-dispatch-cli.sh
+
 order_evidence=${MERGE_ORDER_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merge-order-evidence.XXXXXXXX")}
 order_started=$SECONDS
 plan_tree=''
+prompts_tree=''
 passed_cases=''
 
 # omp_wrapper_marker opens the installation wrapper a Legion pod puts at Oh My Pi's own path
@@ -119,11 +138,12 @@ omp_binary() {
   echo "$resolved"
 }
 
-# finish removes the plan's scratch tree by its exact path and prints the run's last line through
-# run_verdict: PASS only for a run that reached its last statement.
+# finish removes the plan's and the base prompts' scratch trees by their exact paths and prints the
+# run's last line through run_verdict: PASS only for a run that reached its last statement.
 finish() {
   local status=$?
   [ -z "$plan_tree" ] || rm -rf "$plan_tree"
+  [ -z "$prompts_tree" ] || rm -rf "$prompts_tree"
   run_verdict "$status" "merge order e2e: PASS in $((SECONDS - order_started))s (${passed_cases:-no case}; evidence: $order_evidence)" \
     "merge order e2e: FAIL at $check after $((SECONDS - order_started))s (evidence: $order_evidence)"
 }
@@ -173,6 +193,29 @@ while read -r tag kind name takes bound; do
   cases=$((cases + 1))
 done <<<"$plan_out"
 [ "$cases" -gt 0 ] || fail "the driver planned no case: $(tail -n 5 <<<"$plan_out" | tr '\n' ' ')"
+bases=$(sed -n 's/^plan base \([0-9a-f]\{40\}\)$/\1/p' <<<"$plan_out")
+if [ -n "$bases" ]; then
+  prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merge-order-prompts.XXXXXXXX")
+  for base in $bases; do
+    git -C "$root" cat-file -e "$base:$prompts_dir/roles/architect.md" 2>/dev/null &&
+      git -C "$root" cat-file -e "$base:$skill_dir/SKILL.md" 2>/dev/null &&
+      git -C "$root" cat-file -e "$base:$cli_bundler" 2>/dev/null ||
+      refuse "architect-order's control runs on the architect parts, the legion-architect skill and the dispatch CLI of $base, which this clone's git does not hold: clone from a repository that holds that commit"
+    mkdir -p "$prompts_tree/$base"
+    git -C "$root" archive "$base" "$prompts_dir/roles" "$prompts_dir/go" "$skill_dir" | tar -x -C "$prompts_tree/$base" ||
+      fail "git archive of $base's prompts and skill into $prompts_tree/$base failed"
+    # The CLI is bundled from the commit's whole tree with its own modules and bundler; the tree,
+    # about 2 GB with its modules, is removed once the bundle is written.
+    build_tree=$prompts_tree/build
+    mkdir -p "$build_tree"
+    git -C "$root" archive "$base" | tar -x -C "$build_tree" ||
+      fail "git archive of $base into $build_tree failed"
+    (cd "$build_tree" && bun install --frozen-lockfile && bash "$cli_bundler" "$prompts_tree/$base/dispatch-cli") >"$order_evidence/dispatch-cli-$base.log" 2>&1 ||
+      fail "bundling $base's dispatch CLI failed; see $order_evidence/dispatch-cli-$base.log"
+    rm -rf "$build_tree"
+    note "architect-order's control: $base's $prompts_dir/roles, $prompts_dir/go and $skill_dir, extracted into $prompts_tree/$base, and its dispatch CLI, bundled into $prompts_tree/$base/dispatch-cli"
+  done
+fi
 export LIVE_RIG_TEST_TIMEOUT=${LIVE_RIG_TEST_TIMEOUT:-${minutes}m}
 note "$cases cases on the model '$model' (lib/live-rig.sh's live_rig_model), under the driver's deadline $LIVE_RIG_TEST_TIMEOUT"
 pass
@@ -189,6 +232,7 @@ set +e
 (
   set -e
   export MERGE_ORDER_CASES="${MERGE_ORDER_CASES:-}"
+  [ -z "$prompts_tree" ] || export MERGE_ORDER_BASE_PROMPTS="$prompts_tree"
   live_rig_proof 'merge order runs' merge-order "^$driver_test\$" "$rig_evidence" pass "$model"
 )
 proof_status=$?

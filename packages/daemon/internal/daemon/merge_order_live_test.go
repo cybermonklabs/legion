@@ -1,7 +1,7 @@
 //go:build e2e
 
-// The live proof's driver of the merge order in the merge window (dispatch://INFRA-7889's checks
-// c-merge-order and c-guidance-order, and dispatch://INFRA-6534's c-explicit-order and
+// The live proof's driver of the merge order in the merge window (the issue's checks
+// c-merge-order and c-guidance-order, and the root's checks c-explicit-order and
 // c-order-grouping), which scripts/e2e/merge-order.sh builds with `-tags e2e` and runs on the
 // daemon's live-proof rig (RIG.md) through scripts/e2e/lib/live-rig.sh.
 //
@@ -43,12 +43,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -85,6 +87,9 @@ var mergeOrderLiveCases = map[string]func(*mergeOrderLive){
 	"merge-completion":   (*mergeOrderLive).mergeCompletion,
 	"remove-order":       (*mergeOrderLive).removeOrder,
 	"read-gap":           (*mergeOrderLive).readGap,
+	"architect-order":    (*mergeOrderLive).architectOrder,
+	"fold-order":         (*mergeOrderLive).foldOrder,
+	"merger-waits":       (*mergeOrderLive).mergerWaits,
 	"three-pr-cycle":     (*mergeOrderLive).threePRCycle,
 	"two-pr-cycle":       (*mergeOrderLive).twoPRCycle,
 	"chain":              (*mergeOrderLive).chain,
@@ -101,7 +106,8 @@ var mergeOrderLiveCases = map[string]func(*mergeOrderLive){
 }
 
 // mergeOrderLive is one run: the rig, the GitHub stand-in, the conflict worker, the commit the
-// builds are stamped with, and the steps of the case that runs now.
+// builds are stamped with, the steps of the case that runs now, and, on a run with a model case,
+// what its sessions run on (startModelRig).
 type mergeOrderLive struct {
 	*rig
 	github *orderGitHub
@@ -111,11 +117,25 @@ type mergeOrderLive struct {
 	pulls int
 	// failed is the first step of the running case that failed, as its FAIL line names it.
 	failed string
+
+	// sessionsMu guards sessions: each claim whose launch runs a real Oh My Pi session on the
+	// model gateway, read at each launch. Every other claim of a run with a model case launches a
+	// placeholder that runs no agent.
+	sessionsMu sync.Mutex
+	sessions   map[claim.Token]bool
+	// basePrompts is the directory holding the files of each commit architect-order's control
+	// runs on, one directory a commit (MERGE_ORDER_BASE_PROMPTS, architectControls), and baseArm
+	// the commit whose prompts, legion-architect skill and dispatch CLI the next boot gives the
+	// sessions, "" for this checkout's (startModelRig's beforePanes).
+	basePrompts, baseArm string
 }
 
 // TestMergeOrderLive runs the cases MERGE_ORDER_CASES selects on the rig, after the step every run
-// makes first (theWindowIsEnforced). With -merge-order-plan it prints the plan of the cases, and
-// with -merge-order-verdict the verdict of a run's output, and starts nothing.
+// makes first (theWindowIsEnforced). With -merge-order-plan it prints the plan of the cases, and,
+// where architect-order is among them, `plan base <commit>` for each commit its control runs on
+// (architectControls), whose prompt files and skill the script extracts and whose dispatch CLI it
+// bundles; with -merge-order-verdict it prints the verdict of a run's output; either starts
+// nothing.
 func TestMergeOrderLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
 	// (fixtureenv.Live, which startRig calls first).
@@ -132,6 +152,11 @@ func TestMergeOrderLive(t *testing.T) {
 				model = "gateway"
 			}
 			fmt.Printf("plan case %s %s %d\n", c.name, model, c.minutes)
+		}
+		if slices.ContainsFunc(selected, func(c mergeOrderCase) bool { return c.name == "architect-order" }) {
+			for _, control := range architectControls {
+				fmt.Printf("plan base %s\n", control.commit)
+			}
 		}
 		return
 	case *mergeOrderVerdictOf != "":
@@ -208,6 +233,9 @@ func startMergeOrderLive(t *testing.T, selected []mergeOrderCase) *mergeOrderLiv
 	m := &mergeOrderLive{rig: r, github: github, worker: worker, head: head}
 	m.note("Dispatch and the conflict worker built from %s at %s, each stamped with it (buildversion.commit)", root, head)
 	m.note("the conflict worker at %s fetches %s; Dispatch's merge window runs for %s against the stand-in at %s", worker.url, github.originURL(), orderRepo, github.url)
+	if model == rigModelGateway {
+		m.startModelRig(selected)
+	}
 	ctx := context.Background()
 	// The listener's CI record bucket, made as the listener's own store makes it (envoy's
 	// cistore.Open: file storage, one replica, a week's TTL): the pinned listener the rig runs takes

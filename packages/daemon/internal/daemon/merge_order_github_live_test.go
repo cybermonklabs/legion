@@ -24,17 +24,30 @@
 // upper layer over the layer below), or at a head another pull request is at already (open); makes
 // layers a GitHub stack (stack), which the reconcile reads and the pr envelopes carry; pushes a
 // pull request's branch on (push), retargets one (retarget) and closes one (close).
+//
+// A session of a case with a model turn reaches the same repository through the real gh, as
+// GitHub Enterprise at a loopback host over TLS (startPane, servePane): its REST reads under
+// /api/v3 are the reads Dispatch makes, and its GraphQL (paneGraphQL) answers the pull request
+// and merge queue reads the merger's prompt makes, and takes enqueuePullRequest and
+// dequeuePullRequest on a pull request's node id, enqueuing through the same queue (enqueue), so a
+// failed merge-window run refuses the session's enqueue in GitHub's words. For a pull request the
+// driver names (relayWindow), each merge-window run Dispatch posts at its head is reported back as
+// a settlement of the head's checks, as GitHub's check_run events reach the listener and it
+// settles the head again, so the daemon tells the issue's roles of the window's verdict.
 package daemon
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -102,6 +115,29 @@ type orderGitHub struct {
 	unserved []string
 	// landed is closed for each pull request's number once it merges.
 	landed map[int]chan struct{}
+	// ciRuns is the ci-ok run settle reported at each head.
+	ciRuns map[string]int64
+
+	// pane is the server a session's gh reaches (startPane), and paneCert the file holding its
+	// certificate, which that gh trusts.
+	pane     *httptest.Server
+	paneCert string
+	// relayed is each pull request whose merge-window runs are settled back (relayWindow), and
+	// relays counts the settlements sent at each head.
+	relayed map[int]bool
+	relays  map[string]int
+	// paneCalls is each request a session's gh sent, and mutations each queue mutation among them.
+	paneCalls []string
+	mutations []orderMutation
+}
+
+// orderMutation is one queue mutation a session's gh sent: enqueue or dequeue of number, when it
+// came, and GitHub's refusal of it ("" where it was taken).
+type orderMutation struct {
+	kind    string
+	number  int
+	at      time.Time
+	refusal string
 }
 
 // orderPull is one pull request as GitHub holds it. stack is the GitHub stack it is a layer of (0
@@ -147,7 +183,8 @@ func newOrderGitHub(t *testing.T, files map[string]string) *orderGitHub {
 	home := t.TempDir()
 	g := &orderGitHub{t: t, origin: t.TempDir(), work: filepath.Join(t.TempDir(), "work"),
 		git:   fixturegit.Runner{TB: t, Env: fixtureenv.Isolated(home)},
-		pulls: map[int]*orderPull{}, landed: map[int]chan struct{}{}, nextRun: 3000}
+		pulls: map[int]*orderPull{}, landed: map[int]chan struct{}{}, nextRun: 3000,
+		ciRuns: map[string]int64{}, relayed: map[int]bool{}, relays: map[string]int{}}
 	bare := g.repositoryPath()
 	git := fixturegit.CompiledGit(t)
 	g.git.Run(g.origin, git, "init", "--quiet", "--bare", "--initial-branch=main", bare)
@@ -411,6 +448,7 @@ func (g *orderGitHub) settle(number int) {
 	head := pull.head
 	g.events++
 	run := int64(900000 + g.events)
+	g.ciRuns[head] = run
 	g.mu.Unlock()
 	now := time.Now().UTC()
 	record := map[string]any{
@@ -430,17 +468,39 @@ func (g *orderGitHub) settle(number int) {
 	if _, err := g.ci.Put(ctx, key, encoded); err != nil {
 		g.t.Fatalf("write the CI record of #%d at %s into %s: %v", number, head, orderCIBucket, err)
 	}
+	g.send(checksSettlement(number, head, 1, run, []orderSettledRun{{orderCI, run, "success"}}), fmt.Sprintf("pr.%d.checks", number))
+}
+
+// orderSettledRun is one check run a settlement of a head's checks names: its name, id and
+// conclusion.
+type orderSettledRun struct {
+	name       string
+	id         int64
+	conclusion string
+}
+
+// checksSettlement is the listener's settlement of number's checks at head, its generation-th of
+// that head, named for the run snapshot names: each of runs by its conclusion, passed or failed.
+func checksSettlement(number int, head string, generation int, snapshot int64, runs []orderSettledRun) map[string]any {
 	group := func(names ...string) map[string]any {
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
-	settlement := map[string]any{
-		"kind": "checks", "repo": orderRepo, "number": strconv.Itoa(number), "sha": head,
-		"check_runs": []any{map[string]any{"name": orderCI, "id": run, "conclusion": "success"}},
-		"generation": 1, "snapshot": fmt.Sprintf("snapshot-%s-%d", head[:8], run), "settled_at": now.UnixMilli(),
-		"passed": group(orderCI), "failed": group(), "cancelled": group(), "running": group(), "queued": group(), "skipped": group(),
-		"failing_checks": []string{},
+	listed := make([]any, 0, len(runs))
+	var passed, failed []string
+	for _, run := range runs {
+		listed = append(listed, map[string]any{"name": run.name, "id": run.id, "conclusion": run.conclusion})
+		if run.conclusion == "success" {
+			passed = append(passed, run.name)
+		} else {
+			failed = append(failed, run.name)
+		}
 	}
-	g.send(settlement, fmt.Sprintf("pr.%d.checks", number))
+	return map[string]any{
+		"kind": "checks", "repo": orderRepo, "number": strconv.Itoa(number), "sha": head, "check_runs": listed,
+		"generation": generation, "snapshot": fmt.Sprintf("snapshot-%s-%d", head[:8], snapshot), "settled_at": time.Now().UTC().UnixMilli(),
+		"passed": group(passed...), "failed": group(failed...), "cancelled": group(), "running": group(), "queued": group(), "skipped": group(),
+		"failing_checks": append([]string{}, failed...),
+	}
 }
 
 // errOrderRefused is an enqueue GitHub refused; its text is GitHub's.
@@ -742,10 +802,11 @@ func orderPermissions() map[string]string {
 	return map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": "write", "statuses": "read", "actions": "read"}
 }
 
-// orderRepository is the repository as GitHub answers it.
+// orderRepository is the repository as GitHub answers it, with the merge settings the merger reads.
 func orderRepository() map[string]any {
 	return map[string]any{"id": orderRepoID, "node_id": "R_kgDOmergeorder", "full_name": orderRepo, "name": orderName,
-		"owner": map[string]any{"login": orderOwner}, "default_branch": "main", "private": false}
+		"owner": map[string]any{"login": orderOwner}, "default_branch": "main", "private": false,
+		"allow_merge_commit": true, "allow_squash_merge": true, "squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "PR_BODY"}
 }
 
 // mint answers a token mint: a token of the installation, scoped to the repository with the one
@@ -970,7 +1031,9 @@ func (g *orderGitHub) listRuns(w http.ResponseWriter, r *http.Request, head stri
 
 // createRun takes a check run Dispatch posts: it must be the window's check, completed, at a full
 // commit. A success on the merge group of a queued pull request lands that pull request, or, while
-// holdLand keeps it, marks the group passed, to land at releaseLand.
+// holdLand keeps it, marks the group passed, to land at releaseLand. A run at the head of a pull
+// request the driver named (relayWindow) is settled back with the head's other checks
+// (relaySettlement).
 func (g *orderGitHub) createRun(w http.ResponseWriter, r *http.Request) {
 	var run struct {
 		Name, Status, Conclusion string
@@ -991,6 +1054,7 @@ func (g *orderGitHub) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 	g.runs = append(g.runs, posted)
 	landing := 0
+	var relay []int
 	for _, pull := range g.pulls {
 		if pull.queued && pull.group == run.HeadSHA && run.Conclusion == "success" {
 			if pull.holdLand {
@@ -999,6 +1063,9 @@ func (g *orderGitHub) createRun(w http.ResponseWriter, r *http.Request) {
 			}
 			landing = pull.number
 		}
+		if g.relayed[pull.number] && pull.head == run.HeadSHA && !pull.merged && !pull.closed {
+			relay = append(relay, pull.number)
+		}
 	}
 	g.write(w, http.StatusCreated, map[string]any{"id": posted.id, "name": orderCheck, "head_sha": posted.head, "status": "completed",
 		"conclusion": posted.conclusion})
@@ -1006,6 +1073,9 @@ func (g *orderGitHub) createRun(w http.ResponseWriter, r *http.Request) {
 	g.t.Logf("github stand-in: Dispatch posted merge-window run %d at %s: %s %q", posted.id, posted.head[:8], posted.conclusion, posted.title)
 	if landing != 0 {
 		go g.land(landing)
+	}
+	for _, number := range relay {
+		g.relaySettlement(number, *posted)
 	}
 }
 
@@ -1105,4 +1175,343 @@ func (g *orderGitHub) write(w http.ResponseWriter, status int, value any) {
 	if err := json.NewEncoder(w).Encode(value); err != nil && !errors.Is(err, http.ErrHandlerTimeout) {
 		g.t.Logf("github stand-in: write an answer: %v", err)
 	}
+}
+
+// ---- what a session's gh reaches -------------------------------------------------------------------
+
+// orderPaneToken is the token a session's gh sends the pane (GH_ENTERPRISE_TOKEN); the pane reads
+// none, as no route of the stand-in does.
+const orderPaneToken = "ghs_merge_order_pane"
+
+var (
+	// orderPullID matches a pull request's node id (orderPullNodeID), its number the group.
+	orderPullID = regexp.MustCompile(`PR_kwDOmergeorder(\d+)`)
+	// orderExpectedHead matches a head a mutation names: a variable that is a whole commit, or an
+	// expectedHeadOid written into the query.
+	orderExpectedHead = regexp.MustCompile(`(?:^|expectedHeadOid:\s*")([0-9a-f]{40})`)
+	// orderPullNumber matches a pull request read by a number written into the query.
+	orderPullNumber = regexp.MustCompile(`pullRequest\(\s*number:\s*(\d+)`)
+)
+
+// orderPullNodeID is number's node id, which enqueuePullRequest and dequeuePullRequest name it by.
+func orderPullNodeID(number int) string { return "PR_kwDOmergeorder" + strconv.Itoa(number) }
+
+// startPane starts, once, the server a session's gh reaches: the repository over TLS at GitHub
+// Enterprise's paths, its certificate in a file the gh is told to trust (SSL_CERT_FILE). It answers
+// the server's host, 127.0.0.1:<port>, which the gh is told as GH_HOST, and that file.
+func (g *orderGitHub) startPane() (host, cert string) {
+	g.t.Helper()
+	g.mu.Lock()
+	pane, cert := g.pane, g.paneCert
+	g.mu.Unlock()
+	if pane == nil {
+		pane = httptest.NewUnstartedServer(http.HandlerFunc(g.servePane))
+		pane.StartTLS()
+		g.t.Cleanup(pane.Close)
+		cert = filepath.Join(g.t.TempDir(), "pane-cert.pem")
+		if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pane.Certificate().Raw}), 0o600); err != nil {
+			g.t.Fatalf("write the pane's certificate: %v", err)
+		}
+		g.mu.Lock()
+		g.pane, g.paneCert = pane, cert
+		g.mu.Unlock()
+	}
+	return strings.TrimPrefix(pane.URL, "https://"), cert
+}
+
+// servePane answers a session's gh as GitHub Enterprise answers it: GraphQL at /api/graphql
+// (paneGraphQL), and every REST read under /api/v3 as the stand-in answers Dispatch (serve).
+func (g *orderGitHub) servePane(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/api/graphql":
+		g.paneGraphQL(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/v3/"):
+		g.mu.Lock()
+		g.paneCalls = append(g.paneCalls, r.Method+" "+strings.TrimPrefix(r.URL.RequestURI(), "/api/v3"))
+		g.mu.Unlock()
+		rest := r.Clone(r.Context())
+		rest.URL.Path, rest.URL.RawPath = strings.TrimPrefix(r.URL.Path, "/api/v3"), ""
+		g.serve(w, rest)
+	default:
+		g.mu.Lock()
+		g.unserved = append(g.unserved, "the pane's "+r.Method+" "+r.URL.RequestURI())
+		g.mu.Unlock()
+		g.write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}
+}
+
+// paneGraphQL answers a session's GraphQL: enqueuePullRequest and dequeuePullRequest on a pull
+// request's node id, a read of the repository (the pull request a number names, the merge queue),
+// and the viewer. Any other query is answered an error and kept among the unserved requests.
+func (g *orderGitHub) paneGraphQL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		g.write(w, http.StatusBadRequest, map[string]any{"message": "Problems parsing JSON"})
+		return
+	}
+	call := "GraphQL " + strings.Join(strings.Fields(body.Query), " ")
+	if len(call) > 160 {
+		call = call[:160] + "…"
+	}
+	g.mu.Lock()
+	g.paneCalls = append(g.paneCalls, call)
+	g.mu.Unlock()
+	switch {
+	case strings.Contains(body.Query, "enqueuePullRequest"):
+		g.paneEnqueue(w, body.Query, body.Variables)
+	case strings.Contains(body.Query, "dequeuePullRequest"):
+		g.paneDequeue(w, body.Query, body.Variables)
+	case strings.Contains(body.Query, "repository("):
+		g.paneRepository(w, body.Query, body.Variables)
+	case strings.Contains(body.Query, "viewer"):
+		g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"viewer": map[string]any{"login": "legion-implementer[bot]"}}})
+	default:
+		g.mu.Lock()
+		g.unserved = append(g.unserved, "the pane's "+call)
+		g.mu.Unlock()
+		g.write(w, http.StatusOK, map[string]any{"errors": []any{map[string]any{"message": "the stand-in answers no such query"}}})
+	}
+}
+
+// paneMatch is the last group of pattern's first match in a string variable of variables, in name
+// order, or else in query, and "" where neither holds one.
+func paneMatch(query string, variables map[string]any, pattern *regexp.Regexp) string {
+	names := make([]string, 0, len(variables))
+	for name := range variables {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if value, ok := variables[name].(string); ok {
+			if match := pattern.FindStringSubmatch(value); match != nil {
+				return match[len(match)-1]
+			}
+		}
+	}
+	if match := pattern.FindStringSubmatch(query); match != nil {
+		return match[len(match)-1]
+	}
+	return ""
+}
+
+// paneNumber is the pull request a read names: the number variable gh's own reads and the
+// merger's watch send (pr_number, number), or a number written into the query; 0 for none.
+func paneNumber(query string, variables map[string]any) int {
+	for _, name := range []string{"pr_number", "number"} {
+		switch value := variables[name].(type) {
+		case float64:
+			return int(value)
+		case string:
+			if n, err := strconv.Atoi(value); err == nil {
+				return n
+			}
+		}
+	}
+	if match := orderPullNumber.FindStringSubmatch(query); match != nil {
+		n, _ := strconv.Atoi(match[1])
+		return n
+	}
+	return 0
+}
+
+// paneRefuse answers a mutation field GitHub refused, with GitHub's error shape.
+func (g *orderGitHub) paneRefuse(w http.ResponseWriter, field, kind, message string) {
+	g.write(w, http.StatusOK, map[string]any{"data": map[string]any{field: nil}, "errors": []any{map[string]any{
+		"type": kind, "path": []any{field}, "locations": []any{map[string]any{"line": 1, "column": 1}}, "message": message}}})
+}
+
+// paneEnqueue is enqueuePullRequest of the pull request a node id names, at the head the mutation
+// names where it names one: GitHub's queue (enqueue) takes it or refuses it in GitHub's words, and
+// a head other than the pull request's is refused. Each is kept among the mutations.
+func (g *orderGitHub) paneEnqueue(w http.ResponseWriter, query string, variables map[string]any) {
+	number, _ := strconv.Atoi(paneMatch(query, variables, orderPullID))
+	g.mu.Lock()
+	pull, held := g.pulls[number]
+	head := ""
+	if held {
+		head = pull.head
+	}
+	g.mu.Unlock()
+	refusal := ""
+	switch expected := paneMatch(query, variables, orderExpectedHead); {
+	case !held:
+		refusal = "Could not resolve to a PullRequest with the node id the mutation names."
+	case expected != "" && expected != head:
+		refusal = fmt.Sprintf("The pull request's head is %s, not the expected head %s.", head, expected)
+	default:
+		if err := g.enqueue(number); err != nil {
+			refusal = err.Error()
+		}
+	}
+	g.mu.Lock()
+	g.mutations = append(g.mutations, orderMutation{kind: "enqueue", number: number, at: time.Now(), refusal: refusal})
+	g.mu.Unlock()
+	g.t.Logf("github stand-in: a session's enqueuePullRequest of #%d: %s", number, cmp.Or(refusal, "taken"))
+	if refusal != "" {
+		g.paneRefuse(w, "enqueuePullRequest", "UNPROCESSABLE", refusal)
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"enqueuePullRequest": map[string]any{
+		"mergeQueueEntry": map[string]any{"id": "MQE_merge_order_" + strconv.Itoa(number), "position": 1, "state": "QUEUED"}}}})
+}
+
+// paneDequeue is dequeuePullRequest of the pull request a node id names: a queued one leaves the
+// queue, its merge group dropped, and GitHub sends its dequeued; any other is refused. Each is kept
+// among the mutations.
+func (g *orderGitHub) paneDequeue(w http.ResponseWriter, query string, variables map[string]any) {
+	number, _ := strconv.Atoi(paneMatch(query, variables, orderPullID))
+	g.mu.Lock()
+	pull, held := g.pulls[number]
+	refusal := ""
+	var dequeued map[string]string
+	switch {
+	case !held:
+		refusal = "Could not resolve to a PullRequest with the node id the mutation names."
+	case !pull.queued:
+		refusal = "The pull request is not in the merge queue."
+	default:
+		pull.queued, pull.group = false, ""
+		dequeued = g.pullPayload(pull, "dequeued")
+	}
+	g.mutations = append(g.mutations, orderMutation{kind: "dequeue", number: number, at: time.Now(), refusal: refusal})
+	g.mu.Unlock()
+	g.t.Logf("github stand-in: a session's dequeuePullRequest of #%d: %s", number, cmp.Or(refusal, "taken"))
+	if refusal != "" {
+		g.paneRefuse(w, "dequeuePullRequest", "UNPROCESSABLE", refusal)
+		return
+	}
+	if err := g.sendErr(dequeued, fmt.Sprintf("pr.%d", number)); err != nil {
+		g.t.Errorf("dequeue #%d: %v", number, err)
+	}
+	g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"dequeuePullRequest": map[string]any{
+		"mergeQueueEntry": map[string]any{"id": "MQE_merge_order_" + strconv.Itoa(number), "position": 1, "state": "QUEUED"}}}})
+}
+
+// paneRepository answers a read of the repository: the pull request the read names (paneNumber),
+// as paneNode reads it, and of the repository's own fields each the query names, the merge queue's
+// entries among them.
+func (g *orderGitHub) paneRepository(w http.ResponseWriter, query string, variables map[string]any) {
+	number := paneNumber(query, variables)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entries := []any{}
+	for _, pull := range g.sortedLocked() {
+		if pull.queued {
+			entries = append(entries, map[string]any{"position": len(entries) + 1, "state": "AWAITING_CHECKS",
+				"pullRequest": map[string]any{"number": pull.number}, "headCommit": map[string]any{"oid": pull.group}})
+		}
+	}
+	repository := map[string]any{
+		"id": "R_kgDOmergeorder", "name": orderName, "nameWithOwner": orderRepo, "owner": map[string]any{"login": orderOwner},
+		"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.main}},
+		"mergeQueue":       map[string]any{"entries": map[string]any{"totalCount": len(entries), "nodes": entries}},
+	}
+	for field := range repository {
+		if field != "id" && !strings.Contains(query, field) {
+			delete(repository, field)
+		}
+	}
+	answer := map[string]any{"data": map[string]any{"repository": repository}}
+	if number != 0 {
+		if pull, held := g.pulls[number]; held {
+			repository["pullRequest"] = g.paneNode(pull, query)
+		} else {
+			repository["pullRequest"] = nil
+			answer["errors"] = []any{map[string]any{"type": "NOT_FOUND", "path": []any{"repository", "pullRequest"},
+				"message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", number)}}
+		}
+	}
+	g.write(w, http.StatusOK, answer)
+}
+
+// paneNode is pull as a session's GraphQL reads it, each field the query names: its node id, its
+// state, refs and head, its merge state (CLEAN once it is approved at its head and the newest
+// merge-window run there is a success, BLOCKED until then), whether it is in the merge queue and
+// its entry there, and its review decision. Its caller holds g.mu.
+func (g *orderGitHub) paneNode(pull *orderPull, query string) map[string]any {
+	state := "OPEN"
+	switch {
+	case pull.merged:
+		state = "MERGED"
+	case pull.closed:
+		state = "CLOSED"
+	}
+	approved := slices.ContainsFunc(pull.reviews, func(r orderReview) bool { return r.writeAccess && r.state == "APPROVED" && r.commit == pull.head })
+	run, found := g.latestRunLocked(pull.head)
+	merge, decision := "BLOCKED", "REVIEW_REQUIRED"
+	switch {
+	case pull.merged || pull.closed:
+		merge = "UNKNOWN"
+	case approved && found && run.conclusion == "success":
+		merge = "CLEAN"
+	}
+	if approved {
+		decision = "APPROVED"
+	}
+	var entry, mergedAt any
+	if pull.queued {
+		entry = map[string]any{"state": "AWAITING_CHECKS", "position": 1, "headCommit": map[string]any{"oid": pull.group}, "baseCommit": map[string]any{"oid": g.main}}
+	}
+	if pull.merged {
+		mergedAt = pull.mergedAt.Format(time.RFC3339)
+	}
+	node := map[string]any{
+		"id": orderPullNodeID(pull.number), "number": pull.number, "title": pull.title,
+		"url": fmt.Sprintf("https://github.com/%s/pull/%d", orderRepo, pull.number), "state": state, "closed": pull.closed,
+		"merged": pull.merged, "mergedAt": mergedAt, "isDraft": false, "baseRefName": pull.base, "headRefName": pull.branch,
+		"headRefOid": pull.head, "mergeStateStatus": merge, "mergeable": "MERGEABLE", "autoMergeRequest": nil,
+		"isInMergeQueue": pull.queued, "mergeQueueEntry": entry, "reviewDecision": decision, "body": "",
+		"author": map[string]any{"login": "legion-implementer"}, "timelineItems": map[string]any{"nodes": []any{}},
+	}
+	for field := range node {
+		if field != "id" && field != "number" && !strings.Contains(query, field) {
+			delete(node, field)
+		}
+	}
+	return node
+}
+
+// relayWindow settles back each merge-window run Dispatch posts at number's head from now on
+// (relaySettlement), as GitHub's check_run event of the run reaches the listener, which settles the
+// head's checks again.
+func (g *orderGitHub) relayWindow(number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.relayed[number] = true
+}
+
+// relaySettlement sends the settlement of number's checks once Dispatch posted run at its head:
+// ci-ok as settle reported it, and run as merge-window, each in a generation of the head's after
+// settle's own.
+func (g *orderGitHub) relaySettlement(number int, run orderCheckRun) {
+	g.mu.Lock()
+	g.relays[run.head]++
+	generation := 1 + g.relays[run.head]
+	ci, settled := g.ciRuns[run.head]
+	g.mu.Unlock()
+	runs := []orderSettledRun{{orderCheck, run.id, run.conclusion}}
+	if settled {
+		runs = append([]orderSettledRun{{orderCI, ci, "success"}}, runs...)
+	}
+	if err := g.sendErr(checksSettlement(number, run.head, generation, run.id, runs), fmt.Sprintf("pr.%d.checks", number)); err != nil {
+		g.t.Errorf("settle #%d's checks after merge-window run %d: %v", number, run.id, err)
+	}
+}
+
+// paneMutations is each queue mutation a session's gh sent, in order.
+func (g *orderGitHub) paneMutations() []orderMutation {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.mutations)
+}
+
+// paneCallsMade is each request a session's gh sent, in order, from the first'th on.
+func (g *orderGitHub) paneCallsMade(first int) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.paneCalls[min(first, len(g.paneCalls)):])
 }
