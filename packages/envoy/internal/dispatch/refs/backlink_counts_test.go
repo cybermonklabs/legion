@@ -1012,3 +1012,151 @@ func armLiteral(t *testing.T, where, item, column string) string {
 	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal nor a column reference", where, item, column)
 	return ""
 }
+
+// staleStatisticsPlanNode is the part of a node of EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) that
+// TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics reads.
+type staleStatisticsPlanNode struct {
+	NodeType     string                    `json:"Node Type"`
+	RelationName string                    `json:"Relation Name"`
+	IndexName    string                    `json:"Index Name"`
+	IndexCond    string                    `json:"Index Cond"`
+	Loops        int64                     `json:"Actual Loops"`
+	SharedHit    int64                     `json:"Shared Hit Blocks"`
+	SharedRead   int64                     `json:"Shared Read Blocks"`
+	Plans        []staleStatisticsPlanNode `json:"Plans"`
+}
+
+// staleStatisticsBufferBound is the most buffers the ask's count may read over the fixture of
+// TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics. With the arm keyed on the far
+// end the count read 36 buffers here. If the planner joined the 600 blocks first, the arm would run
+// once for each of them at a few buffers a run: a few thousand. A sequential scan of the whole of
+// graph_tuples (about 4,000 rows, the deleted ones included) for each block would stay under
+// 50,000. The arm keyed on from_kind read 1,177,256 in the browser suite, 600 times the 3,000 block
+// tuples. 150,000 is three times the worst of the fixed reads and an eighth of that one.
+//
+// The bound is the backstop, and the index check is what fails without the fix. In this fixture
+// the planner runs the unfixed arm once, so it reads 3,071 buffers here, under the bound, but
+// through graph_tuples_as_of_out.
+const staleStatisticsBufferBound = 150_000
+
+// The ask's count that the Inbox reads for every ask it lists (api's queueAskDetails) reads the
+// block tuples pointing at the ask and at its parts by their far end, also when the planner's
+// statistics were taken before any block was written. In the browser suite a reset empties every
+// table before each row, and every project created after it holds an `evals-md` of about 600
+// blocks and 3,000 block tuples. Until autovacuum analyzed the tables again, the planner priced
+// `from_kind = 'block'` at one row, read every block tuple through graph_tuples_as_of_out once for
+// each live block it joined first, and one Inbox read took 967 ms.
+//
+// The statistics are the test's own, and no timing decides them. Autovacuum is off for both tables
+// in the test's database. They are analyzed while they hold no block, and while every tuple points
+// at an ask's part through one of two far ends, which prices graph_tuples_as_of_in at many rows and
+// graph_tuples_as_of_out at one. Those rows are then deleted, and 600 blocks and 3,000 block tuples
+// are written, none of them pointing at the ask or its part.
+//
+// No scan may read graph_tuples through graph_tuples_as_of_out, and the statement may read at most
+// staleStatisticsBufferBound buffers.
+func TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool := database.Pool
+	ctx := context.Background()
+	exec := func(what, statement string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		exec("turn autovacuum off for "+table, `alter table `+table+` set (autovacuum_enabled = false)`)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin fixture transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	execFixture(t, tx, "create CORE-1", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-1', 'CORE', 1, 'Stale statistics', '{"kind":"user","id":"alice"}', 'U')
+	`)
+	ask := scanFixture(t, tx, "create the ask", `
+		insert into asks (issue_key, author, question)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'which way?')
+		returning id::text
+	`)
+	execFixture(t, tx, "index the ask's part", `
+		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt,
+		                        made_at, changed_revision, changed_at)
+		values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), 1, now())
+	`, ask)
+	// The rows the statistics are taken over: comments, each of whose tuples points at an ask's
+	// part, through one of two far ends.
+	execFixture(t, tx, "store the comments' nodes", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'comment', 'stale-comment-' || g, 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+		from generate_series(1, 1000) g
+	`)
+	execFixture(t, tx, "state the comments' tuples", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'comment', 'stale-comment-' || g, 'mentions', 'ask_block', 'stale-part-' || (g % 2), now(),
+		       '{"kind":"user","id":"alice"}', 0, true
+		from generate_series(1, 1000) g
+	`)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit fixture: %v", err)
+	}
+	exec("analyze the tables while they hold no block", `analyze graph_nodes, graph_tuples`)
+	exec("delete the comments' tuples", `delete from graph_tuples where from_kind = 'comment'`)
+	exec("delete the comments' nodes", `delete from graph_nodes where kind = 'comment'`)
+	// A document's 600 blocks, each stating five links to other blocks of it.
+	exec("store the blocks' nodes", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'block', 'CORE/evals#b' || g, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+		from generate_series(1, 600) g
+	`)
+	exec("state the blocks' tuples", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'block', 'CORE/evals#b' || g, 'mentions', 'block', 'CORE/evals#b' || ((g + k) % 600 + 1), now(),
+		       '{"kind":"user","id":"alice"}', 0, true
+		from generate_series(1, 600) g cross join generate_series(1, 5) k
+	`)
+
+	statement, args, err := backlinkCountStatement(ctx, model.Actor{}, "ask", []string{ask}, AskBacklinkExclusions)
+	if err != nil {
+		t.Fatalf("build the ask's count: %v", err)
+	}
+	var raw []byte
+	if err := pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, args...).Scan(&raw); err != nil {
+		t.Fatalf("explain the ask's count: %v", err)
+	}
+	var explained []struct {
+		Plan staleStatisticsPlanNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
+		t.Fatalf("read the plan (%v): %s", err, raw)
+	}
+	root := explained[0].Plan
+	var outline, unkeyed []string
+	var walk func(node staleStatisticsPlanNode, depth int)
+	walk = func(node staleStatisticsPlanNode, depth int) {
+		line := fmt.Sprintf("%s%s %s %s %s loops=%d buffers=%d", strings.Repeat("  ", depth), node.NodeType,
+			node.RelationName, node.IndexName, node.IndexCond, node.Loops, node.SharedHit+node.SharedRead)
+		outline = append(outline, line)
+		if node.IndexName == "graph_tuples_as_of_out" {
+			unkeyed = append(unkeyed, strings.TrimSpace(line))
+		}
+		for _, child := range node.Plans {
+			walk(child, depth+1)
+		}
+	}
+	walk(root, 0)
+	read := root.SharedHit + root.SharedRead
+	t.Logf("the ask's count read %d buffers:\n%s", read, strings.Join(outline, "\n"))
+	if len(unkeyed) > 0 {
+		t.Errorf("the ask's count reads graph_tuples by from_kind rather than by the far end:\n%s", strings.Join(unkeyed, "\n"))
+	}
+	if read > staleStatisticsBufferBound {
+		t.Errorf("the ask's count read %d buffers, over %d", read, staleStatisticsBufferBound)
+	}
+}
