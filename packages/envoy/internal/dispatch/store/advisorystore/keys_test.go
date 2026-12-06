@@ -200,6 +200,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockProjectCopies(in["project"])
 	case &DecisionStep:
 		return LockDecisionStep(mode)
+	case &DecisionRestore:
+		return LockDecisionRestore(mode)
 	case &ProjectArtifacts:
 		return LockProjectArtifacts(in["project"])
 	case &DocumentRoom:

@@ -61,11 +61,11 @@ func TestPrepareSeedCarriesItsTreesRenderStampAndBlockPointers(t *testing.T) {
 			if len(pointers) != row.pointers || !reflect.DeepEqual(pointers, pmdoc.BlockPointers(seed.readBack.Tree)) {
 				t.Fatalf("prepared pointers = %+v, want %d pointers matching the read-back", pointers, row.pointers)
 			}
-			// With no pointer in the tree or markdown passed to the index, it can only use the
-			// prepared pointer list.
+			// With no pointer in the tree passed to the index, it can only use the prepared
+			// pointer list.
 			rendered := seed.rendered
 			rendered.tree = &pmdoc.Node{Type: "doc"}
-			got := blockPointers(nil, "", "No pointers.\n", offsetBlocks(rendered.offsets), rendered)
+			got := blockPointers(offsetBlocks(rendered.offsets), rendered)
 			if len(got) != row.pointers || len(got) > 0 && got[0].Target != pointers[0].Target {
 				t.Fatalf("index pointers = %+v, want the prepared pointers %+v", got, pointers)
 			}

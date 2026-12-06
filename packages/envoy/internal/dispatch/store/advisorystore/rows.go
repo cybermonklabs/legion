@@ -107,6 +107,7 @@ const (
 	RepoRenameNamespace            int32 = 0x524E414D
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	DecisionStepKey                int64 = 0x4444454349534E53
+	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
@@ -154,6 +155,9 @@ const (
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
 	decisionStepTry          = `select pg_try_advisory_lock($1)`
 	decisionStepUnlock       = `select pg_advisory_unlock($1)`
+	decisionRestoreExclusive = `select pg_advisory_lock($1)`
+	decisionRestoreTry       = `select pg_try_advisory_lock($1)`
+	decisionRestoreUnlock    = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
@@ -307,6 +311,13 @@ var (
 		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
 		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
+	DecisionRestore = Row{
+		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Phase three of the decisions data migration: the restore of answered asks into their specs and the conversion of decisions documents.",
+		Why:           "Only one process runs a pass of that phase at a time, on its tick or by hand, and the pass holds this key rather than decision-step, which a booting process waits for.",
+		KeyCapturedAt: "e8ab7618",
+		Statements:    []Statement{{Exclusive, Session, decisionRestoreExclusive}, {Tried, Session, decisionRestoreTry}}, unlockSQL: decisionRestoreUnlock,
+	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
@@ -416,8 +427,8 @@ var Rows = []*Row{
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
-	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
-	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
+	&DecisionRestore, &ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill,
+	&PriorityRank, &ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 }
 

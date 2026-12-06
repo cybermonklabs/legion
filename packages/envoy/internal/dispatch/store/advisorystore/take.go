@@ -209,6 +209,10 @@ func LockDecisionStep(mode Mode) Take {
 	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
 }
 
+func LockDecisionRestore(mode Mode) Take {
+	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
+}
+
 func LockProjectArtifacts(project string) Take {
 	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
 }
