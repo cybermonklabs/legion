@@ -30,6 +30,12 @@ import (
 // frame of an earlier message, and dropping the wrong one leaves a tool call reading "running…"
 // until the page reloads. Ending costs the page a subscribe, and the subscribe rebuilds from the
 // session's own replay, which is exactly the state that was lost.
+//
+// A loss of Dispatch's own connection to the sessions ends every view that was open then, the same
+// way (behind). Core NATS keeps nothing, so a frame a session publishes before nats.go has
+// subscribed again on a new connection reaches no view, and the reconnect says nothing of it. A
+// page can prove two frames adjacent only within one subscription, so a gap ends the view rather
+// than being stitched into its transcript, and the subscribe rebuilds from the replay.
 
 // The events an agent frame names: whether anyone answers on the session's control subject, the
 // history the session can still replay, and one frame it published.
@@ -76,8 +82,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
 // returns at once. The goroutine writes the subscription's frames through stream until ctx ends or
 // the subscription is stopped: the responder verdict first, then the session's replay when it has
-// one, then each frame the session publishes, and an ended frame should the view fall behind
-// (behind), or the relay drop the viewer or fail it (dropped).
+// one, then each frame the session publishes, and an ended frame should the view fall behind or
+// Dispatch's connection to the sessions be lost (behind), or the relay drop the viewer or fail it
+// (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit
@@ -89,6 +96,10 @@ func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
 	source := s.deps.AgentStream
 	queue := newAgentStreamQueue()
+	// lost closes once Dispatch's connection to the sessions is lost, and with it every frame a
+	// session publishes until nats.go has subscribed again. It is taken before the subscribe, so a
+	// loss between the two ends the view too.
+	lost := source.Disconnected()
 	// queue.overflow closes once a frame would take the view past its budget; dropped once the
 	// relay ended this viewer, which only the in-memory source's test hook does
 	// (agentstream.Memory.Drop): a session's own frame is never nil. The e2e suite has no other way
@@ -149,11 +160,14 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		return
 	}
 
-	// endedBy is why the view has ended, or "": it fell past its budget and lost a frame, or the
-	// relay dropped it as a lost connection does.
+	// endedBy is why the view has ended, or "": it fell past its budget and lost a frame, or its
+	// frames were lost with Dispatch's connection to the sessions (behind); or the relay dropped it
+	// (dropped).
 	endedBy := func() string {
 		select {
 		case <-queue.overflow:
+			return liveEndedBehind
+		case <-lost:
 			return liveEndedBehind
 		default:
 		}
@@ -197,11 +211,17 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		case <-ctx.Done():
 			return
 		case <-queue.overflow:
+		case <-lost:
 		case <-dropped:
 		case <-queue.wake:
 			frames, size = queue.take()
 		case <-rearm.C():
 			rearm.Took()
+			// A view that has already ended re-arms nothing and ends below, for its own reason: a
+			// watch over a lost connection would fail and end it dropped instead of behind.
+			if endedBy() != "" {
+				break
+			}
 			if !tick() {
 				return
 			}
@@ -209,8 +229,8 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			continue
 		}
 		// A frame goes only while nothing has ended the view: sending what was queued after the
-		// frame the budget lost would stitch a gap into the middle of the conversation, and the
-		// page's subscribe replays it whole, which is the honest answer.
+		// frame the budget or the lost connection lost would stitch a gap into the middle of the
+		// conversation, and the page's subscribe replays it whole, which is the honest answer.
 		if reason := endedBy(); reason != "" {
 			_ = stream.SendWait(ctx, liveEnded(sub, reason))
 			return

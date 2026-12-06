@@ -11,12 +11,15 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -416,6 +419,81 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 		break
 	}
 	waitUntil(t, "the view that fell behind leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
+}
+
+// agentViewLossBound is how soon after Dispatch's NATS client reports that its agent-stream
+// connection dropped every agent view open then has ended, as the spec of the fix bounds it.
+const agentViewLossBound = 2 * time.Second
+
+// endedBy reads the next frame but a heartbeat, which must end sub, by deadline on the wall clock,
+// and answers its reason; it answers false when no frame but a heartbeat came by deadline.
+func (c *socketClient) endedBy(t *testing.T, sub string, deadline time.Time) (string, bool) {
+	t.Helper()
+	expired := time.NewTimer(time.Until(deadline))
+	defer expired.Stop()
+	select {
+	case arrived := <-c.arrival():
+		if arrived.ended {
+			t.Fatalf("the socket ended (%v) waiting for the end of %s", arrived.err, sub)
+		}
+		ended, ok := decodeSocketFrame(t, arrived.data).(LiveEnded)
+		if !ok || ended.Sub != sub {
+			t.Fatalf("frame = %s, want the end of %s", arrived.data, sub)
+		}
+		return ended.Reason, true
+	case <-expired.C:
+		return "", false
+	}
+}
+
+// Core NATS keeps nothing: a frame a session publishes while Dispatch's agent-stream connection is
+// down reaches no view, and nats.go's reconnect resumes each subscription with no word of what it
+// missed. A page can prove two frames adjacent only within one subscription, so the loss ends
+// every view that was open, as behind, as a view that fell past its budget ends, within
+// agentViewLossBound of the moment the NATS client reports the disconnect, and the page's
+// subscribe rebuilds it from the session's replay once the connection is back.
+//
+// The connection is Dispatch's own, dialled with cmd/dispatch's options to a real NATS server
+// through a proxy the test cuts, and each view, one on each of two sockets, has read its responder
+// before the cut. The bound runs from just before the cut: the client cannot report the disconnect
+// before it, so a view that has ended by then has ended within the bound of the report too, however
+// late the test's own status listener hears of the report. The server's clock is a fake no one
+// moves, so no re-arm of a view runs here.
+func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testing.T) {
+	// Not parallel: it holds each view's end to agentViewLossBound's 2 s after the NATS client
+	// reports the disconnect, a wall-clock bound the load of the tests beside it could make it miss.
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	conn := dialShutdownAgentStream(t, proxy.URL())
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn), clock: clocktest.New(time.Now())}, nil)
+	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	for _, client := range clients {
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		client.agentFrame(t, "agent", agentEventResponder)
+	}
+
+	reports := conn.StatusChanged(natsgo.RECONNECTING, natsgo.DISCONNECTED)
+	t.Cleanup(func() { conn.RemoveStatusListener(reports) })
+	deadline := time.Now().Add(agentViewLossBound)
+	proxy.Cut()
+	status := testwait.Receive(t, "Dispatch's NATS client to report the disconnect", reports)
+	for index, client := range clients {
+		reason, ended := client.endedBy(t, "agent", deadline)
+		if !ended {
+			t.Fatalf("the view on socket %d was still open %s after the cut of Dispatch's NATS connection, which its client reported (%s), want it ended behind by then",
+				index+1, agentViewLossBound, status)
+		}
+		if reason != liveEndedBehind {
+			t.Fatalf("the view on socket %d ended %q once Dispatch's NATS connection dropped, want behind", index+1, reason)
+		}
+	}
+
+	proxy.Restore()
+	testwait.Eventually(t, "Dispatch's agent-stream connection to connect again", conn.IsConnected)
+	for _, client := range clients {
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		client.agentFrame(t, "agent", agentEventResponder)
+	}
 }
 
 // The relay ending a viewer, as a connection lost on the way to the page does, ends the

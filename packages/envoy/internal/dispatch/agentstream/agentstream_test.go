@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -277,4 +278,61 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	if _, ok := agentstream.ParseInterruptAnswer(agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop","extension":null}`)); !ok {
 		t.Fatal("an unrelated extension made the answer invalid")
 	}
+}
+
+// connectionWatchers counts the goroutines that follow a NATS source's connection.
+func connectionWatchers() int {
+	count := 0
+	for _, trace := range goroutinetest.Traces() {
+		if strings.Contains(trace, "agentstream.(*NATS).watchConnection") {
+			count++
+		}
+	}
+	return count
+}
+
+// A NATS source closes the channel Disconnected handed out once its connection is lost: from then
+// until nats.go has subscribed again on a new connection, a frame a session publishes reaches no
+// subscription. A later call gets a fresh channel, which that loss leaves open. The goroutine that
+// follows the connection ends with the connection, and a source over a connection already closed
+// starts none, so none outlives its connection.
+//
+// The cut ends the connection's read, after which nats.go waits a whole ReconnectWait before it
+// redials (doReconnect, nats.go v1.55.0): an hour, so no failed redial reports a second loss while
+// the row reads the fresh channel. The other rows of this package run one at a time and close their
+// connections as they end, so the count of goroutines is this row's alone once theirs have ended.
+func TestANATSSourceSignalsEachLossOfItsConnectionAndEndsWithIt(t *testing.T) {
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	conn, err := natsgo.Connect(proxy.URL(), natsgo.ReconnectWait(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	source := agentstream.NewNATS(conn)
+	lost := source.Disconnected()
+	select {
+	case <-lost:
+		t.Fatal("the loss signal closed while the connection was up")
+	default:
+	}
+
+	proxy.Cut()
+	testwait.Receive(t, "the loss signal to close once the connection was cut", lost)
+	fresh := source.Disconnected()
+	select {
+	case <-fresh:
+		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
+	default:
+	}
+
+	conn.Close()
+	closed := agentstream.NewNATS(conn)
+	select {
+	case <-closed.Disconnected():
+		t.Fatal("the loss signal of a source over a closed connection is closed, want one that never closes")
+	default:
+	}
+	testwait.Eventually(t, "every goroutine following a NATS source's connection to end once the connection closed",
+		func() bool { return connectionWatchers() == 0 })
 }
