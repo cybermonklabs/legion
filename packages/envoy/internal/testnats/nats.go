@@ -128,8 +128,11 @@ func Accounts(n int) MainOption { return func() { startAccounts = n } }
 // operator's NATS_NKEY_SEED or NATS_NKEY_SEED_FILE never reaches the tests' clients. A test that
 // means to pass a seed sets it itself.
 func init() {
-	os.Unsetenv(natscred.NkeySeedEnvVar)
-	os.Unsetenv(natscred.NkeySeedFileEnvVar)
+	for _, name := range []string{natscred.NkeySeedEnvVar, natscred.NkeySeedFileEnvVar} {
+		if err := os.Unsetenv(name); err != nil {
+			panic(fmt.Sprintf("testnats: unset %s: %v", name, err))
+		}
+	}
 }
 
 // Main runs the package's tests through m, then shuts the shared server down and removes its store

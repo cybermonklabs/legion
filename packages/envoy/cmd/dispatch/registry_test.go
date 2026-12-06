@@ -200,7 +200,7 @@ func holdFirstPostgresHealthStartup(t *testing.T, upstream string) (string, <-ch
 	resume := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(resume)
 	address := listenPostgresProxy(t, func(client net.Conn) {
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 		first := readPostgresFirstMessage(client)
 		switch slowPostgresFirstMessage(first) {
 		case postgresDelay:
@@ -325,7 +325,7 @@ func TestIsConnectionError(t *testing.T) {
 func registrationRefusal(t *testing.T, code string) error {
 	t.Helper()
 	address := listenPostgresProxy(t, func(client net.Conn) {
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 		backend := pgproto3.NewBackend(client, client)
 		for {
 			startup, err := backend.ReceiveStartupMessage()

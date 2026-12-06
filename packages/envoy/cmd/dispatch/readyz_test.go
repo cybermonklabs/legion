@@ -275,7 +275,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	}
 	defer restore()
 	dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 		if blocked.Load() {
 			select {
 			case <-release:
