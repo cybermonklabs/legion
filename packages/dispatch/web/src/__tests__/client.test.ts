@@ -699,6 +699,30 @@ test("API client sends comment edits to their endpoint, and the reopen as the co
   expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ state: "open" });
 });
 
+test("API client keeps a decision through the document the read names for it, else through its issue", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+
+  await api.keepDecision("CORE-1", "d1", "sum-second", "artifact-second", keyed("keep-1"));
+  await api.keepDecision("CORE-1", "d1", "sum-oldest", undefined, keyed("keep-2"));
+
+  // A decision of a document is kept through that document, which keeps the decision it holds at
+  // the block though another document of the issue holds one under the same id; an entry that
+  // names no document is kept through the issue, whose oldest document holding the block is read.
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["PUT", "/api/v2/artifacts/artifact-second/decisions/d1/state"],
+    ["PUT", "/api/v2/issues/CORE-1/decisions/d1/state"],
+  ]);
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+    state: "kept",
+    text_sha256: "sum-second",
+  });
+  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({
+    state: "kept",
+    text_sha256: "sum-oldest",
+  });
+});
+
 test("API client sends project default repository requests to their route", async () => {
   const stub = stubFetch(() => Response.json({ default_repository: "owner/repo", key: "CORE" }));
   const settingsApi = createApiClient(stub.fetch);
@@ -739,6 +763,10 @@ test("API client sends architecture source requests to their routes", async () =
   );
   await settingsApi.syncArchitectureSource("CORE", "legion/arch", keyed("write-2"));
   await settingsApi.deleteArchitectureSource("CORE", "acme/infra", keyed("write-3"));
+  // A stored name that ends in `.git` takes one more in the path, which the route's trim takes
+  // away; read as a typed name, `owner/x.git` would address `owner/x`.
+  await settingsApi.syncArchitectureSource("CORE", "owner/x.git", keyed("write-4"));
+  await settingsApi.deleteArchitectureSource("CORE", "owner/x.git", keyed("write-5"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects"],
@@ -747,11 +775,15 @@ test("API client sends architecture source requests to their routes", async () =
     ["PUT", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
     ["POST", "/api/v2/projects/CORE/architecture-syncs"],
     ["DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"],
+    ["POST", "/api/v2/projects/CORE/architecture-syncs"],
+    ["DELETE", "/api/v2/projects/CORE/architecture-sources/owner/x.git.git"],
   ]);
   // The repository is the address; the body carries only the branch.
   expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({ branch: "main" });
   // A sync names the one repository it imports.
   expect(JSON.parse(stub.requests[4]?.body as string)).toEqual({ repos: ["legion/arch"] });
+  // The stored `owner/x.git` is named with its one more `.git`, as its path would be.
+  expect(JSON.parse(stub.requests[6]?.body as string)).toEqual({ repos: ["owner/x.git.git"] });
 });
 
 test("API client sends project default assignee requests to their routes", async () => {
@@ -1763,8 +1795,12 @@ const WHOLE_LIST_CENSUS: Record<string, CensusEntry> = {
     changes: true,
     how: "by key",
     why:
-      "`/issues/{key}/decisions`: the sections of decisions.md in document order; a write to the " +
-      "document moves, adds or removes a section. The route takes no `as_of`",
+      "`/issues/{key}/decisions`: each `decision` block of the issue's documents and each " +
+      "answered ask, in the order of the read's entries (an answer's time, else a resolution's, " +
+      "else the version a decision's words last changed in); an answer adds a row, and a write " +
+      "to a document moves, adds or removes a decision. Two rows can share a `block_id` (a " +
+      "decision of each of two documents, or answered asks of the issue itself, which name " +
+      "none), so a row is kept by its `ref`. The route takes no `as_of`",
   },
   getIssueReferences: {
     changes: true,
@@ -2430,6 +2466,32 @@ test("a whole list that changed in every read is an error the policy does not as
   expect(error.message).toMatch(/changed while it was being loaded/u);
   expect(isRetryableQueryError(error)).toBe(false);
   expect(isRetryableQueryError(new NetworkError("/api/v2/issues", new TypeError("x")))).toBe(true);
+});
+
+// An issue's decision records are its decision nodes: a decision of each of two of its documents
+// can share a block_id, and an answered ask of the issue itself names none. The read keeps each
+// record once by its ref, the address of its node, so it reads every one of them on one pass.
+test("an issue's decisions that share a block_id are each read once, by their ref", async () => {
+  const records = [
+    { block_id: "", ref: "dispatch://CORE-1/ask/a1" },
+    { block_id: "d1", ref: "dispatch://CORE-1/spec#b-d1" },
+    { block_id: "d1", ref: "dispatch://CORE-1/plan-md#b-d1" },
+    { block_id: "", ref: "dispatch://CORE-1/ask/a2" },
+  ];
+  const dispatch = stubFetch(() =>
+    Response.json({
+      document: null,
+      entries: [],
+      items: records,
+      limit: 50,
+      offset: 0,
+      open_questions: [],
+      total: records.length,
+    })
+  );
+  const read = await createApiClient(dispatch.fetch).getIssueDecisions("CORE-1");
+  expect(read.items.map(({ ref }) => ref)).toEqual(records.map(({ ref }) => ref));
+  expect(dispatch.requests).toHaveLength(1);
 });
 
 test("API client exposes the mark Dispatch holds with a stale mark's write", async () => {

@@ -84,7 +84,7 @@ const BEDROCK_FILTER_TEXTS = [
 
 /** What the host puts in front of the provider's own error text when it names why it walked the
  * fallback chain: ``this.#lastFailureReason = `Request failed: ${failed.errorMessage ?? "provider
- * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3455`
+ * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3482`
  * at the pinned tag). It is taken off before the texts above are read, so one list of patterns
  * reads both a message's own error text and that reason. */
 const REQUEST_FAILED = /^Request failed: /;

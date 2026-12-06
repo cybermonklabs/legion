@@ -5,7 +5,9 @@
 // any module: a conversion runs it against the build before the conversion, where it must fail,
 // and against its own, where it must pass.
 //
-// It imports the standard library alone, so a module that imports it gains no module through it.
+// It imports the standard library and two packages of this module, internal/clock and
+// internal/testwait, which import the standard library alone, so a module that imports it gains
+// no module through it.
 // It is public, rather than under internal/, so another module of this repository (the daemon's,
 // through its replace of this one) can import it.
 //
@@ -150,6 +152,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Case is a command line's commands and how its binary reaches a server, as Conformance checks
@@ -171,7 +176,19 @@ type Case struct {
 
 // runTimeout bounds one run of the binary or of a shell: a run still going after it is killed and
 // reported, so a binary that waits on a server or on its input fails rather than holding the test.
-var runTimeout = time.Minute
+const runTimeout = time.Minute
+
+// runClock is the clock each run's bound is armed on: the wall clock, which a test of this package
+// replaces with a clocktest.Fake that it moves to the bound of a run that hangs, or of a run whose
+// process group outlives its bound.
+var runClock clock.Timeouts = clock.Real()
+
+// groupWaitBegins, when set, runs just before run's wait for the binary's process group
+// (waitGroup), with that run's command, so that a test may act on the run there: one ends the
+// group through cmd.Cancel (releaseTheHeldOutput), one moves the clock the run's bound is armed on
+// (endTheHeldRunAtItsBound), and one marks the moment (holdTheLateRequest). readScript's wait for
+// a shell's process group calls no hook. Only a test of this package sets it.
+var groupWaitBegins func(cmd *exec.Cmd)
 
 const (
 	// positional is the argument flag-after-positional puts before --help.
@@ -218,6 +235,7 @@ func newHarness(t *testing.T, bin string, c Case) *harness {
 	}
 	home := t.TempDir()
 	return &harness{
+		waits:    testwait.Context(t),
 		bin:      path,
 		name:     filepath.Base(bin),
 		dir:      home,
@@ -278,8 +296,11 @@ func (c Case) validate() error {
 }
 
 // harness is one Conformance call's binary, the environment and directory it runs in, the
-// directory its output files go to, and the Case's commands.
+// directory its output files go to, the Case's commands, and the bound of its waits.
 type harness struct {
+	// waits ends where the waits of Conformance's test give up (testwait.Context): the bound of the
+	// wait for the recorder's count after each run.
+	waits    context.Context
 	bin      string
 	name     string
 	dir      string
@@ -402,7 +423,7 @@ func (h *harness) readScript(t *testing.T, shell string, r result) {
 	if err != nil {
 		t.Fatalf("no file for the output of %s %s could be made: %v", shell, flag, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := h.command(ctx, reader, flag, script)
 	inOwnGroup(cmd)
@@ -539,7 +560,7 @@ func (h *harness) run(args ...string) result {
 		r.failed = fmt.Sprintf("no file for its output could be made: %v: UNKNOWN", err)
 		return r
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	requests, connections := h.server.marks()
 	cmd := h.command(ctx, h.bin, args...)
@@ -547,6 +568,9 @@ func (h *harness) run(args ...string) result {
 	cmd.Stdout, cmd.Stderr = stdout.file, stderr.file
 	err := cmd.Run()
 	exited := ctx.Err() == nil
+	if cmd.Process != nil && groupWaitBegins != nil {
+		groupWaitBegins(cmd)
+	}
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
 	// On a Unix system, every process that could write the output has ended, or was killed, by
 	// now; elsewhere, what a process left behind writes after the binary's exit is not read.
@@ -567,9 +591,7 @@ func (h *harness) run(args ...string) result {
 	default:
 		r.failed = err.Error()
 	}
-	settle, cancelSettle := context.WithTimeout(context.Background(), runTimeout)
-	defer cancelSettle()
-	r.requests, r.connections, err = h.server.contactsSince(settle, requests, connections)
+	r.requests, r.connections, err = h.server.contactsSince(h.waits, requests, connections)
 	if err != nil && r.failed == "" {
 		r.failed = fmt.Sprintf("the recorder's count after the run could not be read: %v: UNKNOWN", err)
 	}
@@ -739,6 +761,13 @@ type Recorder struct {
 	// beforeTake, when set, runs each time the server takes a connection, before it is counted: a
 	// test's hold on the count.
 	beforeTake func()
+	// beforeRecord and afterRecord, when set, run with each request the server reads, as its
+	// method and path ("GET /v1/late"), just before the recorder records it and just after: a
+	// test's hold on the record, and its act on one.
+	beforeRecord, afterRecord func(request string)
+	// waiting, when set, runs each time contactsSince begins to wait for the server to take a
+	// connection: a test's mark of the moment the count waits.
+	waiting func()
 }
 
 // NewRecorder starts a Recorder on a loopback port, closed when the test ends.
@@ -753,9 +782,19 @@ func NewRecorder(t testing.TB) *Recorder {
 }
 
 func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
+	request := req.Method + " " + req.URL.RequestURI()
 	r.mu.Lock()
-	r.requests = append(r.requests, req.Method+" "+req.URL.RequestURI())
+	if before := r.beforeRecord; before != nil {
+		r.mu.Unlock()
+		before(request)
+		r.mu.Lock()
+	}
+	r.requests = append(r.requests, request)
+	after := r.afterRecord
 	r.mu.Unlock()
+	if after != nil {
+		after(request)
+	}
 	http.Error(w, "clitest: the recorder serves nothing", http.StatusNotFound)
 }
 
@@ -806,8 +845,11 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 			r.connections = slices.Delete(r.connections, connections+i, connections+i+1)
 			return slices.Clone(r.requests[requests:]), len(r.connections) - connections, nil
 		}
-		taken := r.taken
+		taken, waiting := r.taken, r.waiting
 		r.mu.Unlock()
+		if waiting != nil {
+			waiting()
+		}
 		select {
 		case <-taken:
 			r.mu.Lock()

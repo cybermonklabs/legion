@@ -68,7 +68,7 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			steps := taskTree(t, r, tc.pr)
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-210", "done")
 
 			start := assertOneRetroStart(t, r.pool, "LEGION-210", 3, mark)
@@ -109,10 +109,18 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
-			steps := taskTree(t, r, 44)
+			taskTree(t, r, 44)
 			if tc.merged {
 				r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
 				issueStandsIn(t, r.pool, "LEGION-210", phase.Implementing)
+			}
+			// The retro of this test is the retro phase of a run of today's line, whose tasks
+			// from the mark on name its steps on that line, the tester's first among them.
+			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
+			r.walkTo(t, "LEGION-210", phase.Testing)
+			steps := stepsSentence.FindString(lastStart(t, r.pool, "LEGION-210", claim.RoleTester))
+			if steps == "" {
+				t.Fatal("the grandchild's tester task names no steps")
 			}
 			r.walkTo(t, "LEGION-210", phase.Retro)
 
@@ -167,6 +175,9 @@ func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNames
 			t.Parallel()
 			r := newRetroRig(t)
 			taskTree(t, r, 44)
+			// The retro of this test is the retro phase of a run of today's line, whose sign-off moves
+			// the issue into retro, before its merge.
+			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
 			r.walkTo(t, "LEGION-210", phase.Testing)
 			r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: tc.base})
 			if got := recordedPR(t, r.pool, "LEGION-210"); got.State != record.PullRequestMerged || got.MergedIntoIssueBase != tc.stacked {

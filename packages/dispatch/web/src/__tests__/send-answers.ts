@@ -45,10 +45,11 @@ export function answerSends(): SendAnswers {
   const real = api.send.bind(api);
   const spy = spyOn(api, "send").mockImplementation(((
     request: WriteRequest,
-    bounds: WriteBounds
+    bounds: WriteBounds,
+    timingRoute?: Parameters<typeof api.send>[2]
   ) => {
     const answer = answers.get(request);
-    if (answer === undefined) return real(request, bounds);
+    if (answer === undefined) return real(request, bounds, timingRoute);
     calls.push(request);
     bounds.sent?.(request);
     return answer(bounds);
@@ -118,7 +119,8 @@ export function answerRoute<F extends RouteAnswer>(
     const real = api.send.bind(api);
     const spy = spyOn(api, "send").mockImplementation(((
       request: WriteRequest,
-      bounds: WriteBounds
+      bounds: WriteBounds,
+      timingRoute?: Parameters<typeof api.send>[2]
     ) => {
       for (const { accepts: takes, answer: answered, method: on, path: at } of routes) {
         const matched =
@@ -127,7 +129,7 @@ export function answerRoute<F extends RouteAnswer>(
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
       }
-      return real(request, bounds);
+      return real(request, bounds, timingRoute);
     }) as typeof api.send);
     routing = { restore: () => spy.mockRestore() };
   }

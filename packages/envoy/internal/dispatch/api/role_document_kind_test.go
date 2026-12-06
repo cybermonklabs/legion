@@ -32,7 +32,7 @@ type roleArtifactRead struct {
 }
 
 // TestARolesDocumentIsAlwaysADocument is the server half of dispatch://INFRA-4071's check
-// c-role-document-kind (spec R15): a plan, a Verification document and a decisions document are
+// c-role-document-kind (spec R15): a plan and a Verification document are
 // always documents, on /api/v1 and /api/v2 alike, since the two share the upload and the plan
 // review. Each version runs on issues of its own. R3.7 names the four /api/v1 answers this
 // changes, and each is held here: a file or an image under the name or the slug of a document that
@@ -90,7 +90,6 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 		{"plan.md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
 		{"plan-md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
 		{"verification.md", "verification.txt", "text/plain", text, model.ArtifactRoleVerification},
-		{"decisions.md", "decisions.txt", "text/plain", text, model.ArtifactRoleDecisions},
 		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn"), model.ArtifactRolePlan},
 	} {
 		response := multipartRequest(t, handler, uploads, map[string]string{"name": upload.name}, upload.filename, upload.contentType, upload.content, "alice")

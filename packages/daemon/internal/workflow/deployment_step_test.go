@@ -97,8 +97,9 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // implementer's completion the issue stands at step with the role running and the role started
 // once. The role's fail returns the task to the first step of the type implementation before it,
 // whose task carries the role's report under its own name, not the tester's, and the failed
-// step's record says failed, returned to 1. The role's pass moves the task to its retro, starts
-// the implementer's retro, and tells the architect in a phase-finished notice that names the role.
+// step's record says failed, returned to 1. The role's pass, of the task's last step, moves the
+// task to its merge, starts the merger, gives the implementer the retro beside the merge as a task
+// of no phase, and tells the architect in a phase-finished notice that names the role.
 func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -148,11 +149,10 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			mark := lastOutboxID(t, pool)
 			stepVerdict(t, pool, engine, root.Key, tc.role, "pass", "All clear.")
-			assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-			if retros := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(retros) != 1 {
-				t.Fatalf("the implementer's retro starts = %+v, want one", retros)
-			}
+			assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+			assertMergerBesideTheRetro(t, pool, root.Key, root.Generation, mark)
 			finished := noticesOf(t, pool, root.Key, "phase-finished")
 			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.Verdict != "pass" {
 				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its verdict pass", tc.role, last, tc.role)
@@ -533,6 +533,59 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
 		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
+	}
+}
+
+// A move back out of merging onto a step whose role the deployment no longer defines stops the
+// task where it stands, naming that step, and ends the open retro beside the merge of its run as
+// any move back out of merging ends it (endRetroAtReturn): stopped, with the cause return.
+// LEGION-208 walks `implementer checker reviewer` under a deployment that defines the checker, on
+// the line of the retro beside the merge (its run starts in this release), into merging, which
+// starts the merger and opens the retro beside it. Under a deployment that no longer defines the
+// checker, the merger's move back to step 2, the checker's, starts no checker: task a stops at its
+// merge naming step 2 and the checker, the issue is held from merging for the stopped task, and
+// the run's retro beside the merge is ended stopped by the return.
+//
+// The fault it catches is a lost-role stop on that move that leaves the retro beside the merge
+// open, though the merger sent the work back (its control: transition's lost-role stop without
+// endRetroAtReturn, under which the run's retro is still open after the stop).
+func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	defined := deploymentEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(deploymentChecker), "reviewer")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = $2", root.Key, string(deploymentChecker)); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	move(t, pool, defined, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, defined, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, defined, root.Key, phase.Step, stepPlace(2))
+	move(t, pool, defined, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, defined, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, defined, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	if row, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !row.open() {
+		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open", root.Key, row, found)
+	}
+	checkers := len(roleStartsOf(t, pool, root.Key, deploymentChecker))
+
+	engine := lostChecker()
+	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
+
+	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != checkers {
+		t.Fatalf("the merger's move back started the checker %+v, want no new start: the deployment no longer defines it", starts[checkers:])
+	}
+	const why = "step 2 names the role checker, which the deployment no longer defines"
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
+		task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+		t.Fatalf("task a after the move back = %s (%q) at %+v, want stopped at its merge with %q", task.State, task.StoppedReason, task.Place, why)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Merging {
+		t.Fatalf("%s after the move back stands in %s with hold %+v, want held from merging for its stopped task", root.Key, issue.Phase, issue.Hold)
+	}
+	row, found := runRetroOf(t, pool, root.Key, root.Generation)
+	if !found || row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
+		t.Fatalf("the run_retros row of %s after the move back = %+v (found %t), want its retro beside the merge ended stopped by %q", root.Key, row, found, record.RetroEndReturn)
 	}
 }
 

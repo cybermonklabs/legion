@@ -2684,7 +2684,12 @@ function agentsThreadClient() {
     issue: KEY,
     verification_artifact_id: "",
   });
-  client.setQueryData(["decisions", KEY], { ...emptyPage, document: null, open_questions: [] });
+  client.setQueryData(["decisions", KEY], {
+    ...emptyPage,
+    document: null,
+    entries: [],
+    open_questions: [],
+  });
   return { client, getIssueCoverage, names };
 }
 

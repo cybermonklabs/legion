@@ -39,6 +39,12 @@ const spMergeLine = "`children merged: full test round`"
 // does (intake.ApplyFact).
 func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
+	spPassBeforeRank(t, pool, admission)
+	drainRank(t, pool, admission)
+}
+
+func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := admission.promote(ctx, tx); err != nil {

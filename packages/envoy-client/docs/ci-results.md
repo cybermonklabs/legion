@@ -118,7 +118,7 @@ and with `--json` alike).
 ## A run Dispatch reads
 
 `ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>`, a zip of the one
+of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
 file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
 itself, with its own GitHub App, once the run completes. It reads a push run of
 `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
@@ -134,9 +134,12 @@ whose test the report does not hold, holds as skipped, or holds twice gets no re
 every result of an attempt at once, or records why it refused the run and writes none, and a
 second read of that attempt writes nothing.
 `dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile",
-and the route `/api/v1/projects/{key}/results`) gives each condition of the read and the code it
-refuses a run with.
+Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile")
+describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
+gives each condition of the read and the code it refuses a run with, and the description of
+`GET /api/v1/projects/{key}/results` in the
+[HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
+what Dispatch answers of each read it recorded.
 
 ## The Go producer and the broker's grant
 

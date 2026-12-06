@@ -14,14 +14,16 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REFERENCE_TARGETS_MAX } from "../../api/client";
 import type {
   ArtifactText,
+  ArtifactV2,
   Comment,
-  Decision,
+  DecisionEntry,
   DecisionKeep,
+  DecisionLink,
   DisplayTree,
   ReferenceTarget,
 } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   askRow,
   askWithThread,
@@ -29,23 +31,21 @@ import {
   issueSummary,
   questionsRead,
 } from "../refs/reference-fixture";
+import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
-
-/** The decisions read `getIssueDecisions` answers: every decision, and the open questions. */
-type DecisionsRead = WholeList<"/api/v2/issues/{key}/decisions">;
 
 const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const questionId = "qqqqqqqq-qqqq-4qqq-8qqq-qqqqqqqqqqqq";
 
-/** The issue's `decisions.md`, whose text a Change's send reads. */
-const decisionsDocument = documentRow({
+/** The issue's `notes.md`, which holds its decisions and whose text a Change's send reads. */
+const notesDocument = documentRow({
   id: documentId,
   issue_key: "CORE-1",
-  name: "decisions.md",
+  name: "notes.md",
   project: "",
-  slug: "decisions-md",
+  slug: "notes-md",
 });
 
 const artifacts = [
@@ -57,87 +57,128 @@ const artifacts = [
     project: "",
     slug: "spec",
   }),
-  decisionsDocument,
+  notesDocument,
 ];
 
-function decision(fields: Partial<Decision> & Pick<Decision, "block_id" | "heading" | "text">) {
+/** An entry of the Decisions read: by default an agent's decision under block `block` of
+ *  notes.md, whose node holds it. */
+function entry(
+  fields: Partial<DecisionEntry> & Pick<DecisionEntry, "text"> & { block: string }
+): DecisionEntry {
+  const { block, ...entryFields } = fields;
   return {
-    asks: [],
+    answer: null,
+    answer_state: null,
+    answered_at: null,
+    answered_by: null,
     changed_at: "2026-11-01T00:00:00Z",
     changed_version: 3,
+    decided_by: { id: "session-1", kind: "session" },
+    declined: false,
+    declined_note: null,
+    document: {
+      artifact_id: documentId,
+      block: `CORE-1/notes-md#${block}`,
+      block_id: block,
+      ref: "dispatch://CORE-1/artifact/notes-md",
+    },
+    from_ask: [],
     kept: null,
+    kept_by: null,
+    kept_text_sum: null,
     kind: "agent",
-    links: [],
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${fields.block_id}`,
+    multiple: null,
+    node: { id: `CORE-1/notes-md#${block}`, kind: "block" },
+    options: null,
+    question: null,
+    readings: [],
+    ref: `dispatch://CORE-1/artifact/notes-md#b-${block}`,
     replaced: false,
-    text_sha256: `sum-${fields.block_id}`,
-    unsure: false,
-    waiting_review: false,
+    resolution: null,
+    selected: null,
+    shaped: [],
+    text_sha256: `sum-${block}`,
     // The panel draws the reading Go made of the decision's text and splits nothing itself, so
     // a decision a test invents carries the reading the page's own engine makes of that text
     // (`__tests__/display-trees`). `warmMarkdownRenderer` must have resolved first, which is
     // why every view below is built inside its test rather than beside it.
     text_tree: displayTree(fields.text),
-    ...fields,
-  } as Decision;
+    uncertainty: null,
+    uncertainty_reason: null,
+    urgency: null,
+    waiting_review: false,
+    ...entryFields,
+  };
 }
 
+/** A link of a decision's to the spec block `blockId`, as the read answers it: the graph node of
+ *  the block, with the block's own address. */
+function shapedLink(blockId: string, stale: boolean): DecisionLink {
+  return {
+    changed_since_tie: false,
+    created_at: "2026-11-01T00:00:00Z",
+    created_version: 1,
+    from_block: "store",
+    stale,
+    to: graphNode({
+      block_id: blockId,
+      id: `CORE-1/spec#${blockId}`,
+      kind: "block",
+      ref: buildDispatchReference({ block: { id: blockId }, key: "CORE-1", kind: "spec" }),
+      text: blockId === "p1" ? "Notices are stored." : "Old rows expire.",
+    }),
+  };
+}
+
+/** The decisions read `getIssueDecisions` answers. */
+type DecisionsRead = WholeList<"/api/v2/issues/{key}/decisions">;
+
 function issueView(): DecisionsRead {
-  const table = decision({
-    block_id: "store",
-    heading: "Store notices in a table",
-    links: [
-      {
-        created_at: "2026-11-01T00:00:00Z",
-        created_version: 1,
-        from_block: "store-why",
-        stale: false,
-        to: graphNode({
-          block_id: "p1",
-          id: "CORE-1/spec#p1",
-          kind: "block",
-          text: "Notices are stored.",
-        }),
-      },
-      {
-        created_at: "2026-11-01T00:00:00Z",
-        created_version: 1,
-        from_block: "store-why",
-        stale: true,
-        to: graphNode({
-          block_id: "p 2",
-          id: "CORE-1/spec#p 2",
-          kind: "block",
-          text: "Old rows expire.",
-        }),
-      },
-    ],
+  const table = entry({
+    block: "store",
+    shaped: [shapedLink("p1", false), shapedLink("p 2", true)],
     text: "## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.",
-    unsure: true,
+    uncertainty: "high",
     waiting_review: true,
   });
-  const named = decision({
-    asks: [askId],
-    block_id: "name",
-    heading: "Name them notices",
+  // A person's decision is the answered ask itself: its node holds it.
+  const named = entry({
+    answer: "The person chose the name.",
+    answer_state: "answered",
+    answered_at: "2026-11-01T00:00:00Z",
+    answered_by: "bob",
+    block: "name",
     kind: "person",
-    text: "## Name them notices\n\nThe person chose the name.",
+    node: { id: askId, kind: "ask" },
+    question: "Name them notices",
+    ref: `dispatch://CORE-1/ask/${askId}`,
+    selected: [],
+    text: "Name them notices",
+    text_tree: undefined,
   });
-  const file = decision({
-    block_id: "file",
-    heading: "Keep them in a file",
+  const file = entry({
+    block: "file",
     replaced: true,
     text: "### Keep them in a file\n\nA file was simpler.",
   });
+  const open = entry({
+    answer_state: "open",
+    block: "q1",
+    kind: "person",
+    node: { id: questionId, kind: "ask" },
+    question: "Which index should the table carry?",
+    ref: `dispatch://CORE-1/ask/${questionId}`,
+    text: "Which index should the table carry?",
+    text_tree: undefined,
+  });
   return {
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    items: [table, named, file],
+    document: null,
+    entries: [open, table, named, file],
+    items: [],
     limit: 50,
     offset: 0,
-    open_questions: [
-      askRow({ block_id: "q1", id: questionId, question: "Which index should the table carry?" }),
-    ],
-    total: 3,
+    open_questions: [],
+    total: 0,
   };
 }
 
@@ -148,18 +189,14 @@ beforeAll(async () => {
 afterEach(cleanup);
 
 function renderPanel(
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  documents: readonly ArtifactV2[] = artifacts
 ) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DecisionsPanel
-          artifacts={artifacts}
-          decisionsDocument={artifacts[1]}
-          isClosed={false}
-          issueKey="CORE-1"
-        />
+        <DecisionsPanel artifacts={documents} isClosed={false} issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -169,17 +206,11 @@ function list(name: string): HTMLElement {
   return screen.getByRole("region", { name });
 }
 
-/** The decisions document `issueView` is the read of, which a Change's send reads to count
- *  which place of its quote is the decision's own (`changeAnchor`). */
+/** The document `issueView` is the read of, which a Change's send reads to count which place
+ *  of its quote is the decision's own (`changeAnchor`). */
 const DECISIONS_TEXT = [
-  "## Store notices in a table",
-  "A table keeps them queryable.",
-  "Unsure: the index may be slow.",
-  "## Name them notices",
-  "The person chose the name.",
-  "## Replaced",
-  "### Keep them in a file",
-  "A file was simpler.",
+  ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.\n:::",
+  ":::decision{#file}\n### Keep them in a file\n\nA file was simpler.\n:::",
 ].join("\n\n");
 
 /** Answers the decisions document's text read with `DECISIONS_TEXT` and the reading the server
@@ -187,7 +218,7 @@ const DECISIONS_TEXT = [
 function spyDecisionsText() {
   return spyOn(api, "getArtifactText").mockImplementation(
     async (): Promise<ArtifactText> => ({
-      ...decisionsDocument,
+      ...notesDocument,
       markdown: DECISIONS_TEXT,
       markdown_tree: displayTree(DECISIONS_TEXT),
       token: "token",
@@ -213,7 +244,8 @@ test("the panel sorts the view into its four lists, in order", async () => {
     const question = within(list("Open questions")).getByRole("link", {
       name: "Which index should the table carry?",
     });
-    expect(question).toHaveAttribute("href", "/issues/CORE-1/spec#b-q1");
+    // Each entry links the node that holds it: an open question its ask.
+    expect(question).toHaveAttribute("href", `/issues/CORE-1/asks/${questionId}`);
 
     const waiting = list("Waiting for your review");
     expect(within(waiting).getByText("Store notices in a table")).toBeDefined();
@@ -226,11 +258,17 @@ test("the panel sorts the view into its four lists, in order", async () => {
         "the index may be slow."
       )
     );
-    // Each link opens the spec at the block it shaped, its id written as `encodeBlockId` writes it.
+    // The name links the node that holds the decision, and each link of what it shaped opens the
+    // node its own address names, the spec at that block, its id written as `encodeBlockId`
+    // writes it.
     const shaped = within(waiting)
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
-    expect(shaped).toEqual(["/issues/CORE-1/spec#b-p1", "/issues/CORE-1/spec#b-p%202"]);
+    expect(shaped).toEqual([
+      "/issues/CORE-1/artifacts/notes-md#b-store",
+      "/issues/CORE-1/spec#b-p1",
+      "/issues/CORE-1/spec#b-p%202",
+    ]);
 
     const mine = list("Your decisions");
     expect(within(mine).getByText("Name them notices")).toBeDefined();
@@ -262,7 +300,8 @@ test("Keep records the decision and moves it from Waiting for your review to You
     await user.click(within(waiting).getByRole("button", { name: "Keep" }));
 
     await waitFor(() => expect(keep).toHaveBeenCalled());
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual(["CORE-1", "store", "sum-store"]);
+    // The keep names notes.md, the document the decisions read names for the decision.
+    expect(keep.mock.calls[0]?.slice(0, 4)).toEqual(["CORE-1", "store", "sum-store", documentId]);
     await waitFor(() =>
       expect(
         within(list("Waiting for your review")).queryByText("Store notices in a table")
@@ -272,6 +311,39 @@ test("Keep records the decision and moves it from Waiting for your review to You
   } finally {
     read.mockRestore();
     keep.mockRestore();
+  }
+});
+
+// A `decision` block a person decided is that person's decision: its entry's `decided_by` names
+// them, while its `kind` is the node's shape, `agent` for every block. It waits for no review,
+// so the tab draws it under Your decisions, with no Keep, and not under Waiting for your review.
+test("a decision block a person decided is drawn under Your decisions", async () => {
+  const words = "Cap each table at a million rows";
+  const view: DecisionsRead = {
+    document: null,
+    entries: [
+      entry({
+        block: "cap",
+        decided_by: { id: "alice", kind: "person" },
+        text: `## ${words}\n\nAlice chose the cap.`,
+        waiting_review: false,
+      }),
+    ],
+    items: [],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: 0,
+  };
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
+  try {
+    renderPanel();
+    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    expect(within(mine).getByText(words)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Keep" })).not.toBeInTheDocument();
+    expect(within(list("Waiting for your review")).queryByText(words)).not.toBeInTheDocument();
+  } finally {
+    read.mockRestore();
   }
 });
 
@@ -310,8 +382,10 @@ test("a read of the decisions asked before a Keep does not put the kept decision
     const view = issueView();
     read.mockResolvedValueOnce({
       ...view,
-      items: view.items.map((row) =>
-        row.block_id === kept.block_id ? { ...row, kept, waiting_review: false } : row
+      entries: (view.entries ?? []).map((row) =>
+        row.document?.block_id === kept.block_id
+          ? { ...row, kept, kept_by: kept.kept_by, waiting_review: false }
+          : row
       ),
     });
     await act(async () => {
@@ -341,7 +415,7 @@ test("a read of the decisions asked before a Keep does not put the kept decision
   }
 });
 
-test("Change opens the comment composer on decisions.md, quoting the decision's first paragraph, and posts it as the issue's comment", async () => {
+test("Change opens the comment composer on notes.md, quoting the decision's first paragraph, and posts it as the issue's comment", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
   const comment = spyOn(api, "createComment").mockResolvedValue({} as Comment);
@@ -374,6 +448,114 @@ test("Change opens the comment composer on decisions.md, quoting the decision's 
   }
 });
 
+// An agent's decision written to settle a question names it in its `from_ask`, and its card
+// links that ask, as a section that cited an ask linked it before decisions were nodes.
+test("an agent's decision links each ask its from_ask settles", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    document: null,
+    entries: [
+      entry({
+        block: "store",
+        from_ask: [askId],
+        text: "## Store notices in a table\n\nA table keeps them queryable.",
+        waiting_review: true,
+      }),
+    ],
+    items: [],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: 0,
+  });
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    expect(within(waiting).getByRole("link", { name: "The ask it answers" })).toHaveAttribute(
+      "href",
+      `/issues/CORE-1/asks/${askId}`
+    );
+  } finally {
+    read.mockRestore();
+  }
+});
+
+/** The view of one person's decision: an ask bob answered, `fields` its answer. */
+function answeredView(fields: Partial<DecisionEntry>): DecisionsRead {
+  const question = "Name them notices";
+  return {
+    document: null,
+    entries: [
+      entry({
+        answer_state: "answered",
+        answered_at: "2026-11-01T00:00:00Z",
+        answered_by: "bob",
+        block: "name",
+        kind: "person",
+        node: { id: askId, kind: "ask" },
+        question,
+        ref: `dispatch://CORE-1/ask/${askId}`,
+        text: question,
+        ...fields,
+      }),
+    ],
+    items: [],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: 0,
+  };
+}
+
+/** Counts the markdown parses the page's one engine makes from here on, which every body and
+ *  preview of the panel reaches through (`markdown-engine.ts`, as `stored-text-drawing.test.tsx`
+ *  counts them). Every tree a row seeds is read before this is called, since `displayTree` is a
+ *  parse of that same engine. */
+function countParses() {
+  const engine = loadedEngine();
+  if (engine === undefined) {
+    throw new Error("the Markdown engine did not load");
+  }
+  return spyOn(engine, "parse");
+}
+
+// A person's decision is drawn by their answer, a stored text the server read for display
+// beside it (`answer_tree`), so the tab draws that reading and parses no markdown, as it draws an
+// agent's decision from the reading of its text.
+test("a person's answer is drawn from the reading the server sent with it, parsing nothing", async () => {
+  const answer = "The person chose **the name**.";
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    answeredView({ answer, answer_tree: displayTree(answer), selected: [] })
+  );
+  const parse = countParses();
+  try {
+    renderPanel();
+    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    await waitFor(() => expect(within(mine).getByText("the name").tagName).toBe("STRONG"));
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+    read.mockRestore();
+  }
+});
+
+// An answer that chose options and wrote nothing holds no stored text: the tab draws the labels
+// chosen as the words they are, as the Answers page draws a chosen label, and parses nothing.
+test("an answer of chosen options alone is drawn as their labels' words, parsing nothing", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    answeredView({ answer: null, selected: ["Notices", "A **bold** name"] })
+  );
+  const parse = countParses();
+  try {
+    renderPanel();
+    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    expect(await within(mine).findByText("Notices, A **bold** name")).toBeDefined();
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+    read.mockRestore();
+  }
+});
+
 // Two places of the panel hold no markup and draw their text's plain-text projection: an open
 // question's link, and the name the Keep and the Change are given (the Change's form here). Each
 // drops the formatting and reads a `dispatch://` address to an issue as the issue's key - the
@@ -383,21 +565,28 @@ test("an open question and the Change's name read their text's plain-text projec
   const user = userEvent.setup();
   const question = "**Which** index does dispatch://CORE-2 need?";
   const view: DecisionsRead = {
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    items: [
-      decision({
-        block_id: "only",
-        heading: "Warm dispatch://CORE-2 first",
+    document: null,
+    entries: [
+      entry({
+        answer_state: "open",
+        block: "q1",
+        kind: "person",
+        node: { id: questionId, kind: "ask" },
+        question,
+        ref: `dispatch://CORE-1/ask/${questionId}`,
+        text: question,
+      }),
+      entry({
+        block: "only",
         text: "## Warm dispatch://CORE-2 first\n\nIt is cheap.",
         waiting_review: true,
       }),
     ],
+    items: [],
     limit: 50,
     offset: 0,
-    open_questions: [
-      askRow({ block_id: "q1", id: questionId, question, question_tree: displayTree(question) }),
-    ],
-    total: 1,
+    open_questions: [],
+    total: 0,
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
@@ -408,10 +597,12 @@ test("an open question and the Change's name read their text's plain-text projec
     const open = await screen.findByRole("region", { name: "Open questions" });
     expect(
       await within(open).findByRole("link", { name: "Which index does CORE-2 need?" })
-    ).toHaveAttribute("href", "/issues/CORE-1/spec#b-q1");
+    ).toHaveAttribute("href", `/issues/CORE-1/asks/${questionId}`);
     const waiting = list("Waiting for your review");
     await user.click(within(waiting).getByRole("button", { name: "Change" }));
-    expect(within(waiting).getByRole("form", { name: "Change Warm CORE-2 first" })).toBeDefined();
+    expect(
+      await within(waiting).findByRole("form", { name: "Change Warm CORE-2 first" })
+    ).toBeDefined();
   } finally {
     read.mockRestore();
     summary.mockRestore();
@@ -424,35 +615,25 @@ test("an open question and the Change's name read their text's plain-text projec
 // an issue reads as the issue's key, as the same text reads in any other plain line. Drawn as the
 // characters it is, the link would hold `**Warm** dispatch://CORE-2 before the cut.`.
 test("a shaped block's link reads its first line as plain words, never by the block's id", async () => {
-  const view: DecisionsRead = {
-    items: [
-      decision({
-        block_id: "only",
-        heading: "Keep the notices queryable",
-        links: [
-          {
-            created_at: "2026-11-01T00:00:00Z",
-            created_version: 1,
-            from_block: "only",
-            stale: false,
-            to: graphNode({
-              block_id: "p1",
-              id: "CORE-1/spec#p1",
-              kind: "block",
-              text: "**Warm** dispatch://CORE-2 before the cut.",
-            }),
-          },
-        ],
-        text: "## Keep the notices queryable\n\nIt is cheap.",
-        waiting_review: true,
-      }),
+  const view = waitingView({
+    shaped: [
+      {
+        changed_since_tie: false,
+        created_at: "2026-11-01T00:00:00Z",
+        created_version: 1,
+        from_block: "only",
+        stale: false,
+        to: graphNode({
+          block_id: "p1",
+          id: "CORE-1/spec#p1",
+          kind: "block",
+          ref: "dispatch://CORE-1/spec#b-p1",
+          text: "**Warm** dispatch://CORE-2 before the cut.",
+        }),
+      },
     ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    limit: 50,
-    offset: 0,
-    open_questions: [],
-    total: 1,
-  };
+    text: "## Keep the notices queryable\n\nIt is cheap.",
+  });
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
     issueSummary({ key, status: "in_progress", title: "Cut the release" })
@@ -468,6 +649,53 @@ test("a shaped block's link reads its first line as plain words, never by the bl
   } finally {
     read.mockRestore();
     summary.mockRestore();
+  }
+});
+
+// A decision shapes a node of any document of the issue (`decisionread`), a plan's task as well
+// as a spec's block: each link opens the node its own address names, never the spec at the
+// other document's block id.
+test("a shaped node outside the spec links its own document at its block", async () => {
+  const target = (
+    ref: string | undefined,
+    blockId: string,
+    text: string,
+    kind: DecisionLink["to"]["kind"] = "block"
+  ): DecisionLink => ({
+    changed_since_tie: false,
+    created_at: "2026-11-01T00:00:00Z",
+    created_version: 1,
+    from_block: "only",
+    stale: false,
+    to: graphNode({
+      block_id: blockId,
+      id: `CORE-1/${blockId}`,
+      kind,
+      ...(ref === undefined ? {} : { ref }),
+      text,
+    }),
+  });
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      shaped: [
+        target("dispatch://CORE-1/artifact/plan-md#b-t1", "t1", "Order the plan tasks."),
+        target("dispatch://CORE-1/spec#b-p1", "p1", "Spec paragraph."),
+      ],
+      text: "## Order the tasks by their needs\n\nThe plan reads them so.",
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    expect(
+      await within(waiting).findByRole("link", { name: "Order the plan tasks." })
+    ).toHaveAttribute("href", "/issues/CORE-1/artifacts/plan-md#b-t1");
+    expect(within(waiting).getByRole("link", { name: "Spec paragraph." })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/spec#b-p1"
+    );
+  } finally {
+    read.mockRestore();
   }
 });
 
@@ -494,28 +722,17 @@ const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is ref
 /** A decision that waits for review whose ties name their statements by address alone, as the
  *  bare decisions read does today, so the words of each come from the names read alone. */
 function unnamedView(): DecisionsRead {
-  return {
-    items: [
-      decision({
-        block_id: "store",
-        heading: "Store notices in a table",
-        links: SHAPED.map(({ block, ref }) => ({
-          created_at: "2026-11-01T00:00:00Z",
-          created_version: 1,
-          from_block: "store-why",
-          stale: false,
-          to: graphNode({ block_id: block, id: `CORE-1/spec#${block}`, kind: "block", ref }),
-        })),
-        text: "## Store notices in a table\n\nA table keeps them queryable.",
-        waiting_review: true,
-      }),
-    ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    limit: 50,
-    offset: 0,
-    open_questions: [],
-    total: 1,
-  };
+  return waitingView({
+    shaped: SHAPED.map(({ block, ref }) => ({
+      changed_since_tie: false,
+      created_at: "2026-11-01T00:00:00Z",
+      created_version: 1,
+      from_block: "store-why",
+      stale: false,
+      to: graphNode({ block_id: block, id: `CORE-1/spec#${block}`, kind: "block", ref }),
+    })),
+    text: "## Store notices in a table\n\nA table keeps them queryable.",
+  });
 }
 
 // The statements a decision shaped are named by one batched read for the whole tab, and a
@@ -564,7 +781,6 @@ test("a refused read of the statements' names says so with a Retry, keeps every 
     names.mockRestore();
   }
 });
-
 // A Keep or a change the reader stopped may have been made: the card says so, and that its
 // button is a press of its own, rather than the stopped write's own words, which are a
 // composer's and promise a Retry the card does not offer.
@@ -625,16 +841,15 @@ test("a change the reader stopped says it may have been posted, not a message's 
 
 /** The view one decision of its own makes: it waits for review, so the row draws its Keep and
  *  Change beside the blocks of its text. */
-function waitingView(
-  fields: Partial<Decision> & Pick<Decision, "heading" | "text">
-): DecisionsRead {
+function waitingView(fields: Partial<DecisionEntry> & Pick<DecisionEntry, "text">): DecisionsRead {
   return {
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    items: [decision({ block_id: "only", waiting_review: true, ...fields })],
+    document: null,
+    entries: [entry({ block: "only", waiting_review: true, ...fields })],
+    items: [],
     limit: 50,
     offset: 0,
     open_questions: [],
-    total: 1,
+    total: 0,
   };
 }
 
@@ -660,7 +875,6 @@ async function quoteOf(view: DecisionsRead): Promise<string> {
 test("the quote of a first block that is a list holds one space between its items", async () => {
   const quote = await quoteOf(
     waitingView({
-      heading: "Name them notices",
       text: "## Name them notices\n\n- **alpha**\n- beta\n\nThat is the whole of it.",
     })
   );
@@ -672,7 +886,6 @@ test("the quote of a first block that is a list holds one space between its item
 test("the quote of a first block with a hard break holds one space between its lines", async () => {
   const quote = await quoteOf(
     waitingView({
-      heading: "Wrap the lines",
       text: "## Wrap the lines\n\nline one  \nline two\n\nThat is the whole of it.",
     })
   );
@@ -687,7 +900,6 @@ test("the quote of a first block with a hard break holds one space between its l
 test("a decision's references are read from its own markdown, not from the words of a block", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
-      heading: "Read the keys",
       text: `## Read the keys\n\nIt answers [the earlier ask](dispatch://CORE-1/ask/${askId}), and a \`CORE-9\`-style key names the issue it shaped.`,
     })
   );
@@ -722,7 +934,6 @@ test("a decision whose answer carried no reading is still drawn, quoted and mark
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
-      heading: "Keep a log",
       text: "## Keep a log\n\nA log is enough.\n\nUnsure: the index may be slow.",
       text_tree: undefined,
     })
@@ -743,24 +954,231 @@ test("a decision whose answer carried no reading is still drawn, quoted and mark
   }
 });
 
-// An open question is its ask's record, and a decision's heading is a record of `decisions.md`:
-// a `#id` in either names the question of that record's document, so the question's link and
-// the Keep's write read it as the question it names. Handed no record, both keep `#q2`.
-test("a #id in an open question and in a decision's heading names the question of its record", async () => {
-  const view: DecisionsRead = {
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    items: [
-      decision({
-        block_id: "only",
-        heading: "Settle #q2 first",
-        text: "## Settle #q2 first\n\nIt is cheap.",
+// The conversion of a decisions document moves a decision's `Unsure:` paragraph into its node's
+// `uncertainty` and `uncertainty_reason`, so its words hold that paragraph no more. The shared
+// card draws that level and reason below the body, once.
+test("a converted decision draws the doubt its node holds", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: ':::decision{#only uncertainty="high" uncertainty_reason="the index may be slow."}\nKeep a log\n\nA log is enough.\n:::\n',
+      uncertainty: "high",
+      uncertainty_reason: "the index may be slow.",
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    await waitFor(() => expect(within(waiting).getByText("A log is enough.")).toBeDefined());
+    expect(within(waiting).getByText("Unsure")).toBeDefined();
+    expect(within(waiting).getByText("the index may be slow.")).toBeDefined();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// The conversion of a decisions document writes a section's heading as the first paragraph of the
+// decision it becomes, and the server names a decision by that paragraph. The tab names the
+// decision by it, as it named the section by its heading, and draws it once: the body below the
+// name starts with the section's own words. A Change still quotes the decision's first block that
+// is no heading, as the issue page's Change does (`anchorQuote`).
+test("a converted decision is named by its first paragraph, which its body does not repeat", async () => {
+  const user = userEvent.setup();
+  const reason = "a reader who wants a file export would change this.";
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: `:::decision{#only uncertainty="high" uncertainty_reason="${reason}"}\nFiles stay out of the corpus\n\nWe write no file beside the database.\n:::\n`,
+      uncertainty: "high",
+      uncertainty_reason: reason,
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toBe(
+      "Files stay out of the corpus"
+    );
+    await waitFor(() =>
+      expect(within(waiting).getByText("We write no file beside the database.")).toBeDefined()
+    );
+    expect(within(waiting).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+    await user.click(within(waiting).getByRole("button", { name: "Change" }));
+    const composer = within(waiting).getByRole("form", {
+      name: "Change Files stay out of the corpus",
+    });
+    expect(within(composer).getByTestId("decision-quote").textContent).toBe(
+      "Files stay out of the corpus"
+    );
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// A card's title is plain text linked to the decision. A first paragraph that holds a link stays
+// in the body so the reader can see and open that link.
+test("a decision whose first paragraph holds a link keeps that paragraph, its link with it, in its body", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: ":::decision{#only}\nSee [the runbook](https://example.com/r) for the window.\n\nWe rotate weekly.\n:::\n",
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toBe(
+      "See the runbook for the window."
+    );
+    await waitFor(() => expect(within(waiting).getByText("We rotate weekly.")).toBeDefined());
+    const link = within(waiting).getByRole("link", { name: "the runbook" });
+    expect(link).toHaveAttribute("href", "https://example.com/r");
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// A first block that holds inline code, emphasis, a reference, an image, or list structure carries
+// content the plain title cannot show, so the card keeps that block in its body.
+test("a decision whose first block holds inline code, emphasis, a mention, an image, or a list keeps that block in its body", async () => {
+  const ask = spyOn(api, "getAsk").mockRejectedValue(new Error("the ask is not read here"));
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    document: null,
+    entries: [
+      entry({
+        block: "code",
+        text: ":::decision{#code}\nUse `pg_stat` for timing.\n\nIt needs no restart.\n:::\n",
+        waiting_review: true,
+      }),
+      entry({
+        block: "em",
+        text: ":::decision{#em}\nDo *not* drop the table.\n\nOld rows stay readable.\n:::\n",
+        waiting_review: true,
+      }),
+      entry({
+        block: "mention",
+        text: `:::decision{#mention}\nSee dispatch://CORE-1/ask/${askId} for the window.\n\nWe rotate weekly.\n:::\n`,
+        waiting_review: true,
+      }),
+      entry({
+        block: "img",
+        text: ":::decision{#img}\nLayout ![shot.png](https://example.com/shot.png)\n\nKeep the spacing.\n:::\n",
+        waiting_review: true,
+      }),
+      entry({
+        block: "list",
+        text: ":::decision{#list}\n- Keep logs\n- Rotate weekly\n:::\n",
         waiting_review: true,
       }),
     ],
+    items: [],
     limit: 50,
     offset: 0,
-    open_questions: [askRow({ block_id: "q1", id: questionId, question: "Decide #q2 now?" })],
-    total: 1,
+    open_questions: [],
+    total: 0,
+  });
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    const cardOf = (block: string): HTMLElement => {
+      const card = waiting.querySelector<HTMLElement>(`li[data-decision="${block}"]`);
+      if (card === null) throw new Error(`missing card for ${block}`);
+      return card;
+    };
+    await waitFor(() => expect(cardOf("code").querySelector("code")?.textContent).toBe("pg_stat"));
+    expect(within(cardOf("code")).getByRole("heading", { level: 3 }).textContent).toBe(
+      "Use pg_stat for timing."
+    );
+    expect(cardOf("em").querySelector("em")?.textContent).toBe("not");
+    const mentionLink = await waitFor(() => {
+      const found = cardOf("mention").querySelector<HTMLElement>("a[data-dispatch-ref]");
+      if (found === null) throw new Error("the mention link is missing from the body");
+      return found;
+    });
+    expect(mentionLink.getAttribute("href")).toBe(`/issues/CORE-1/asks/${askId}`);
+    const image = cardOf("img").querySelector<HTMLImageElement>("img");
+    expect(image?.getAttribute("src")).toBe("https://example.com/shot.png");
+    expect(image?.getAttribute("alt")).toBe("shot.png");
+    expect([...cardOf("list").querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+      "Keep logs",
+      "Rotate weekly",
+    ]);
+  } finally {
+    ask.mockRestore();
+    read.mockRestore();
+  }
+});
+
+// An answer with no reading of its text names the decision by the first line of its markdown
+// (`decisionName`). A first paragraph that runs over two lines is more than that name, so the body
+// still draws the whole paragraph: hiding it would lose every line after the first.
+test("a decision with no reading whose first paragraph spans two lines keeps its words", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: ":::decision{#only}\nKeep a log for each run\nand rotate it weekly.\n\nA log is enough.\n:::\n",
+      text_tree: undefined,
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toBe(
+      "Keep a log for each run"
+    );
+    await waitFor(() => expect(within(waiting).getByText("A log is enough.")).toBeDefined());
+    expect(
+      within(waiting).getByText(/^Keep a log for each run\s+and rotate it weekly\.$/)
+    ).toBeDefined();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// Without a server reading, a single-line first paragraph that holds a link still stays in the
+// body so the reader can open that link.
+test("a decision with no reading whose first paragraph holds a link keeps that paragraph in its body", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: ":::decision{#only}\nSee [the runbook](https://example.com/r) for the window.\n\nWe rotate weekly.\n:::\n",
+      text_tree: undefined,
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    await waitFor(() => expect(within(waiting).getByText("We rotate weekly.")).toBeDefined());
+    const link = within(waiting).getByRole("link", { name: "the runbook" });
+    expect(link).toHaveAttribute("href", "https://example.com/r");
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// An open question is its ask's record, and a decision is a block of the document it is written
+// in: a `#id` in either names the question of that record's document, so the question's link and
+// the Change's name read it as the question it names, and the decision's body links it. Handed no
+// record, each keeps `#q2`.
+test("a #id in an open question and in a decision's name names the question of its record", async () => {
+  const view: DecisionsRead = {
+    document: null,
+    entries: [
+      entry({
+        answer_state: "open",
+        block: "q1",
+        kind: "person",
+        node: { id: questionId, kind: "ask" },
+        question: "Decide #q2 now?",
+        ref: `dispatch://CORE-1/ask/${questionId}`,
+        text: "Decide #q2 now?",
+      }),
+      entry({
+        block: "only",
+        text: ":::decision{#only}\nSettle #q2 first\n\nIt is cheap.\n:::\n",
+        waiting_review: true,
+      }),
+    ],
+    items: [],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: 0,
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   for (const [kind, id, words] of [
@@ -799,7 +1217,6 @@ test("a #id in an open question and in a decision's heading names the question o
 test("a block of an answer with no reading cites its own markdown, not the decision's", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
-      heading: "Name the region",
       text: "## Name the region\n\nIt answers #q2.\n\nWrite \\#q2 for the literal.",
       text_tree: undefined,
     })
@@ -872,12 +1289,13 @@ function refusedTree(text: string): DisplayTree {
 
 // A block whose tree cannot be drawn shows the text that body was handed, so each body is
 // handed its own block's text and no more: the decision's whole text in every one of them
-// would draw that text once per block, heading line and all. The heading is drawn from its own
-// node of the same tree, so it shows its own words when that node is refused.
+// would draw that text once per block, heading line and all. The heading links the node that
+// holds the decision by its plain words, read from its own node of the same tree, so it shows
+// its own words when that node is refused.
 test("a block whose tree the engine refuses shows its own text alone", async () => {
   const text = "## Keep a log\n\nA log is enough.\n\nUnsure: the index may be slow.";
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    waitingView({ heading: "Keep a log", text, text_tree: refusedTree(text) })
+    waitingView({ text, text_tree: refusedTree(text) })
   );
   // The engine reports every tree it refuses, one report per block drawn.
   const logged = quietConsoleError();
@@ -886,14 +1304,14 @@ test("a block whose tree the engine refuses shows its own text alone", async () 
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
     const fallbacks = await waitFor(() => {
       const found = waiting.querySelectorAll<HTMLElement>("[data-markdown-fallback]");
-      expect(found).toHaveLength(3);
+      expect(found).toHaveLength(2);
       return found;
     });
     expect([...fallbacks].map((body) => body.textContent)).toEqual([
-      "Keep a log",
       "A log is enough.",
       "Unsure: the index may be slow.",
     ]);
+    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toBe("Keep a log");
     // The heading is the card's own line, never a line of a body, and the text below it is
     // drawn once however many blocks it holds.
     expect(waiting.textContent).not.toContain("#");
@@ -912,7 +1330,6 @@ test("a block whose tree the engine refuses shows its own text alone", async () 
 test("only a plain paragraph that starts Unsure: takes the accent", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
-      heading: "Where the doubt is",
       text: [
         "## Where the doubt is",
         "Unsure: the index may be slow.",

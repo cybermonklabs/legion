@@ -3,20 +3,24 @@ import type {
   ArtifactV2,
   AskV2,
   Decision,
+  DecisionEntry,
   DecisionLink,
   IssueCoverage,
   IssueDetails,
 } from "../../../api/types";
 import type { WholeList } from "../../../api/whole-list";
-import { DECISIONS_SLUG, KEY } from "../../decision-card/decision-fixture";
+import { KEY } from "../../decision-card/decision-fixture";
 import { askRow } from "../../refs/reference-fixture";
 import {
-  artifact,
+  askRef,
   issueDetails as decisionsIssueDetails,
+  entryOf,
   node,
   READER,
   READER_ACTOR,
+  SPEC_DOCUMENT,
   SPEC_SLUG,
+  specRef,
 } from "../decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-tree";
 
@@ -27,38 +31,31 @@ import type { TreeNode } from "../issue-tree";
  * the page's model places its nodes builds it with `buildIssueTree` from the reads below
  * (`askRead`, `coverageRead`) instead.
  *
- * The issue's key and its decisions document's slug are the decision card's fixtures
- * (`decision-card/decision-fixture.ts`), and the reader, a document, a node and the issue's tree
- * the Decisions filter's own (`decisions-filter/decisions-fixtures.ts`), the same in value and in
- * what they build. What is here differs from that module's fixture of the same name, and is the
- * Spec view's own: the issue's decisions document is `artifact-dec`, which `decisionsRead` names
- * as its document, and its `artifacts` is typed as present, so a case can add a document; a
- * statement is marked a statement, carries its counts and opens with its number; a `shaped` tie
- * names a requirement; a decision is given its kind and waits for no review.
+ * The issue's key is the decision card's fixture (`decision-card/decision-fixture.ts`), and the
+ * reader, a document, a node, the issue and its tree the Decisions filter's own
+ * (`decisions-filter/decisions-fixtures.ts`), the same in value and in what they build. What is
+ * here differs from that module's fixture of the same name, and is the Spec view's own: the
+ * issue's `artifacts` is typed as present, so a case can add a document; a statement is marked a
+ * statement, carries its counts and opens with its number; a `shaped` tie names a requirement; a
+ * decision is given its kind and waits for no review.
  *
- * The addresses are the ones this issue would answer with: a statement is a block of the spec,
- * a decision a block of `decisions.md`, and an ask its own id, so a tie resolves through the
- * page's own rule for addressing a node (`tree-drafts.ts`'s `treeContext`) rather than through
- * a rule written here.
+ * The addresses are the ones this issue would answer with: a statement and an agent's decision
+ * are blocks of the spec, and an ask is its own id, so a tie resolves through the page's own rule
+ * for addressing a node (`tree-drafts.ts`'s `treeContext`) rather than through a rule written
+ * here.
  */
 
-/** The issue, with its spec and its decisions document, which is all the addressing rule reads
- *  of it: the Decisions filter's issue, with its decisions document `artifact-dec`. Its
- *  `artifacts` is typed as present, so a case can add a document to the list. */
+/** The issue, with its spec and no decisions document, which is all the addressing rule reads of
+ *  it: the Decisions filter's issue, with its `artifacts` typed as present, so a case can add a
+ *  document to the list. */
 export function issueDetails(): IssueDetails & { artifacts: ArtifactV2[] } {
-  return {
-    ...decisionsIssueDetails(),
-    artifacts: [
-      artifact("artifact-spec", SPEC_SLUG, true),
-      artifact("artifact-dec", DECISIONS_SLUG),
-    ],
-    decisions_artifact_id: "artifact-dec",
-  };
+  return { ...decisionsIssueDetails(), artifacts: [SPEC_DOCUMENT] };
 }
 
 /** One `shaped` tie, from a decision to the node its link names. */
 export function shaped(ref: string): DecisionLink {
   return {
+    changed_since_tie: false,
     created_at: "2026-11-14T10:00:00Z",
     created_version: 1,
     from_block: "d1",
@@ -77,10 +74,11 @@ export function shaped(ref: string): DecisionLink {
   };
 }
 
-/** One decision of the issue's decisions document, as the decisions read answers it. */
+/** One decision of the issue, as a spec `decision` block (or a person's answered ask). */
 export function decision(
   partial: Partial<Decision> & { block_id: string; kind: "agent" | "person" }
 ): Decision {
+  const askId = partial.kind === "person" ? partial.asks?.[0] : undefined;
   return {
     asks: [],
     changed_at: "2026-11-14T12:00:00Z",
@@ -88,7 +86,7 @@ export function decision(
     heading: partial.block_id,
     kept: null,
     links: [],
-    ref: `dispatch://${KEY}/artifact/${DECISIONS_SLUG}#b-${partial.block_id}`,
+    ref: askId === undefined ? specRef(partial.block_id) : askRef(askId),
     replaced: false,
     text: partial.block_id,
     text_sha256: "",
@@ -103,12 +101,12 @@ export function decisionsRead(
   made: readonly Decision[]
 ): WholeList<"/api/v2/issues/{key}/decisions"> {
   return {
-    document: "artifact-dec",
-    items: [...made],
+    document: null,
+    entries: made.map((row): DecisionEntry => entryOf(row, SPEC_DOCUMENT)),
+    items: [],
     limit: 50,
     offset: 0,
-    open_questions: [],
-    total: made.length,
+    total: 0,
   };
 }
 
@@ -154,14 +152,14 @@ export function answeredAsk(
   });
 }
 
-/** One decision of the decisions document as the tree draws it: the node the decisions read's
- *  own entry is addressed to. */
+/** One agent's decision, a `decision` block of the spec, as the tree draws it: the node the
+ *  decisions read's own entry is addressed to. */
 export function decisionNode(block: string, partial: Partial<TreeNode> = {}): TreeNode {
   return node({
     at: "2026-11-13T07:00:00Z",
     author: { id: "session-planner", kind: "agent" },
-    id: `${DECISIONS_SLUG}#b-${block}`,
-    reference: `dispatch://${KEY}/artifact/${DECISIONS_SLUG}#b-${block}`,
+    id: `${SPEC_SLUG}#b-${block}`,
+    reference: specRef(block),
     text: `The decision ${block}.`,
     type: "decision",
     ...partial,

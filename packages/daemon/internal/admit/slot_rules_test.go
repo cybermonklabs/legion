@@ -195,15 +195,14 @@ func assertRowHolders(t *testing.T, pool *pgxpool.Pool, want ...string) {
 // here.
 //
 // The first reading gives one started issue each phase and reads the rows one admission pass
-// leaves: every phase that keeps a row keeps it, save the root's, which an open child holds, and
-// accepting, retro and merging lose theirs on that same pass, which is the cutover a deployment
-// taking this change makes. The second reading
-// makes the three deletions that are left — a phase of done while Dispatch still shows the
-// issue at a running status, a Dispatch status of backlog while the phase is still in the
-// workflow, and a tree whose root closed — and reads that those three rows go and no others. A
-// child the daemon has not started holds no row in either reading, and a child it has started,
-// which a person's todo re-entered at admitted, keeps its row through both: the last reading is
-// the two of them together.
+// leaves. The root gives up its row for an open child, and the unbound members in accepting,
+// retro and merging lose theirs. The other members keep their rows. The second reading
+// makes the three deletions that are left:
+// a phase of done while Dispatch still shows the issue at a running status, a Dispatch status
+// of backlog while the phase is still in the workflow, and a tree whose root closed. It reads
+// that those three rows go and no others. A child the daemon has not started holds no row
+// in either reading. A child it has started, which a person's todo re-entered at admitted,
+// keeps its row through both. The last reading checks the two together.
 //
 // A row is accounting and nothing else: the pass suspends no claim, moves no phase and writes
 // no Dispatch status, which the three unchanged reads around each pass pin.
@@ -239,12 +238,11 @@ func TestSlotPerPhase(t *testing.T) {
 		{key: "LEGION-3", stands: phase.Implementing, status: "in_progress"},
 		{key: "LEGION-4", stands: phase.Testing, status: "testing"},
 		{key: "LEGION-5", stands: phase.Reviewing, status: "needs_review"},
-		// Accepting, retro and merging, which keep no row: each row here goes on the pass that
-		// keeps every row above it, which is the cutover a deployment taking this change makes.
+		// These unbound members lose their rows on the pass that keeps every row above them.
 		{key: "LEGION-6", stands: phase.Accepting, status: "needs_review"},
 		{key: "LEGION-7", stands: phase.Retro, status: "retro"},
-		// A merger at work: its own merge is what ends the phase on this release, and it works
-		// it on no row, since merging keeps none.
+		// A merger at work: its own merge ends the phase, and it works without a slot because
+		// the issue has no live binding.
 		{key: "LEGION-8", stands: phase.Merging, status: "retro"},
 		{key: "LEGION-9", stands: phase.Held, status: "in_progress"},
 	} {
@@ -347,10 +345,9 @@ func TestSlotPerPhase(t *testing.T) {
 	})
 }
 
-// A2. The cap counts the issues whose change is still to write, so one tree holds one row for
-// each issue the daemon has started that stands in a phase that keeps one: the root, which the
-// fixture stands in accepting with the row it took at its admission, gives that row up because
-// accepting keeps none, and each child takes one as its first phase starts.
+// A2. A tree holds one row for each started issue that keeps a slot. The fixture puts the
+// root in accepting with its admission row but no live binding, so the root gives up its row.
+// Each child takes one as its first phase starts.
 //
 // The root's own work comes back when the architect sends it to a phase of its own. It holds no
 // row then, so it waits in the line among the issues whose work came back, and the row its own

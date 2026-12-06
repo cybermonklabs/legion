@@ -2,8 +2,10 @@
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
 # named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (message, author and committer), issue comments, reviews and review comments. The
-# deployment's own term list, the script's fifth rule, has a harness of its own,
+# commits (message, author and committer), issue comments, reviews and review comments; and
+# `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
+# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
+# rule, has a harness of its own,
 # check-private-names-terms.test.sh, and so does the issue-key rule,
 # check-private-names-keys.test.sh; the fixtures, the name pieces and the stand-in GitHub API they
 # read are check-private-names-test-lib.sh's.
@@ -1071,6 +1073,95 @@ run_pr_text
 check "a stranger's clean comment after an App's red one still fails, so it clears nothing" "$(is "$status" 1)"
 check "names the App's comment" "$(contains "$out" 'comment:405:1: names the company')"
 check "skips the stranger's" "$(contains "$out" '^skipped comment:406: its author (NONE) is not trusted$')"
+
+# The pr-title step on a merge group: #7's group is built on #6's, which lands with it when it
+# passes. #6's title is no conventional commit subject; #7's is one. The step runs as CI runs it,
+# in a checkout one commit deep of a fixture origin whose main is the commit under both entries.
+echo "case: the pr-title step on a merge group behind an entry whose title fails names that entry and fails"
+group_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
+    -c user.email=ci-test@example.com "$@"
+}
+group_origin="$work/group-origin.git"
+group_fixture="$work/group-fixture"
+group_git init -q --bare "$group_origin"
+group_git -C "$group_origin" config uploadpack.allowAnySHA1InWant true
+group_git init -q -b main "$group_fixture"
+for subject in 'main, its tip' 'Keep the inbox order (#6)' 'fix(dispatch): keep the inbox order (#7)'; do
+  echo "$subject" > "$group_fixture/file.txt"
+  group_git -C "$group_fixture" add -A
+  group_git -C "$group_fixture" commit -q -m "$subject"
+done
+group_main=$(group_git -C "$group_fixture" rev-parse HEAD~2)
+group_ahead=$(group_git -C "$group_fixture" rev-parse HEAD~1)
+group_head=$(group_git -C "$group_fixture" rev-parse HEAD)
+group_git -C "$group_fixture" push -q "$group_origin" "$group_main:refs/heads/main" \
+  "$group_head:refs/heads/gh-readonly-queue/main/pr-7-$group_ahead"
+group_checkout="$work/group-checkout"
+group_git init -q "$group_checkout"
+group_git -C "$group_checkout" remote add origin "file://$group_origin"
+group_git -C "$group_checkout" fetch -q --no-tags --depth=1 origin "$group_head"
+group_git -C "$group_checkout" checkout -q --detach FETCH_HEAD
+jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
+  '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
+# #6, laid out under $work/pr.6 as #7 is under $work.
+write_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+mkdir -p "$work/pr.6" "$work/group-temp"
+for file in compare pr-commits; do mv "$work/$file" "$work/pr.6/$file"; done
+jq '.pull_request.number = 6' "$work/event.json" > "$work/pr.6/event.json"
+jq '.number = 6' "$work/pull" > "$work/pr.6/pull"
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+: > "$work/calls"
+set +e
+out=$(cd "$group_checkout" && env -u PRIVATE_NAME_TERMS GITHUB_EVENT_NAME=merge_group \
+  GITHUB_EVENT_PATH="$work/group-event.json" GITHUB_SHA="$group_head" GITHUB_REPOSITORY=example/repo \
+  GITHUB_SERVER_URL="file://$work/remote" RUNNER_TEMP="$work/group-temp" PRIVATE_NAME_PUBLIC_ONLY=yes \
+  PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  "$script_dir/pr-title-check.sh" 2>&1)
+status=$?
+set -e
+check "the step fails" "$(is "$status" 1)"
+check "it checks #6, the entry ahead, and #7, the group's own" \
+  "$(is "$(grep '^pr-title: the text of #' <<<"$out")" $'pr-title: the text of #6\npr-title: the text of #7')"
+check "it names #6 as the one whose text fails" "$(contains "$out" '^::error::the text of #6 fails the check above$')"
+check "for its title" "$(contains "$out" '^::error::PR title must be a conventional commit subject (type(scope): summary)')"
+check "and names no other" "$(is "$(grep -c '^::error::the text of #' <<<"$out")" 1)"
+check "it read each pull request once to find it, and each one's text" \
+  "$(is "$(sed -E 's/^graphql ([A-Za-z]+) .*"number":([0-9]+).*/\1 \2/' "$work/calls")" $'QueuedPull 6\nQueuedPull 7\nPrText 6\nPrText 7')"
+check "it does not print the title" "$(is "$(contains "$out" 'Keep the inbox order')" false)"
+rm -rf "$work/pr.6"
+
+# pr-title-check.sh reads its list of payloads on fd 3, so a check of one pull request's text that
+# reads stdin cannot take the rest of the list. The case runs a copy of the script beside two
+# stand-ins: a find-pr-payload.sh that prints #6's payload and #7's, and a check-pr-text.sh that
+# reads all of stdin and records the pull request of the payload it is handed. The step's stdin is
+# empty, so a stand-in that reads it ends at once.
+echo "case: the pr-title step checks every pull request, though the check of one reads stdin"
+stdin_dir="$work/pr-title-stdin"
+mkdir "$stdin_dir"
+cp "$script_dir/pr-title-check.sh" "$stdin_dir/"
+for pull in 6 7; do
+  jq -n --argjson number "$pull" '{pull_request: {number: $number}}' > "$stdin_dir/payload-$pull.json"
+done
+cat > "$stdin_dir/find-pr-payload.sh" <<STANDIN
+#!/usr/bin/env bash
+printf '%s\n' "$stdin_dir/payload-6.json" "$stdin_dir/payload-7.json"
+STANDIN
+cat > "$stdin_dir/check-pr-text.sh" <<'STANDIN'
+#!/usr/bin/env bash
+cat > /dev/null
+jq -r '.pull_request.number' "$GITHUB_EVENT_PATH" >> "$(dirname "$0")/checked"
+STANDIN
+chmod +x "$stdin_dir/pr-title-check.sh" "$stdin_dir/find-pr-payload.sh" "$stdin_dir/check-pr-text.sh"
+set +e
+out=$("$stdin_dir/pr-title-check.sh" 2>&1 < /dev/null)
+status=$?
+set -e
+check "the step passes" "$(is "$status" 0)"
+check "it handed check-pr-text.sh both payloads" "$(is "$(cat "$stdin_dir/checked" 2> /dev/null)" $'6\n7')"
+check "it names both pull requests" \
+  "$(is "$(grep '^pr-title: the text of #' <<<"$out")" $'pr-title: the text of #6\npr-title: the text of #7')"
+rm -rf "$stdin_dir"
 
 finish_self_log
 summary "check-private-names.sh"

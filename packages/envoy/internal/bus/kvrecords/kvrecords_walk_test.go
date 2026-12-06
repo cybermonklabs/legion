@@ -19,7 +19,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lineFields is every JSON field of line, read from line's own tags, so a field added to the wire
@@ -48,10 +50,30 @@ type fakeInfo struct {
 func fakeStream(t *testing.T, nc *nats.Conn, bucket string, infos ...fakeInfo) {
 	t.Helper()
 	var asked atomic.Int64
+	serveStream(t, nc, bucket, func() fakeInfo { return infos[min(int(asked.Add(1))-1, len(infos)-1)] }, func() {})
+}
+
+// movingStream answers the STREAM.INFO and STREAM.MSG.GET requests of KV_<bucket> on a server with
+// no JetStream as a stream the walk's own gets move, made at created: it starts with one message,
+// each get stores one more message before it answers, as a stream that republished each get onto
+// the bucket did on a real server, and each info answers the last_seq those gets have made. The
+// stream so moves after every pass by that pass's gets alone, whatever the machine's speed, and
+// stands still for a walk that fetches no message.
+func movingStream(t *testing.T, nc *nats.Conn, bucket string, created time.Time) {
+	t.Helper()
+	var last atomic.Uint64
+	last.Store(1)
+	serveStream(t, nc, bucket, func() fakeInfo { return fakeInfo{last.Load(), created} }, func() { last.Add(1) })
+}
+
+// serveStream answers KV_<bucket>'s STREAM.INFO requests with info's answer and its STREAM.MSG.GET
+// requests, after it calls got, with the message of the key k<seq> at the sequence asked for.
+func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInfo, got func()) {
+	t.Helper()
 	infoSub, err := nc.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(msg *nats.Msg) {
-		info := infos[min(int(asked.Add(1))-1, len(infos)-1)]
-		answer, _ := json.Marshal(map[string]any{"created": info.created,
-			"state": map[string]uint64{"first_seq": 1, "last_seq": info.last}})
+		state := info()
+		answer, _ := json.Marshal(map[string]any{"created": state.created,
+			"state": map[string]uint64{"first_seq": 1, "last_seq": state.last}})
 		_ = msg.Respond(answer)
 	})
 	require.NoError(t, err)
@@ -61,6 +83,7 @@ func fakeStream(t *testing.T, nc *nats.Conn, bucket string, infos ...fakeInfo) {
 			Seq uint64 `json:"seq"`
 		}
 		_ = json.Unmarshal(msg.Data, &body)
+		got()
 		answer, _ := json.Marshal(map[string]any{"message": map[string]any{
 			"subject": fmt.Sprintf("$KV.%s.k%d", bucket, body.Seq), "seq": body.Seq, "data": []byte("v"),
 			"time": time.Unix(int64(body.Seq), 0).UTC(),
@@ -72,6 +95,49 @@ func fakeStream(t *testing.T, nc *nats.Conn, bucket string, infos ...fakeInfo) {
 	require.NoError(t, nc.Flush())
 }
 
+// holdWalkClock has every walk until t ends time its passes after the first on a fake clock that
+// nothing moves (walkClock), so the catch-up bound (maxCatchUp) never ends a walk and a walk that
+// cannot catch its stream meets the pass bound (maxPasses), however slow the machine is. No test
+// of this package runs in parallel, so no other walk reads the clock while t holds it.
+func holdWalkClock(t *testing.T) {
+	t.Helper()
+	previous := walkClock
+	walkClock = clocktest.New(time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	t.Cleanup(func() { walkClock = previous })
+}
+
+// A walk that cannot catch its stream fails naming its bound and writes nothing. The stream is a
+// responder on a server with no JetStream that the walk's own gets move (movingStream): every get
+// stores one more message, so each pass ends with the stream moved by that pass's gets, and the
+// walk reaches its tenth pass deterministically. A walk that read the stream's info and fetched no
+// message would see the stream stand after its first pass, catch it, and write a copy, which the
+// error and directory reads below fail. A real server's reread of a moved stream is
+// TestAKeyRewrittenDuringTheWalkIsInTheCopy's.
+//
+// The bound the row reads is the pass bound. The walk times its catch-up bound on a clock the row
+// holds still (holdWalkClock) and runs under the shared wait's context (testwait.Context),
+// so neither the catch-up bound nor a deadline of the row's own ends a walk before its tenth pass.
+//
+// Run by hand, the control is the walk with no pass bound: it never ends, since its gets keep the
+// stream moving, and the test fails when the shared wait gives up, naming no bound.
+func TestAWalkThatCannotCatchTheStreamFailsNamingItsBound(t *testing.T) {
+	holdWalkClock(t)
+	_, url := testnats.StartConfig(t, "", nil, true)
+	nc, err := testnats.AwaitConnectSeed(t, url, "", nats.NoReconnect())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	const bucket = "walk_never_caught"
+	movingStream(t, nc, bucket, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	dir := filepath.Join(t.TempDir(), "copy")
+	manifest, err := Write(testwait.Context(t), nc, bucket, dir, key)
+	require.Error(t, err, "the walk wrote a copy of %d records at last_seq %d of a stream that never stopped moving", manifest.Records, manifest.LastSeq)
+	require.ErrorContains(t, err, "10 passes", "the walk's error does not name its bound")
+	_, statErr := os.Stat(dir)
+	require.ErrorIs(t, statErr, fs.ErrNotExist, "the walk past its bound left a copy")
+}
+
 // A walk whose stream's last_seq fell between its info reads fails, naming the fall, and writes
 // nothing: a stream made again under the bucket's name starts its sequences over, and a copy
 // walked across it is of no one stream. The stream here is a responder on a server with no
@@ -81,7 +147,7 @@ func fakeStream(t *testing.T, nc *nats.Conn, bucket string, infos ...fakeInfo) {
 // end of the walk: it writes a copy of three records at last_seq 3.
 func TestAWalkWhoseLastSeqFellFails(t *testing.T) {
 	_, url := testnats.StartConfig(t, "", nil, true)
-	nc, err := nats.Connect(url, nats.Timeout(5*time.Second), nats.NoReconnect())
+	nc, err := testnats.AwaitConnectSeed(t, url, "", nats.NoReconnect())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	const bucket = "walk_falls"
@@ -131,7 +197,7 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 	})
 
 	_, url := testnats.StartConfig(t, "", nil, true)
-	nc, err := nats.Connect(url, nats.Timeout(5*time.Second), nats.NoReconnect())
+	nc, err := testnats.AwaitConnectSeed(t, url, "", nats.NoReconnect())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	const bucket = "walk_made_again"

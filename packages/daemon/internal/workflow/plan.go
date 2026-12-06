@@ -473,7 +473,7 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	switch {
 	case left:
 		return leftPhaseReported, nil
-	case record.HeldFor(issue, record.HoldTaskStopped) && issue.Hold.From == reported:
+	case record.HeldFor(issue, record.HoldTaskStopped) && record.PlacedAt(issue) == reported:
 		if !planHold(issue, s.walk.Stored) {
 			return noRunReported, nil
 		}

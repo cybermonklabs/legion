@@ -4,8 +4,9 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings and `DISPATCH_ASKS_HEADER` here. Most other constants
- * the dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
+ * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
+ * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
+ * schema either: it
  * imports only types, the ones it derives from that module's constants. The dashboard takes a
  * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
  * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
@@ -18,6 +19,65 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Request header a dashboard press sends with value `1` to ask for a timing ID. */
+export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
+
+/** A fresh response UUID, logged as `request_id`, for a timed person request that succeeds
+ * without replay. A timed GET that revalidates with 304 gets a fresh ID too, replacing the ID
+ * on the browser's cached response. */
+export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
+
+/** GET route patterns the dashboard can time when an Inbox press starts a read: the `/api/v2`
+ *  routes it builds those reads on. */
+export const DISPATCH_TIMING_GET_ROUTES = {
+  ask: "/api/v2/asks/{id}",
+  issueComments: "/api/v2/issues/{key}/comments",
+  issueMessages: "/api/v2/issues/{key}/messages",
+  artifactComments: "/api/v2/artifacts/{id}/comments",
+  live: "/api/v2/agents/{session_id}/messages",
+} as const;
+
+/** POST route patterns the dashboard can time. */
+export const DISPATCH_TIMING_POST_ROUTES = {
+  live: DISPATCH_TIMING_GET_ROUTES.live,
+  issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
+} as const;
+
+/** PUT route patterns the dashboard can time: an ask's answer is its state's `PUT`. */
+export const DISPATCH_TIMING_PUT_ROUTES = {
+  askAnswer: "/api/v2/asks/{id}/state",
+} as const;
+
+/** The `/api/v1` GET routes of `DISPATCH_TIMING_V1_ROUTES`, which its POST routes of the same
+ *  path name.
+ *
+ *  kept for one release: compat-objects */
+const DISPATCH_TIMING_V1_GET_ROUTES = {
+  ask: "/api/v1/asks/{id}",
+  issueComments: "/api/v1/issues/{key}/comments",
+  issueMessages: "/api/v1/issues/{key}/messages",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
+  live: "/api/v1/agents/{session_id}/messages",
+} as const;
+
+/**
+ * The route patterns a dashboard page of the release before times, on `/api/v1`, by method and
+ * by the names the routes above take there. The server grants a timing ID on them beside the
+ * routes above (`AllowsDispatchTiming`), and every reader of the timings production records reads
+ * them beside those, so such a page's timings keep their meaning while it is served. The
+ * dashboard builds no request from them.
+ *
+ * kept for one release: compat-objects
+ */
+export const DISPATCH_TIMING_V1_ROUTES = {
+  GET: DISPATCH_TIMING_V1_GET_ROUTES,
+  POST: {
+    live: DISPATCH_TIMING_V1_GET_ROUTES.live,
+    askAnswer: "/api/v1/asks/{id}/answer",
+    issueComments: DISPATCH_TIMING_V1_GET_ROUTES.issueComments,
+  },
+} as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];
 

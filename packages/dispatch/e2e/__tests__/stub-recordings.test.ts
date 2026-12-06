@@ -733,6 +733,8 @@ describe("every committed recording answers the display tree of every stored tex
       "CommentWriteResponse.body",
       "CommentWriteResponseWithWriteAdvice.body",
       "Decision.text",
+      "DecisionEntry.answer",
+      "DecisionEntry.text",
       "GraphExcerptWithTrees.text",
       "GraphNodeRead.text",
       "MessageReadV2.body",

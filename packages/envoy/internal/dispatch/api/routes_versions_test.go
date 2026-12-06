@@ -314,6 +314,7 @@ var formerAwaitingRows = []string{
 	"DELETE /api/v1/comments/{id}/followers/{session_id}",
 	"PUT /api/v1/comments/{id}/followers/{session_id}",
 	"GET /api/v1/issues/{key}/handoffs/bodies",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail",
 	"GET /api/v1/projects/{key}/results",
 	"POST /api/v1/projects/{key}/results",
 	"GET /api/v1/projects/{key}/spec-sources",

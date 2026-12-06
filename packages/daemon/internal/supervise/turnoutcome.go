@@ -188,34 +188,27 @@ func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {
 	return len(window) > 0 && compareTurnOutcomes(window[len(window)-1], o) == 0
 }
 
-// freshSession is whether a retry of c starts a new session rather than relaunching the recorded
-// one, and why, for the line it logs: when the retry asks for one, with `legion claims retry
+// freshSession is whether a retry starts a new session rather than relaunching the recorded one,
+// and why, for the line it logs: when the retry asks for one, with `legion claims retry
 // --fresh-session` or the controller's fresh_session, since a new session is an operator's or the
-// controller's choice (dispatch://INFRA-956's Design), and for every retry of a claim held for
-// OpenAI's cyber-policy refusal (Claim.HeldForCyberPolicy), whoever makes it. Every other retry —
-// its architect's retry_or_escalate, the next start of its role, an operator's retry that asks for
-// nothing — resumes the recorded session with fresh budgets, but for the two cases at the end,
-// whatever the claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that
-// the session is bad: a refusal that cannot clear fails the claim on the turn it ends, and holds
-// the issue, so a run is mostly refusals that can clear or carry no status, such as a team limit's
-// 429, which refuses every session of the team alike. A claim failed on a refusal that cannot clear
-// resumes too; if its session is refused again, it fails again at once.
-//
-// A cyber-policy refusal is the one failure that a resume would repeat by itself: the retry's
-// first task is input from outside the session, which ends Oh My Pi's hold, so the session's
-// refused content goes to OpenAI again, the claim fails again, and its architect, told again,
-// retries again. The retries that reach such a claim are the ones someone decided (retry's
-// RetryHeld refuses the rest), and none of them decided to send that content again, so each
-// leaves the session behind: the claim's failure sentence is the reason the abandoned session is
-// recorded under (retry), and the run of provider-error turns starts over with it
-// (forgetStored).
+// controller's choice (dispatch://INFRA-956's Design). Every other retry — its architect's
+// retry_or_escalate, the next start of its role, an operator's retry that asks for nothing —
+// resumes the recorded session with fresh budgets, but for the two cases at the end, whatever the
+// claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that the session
+// is bad: a refusal that cannot clear fails the claim on the turn it ends, and holds the issue, so
+// a run is mostly refusals that can clear or carry no status, such as a team limit's 429, which
+// refuses every session of the team alike. A claim failed on a refusal that cannot clear resumes
+// too; if its session is refused again, it fails again at once. A claim a daemon before this one
+// failed on OpenAI's cyber-policy refusal resumes as well: the refused model's cooldown in the
+// session's transcript decides when the session goes back to that model
+// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
 //
 // The two cases at the end are the project controller's, and each is decided in the launch, not
 // here: whatever this answers, the launch after the session's second end in a row since a
 // finished turn forgets the session and spawns a fresh agent (launchNow's replaceEndedSession,
 // dispatch://INFRA-2045 R1), and so does a launch no operator's request raised — the keeper's
 // retry among them — of a session older than its age (replaceAgedSession, R3).
-func freshSession(c Claim, ev Event) (bool, string) {
+func freshSession(ev Event) (bool, string) {
 	asked := false
 	switch ev := ev.(type) {
 	case RequestRetry:
@@ -223,11 +216,8 @@ func freshSession(c Claim, ev Event) (bool, string) {
 	case RequestAskedRetry:
 		asked = ev.FreshSession
 	}
-	switch {
-	case asked:
+	if asked {
 		return true, "the retry asked for a new session"
-	case c.HeldForCyberPolicy():
-		return true, "the claim failed on OpenAI's cyber_policy refusal of its session's content, which a relaunch of that session would send again"
 	}
 	return false, ""
 }

@@ -58,9 +58,9 @@ func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time
 // cap's slots where that phase keeps one (record.KeepsSlot, seedQuietRoot), with that worker's
 // claim up and between turns (supervise.StateReady) holding no task, and the moment its agent
 // last stepped. That is every term of the rule but the one each case varies, which is how old
-// the step is (workflow.SilentPhaseWorker). A root in merging holds no slot, as an issue past its
-// review holds none: seeded with one, the pass would free it and tell the controller so in a
-// second notice beside the tick these cases read.
+// the step is (workflow.SilentPhaseWorker). A root seeded in merging has no live binding.
+// If it had a slot, the pass would release it and send a second notice beside the tick these
+// cases read.
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands phase.Phase, role claim.Role, lastStep time.Time) {
 	t.Helper()
 	working := seedQuietRoot(t, pool, key, rank, stands)

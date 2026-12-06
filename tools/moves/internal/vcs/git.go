@@ -28,7 +28,7 @@ func (g *gitCheckout) git(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, g.root, "git", append([]string{"-C", g.root}, args...)...)
 }
 
-func (g *gitCheckout) quotedRoot() string { return shellQuoted(g.root) }
+func (g *gitCheckout) quotedRoot() string { return ShellQuoted(g.root) }
 
 // undo is how to return the tree after a failure once the carry began writing: it began from a
 // tree with no change at all (Refuse), so a hard reset drops only what it wrote, the merge state
@@ -299,6 +299,8 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 			m.Target, m.Target, root, root, root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
+	case ByHand:
+		return fmt.Sprintf("merge %s by hand (`git -C %s merge %s`) and resolve the conflicts", m.Target, root, ShellQuoted(m.Target))
 	}
 	return ""
 }

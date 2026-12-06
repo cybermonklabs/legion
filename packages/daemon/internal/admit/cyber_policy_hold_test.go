@@ -13,10 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// failWorkerClaim records the claim of role on key failed under cause as the store writes it: a
-// claim held for OpenAI's cyber-policy refusal is stored as `provider_error` beside held_for
-// `cyber_policy` (migration 20261125223008_claim_held_for), which record.RoleClaim reads back as
-// the machine holds it (supervise.CauseCyberPolicy).
+// failWorkerClaim records the claim of role on key failed under `provider_error` with heldFor in
+// claims.held_for, the row an earlier daemon wrote for a claim it held for OpenAI's cyber-policy
+// refusal (migration 20261125223008_claim_held_for) where heldFor is `cyber_policy`.
 func failWorkerClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, heldFor string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -35,13 +34,14 @@ func failWorkerClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Ro
 	})
 }
 
-// Admission's repair of a slot whose worker has no task (resumeSlottedWorkers) passes over a phase
-// worker held for OpenAI's cyber-policy refusal: no start of the daemon's own launches its agent
-// again (supervise.ErrHeldForCyberPolicy), so a start written here would be refused at the outbox
-// on every pass. The control is the same fixture with the worker failed for another provider
-// error that cannot clear, which the repair does start again: the fixture is one the repair
-// reaches, and what the held run reads is the hold.
-func TestTheRepairWritesNoStartForAWorkerHeldForCyberPolicy(t *testing.T) {
+// Admission's repair of a slot whose worker has no task (resumeSlottedWorkers) starts a phase
+// worker an earlier daemon held for OpenAI's cyber-policy refusal as it starts any worker failed
+// for a provider error that cannot clear: one rule holds for every fallback
+// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98), and no hold is left in
+// the daemon. The row carries held_for `cyber_policy`, as a release before migration
+// 20261205174728_release_cyber_policy_holds wrote it after a rollback past that migration; this
+// release reads no held_for. The control is the same fixture with held_for empty.
+func TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	const root, member = "LEGION-240", "LEGION-241"
 	failed := func(t *testing.T, heldFor string) *pgxpool.Pool {
 		t.Helper()
@@ -62,36 +62,12 @@ func TestTheRepairWritesNoStartForAWorkerHeldForCyberPolicy(t *testing.T) {
 		applyMirrored(t, pool, admission, "dispatch-1", elsewhere, admission.engine)
 	}
 
-	held := failed(t, "cyber_policy")
-	pass(held)
-	if got := startsOf(t, held, member); len(got) != 0 {
-		t.Fatalf("the tester of %s held for cyber policy has the start rows %+v, want none", member, got)
-	}
-
-	other := failed(t, "")
-	pass(other)
-	if got := startsOf(t, other, member); len(got) != 1 {
-		t.Fatalf("the tester of %s failed for another provider error has the start rows %+v, want the repair's one: the fixture must be one the repair reaches", member, got)
-	}
-}
-
-// The controller's restart of a tree — its root to backlog, then to todo — re-admits the root at a
-// new generation, and its promotion starts the root's architect. That start is someone's decision
-// (record.SuperviseRequest.Decided, workflow.Engine.StartPromotedArchitect), so it is the start
-// that launches again, in a new session, an architect held for OpenAI's cyber-policy refusal: the
-// controller restarts the tree as for any stuck tree and needs to know nothing of the hold.
-func TestTheRestartOfATreeStartsItsRootArchitectAsADecidedStart(t *testing.T) {
-	pool := migratedPool(t)
-	admission, _ := readmittedAdmission(t, 1)
-	readmittedTree(t, pool, admission, false)
-	if starts := architectStartsOf(t, pool, rmRoot); len(starts) != 0 {
-		t.Fatalf("the architect starts of %s while it waits in the line = %+v, want none: the promotion's is the one this case reads", rmRoot, starts)
-	}
-
-	promoteRoot(t, pool, admission)
-
-	starts := architectStartsOf(t, pool, rmRoot)
-	if len(starts) != 1 || !starts[0].Decided || starts[0].Generation != 2 {
-		t.Fatalf("the architect starts of the promoted %s = %+v, want one at generation 2 marked decided", rmRoot, starts)
+	for _, heldFor := range []string{"cyber_policy", ""} {
+		pool := failed(t, heldFor)
+		pass(pool)
+		if got := startsOf(t, pool, member); len(got) != 1 {
+			t.Fatalf("the tester of %s failed under provider_error with held_for %q has the start rows %+v, want the repair's one",
+				member, heldFor, got)
+		}
 	}
 }

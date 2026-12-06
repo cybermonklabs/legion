@@ -103,6 +103,12 @@ import {
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+  DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_TIMING_PUT_ROUTES,
+  DISPATCH_TIMING_V1_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
 } from "../src/dispatch-api-limits";
 import {
@@ -260,6 +266,13 @@ function goConcat(parts: string[], values: string[]): string {
     ];
   });
   return terms.join(" + ");
+}
+
+// The route patterns of one method's timing tables as one Go case list, each pattern once: the
+// `/api/v2` table and, where it has one, the release before's `/api/v1` table of that method.
+function timingCases(...tables: Readonly<Record<string, string>>[]): string {
+  const routes = new Set(tables.flatMap((table) => Object.values(table)));
+  return [...routes].map((route) => JSON.stringify(route)).join(", ");
 }
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
@@ -909,6 +922,35 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
+// returns the fresh ID the request's access-log line names as request_id.
+const DispatchTimingHeader = ${JSON.stringify(DISPATCH_TIMING_HEADER)}
+const DispatchTimingIDHeader = ${JSON.stringify(DISPATCH_TIMING_ID_HEADER)}
+
+// AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID:
+// the /api/v2 routes the dashboard times, and the /api/v1 routes a page of the release before
+// times (DISPATCH_TIMING_V1_ROUTES).
+func AllowsDispatchTiming(method, route string) bool {
+	switch method {
+	case "GET":
+		switch route {
+		case ${timingCases(DISPATCH_TIMING_GET_ROUTES, DISPATCH_TIMING_V1_ROUTES.GET)}:
+			return true
+		}
+	case "POST":
+		switch route {
+		case ${timingCases(DISPATCH_TIMING_POST_ROUTES, DISPATCH_TIMING_V1_ROUTES.POST)}:
+			return true
+		}
+	case "PUT":
+		switch route {
+		case ${timingCases(DISPATCH_TIMING_PUT_ROUTES)}:
+			return true
+		}
+	}
+	return false
+}
 
 // The direct session message header and the v1 session upload field are optional source
 // markers. These are generated from packages/contracts so the dashboard and server use

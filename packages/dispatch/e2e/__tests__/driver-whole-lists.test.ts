@@ -134,8 +134,12 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<string, CensusEntry> = {
     changes: true,
     how: "by key",
     why:
-      "`/issues/{key}/decisions`: the sections of decisions.md in document order; a write to " +
-      "the document moves, adds or removes a section. The route takes no `as_of`",
+      "`/issues/{key}/decisions`: each `decision` block of the issue's documents and each " +
+      "answered ask, in the order of the read's entries (an answer's time, else a " +
+      "resolution's, else the version a decision's words last changed in); an answer adds a " +
+      "row, and a write to a document moves, adds or removes a decision. Two rows can share a " +
+      "`block_id` (a decision of each of two documents, or answered asks of the issue itself, " +
+      "which name none), so a row is kept by its `ref`. The route takes no `as_of`",
   },
   getIssueEvents: {
     changes: true,
@@ -292,6 +296,15 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<string, CensusEntry> = {
     why:
       "`/projects?include=default_assignee`: the projects by key; a project made lands in " +
       "its place and moves every later row. The route takes no `as_of`",
+  },
+  listProjectArtifacts: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/projects/{key}/artifacts?issue=none`: a project's own documents, files and images " +
+      "oldest first; one uploaded lands after, an untouched one removed leaves, and a write " +
+      "dated by its transaction's start can land before the rows already read. The route takes " +
+      "`as_of`",
   },
   listSessionAnswers: {
     changes: true,

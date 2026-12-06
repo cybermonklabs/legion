@@ -134,8 +134,14 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "The conversation: dispatch://CORE-47/conversation, dispatch://CORE-48/log and https://dispatch.test/issues/CORE-54/conversation.",
     refs: ["dispatch://CORE-47", "dispatch://CORE-48", "dispatch://CORE-54"],
   },
+  // The Decisions tab reads the issue's decision nodes, so its address reads as the issue, as a
+  // reference and as the dashboard's page alike.
   {
-    body: "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan, https://dispatch.test/issues/CORE-49/plan/ and dispatch://CORE-49/decisions.",
+    body: "The decisions: dispatch://CORE-55/decisions and https://dispatch.test/issues/CORE-56/decisions.",
+    refs: ["dispatch://CORE-55", "dispatch://CORE-56"],
+  },
+  {
+    body: "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan and https://dispatch.test/issues/CORE-49/plan/.",
     refs: [],
   },
   // A document's page at `artifact/<slug>` is its page at `artifacts/<slug>`, which the issue
@@ -314,6 +320,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   // A picture's address is read through the image syntax that shows it.
   {
     body: "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+    refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
+  },
+  {
+    body: "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
     refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
   },
   // A link's or a picture's address ends at the link's own `)`, the first that no `(` in the

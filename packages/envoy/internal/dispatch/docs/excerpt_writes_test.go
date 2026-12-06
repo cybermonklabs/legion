@@ -3,12 +3,16 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -250,10 +254,15 @@ func largeListSuffix(items int) string {
 	return b.String()
 }
 
-// A rendered version write touches only the mention rows whose excerpt changed; a large version
-// owes each kept row once in the upload request and records it once across both drains in either
-// order, with zero writes on a forms replay; an unrendered identical upload owes once and records
-// each row exactly once across drains.
+// A rendered version write touches only the mention rows whose excerpt changed. A large version,
+// with no process of the release before in the fleet, owes its document in one row
+// (refs.OweExcerpts) and writes no mention row in the upload request; its drains, in either order,
+// write the row whose excerpt changed and the new edge once each and the unchanged row not at all,
+// with zero writes on a forms replay. An unrendered identical upload writes no mention row, and
+// neither do its drains: every cut is the one each row holds. Each owed row is gone once the
+// drains record the version. TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes
+// holds large versions of its own beside a process of the release before, which also sets every
+// row null.
 func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -352,24 +361,11 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		}
 		uploadUpdates, nextSeq := refsUpdatesSince(t, database, seq)
 		seq = nextSeq
-		kept := []string{"CORE-101", "CORE-102"}
-		if len(uploadUpdates) != len(kept) {
-			t.Fatalf("%s: large upload updated %d rows, want %d (kept rows only): %+v", order.name, len(uploadUpdates), len(kept), uploadUpdates)
+		if len(uploadUpdates) != 0 {
+			t.Fatalf("%s: large upload updated %d rows, want none: it owes the document in one row: %+v", order.name, len(uploadUpdates), uploadUpdates)
 		}
-		seenUpload := map[string]int{}
-		for _, upd := range uploadUpdates {
-			if upd.FromKind != "artifact" || upd.FromID != doc || upd.ToKind != "issue" {
-				t.Fatalf("%s: unexpected upload update target %+v", order.name, upd)
-			}
-			if !slices.Equal(upd.ChangedColumns, []string{"excerpt_version"}) {
-				t.Fatalf("%s: upload update for %s changed %v, want only [excerpt_version]", order.name, upd.ToID, upd.ChangedColumns)
-			}
-			seenUpload[upd.ToID]++
-		}
-		for _, target := range kept {
-			if seenUpload[target] != 1 {
-				t.Fatalf("%s: kept target %s updated %d times in upload, want 1", order.name, target, seenUpload[target])
-			}
+		if owed := owedVersionOfDocument(t, database, doc); owed != 2 {
+			t.Fatalf("%s: large upload left the owed row at %d, want 2", order.name, owed)
 		}
 
 		// Run both drains in the specified order.
@@ -408,22 +404,28 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 			}
 			byTarget[upd.ToID] = append(byTarget[upd.ToID], upd)
 		}
-		// Kept targets (CORE-101 unchanged, CORE-102 changed) and new target (CORE-104) each get
-		// exactly one update across both drains; removed target (CORE-103) was deleted on upload.
-		if len(byTarget) != 3 {
-			t.Fatalf("%s: drains updated targets %v, want CORE-101, CORE-102, CORE-104", order.name, byTarget)
+		// The changed target (CORE-102) and the new one (CORE-104) each get exactly one update
+		// across both drains; the unchanged one (CORE-101) none, and the removed one (CORE-103) was
+		// deleted on upload.
+		if len(byTarget) != 2 {
+			t.Fatalf("%s: drains updated targets %v, want CORE-102 and CORE-104", order.name, byTarget)
 		}
-		for _, id := range []string{"CORE-101", "CORE-102", "CORE-104"} {
+		for _, id := range []string{"CORE-102", "CORE-104"} {
 			if len(byTarget[id]) != 1 {
 				t.Fatalf("%s: target %s updated %d times across both drains, want 1: %+v", order.name, id, len(byTarget[id]), byTarget[id])
 			}
 		}
-		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-101 (unchanged)", byTarget["CORE-101"][0].ChangedColumns, false)
 		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-102 (changed)", byTarget["CORE-102"][0].ChangedColumns, true)
 		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-104 (new)", byTarget["CORE-104"][0].ChangedColumns, true)
-		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 2)
+		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
+		if row := readStoredRefs(t, database, doc)[refs.Target{Kind: "issue", ID: "CORE-101"}]; row.ExcerptVersion == nil || *row.ExcerptVersion != 1 {
+			t.Fatalf("%s: the unchanged CORE-101 is stamped %v after the drains, want 1, the version that wrote it", order.name, row.ExcerptVersion)
+		}
 		if freshness := excerptFreshnessOf(t, database, doc); freshness == nil || *freshness != 2 {
 			t.Fatalf("%s: freshness after drains = %v, want 2", order.name, freshness)
+		}
+		if owed := owedVersionOfDocument(t, database, doc); owed != 0 {
+			t.Fatalf("%s: owed row after drains = %d, want none", order.name, owed)
 		}
 
 		// Owe the document to the forms queue again with no version write and replay through the
@@ -445,11 +447,11 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		if len(replayUpdates) != 0 {
 			t.Fatalf("%s: forms replay updated %d refs rows, want 0: %+v", order.name, len(replayUpdates), replayUpdates)
 		}
-		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 2)
+		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
 	}
 
-	// 3. Unrendered upload (identical markdown replacement): one owe per kept row and exactly one
-	// record of each row across drains.
+	// 3. Unrendered upload (identical markdown replacement): it owes the document in one row and
+	// writes no mention row, and neither do its drains, which find each row holding its cut.
 	unrenderedV1 := "Alpha cites dispatch://CORE-201.\n\nBeta cites dispatch://CORE-202.\n\nGamma cites dispatch://CORE-203.\n"
 	unrenderedDoc := writeIndexedDocument(t, database, service, "unrendered", unrenderedV1)
 	settle(t, database, unrenderedDoc)
@@ -461,20 +463,19 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		t.Fatalf("unrendered upload block index = %d, want nil", *version)
 	}
 	oweUpdates, seq := refsUpdatesSince(t, database, seq)
-	unrenderedTargets := []string{"CORE-201", "CORE-202", "CORE-203"}
-	if len(oweUpdates) != len(unrenderedTargets) {
-		t.Fatalf("unrendered upload updated %d rows, want %d: %+v", len(oweUpdates), len(unrenderedTargets), oweUpdates)
+	if len(oweUpdates) != 0 {
+		t.Fatalf("unrendered upload updated %d rows, want none: it owes the document in one row: %+v", len(oweUpdates), oweUpdates)
 	}
-	seenOwe := map[string]int{}
-	for _, upd := range oweUpdates {
-		if upd.FromID != unrenderedDoc || !slices.Equal(upd.ChangedColumns, []string{"excerpt_version"}) {
-			t.Fatalf("unrendered upload update = %+v, want only excerpt_version on %s", upd, unrenderedDoc)
+	if owed := owedVersionOfDocument(t, database, unrenderedDoc); owed != 2 {
+		t.Fatalf("unrendered upload left the owed row at %d, want 2", owed)
+	}
+	for _, target := range []string{"CORE-201", "CORE-202", "CORE-203"} {
+		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", target)
+		if err != nil {
+			t.Fatalf("read the stored excerpts of %s: %v", target, err)
 		}
-		seenOwe[upd.ToID]++
-	}
-	for _, target := range unrenderedTargets {
-		if seenOwe[target] != 1 {
-			t.Fatalf("unrendered upload owed target %s %d times, want 1", target, seenOwe[target])
+		if excerpt, ok := stored[unrenderedDoc]; ok {
+			t.Fatalf("while the unrendered upload is owed %s is served %+v, want the document's name", target, excerpt)
 		}
 	}
 
@@ -488,21 +489,241 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 		t.Fatalf("block-index pass for unrendered doc indexed %d documents, want 1", tick.Documents)
 	}
-	recordUpdates, _ := refsUpdatesSince(t, database, seq)
-	seenRecord := map[string]int{}
-	for _, upd := range recordUpdates {
-		if upd.FromID != unrenderedDoc {
-			t.Fatalf("unexpected drain update for %s during unrendered drain: %+v", upd.FromID, upd)
-		}
-		assertOnlyExcerptColumnsChanged(t, "unrendered drain "+upd.ToID, upd.ChangedColumns, false)
-		seenRecord[upd.ToID]++
+	if recordUpdates, _ := refsUpdatesSince(t, database, seq); len(recordUpdates) != 0 {
+		t.Fatalf("the unrendered upload's drains updated %d rows, want none: each row holds its cut: %+v", len(recordUpdates), recordUpdates)
 	}
-	for _, target := range unrenderedTargets {
-		if seenRecord[target] != 1 {
-			t.Fatalf("unrendered drain recorded target %s %d times, want 1", target, seenRecord[target])
+	assertStoredExcerptsEqualCut(t, database, service, unrenderedDoc, 2, 1)
+	if freshness := excerptFreshnessOf(t, database, unrenderedDoc); freshness == nil || *freshness != 2 {
+		t.Fatalf("unrendered doc freshness after drains = %v, want 2", freshness)
+	}
+	if owed := owedVersionOfDocument(t, database, unrenderedDoc); owed != 0 {
+		t.Fatalf("unrendered doc owed row after drains = %d, want none", owed)
+	}
+}
+
+// owedVersionOfDocument is the version reference_excerpt_owed holds for document, 0 where it holds
+// no row.
+func owedVersionOfDocument(t *testing.T, database *store.Store, document string) int {
+	t.Helper()
+	var version int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1::uuid
+	`, document).Scan(&version); err != nil {
+		t.Fatalf("read the owed row of %s: %v", document, err)
+	}
+	return version
+}
+
+// registerProcessOwingExcerptsByRow writes the registry row of a live server process of the
+// release before the owed row, as that release's registration writes it: it names no
+// excerpts_owed_by_document, so the row holds null (processes.ExcerptsOwedByRow). It holds the
+// commit, the document schema, the owner lock protocol and the Legion state intake of the test's
+// own process (blockIndexProcess, an unstamped build), so it changes nothing else a write reads,
+// and its heartbeat lies an hour ahead, so it stays live for the test.
+func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, legion_state_intake, heartbeat_at)
+		values (gen_random_uuid(), '', '{fingerprint}', $1, $2, $3, $4, now() + interval '1 hour')`,
+		pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.LegionStateIntake); err != nil {
+		t.Fatalf("register a process of the release before the owed row: %v", err)
+	}
+}
+
+// The check that a version too large to cut writes no mention row and its drains write only the
+// rows whose excerpt changed (dispatch://INFRA-7808/artifact/verification-md#b-cf-large-once, in
+// docs), on two databases. One is served by this build alone; the other holds a live process of
+// the release before the owed row as well (registerProcessOwingExcerptsByRow). On each, a document
+// of 2,052 blocks, 50 of them each citing one issue, is written through the upload path
+// (writeIndexedDocument) and drained, then two more versions of more than 2,000 blocks are
+// uploaded (uploadDocumentVersion), each followed by both drains: version 2 changes no excerpt,
+// its drains the reconciliation and then the block-index pass; version 3 rewrites the paragraph
+// citing CORE-107, its drains in the other order. The updates of refs are the rows a clone-local
+// trigger records (installRefsUpdateTrigger).
+//
+// Alone, each upload updates no row of refs and holds the document's owed row at its version;
+// version 2's drains update none, and version 3's update the one row, once, with its excerpt.
+// Beside the release before, each upload sets the 50 rows null, as that release's does, and the
+// drains write them again. On both, every target is answered alike (refs.StoredExcerpts, the read
+// of the references routes), by its text: the document's name between an upload and its drains,
+// and the cut of the version once they ran, every row holding it (assertStoredExcerptsEqualCut),
+// the freshness at the version and the owed row gone.
+//
+// Negative control: with replaceVersionRefs queuing refs.ClearExcerpts whatever the fleet holds,
+// the uploads on the database served alone update 50 rows each; with fleetOwesExcerptsByRow
+// answering false whatever the fleet holds, the uploads beside the release before update none and
+// leave every row stamped, which that release would serve.
+func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const mentions = 50
+	type side struct {
+		name     string
+		byRow    bool
+		database *store.Store
+		service  *Service
+		doc      string
+		seq      int64
+	}
+	alone, beside := &side{name: "served by this build alone"}, &side{name: "beside a process of the release before", byRow: true}
+	sides := []*side{alone, beside}
+	targets := make([]string, mentions)
+	for i := range targets {
+		targets[i] = fmt.Sprintf("CORE-%d", 101+i)
+	}
+	build := func(uncited string, rewritten string) string {
+		var b strings.Builder
+		b.WriteString(uncited + "\n\n")
+		for _, target := range targets {
+			if target == rewritten {
+				fmt.Fprintf(&b, "Rewritten paragraph now cites dispatch://%s.\n\n", target)
+			} else {
+				fmt.Fprintf(&b, "Paragraph cites dispatch://%s.\n\n", target)
+			}
+		}
+		return b.String() + largeListSuffix(deferBlockIndexBlocks)
+	}
+	// answers is what the references routes serve of each target for the side's document: its
+	// excerpt's text, "" for the document's name. Block ids are drawn per document, so the two
+	// sides are compared by text.
+	answers := func(s *side) map[string]string {
+		t.Helper()
+		served := make(map[string]string, len(targets))
+		for _, target := range targets {
+			stored, err := refs.StoredExcerpts(ctx, s.database.Pool, model.Actor{}, "issue", target)
+			if err != nil {
+				t.Fatalf("%s: read the stored excerpts of %s: %v", s.name, target, err)
+			}
+			served[target] = stored[s.doc].Text
+		}
+		return served
+	}
+	answersAlike := func(step string) map[string]string {
+		t.Helper()
+		ours, previous := answers(alone), answers(beside)
+		if !maps.Equal(ours, previous) {
+			t.Errorf("after %s the two databases answer apart: alone %v, beside the release before %v", step, ours, previous)
+		}
+		return ours
+	}
+	drain := func(s *side, blockFirst bool) {
+		t.Helper()
+		reconcile := func() {
+			if _, _, err := s.service.ReconcileReferenceExcerpts(ctx); err != nil {
+				t.Fatalf("%s: reconcile the excerpts: %v", s.name, err)
+			}
+		}
+		index := func() {
+			if tick := reconcileBlockIndex(t, s.service, ""); tick.Documents != 1 {
+				t.Fatalf("%s: the block-index pass indexed %d documents, want 1", s.name, tick.Documents)
+			}
+		}
+		if blockFirst {
+			index()
+			reconcile()
+		} else {
+			reconcile()
+			index()
 		}
 	}
-	assertStoredExcerptsEqualCut(t, database, service, unrenderedDoc, 2, 2)
+
+	v1 := build("Uncited paragraph one.", "")
+	for _, s := range sides {
+		s.database, s.service = blockIndexService(t)
+		installRefsUpdateTrigger(t, s.database)
+		if s.byRow {
+			registerProcessOwingExcerptsByRow(t, s.database)
+		}
+		s.doc = writeIndexedDocument(t, s.database, s.service, "large-fifty", v1)
+		settle(t, s.database, s.doc)
+		if version := blockIndexAt(t, s.database, s.doc); version != nil {
+			t.Fatalf("%s: version 1's block index = %d, want nil (deferred past %d blocks)", s.name, *version, deferBlockIndexBlocks)
+		}
+		drain(s, false)
+		assertStoredExcerptsEqualCut(t, s.database, s.service, s.doc, 1, 1)
+	}
+	for target, answer := range answersAlike("version 1's drains") {
+		if answer == "" {
+			t.Fatalf("after version 1's drains %s is answered with the document's name, want its paragraph", target)
+		}
+	}
+
+	for _, step := range []struct {
+		name       string
+		number     int
+		markdown   string
+		changed    []string
+		blockFirst bool
+	}{
+		{"version 2, which changes no excerpt", 2, build("Uncited paragraph two.", ""), nil, false},
+		{"version 3, which rewrites the paragraph citing CORE-107", 3, build("Uncited paragraph two.", "CORE-107"), []string{"CORE-107"}, true},
+	} {
+		for _, s := range sides {
+			s.seq = latestRefsUpdateSeq(t, s.database)
+			uploadDocumentVersion(t, s.database, s.service, s.doc, step.markdown)
+			if version := blockIndexAt(t, s.database, s.doc); version != nil {
+				t.Fatalf("%s: %s's block index = %d, want nil (deferred past %d blocks)", s.name, step.name, *version, deferBlockIndexBlocks)
+			}
+			var updates []refsUpdate
+			updates, s.seq = refsUpdatesSince(t, s.database, s.seq)
+			if owed := owedVersionOfDocument(t, s.database, s.doc); owed != step.number {
+				t.Errorf("%s: after %s the owed row holds %d, want %d", s.name, step.name, owed, step.number)
+			}
+			if !s.byRow {
+				if len(updates) != 0 {
+					t.Errorf("%s: %s updated %d rows of refs, want none: it owes the document in one row: %+v", s.name, step.name, len(updates), updates)
+				}
+				continue
+			}
+			if len(updates) != mentions {
+				t.Errorf("%s: %s updated %d rows of refs, want each of its %d mentions set null, as the release before does", s.name, step.name, len(updates), mentions)
+			}
+			for target, row := range readStoredRefs(t, s.database, s.doc) {
+				if row.ExcerptVersion != nil {
+					t.Errorf("%s: after %s the mention of %v is stamped %d, want it owed", s.name, step.name, target, *row.ExcerptVersion)
+				}
+			}
+		}
+		for target, answer := range answersAlike(step.name + ", before its drains") {
+			if answer != "" {
+				t.Errorf("after %s, before its drains, %s is answered with %q, want the document's name", step.name, target, answer)
+			}
+		}
+
+		for _, s := range sides {
+			drain(s, step.blockFirst)
+			updates, next := refsUpdatesSince(t, s.database, s.seq)
+			s.seq = next
+			want := len(step.changed)
+			if s.byRow {
+				want = mentions
+			}
+			if len(updates) != want {
+				t.Errorf("%s: the drains of %s updated %d rows of refs, want %d: %+v", s.name, step.name, len(updates), want, updates)
+			}
+			if !s.byRow {
+				for _, update := range updates {
+					if !slices.Contains(step.changed, update.ToID) {
+						t.Errorf("%s: the drains of %s wrote the mention of %s, whose excerpt did not change", s.name, step.name, update.ToID)
+						continue
+					}
+					assertOnlyExcerptColumnsChanged(t, s.name+" "+update.ToID, update.ChangedColumns, true)
+				}
+			}
+			assertStoredExcerptsEqualCut(t, s.database, s.service, s.doc, step.number, 0)
+			if freshness := excerptFreshnessOf(t, s.database, s.doc); freshness == nil || *freshness != step.number {
+				t.Errorf("%s: after the drains of %s the freshness is %v, want %d", s.name, step.name, freshness, step.number)
+			}
+			if owed := owedVersionOfDocument(t, s.database, s.doc); owed != 0 {
+				t.Errorf("%s: after the drains of %s the owed row holds %d, want none", s.name, step.name, owed)
+			}
+		}
+		for target, answer := range answersAlike("the drains of " + step.name) {
+			if answer == "" {
+				t.Errorf("after the drains of %s %s is answered with the document's name, want its paragraph", step.name, target)
+			}
+		}
+	}
 }
 
 // ReconcileReferenceExcerpts records under the document owner's lock and enforces rule 1:

@@ -165,9 +165,8 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/handoffs`:
     case `${issue}/checks`:
     case `${issue}/coverage`:
-      return query === "";
     case `${issue}/decisions`:
-      return query === "include=open_questions";
+      return query === "";
     case `${issue}/asks`:
       return query === "state=open";
     case "/api/v2/me/threads":

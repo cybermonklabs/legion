@@ -65,8 +65,14 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	if _, err := store.pool.Exec(ctx, `update pending_task_deliveries set branch = 'legion/LEGION-214.b'`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update pending_task_deliveries set branch before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
+	// The claim is written as the release before writes it, naming each column it writes: this
+	// release's PutClaim names columns later migrations add (claims.starting_since,
+	// claims.launch_failure_times).
 	c := tmuxClaim("legion-LEGION-214-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0)`,
+		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.Session, c.SessionFile, string(c.State)); err != nil {
 		t.Fatalf("put claim before the migration: %v", err)
 	}
 	if _, err := store.pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at)

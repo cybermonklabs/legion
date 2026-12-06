@@ -148,7 +148,7 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 		Options: []model.AskOption{{Label: "Yes"}, {Label: "No"}}, Urgency: "med", State: "open", Kind: "question",
 		CreatedAt: time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC),
 	}
-	opened := model.NewAskEventPayload(ask, model.ReferenceChanges{})
+	opened := model.NewAskEventPayload(ask, model.ReferenceChanges{}, "")
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

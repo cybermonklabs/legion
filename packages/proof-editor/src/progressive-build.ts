@@ -198,7 +198,7 @@ export function endOfTask(): Promise<void> {
 /** Whether `tr` is one of this module's own writes into the editor, or the binding's: a
  *  transaction marked as `_forceRerender`'s own is, which no plugin and nothing here reads as a
  *  reader's edit. */
-function isTheDocumentsOwn(tr: Transaction): boolean {
+export function isTheDocumentsOwn(tr: Transaction): boolean {
   const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
   return meta?.isChangeOrigin === true;
 }

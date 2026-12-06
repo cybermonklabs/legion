@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -60,6 +61,36 @@ procedure_text:
 failing_example:
   - A %s test that fails.
 `, id, ciResultsPackage, test, job, thing, thing, thing)
+}
+
+// The job formal-models that a test adds to the run (ciResultsGitHub.modelsJob): its check run is
+// 503 and its report artifact 9003. ciResultsComparison is the package of the go test of the Go
+// comparison of the model fixture, which the models command copies into its report.
+const (
+	ciResultsModelsCheckRun = 503
+	ciResultsModelsArtifact = 9003
+	ciResultsComparison     = "github.com/sjawhar/envoy/modelreplay/fixturelock"
+)
+
+// ciResultsModelsCheck is one program check of the spec files, of the property of the model
+// fixture and the job formal-models, that thing holds.
+func ciResultsModelsCheck(id, property, thing string) string {
+	return fmt.Sprintf(`---
+type: check
+id: %s
+serves: the-widgets-hold
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture %s
+  job: formal-models
+claim: The fixture model holds that %s.
+procedure_text:
+  - The program checks the fixture model one time.
+failing_example:
+  - A fixture model in which it is false that %s.
+`, id, property, thing, thing)
 }
 
 // ciResultsSpecFiles is .dispatch/spec at ciResultsHead: one statement and four program checks,
@@ -116,14 +147,7 @@ const ciResultsCall = `    permissions:
 func goTestReport(t *testing.T, tests ...[2]string) string {
 	t.Helper()
 	var report strings.Builder
-	line := func(event map[string]any) {
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			t.Fatalf("encode a report event: %v", err)
-		}
-		report.Write(encoded)
-		report.WriteByte('\n')
-	}
+	line := func(event map[string]any) { report.WriteString(reportLines(t, event)) }
 	output := func(test, text string, frame bool) {
 		event := map[string]any{"Action": "output", "Package": ciResultsPackage, "Output": text}
 		if test != "" {
@@ -155,6 +179,84 @@ func goTestReport(t *testing.T, tests ...[2]string) string {
 	}
 	line(map[string]any{"Action": end, "Package": ciResultsPackage, "Elapsed": 0.01})
 	return report.String()
+}
+
+// reportLines is events, each a go test -json event, as the lines of a report.
+func reportLines(t *testing.T, events ...map[string]any) string {
+	t.Helper()
+	var report strings.Builder
+	for _, event := range events {
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatalf("encode a report event: %v", err)
+		}
+		report.Write(encoded)
+		report.WriteByte('\n')
+	}
+	return report.String()
+}
+
+// modelsPackage is the package models:<model> of a report of the models command, as its Run.Write
+// writes one (tools/models/internal/report): the run of each of properties, a name and the verdict
+// line the command writes for it, which passes, with the frames the command writes, then the
+// package's line, which no frame marks where the model passes, and its end.
+func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
+	t.Helper()
+	pkg := specgraph.ModelsPackagePrefix + model
+	events := []map[string]any{{"Action": "start", "Package": pkg}}
+	for _, property := range properties {
+		name, verdict := property[0], property[1]
+		events = append(events,
+			map[string]any{"Action": "run", "Package": pkg, "Test": name},
+			map[string]any{"Action": "output", "Package": pkg, "Test": name, "OutputType": "frame", "Output": "=== RUN   " + name + "\n"},
+			map[string]any{"Action": "output", "Package": pkg, "Test": name, "Output": verdict + "\n"},
+			map[string]any{"Action": "output", "Package": pkg, "Test": name, "OutputType": "frame", "Output": "--- PASS: " + name + " (15.30s)\n"},
+			map[string]any{"Action": "pass", "Package": pkg, "Test": name, "Elapsed": 15.3},
+		)
+	}
+	events = append(events,
+		map[string]any{"Action": "output", "Package": pkg, "Output": "ok  \t" + pkg + "\t31.900s\n"},
+		map[string]any{"Action": "pass", "Package": pkg, "Elapsed": 31.9},
+	)
+	return reportLines(t, events...)
+}
+
+// fixtureComparison is the go test -json events of the Go comparison of the model fixture as go
+// test writes them, which the models command copies after its own packages under their own
+// package and test names: the pass of TestTheLockAgreesWithTheFixtureModel of ciResultsComparison
+// and of its subtest, and the package's end.
+func fixtureComparison(t *testing.T) string {
+	t.Helper()
+	const test, subtest = "TestTheLockAgreesWithTheFixtureModel", "TestTheLockAgreesWithTheFixtureModel/trace_0.itf.json"
+	pkg := ciResultsComparison
+	return reportLines(t,
+		map[string]any{"Action": "start", "Package": pkg},
+		map[string]any{"Action": "run", "Package": pkg, "Test": test},
+		map[string]any{"Action": "output", "Package": pkg, "Test": test, "OutputType": "frame", "Output": "=== RUN   " + test + "\n"},
+		map[string]any{"Action": "output", "Package": pkg, "Test": test, "Output": "    lock_test.go:21: Quint replay seed=0x51a7, traces=4, samples=100, steps=12\n"},
+		map[string]any{"Action": "run", "Package": pkg, "Test": subtest},
+		map[string]any{"Action": "output", "Package": pkg, "Test": subtest, "OutputType": "frame", "Output": "=== RUN   " + subtest + "\n"},
+		map[string]any{"Action": "output", "Package": pkg, "Test": subtest, "OutputType": "frame", "Output": "    --- PASS: " + subtest + " (0.00s)\n"},
+		map[string]any{"Action": "pass", "Package": pkg, "Test": subtest, "Elapsed": 0},
+		map[string]any{"Action": "output", "Package": pkg, "Test": test, "OutputType": "frame", "Output": "--- PASS: " + test + " (2.10s)\n"},
+		map[string]any{"Action": "pass", "Package": pkg, "Test": test, "Elapsed": 2.1},
+		map[string]any{"Action": "output", "Package": pkg, "OutputType": "frame", "Output": "ok  \t" + pkg + "\t2.200s\n"},
+		map[string]any{"Action": "pass", "Package": pkg, "Elapsed": 2.2},
+	)
+}
+
+// fixtureLockAgrees is the property lockAgrees of the model fixture, whose Go comparison
+// fixtureComparison is, and the verdict line the models command writes for its pass.
+var fixtureLockAgrees = [2]string{"lockAgrees",
+	"PASS fixture lockAgrees go-tests: Go tests passed: TestTheLockAgreesWithTheFixtureModel [backend=Go 1.27.3; bounds=run=^TestTheLockAgreesWithTheFixtureModel$; seed=none; completed=yes; time=15.3s]"}
+
+// fixtureGoTestsReport is the report of the models command's go-tests stage of the model fixture:
+// the package models:fixture with the pass of its property lockAgrees, and then the go test of
+// that property's Go comparison (fixtureComparison). It holds no run of the property mutex, which
+// the stage does not check.
+func fixtureGoTestsReport(t *testing.T) string {
+	t.Helper()
+	return modelsPackage(t, "fixture", fixtureLockAgrees) + fixtureComparison(t)
 }
 
 // ciResultsGitHub is the GitHub a read of a CI-results run reads, on fakeGitHub's installation and
@@ -331,6 +433,23 @@ func (g *ciResultsGitHub) scheduled() {
 	g.jobs[0]["name"] = "go-checks"
 }
 
+// modelsJob adds the job formal-models to the run: the checks the-lock-agrees and
+// the-lock-excludes of the spec files at ciResultsHead, whose test parts name the properties
+// lockAgrees and mutex of the model fixture and the job formal-models; the job formal-models of
+// ci-results.yaml at ciResultsMain; its job ci-results / formal-models of the attempt, whose check
+// run is ciResultsModelsCheckRun; and its report, artifact ciResultsModelsArtifact, which holds
+// report.
+func (g *ciResultsGitHub) modelsJob(t *testing.T, report string) {
+	t.Helper()
+	files := maps.Clone(g.files[ciResultsHead])
+	files["widgets.yaml"] += ciResultsModelsCheck("the-lock-agrees", "lockAgrees", "the lock agrees with its code") +
+		ciResultsModelsCheck("the-lock-excludes", "mutex", "one client at most holds the lock")
+	g.files[ciResultsHead] = files
+	g.workflows[ciResultsMain][contracts.CIResultsPath] += "  formal-models:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: models run --depth ci --enforce-limit --report report.jsonl -- fixture\n"
+	g.addJob("ci-results / formal-models", ciResultsModelsCheckRun, "success")
+	g.upload(t, ciResultsModelsArtifact, "formal-models", report)
+}
+
 // change runs edit, a change of g's answers, under g's lock, which each answer reads them under.
 func (g *ciResultsGitHub) change(edit func(g *ciResultsGitHub)) {
 	g.mu.Lock()
@@ -504,6 +623,53 @@ func TestAJobItsIfKeptFromRunningReportsNothing(t *testing.T) {
 	}
 }
 
+// TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName: the job formal-models, whose
+// checks are all models checks, reports what the models command writes for the model fixture: the
+// package models:fixture with its properties, then the go test of the model's Go comparison under
+// its own package and test names. The read is recorded with the pass of the-lock-agrees beside the
+// two results of go-checks, and gives no result to the-lock-excludes, whose property mutex the
+// report does not hold, none to the Go comparison, which no check reads, and none to a property of
+// the model that no check names, bothEntered, which the read takes too.
+func TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		report func(*testing.T) string
+	}{
+		{"the go-tests stage of the model", fixtureGoTestsReport},
+		{"a property no check names beside it", func(t *testing.T) string {
+			bothEntered := [2]string{"bothEntered", "PASS fixture bothEntered simulate: a witness was found [backend=rust; bounds=steps=12; seed=0x51a7; completed=yes; time=3.1s]"}
+			return modelsPackage(t, "fixture", bothEntered, fixtureLockAgrees) + fixtureComparison(t)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(func(g *ciResultsGitHub) { g.modelsJob(t, row.report(t)) })
+			if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 3 {
+				t.Fatalf("Read = %+v, want recorded with 3 results", read)
+			}
+			results := rig.results(t)
+			byCheck := resultsByCheck(results)
+			agrees := byCheck["the-lock-agrees"]
+			_, excludes := byCheck["the-lock-excludes"]
+			if len(results) != 3 || agrees.Verdict != "pass" || excludes ||
+				byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "fail" {
+				t.Fatalf("results = %+v, want the-lock-agrees pass beside widget-passes pass and gadget-holds fail alone", byCheck)
+			}
+			wantTest := model.SpecCheckTest{Runner: "models", Selector: "fixture lockAgrees", Job: "formal-models"}
+			if agrees.Job != "formal-models" || agrees.Test != wantTest || agrees.Run.CheckRunID != strconv.Itoa(ciResultsModelsCheckRun) ||
+				!strings.Contains(agrees.Observed, "Go tests passed") {
+				t.Fatalf("the-lock-agrees: predicate = %+v, want the job formal-models, the test %+v, the check run %d and the property's output",
+					agrees, wantTest, ciResultsModelsCheckRun)
+			}
+			if stored, found := rig.recorded(t); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 3 {
+				t.Fatalf("the record of the read = %+v, %v; want recorded with 3 results", stored, found)
+			}
+		})
+	}
+}
+
 // TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew: a second read of a recorded run
 // and attempt, and of a refused one, asks GitHub nothing and writes nothing.
 func TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew(t *testing.T) {
@@ -617,6 +783,17 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 			g.artifacts = nil
 			g.upload(t, ciResultsArtifact, "go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestStray", "pass"}))
 		}, "CHECK_NOT_IN_FILES", `holds a run of the test "TestStray" of "example.com/widgets"`},
+		{"a models job's report of a model no check of the job names", func(t *testing.T, g *ciResultsGitHub) {
+			other := [2]string{"mutex", "PASS other mutex simulate: no violation was found [backend=rust; bounds=steps=12; seed=0x51a7; completed=yes; time=3.1s]"}
+			g.modelsJob(t, modelsPackage(t, "fixture", fixtureLockAgrees)+modelsPackage(t, "other", other)+fixtureComparison(t))
+		}, "CHECK_NOT_IN_FILES", `holds a run of the test "mutex" of "models:other", and the spec files of acme/widgets at ` + ciResultsHead + ` hold no check of job "formal-models" of the model "other"`},
+		{"a job of a models check and a go check whose report holds a test no check names", func(t *testing.T, g *ciResultsGitHub) {
+			g.modelsJob(t, fixtureGoTestsReport(t))
+			// The go check of the job goes into modelsJob's copy of the spec files, not into
+			// ciResultsSpecFiles, which every test reads.
+			g.files[ciResultsHead]["widgets.yaml"] += ciResultsCheck("the-lock-builds", "TestTheLockBuilds", "formal-models", "lock build")
+		}, "CHECK_NOT_IN_FILES", `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `", and the spec files of acme/widgets at ` + ciResultsHead +
+			` hold no check of job "formal-models" whose test it is: a job's report holds the tests of the checks that the files at the run's commit hold`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -802,6 +979,32 @@ func TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult(t *testing.T
 				t.Fatalf("with the shape test: Read = %+v, want refused CALLER_SHAPE_REFUSED", read)
 			case !held && (read.Outcome != specresults.ReadRecorded || read.Results != 2 || len(rig.results(t)) != 2):
 				t.Fatalf("without the shape test: Read = %+v, want recorded with 2 results", read)
+			}
+		})
+	}
+}
+
+// TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused is the negative control of the rule for the
+// report of a job whose checks are all models checks: the go-tests stage of the model fixture,
+// which the read records (TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName), is
+// refused CHECK_NOT_IN_FILES at the go test of the model's Go comparison, with no result, once the
+// rule is off, so that test sees the rule and nothing else takes the report.
+func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the rule held %v", held), func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(func(g *ciResultsGitHub) { g.modelsJob(t, fixtureGoTestsReport(t)) })
+			rig.reader.ignoreModelsJobs = !held
+			read := rig.read(t)
+			const wantWords = `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `"`
+			switch {
+			case held && (read.Outcome != specresults.ReadRecorded || read.Results != 3 || len(rig.results(t)) != 3):
+				t.Fatalf("with the rule: Read = %+v, want recorded with 3 results", read)
+			case !held && (read.Outcome != specresults.ReadRefused || read.Code != "CHECK_NOT_IN_FILES" || !strings.Contains(read.Words, wantWords) ||
+				len(rig.results(t)) != 0):
+				t.Fatalf("without the rule: Read = %+v, want refused CHECK_NOT_IN_FILES with words that hold %q, and no result", read, wantWords)
 			}
 		})
 	}

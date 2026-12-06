@@ -47,6 +47,10 @@ var pauseQueue = []pauseQueued{
 	{name: "a check's wake", issue: "LEGION-308", held: true, payload: CheckWakeDue{Look: 1, Reason: "the tester's own wake"}},
 	{name: "a check's look bound", issue: "LEGION-309", held: true, payload: CheckLook{Look: 1}},
 	{name: "a check's bound", issue: "LEGION-310", held: true, payload: CheckBound{}},
+	// The cap's prompt to the agent of the implementer's step, which the planner's claim works:
+	// the held row names the claim the prompt is published to, not the implementer's token.
+	{name: "the review round cap's prompt", issue: "LEGION-313", held: true, claim: "legion-legion-legion-313-planner",
+		payload: CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-313-planner", Body: "Agree on one list."}},
 	{name: "the controller's notice", issue: "LEGION", payload: ControllerNotice{Kind: TickNotice}},
 	{name: "a suspend", issue: "LEGION-311",
 		payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},

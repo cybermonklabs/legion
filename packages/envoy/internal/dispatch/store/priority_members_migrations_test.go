@@ -66,22 +66,24 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 // removes its catalog-only exemption and fails the 1-byte census check.
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersFillVersion, priorityMembersMigrationFiles)
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersFillVersion, priorityMembersMigrationFiles, nil)
 }
 
 // requireMigrationsTakeNoAccessExclusiveLock holds specs, the migrations first to last of one
 // projection in the order a runner applies them, to taking no lock a reader waits behind: for each
-// in turn, a second session opens a transaction that reads each existing table the migration
-// touches (pgmigrate.TouchedTables), so it holds ACCESS SHARE on each, as a long read does, and the
-// migration then runs in a transaction on a connection of its own. Once the migration holds a lock
-// that is not granted, or once its statements have returned with its transaction still open, the
-// test reads that session's relation locks. It fails naming each lock the session was not granted,
-// with its table and mode, and each ACCESS EXCLUSIVE lock on an existing table, and it holds the
-// modes above ACCESS SHARE on each existing table to the spec's exact set. Then pgmigrate's own
-// census under a 1-byte table limit must refuse none of them, each spec's exemption must be the
-// census's, a migration that earns none must touch no existing table, and pgmigrate.TouchedTables
-// must read each spec's tables.
-func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, specs []migrationLockSpec) {
+// in turn, a second session opens a transaction that reads each existing table of readerHolds, or
+// where readerHolds is nil each existing table the migration touches (pgmigrate.TouchedTables), so
+// it holds ACCESS SHARE on each, as a long read does, and the migration then runs in a transaction
+// on a connection of its own. Once the migration holds a lock that is not granted, or once its
+// statements have returned with its transaction still open, the test reads that session's relation
+// locks. It fails naming each lock the session was not granted, with its table and mode, and each
+// ACCESS EXCLUSIVE lock on an existing table its spec does not want (one that writes the catalog of
+// a table no reader holds beside it, as the stored fields' columns do), and it holds the modes above
+// ACCESS SHARE on each existing table to the spec's exact set. Then pgmigrate's own census under a
+// 1-byte table limit must refuse none of them, each spec's exemption must be the census's, a
+// migration that earns none must touch no existing table, and pgmigrate.TouchedTables must read
+// each spec's tables.
+func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, specs []migrationLockSpec, readerHolds []string) {
 	t.Helper()
 	ctx := context.Background()
 	beforeVersion := migrationBefore(t, first)
@@ -128,7 +130,11 @@ func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, s
 			t.Fatalf("begin the reader beside %s: %v", spec.file, err)
 		}
 		var held []string
-		for _, table := range pgmigrate.TouchedTables(text) {
+		tables := readerHolds
+		if tables == nil {
+			tables = pgmigrate.TouchedTables(text)
+		}
+		for _, table := range tables {
 			if !existingTables[table] {
 				continue
 			}
@@ -188,7 +194,7 @@ func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, s
 				continue
 			}
 			t.Logf("%s lock on existing table %s: %s (granted %t)", spec.file, rel, mode, granted)
-			if mode == "AccessExclusiveLock" {
+			if mode == "AccessExclusiveLock" && !slices.Contains(spec.wantAboveAccessShare[rel], mode) {
 				t.Errorf("%s takes AccessExclusiveLock on %s, an existing table that long reads hold", spec.file, rel)
 			}
 			if mode != "AccessShareLock" {
@@ -388,49 +394,17 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 	}
 
-	open := func(name string) (*pgx.Conn, pgx.Tx) {
-		t.Helper()
-		conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatalf("connect the %s: %v", name, err)
-		}
-		t.Cleanup(func() { conn.Close(context.Background()) })
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the %s: %v", name, err)
-		}
-		return conn, tx
-	}
-	heldConn, heldWrite := open(race.held.name)
+	heldConn, heldWrite := openWriteTx(t, ctx, db, race.held.name)
 	if _, err := heldWrite.Exec(ctx, race.held.first.sql, race.held.first.arguments...); err != nil {
 		t.Fatalf("the %s's %s: %v", race.held.name, race.held.first.what, err)
 	}
-	otherConn, otherWrite := open(race.other.name)
+	otherConn, otherWrite := openWriteTx(t, ctx, db, race.other.name)
 	if _, err := otherWrite.Exec(ctx, race.other.first.sql, race.other.first.arguments...); err != nil {
 		t.Fatalf("the %s's %s: %v", race.other.name, race.other.first.what, err)
 	}
 	heldPID, otherPID := heldConn.PgConn().PID(), otherConn.PgConn().PID()
 
-	migrations := shippedMigrations(t)
-	type attempt struct {
-		name string
-		err  error
-	}
-	migrated := make(chan []attempt, 1)
-	go func() {
-		var attempts []attempt
-		for _, migration := range migrations {
-			if migration.Version < race.first || migration.Version > race.last {
-				continue
-			}
-			err := db.applyMigrationOnce(ctx, migrations, migration)
-			attempts = append(attempts, attempt{migration.Name, err})
-			if err != nil {
-				break
-			}
-		}
-		migrated <- attempts
-	}()
+	migrated := applyMigrationsAsync(t, ctx, db, race.first, race.last)
 
 	behindOther := testwait.Until(t, "a migration to wait behind the "+race.other.name, func() (bool, bool) {
 		if len(migrated) == 1 {
@@ -482,24 +456,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 	attempts := testwait.Receive(t, "the "+race.projection+" migrations to end", migrated)
 	held := testwait.Receive(t, "the "+race.held.name+" to commit", heldSecond)
 
-	applied := 0
-	for _, a := range attempts {
-		var pgErr *pgconn.PgError
-		switch {
-		case a.err == nil:
-			applied++
-			t.Logf("%s applied beside both writes", a.name)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
-		default:
-			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
-		}
-	}
-	if applied != race.count {
-		t.Errorf("%d of the %d %s migrations applied", applied, race.count, race.projection)
-	}
+	requireMigrationsApplied(t, attempts, race.count, race.projection+" migrations")
 	for _, w := range []struct {
 		name string
 		step
@@ -518,5 +475,76 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		if w.took > priorityWriteWaitBound {
 			t.Errorf("%s took %s beside the migrations, want at most %s (priorityWriteWaitBound)", w.name, w.took, priorityWriteWaitBound)
 		}
+	}
+}
+
+// openWriteTx opens a connection of its own to db, which the test's cleanup closes, and begins a
+// transaction on it, for the write name names.
+func openWriteTx(t *testing.T, ctx context.Context, db *Store, name string) (*pgx.Conn, pgx.Tx) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the %s: %v", name, err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the %s: %v", name, err)
+	}
+	return conn, tx
+}
+
+// migrationAttempt is one attempt of a migration as the runner applies it, and what it answered.
+type migrationAttempt struct {
+	name string
+	err  error
+}
+
+// applyMigrationsAsync applies each shipped migration from version from through version through,
+// in order, each in one attempt as the runner applies it (applyMigrationOnce), in a goroutine,
+// stopping at the first that fails, and sends the attempts on the channel it answers once done.
+func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, through int) chan []migrationAttempt {
+	t.Helper()
+	migrations := shippedMigrations(t)
+	migrated := make(chan []migrationAttempt, 1)
+	go func() {
+		var attempts []migrationAttempt
+		for _, migration := range migrations {
+			if migration.Version < from || migration.Version > through {
+				continue
+			}
+			err := db.applyMigrationOnce(ctx, migrations, migration)
+			attempts = append(attempts, migrationAttempt{migration.Name, err})
+			if err != nil {
+				break
+			}
+		}
+		migrated <- attempts
+	}()
+	return migrated
+}
+
+// requireMigrationsApplied fails t for each attempt that gave up on its lock wait (55P03),
+// deadlocked (40P01) or failed otherwise beside the two writes, and where fewer than want of the
+// migrations kind names applied.
+func requireMigrationsApplied(t *testing.T, attempts []migrationAttempt, want int, kind string) {
+	t.Helper()
+	applied := 0
+	for _, a := range attempts {
+		var pgErr *pgconn.PgError
+		switch {
+		case a.err == nil:
+			applied++
+			t.Logf("%s applied beside both writes", a.name)
+		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
+			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
+		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
+			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
+		default:
+			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
+		}
+	}
+	if applied != want {
+		t.Errorf("%d of the %d %s applied", applied, want, kind)
 	}
 }

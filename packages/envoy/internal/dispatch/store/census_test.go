@@ -1236,6 +1236,26 @@ func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
 	}
 }
 
+// 20261206023335, 20261206023336 and 20261206023337 build embeddings_cosine_issue,
+// embeddings_cosine_ask_part and embeddings_cosine_message_block, the HNSW indexes search's issue,
+// ask and message arms order by (dispatch://INFRA-6601). Each is one marked, non-unique CREATE
+// INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over embeddings at any size: over a
+// database at 20261205103102, a version before them, with the limit at one byte, all three are
+// pending, each touches embeddings alone, which is over the limit, and none refuses, each carrying
+// the concurrent index exemption. Only their entries are read, never the verdict of the whole set,
+// for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	const issue, ask, message = 20261206023335, 20261206023336, 20261206023337
+	_, entries := indexCensus(t, "embeddings", 20261205103102, message, issue, ask, message)
+	for _, version := range []int{issue, ask, message} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
 // btreeGinVersion is one create extension that names no table, so the census admits it at any size
 // of every table: with the limit at one byte, its entry holds no table and no refusal, and its census
 // counts 0. The database is at 20261121060636, so every migration from 20261121130000 to

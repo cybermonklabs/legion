@@ -21,10 +21,21 @@ import {
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_TIMING_PUT_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
+import {
+  type BrowserRequestTiming,
+  type InboxPressRoute,
+  type NamedPress,
+  timeInboxRead,
+  timeNamedWrite,
+  type WritePressRoute,
+} from "../lib/browser-timings";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -40,6 +51,7 @@ import {
   type RequestBody,
   repoParams,
   routeUrl,
+  storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import {
@@ -760,7 +772,7 @@ export function statusChangeRequest(
   };
 }
 
-const agentMessagesPath = "/api/v2/agents/{session_id}/messages";
+const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
 
 /** `POST /api/v2/agents/{session_id}/messages`: a person's message to one session
  *  (`createAgentMessage`). */
@@ -1023,6 +1035,7 @@ export class DispatchApiClient {
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
+    timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void
   ): Promise<T> {
     const limit =
@@ -1031,7 +1044,22 @@ export class DispatchApiClient {
         : (init.method ?? "GET").toUpperCase() === "GET"
           ? REQUEST_DEADLINE_MS
           : null;
-    if (limit === null) return read(await this.answered(path, init, undefined, uploaded));
+    const readAnswer =
+      timing === undefined
+        ? read
+        : async (response: Response) => {
+            const result = await read(response);
+            timing.answered(response, result);
+            return result;
+          };
+    if (limit === null) {
+      try {
+        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
+      } catch (error) {
+        timing?.failed();
+        throw error;
+      }
+    }
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
@@ -1042,8 +1070,11 @@ export class DispatchApiClient {
     try {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-      return await read(await this.answered(path, { ...init, signal }, arrived, uploaded));
+      return await readAnswer(
+        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
+      );
     } catch (error) {
+      timing?.failed();
       // An answer Dispatch gave stays its answer and the caller's abort stays the caller's: only
       // what the deadline cut short is a timeout.
       if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
@@ -1075,6 +1106,7 @@ export class DispatchApiClient {
     path: string,
     init: RequestInit,
     arrived?: () => void,
+    timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
@@ -1099,16 +1131,20 @@ export class DispatchApiClient {
     const attempt = async (): Promise<Response> => {
       let answer: Response;
       try {
+        const header = timing?.attempt();
+        const outgoing: RequestInit =
+          header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
         answer =
-          sent.body instanceof FormData && this.upload !== undefined
-            ? await this.upload(path, sent, progress)
-            : await this.fetchImpl(path, sent);
+          outgoing.body instanceof FormData && this.upload !== undefined
+            ? await this.upload(path, outgoing, progress)
+            : await this.fetchImpl(path, outgoing);
       } catch (error) {
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
         unreachable(routeOf(init.method, path));
         throw new NetworkError(path, error);
       }
+      timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
       const response = arrived === undefined ? answer : watchBody(answer, arrived);
@@ -1156,7 +1192,8 @@ export class DispatchApiClient {
    */
   send<T>(
     request: WriteRequest<T>,
-    { deadlineMs, key, login, progress, sent }: WriteBounds
+    { deadlineMs, key, login, progress, sent }: WriteBounds,
+    timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
     const form = body instanceof FormData ? body : undefined;
@@ -1192,9 +1229,8 @@ export class DispatchApiClient {
       } catch (error) {
         throw new UnreadableAnswerError(response.status, error);
       }
-      if (
-        answerNotKept(response.status, response.headers.has(IDEMPOTENCY_REPLAYED_HEADER), answer)
-      ) {
+      const replayed = response.headers.has(IDEMPOTENCY_REPLAYED_HEADER);
+      if (answerNotKept(response.status, replayed, answer)) {
         const reason = Reflect.get(answer as object, "error");
         throw new AnswerNotKeptError(
           IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -1204,7 +1240,8 @@ export class DispatchApiClient {
       }
       return answer as T;
     };
-    return this.exchange(path, init, deadlineMs, read, progress);
+    const timing = timingRoute === undefined ? undefined : timeNamedWrite(key, timingRoute);
+    return this.exchange(path, init, deadlineMs, read, timing, progress);
   }
 
   /** One read of a route the document holds, named by its own path pattern: `params` fills the
@@ -1227,16 +1264,27 @@ export class DispatchApiClient {
 
   /** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant
    *  its answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or
-   *  that the route refused the page's `as_of` or `after` (`refusedPage`). */
-  private pageReader<Row>(pattern: ListPattern, params: object, query: object | undefined) {
+   *  that the route refused the page's `as_of` or `after` (`refusedPage`). `timing`, which an
+   *  Inbox press gives (`timeInboxRead`), times the first page's request alone: the request the
+   *  press's open waits on first. */
+  private pageReader<Row>(
+    pattern: ListPattern,
+    params: object,
+    query: object | undefined,
+    timing?: BrowserRequestTiming
+  ) {
+    let firstTiming = timing;
     return async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
+      const timed = firstTiming;
+      firstTiming = undefined;
       try {
         return await this.exchange(
           routeUrl(pattern, params, { ...query, ...at }),
           {},
           undefined,
           async (response) =>
-            pageReadOf(response.headers, (await response.json()) as WholePage<Row>)
+            pageReadOf(response.headers, (await response.json()) as WholePage<Row>),
+          timed
         );
       } catch (error) {
         const refused = error instanceof ApiError ? refusedPage(at, error) : undefined;
@@ -1255,17 +1303,19 @@ export class DispatchApiClient {
    * the caller's dismissed threads). A list that can change while it is read is read by key
    * (`by key`), and the agents list by position (`after`); a list a cut serves is read at one
    * instant (`readWholeListAt`). Answers the first page's members beside the rows - its counts -
-   * with every page's rows in the route's own order.
+   * with every page's rows in the route's own order. `timing` times the first page's request
+   * (`pageReader`).
    */
   private async readWholeList<P extends ListPattern>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     how: WholeListReadAs<P>,
-    query?: Omit<QueryParams<Op<P, "get">>, "limit" | "offset">
+    query?: Omit<QueryParams<Op<P, "get">>, "limit" | "offset">,
+    timing?: BrowserRequestTiming
   ): Promise<WholeList<P>> {
     type Row = ItemOf<P>;
     const { first, items } = await readWhole<Row, WholePage<Row>>(
-      this.pageReader<Row>(pattern, params, query),
+      this.pageReader<Row>(pattern, params, query, timing),
       how as WholeListHow<Row>
     );
     return { ...(first as object), items } as WholeList<P>;
@@ -1279,38 +1329,71 @@ export class DispatchApiClient {
    * rows the views of the read draw. A later page that leaves out a member `entry` names, or whose
    * `as_of` the route refuses, makes the read begin again at the present, and a page that leaves
    * out only members `entry` does not name is kept. The rows have the type `entry` gives
-   * (`DrawnRow`): of the members a cut can leave out, only those it names.
+   * (`DrawnRow`): of the members a cut can leave out, only those it names. `timing` times the
+   * first page's request (`pageReader`).
    */
   private async readWholeListAt<E extends InstantRead>(
     entry: E,
     params: PathParams<Op<E["route"], "get">>,
     key: (row: DrawnRow<E["route"], E["drawn"][number]>) => string,
-    query?: Omit<QueryParams<Op<E["route"], "get">>, "limit" | "offset">
+    query?: Omit<QueryParams<Op<E["route"], "get">>, "limit" | "offset">,
+    timing?: BrowserRequestTiming
   ): Promise<WholeListAt<E>> {
     type Row = DrawnRow<E["route"], E["drawn"][number]>;
     const { first, items } = await readWhole<Row, WholePage<Row>>(
-      this.pageReader<Row>(entry.route, params, query),
+      this.pageReader<Row>(entry.route, params, query, timing),
       { drawn: entry.drawn, how: "instant", key }
     );
     return { ...(first as object), items } as WholeListAt<E>;
   }
 
+  /** The reading pane opts in only for a cold read it started in response to a row press. */
+  #inboxRead<P extends InboxPressRoute>(
+    pattern: P,
+    params: PathParams<Op<P, "get">>,
+    query: QueryParams<Op<P, "get">> | undefined,
+    press: NamedPress | undefined
+  ): Promise<Json200<Op<P, "get">>> {
+    const timing = timeInboxRead(pattern, press);
+    if (timing === undefined) return this.read(pattern, params, query);
+    return this.exchange(
+      routeUrl(pattern, params, query),
+      {},
+      undefined,
+      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      timing
+    );
+  }
+
+  /** Timed issue-comment POSTs and ask-answer PUTs use these async wrappers.
+   *  Immediate refusals settle at the same async step as untimed calls.
+   *  Timed live Send calls use send directly. */
   private async post<P extends PathsOf<"post">>(
     pattern: P,
     params: PathParams<Op<P, "post">>,
     body: RequestBody<Op<P, "post">> | FormBody<Op<P, "post">>,
-    bounds: WriteBounds
+    bounds: WriteBounds,
+    timingRoute?: WritePressRoute
   ): Promise<Answer<Op<P, "post">>> {
-    return this.send<Answer<Op<P, "post">>>(writeRequest("post", pattern, params, body), bounds);
+    return this.send<Answer<Op<P, "post">>>(
+      writeRequest("post", pattern, params, body),
+      bounds,
+      timingRoute
+    );
   }
 
   private async put<P extends PathsOf<"put">>(
     pattern: P,
     params: PathParams<Op<P, "put">>,
     body: RequestBody<Op<P, "put">>,
-    bounds: WriteBounds
+    bounds: WriteBounds,
+    timingRoute?: WritePressRoute
   ): Promise<Answer<Op<P, "put">>> {
-    return this.send<Answer<Op<P, "put">>>(writeRequest("put", pattern, params, body), bounds);
+    return this.send<Answer<Op<P, "put">>>(
+      writeRequest("put", pattern, params, body),
+      bounds,
+      timingRoute
+    );
   }
 
   private async patch<P extends PathsOf<"patch">>(
@@ -1404,8 +1487,9 @@ export class DispatchApiClient {
     ).items;
   }
 
-  /** Adds `repo` (`owner/name`) as a source of the project, or changes the branch of the source
-   *  it already is. */
+  /** Adds `repo` as a source of the project, or changes the branch of the source it already is.
+   *  `repo` is `owner/name` as a person typed it, which the server stores in its own form
+   *  (`repoParams`). */
   async putArchitectureSource(
     project: string,
     repo: string,
@@ -1422,17 +1506,21 @@ export class DispatchApiClient {
 
   /** Imports one source's model now (`POST /api/v2/projects/{key}/architecture-syncs` naming
    *  that one repository), answering the source as the sync left it: its `last_error` says
-   *  whether the import failed, an access failure among them. */
+   *  whether the import failed, an access failure among them. `repo` is the source's stored name,
+   *  as the server answers it, which `repos` names as a path would (`storedRepoParams`): the
+   *  route reads each as it reads a path's repository, one `.git` trimmed. */
   async syncArchitectureSource(project: string, repo: string, bounds: WriteBounds) {
+    const stored = storedRepoParams(repo);
     const synced = await this.post(
       "/api/v2/projects/{key}/architecture-syncs",
       { key: project },
-      { repos: [repo] },
+      { repos: [`${stored.owner}/${stored.repo}`] },
       bounds
     );
     return synced.items?.find((source) => source.repo === repo);
   }
 
+  /** `repo` is the source's stored name, as the server answers it (`storedRepoParams`). */
   async deleteArchitectureSource(
     project: string,
     repo: string,
@@ -1440,7 +1528,7 @@ export class DispatchApiClient {
   ): Promise<void> {
     await this.remove(
       "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
-      { key: project, ...repoParams(repo) },
+      { key: project, ...storedRepoParams(repo) },
       bounds
     );
   }
@@ -1758,9 +1846,10 @@ export class DispatchApiClient {
   }
 
   /** `PUT /api/v2/asks/{id}/state` to `answered`: the options picked and the text, under the
-   *  times the answer and the question were read at. */
+   *  times the answer and the question were read at, timed for the press that sent it. */
   answerAsk(id: string, input: AnswerAskInput, bounds: WriteBounds) {
-    return this.put("/api/v2/asks/{id}/state", { id }, { ...input, state: "answered" }, bounds);
+    const route = DISPATCH_TIMING_PUT_ROUTES.askAnswer;
+    return this.put(route, { id }, { ...input, state: "answered" }, bounds, route);
   }
 
   /** `PUT /api/v2/asks/{id}/state` to `declined`: close an open question with no answer, keeping
@@ -1773,8 +1862,13 @@ export class DispatchApiClient {
   /** One ask with its thread - replies, rewordings, answers, followers, claimant and route
    *  (`include=thread`). The route answers the thread only as `include` asks for it, so this
    *  read names the answer it makes present (`AskWithThread`). */
-  async getAsk(id: string): Promise<AskWithThread> {
-    return (await this.read("/api/v2/asks/{id}", { id }, { include: ["thread"] })) as AskWithThread;
+  async getAsk(id: string, press?: NamedPress): Promise<AskWithThread> {
+    return (await this.#inboxRead(
+      DISPATCH_TIMING_GET_ROUTES.ask,
+      { id },
+      { include: ["thread"] },
+      press
+    )) as AskWithThread;
   }
 
   /** `GET /api/v2/me/answers`: the signed-in person's answers and ask replies, newest first,
@@ -1819,9 +1913,16 @@ export class DispatchApiClient {
     );
   }
 
-  async listComments(key: string, artifact?: string) {
-    return (await this.readWholeListAt(INSTANT_READS.listComments, { key }, byId.key, { artifact }))
-      .items;
+  async listComments(key: string, artifact?: string, press?: NamedPress) {
+    return (
+      await this.readWholeListAt(
+        INSTANT_READS.listComments,
+        { key },
+        byId.key,
+        { artifact },
+        timeInboxRead(DISPATCH_TIMING_GET_ROUTES.issueComments, press)
+      )
+    ).items;
   }
 
   /** `GET /api/v2/issues/{key}/comment-threads`: one page of the issue's comment threads, the
@@ -1841,7 +1942,8 @@ export class DispatchApiClient {
     input: Body<"/api/v2/issues/{key}/comments", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v2/issues/{key}/comments", { key }, input, bounds);
+    const route = DISPATCH_TIMING_POST_ROUTES.issueComments;
+    return this.post(route, { key }, input, bounds, route);
   }
 
   /** One comment, its own fields at the top level, with its replies. */
@@ -1912,7 +2014,11 @@ export class DispatchApiClient {
     bounds: WriteBounds,
     messageSource?: AgentMessageSource
   ) {
-    return this.send(agentMessageRequest(sessionID, input, messageSource), bounds);
+    return this.send(
+      agentMessageRequest(sessionID, input, messageSource),
+      bounds,
+      DISPATCH_TIMING_POST_ROUTES.live
+    );
   }
 
   interruptAgent(
@@ -1925,8 +2031,16 @@ export class DispatchApiClient {
 
   /** Every conversation of one session, every page: the direct messages and issue messages sent
    *  to it, each with its replies. */
-  async listAgentMessages(sessionID: string) {
-    return (await this.readWholeList(agentMessagesPath, { session_id: sessionID }, byId)).items;
+  async listAgentMessages(sessionID: string, press?: NamedPress) {
+    return (
+      await this.readWholeList(
+        agentMessagesPath,
+        { session_id: sessionID },
+        byId,
+        undefined,
+        timeInboxRead(DISPATCH_TIMING_GET_ROUTES.live, press)
+      )
+    ).items;
   }
 
   /** A person's message to many sessions. */
@@ -1954,8 +2068,16 @@ export class DispatchApiClient {
 
   /** `GET /api/v2/issues/{key}/messages`, every page: every root message of the issue, oldest
    *  first, each with its deliveries and its replies. */
-  async listIssueMessages(key: string) {
-    return (await this.readWholeListAt(INSTANT_READS.listIssueMessages, { key }, byId.key)).items;
+  async listIssueMessages(key: string, press?: NamedPress) {
+    return (
+      await this.readWholeListAt(
+        INSTANT_READS.listIssueMessages,
+        { key },
+        byId.key,
+        undefined,
+        timeInboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessages, press)
+      )
+    ).items;
   }
 
   /** `GET /api/v2/issues/{key}/message-threads`: one page of the issue's message threads, the
@@ -2186,26 +2308,46 @@ export class DispatchApiClient {
     return artifact.blocks;
   }
 
-  /** An issue's decision records, every page: its decisions.md (`document`), each decision with
-   *  the spec blocks it shaped, and the open questions its spec holds (`include=
-   *  open_questions`). */
+  /** An issue's decision records, every page: each `decision` block of its documents and each
+   *  ask a person answered, with the spec nodes each shaped, the decisions document an earlier
+   *  release stored (`document`), and `entries`, which every view of the decisions draws
+   *  (`decision-entries.ts`), as the first page answers them. A record is kept by its `ref`, the
+   *  dispatch:// address of its node: two records can share a `block_id` (a decision of each of
+   *  two documents, or two answered asks of the issue itself, which name none). */
   getIssueDecisions(key: string) {
-    return this.readWholeList("/api/v2/issues/{key}/decisions", { key }, keyedBy("block_id"), {
-      include: ["open_questions"],
-    });
+    return this.readWholeList("/api/v2/issues/{key}/decisions", { key }, keyedBy("ref"));
   }
 
-  /** Record that the caller agrees with the decision the heading block `blockId` of the issue's
-   *  decisions.md opens, as the text they read (`PUT .../decisions/{block_id}/state` to `kept`):
+  /** Record that the caller agrees with a decision, as the text they read (its state to `kept`):
    *  `textSha256` is the decision's own `text_sha256`, and a decision that changed since is
-   *  `409 DECISION_CHANGED`. */
-  keepDecision(key: string, blockId: string, textSha256: string, bounds: WriteBounds) {
-    return this.put(
-      "/api/v2/issues/{key}/decisions/{block_id}/state",
-      { block_id: blockId, key },
-      { state: "kept", text_sha256: textSha256 },
-      bounds
-    );
+   *  `409 DECISION_CHANGED`. A decision the read names a document for (`DecisionEntry.document`)
+   *  is kept through that document, `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state`,
+   *  which keeps the decision that document holds at `blockId` though another of the issue's
+   *  documents holds one under the same block id. An entry that names no document gives no
+   *  document id, so its Keep is the issue's,
+   *  `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, which keeps the decision at that block
+   *  of the oldest of the issue's documents that holds one, as every Keep was written before. */
+  keepDecision(
+    key: string,
+    blockId: string,
+    textSha256: string,
+    artifactId: string | undefined,
+    bounds: WriteBounds
+  ) {
+    const body = { state: "kept", text_sha256: textSha256 } as const;
+    return artifactId === undefined
+      ? this.put(
+          "/api/v2/issues/{key}/decisions/{block_id}/state",
+          { block_id: blockId, key },
+          body,
+          bounds
+        )
+      : this.put(
+          "/api/v2/artifacts/{id}/decisions/{block_id}/state",
+          { block_id: blockId, id: artifactId },
+          body,
+          bounds
+        );
   }
 
   /** The caller's mark of a document: the last version they read (`read_version`), absent when
@@ -2262,8 +2404,16 @@ export class DispatchApiClient {
     return this.post("/api/v2/artifacts/{id}/asks", { id }, input, bounds);
   }
 
-  async listArtifactComments(id: string) {
-    return (await this.readWholeListAt(INSTANT_READS.listArtifactComments, { id }, byId.key)).items;
+  async listArtifactComments(id: string, press?: NamedPress) {
+    return (
+      await this.readWholeListAt(
+        INSTANT_READS.listArtifactComments,
+        { id },
+        byId.key,
+        undefined,
+        timeInboxRead(DISPATCH_TIMING_GET_ROUTES.artifactComments, press)
+      )
+    ).items;
   }
 
   createArtifactComment(
@@ -2307,8 +2457,10 @@ export class DispatchApiClient {
   }
 
   /** Everyone who worked the issue, running or not, every page: people (`kind: "user"`) and
-   *  agent sessions (`kind: "session"`) merged with the listener's Legion agent registry -
-   *  `legion_registry: "unavailable"` when it did not answer. */
+   *  agent sessions (`kind: "session"`), with the sessions that hold or held a role of the issue,
+   *  as the issue's role holders record it. The server asks no listener, so `legion_registry` is
+   *  `"ok"`; a server of an earlier release answers `"unavailable"` when its listener did not
+   *  answer. */
   getIssueCollaborators(key: string) {
     return this.readWholeList(
       "/api/v2/issues/{key}/collaborators",

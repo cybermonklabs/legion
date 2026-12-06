@@ -244,7 +244,10 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 		status = "needs_review"
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number})
+	// An issue whose record is written before the boot at its review (reviewing) ran under the
+	// release before the retro beside the merge, so its run walks that release's line: its sign-off
+	// moves it into retro, before its merge (walkIssue.retroBefore).
+	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number, retroBefore: issue.reviewing})
 	return madeIssue{createdIssue: created, spec: spec}
 }
 

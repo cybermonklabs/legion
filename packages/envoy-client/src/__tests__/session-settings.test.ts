@@ -250,6 +250,33 @@ describe("sessionSettings", () => {
     expect(settings.notice).toContain(`askgate in ${checkout} is not read; set it in ${file}`);
   });
 
+  test("a checkout's askNudge section is said only in the startup notice", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {
+      dispatch: dispatchOn,
+      envoy: envoyOn,
+    });
+    const cwd = tempDir();
+    const checkout = path.join(cwd, ".envoy", "envoy.json");
+    const chosen = { path: file, error: null } as const;
+    for (const askNudge of [{ enabled: false }, { enabled: "no" }, { on: false }, false]) {
+      writeFile(checkout, { askNudge });
+      const settings = await sessionSettings(chosen, {}, { cwd });
+      expect(withToken(settings.dispatch)).toEqual({
+        enabled: true,
+        url: "https://dispatch.example",
+        token: FILE_TOKEN,
+      });
+      expect(settings.envoy.enabled).toBe(true);
+      expect(settings.notice).toBe(`askNudge in ${checkout} is not read; set it in ${file}`);
+      for (let call = 0; call < 2; call += 1) {
+        const read = await sessionDispatchSettings(chosen, {}, { cwd });
+        expect(withToken(read.dispatch)).toEqual(withToken(settings.dispatch));
+        expect(read.warnings).toEqual([]);
+        expect(read.missing).toBeNull();
+      }
+    }
+  });
+
   test("a checkout's file that cannot be used is Dispatch's error, or said as not read while DISPATCH_URL replaces it", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,

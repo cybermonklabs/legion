@@ -13,19 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// keptRoleMessageHoldBound is how long after its row was made a message the daemon publishes with
-// keep to a role and no source session, a hook prompt (hookPrompt) or a phase-ended message
-// (phaseEnded), waits for a session to hold its role (keptRoleMessageEnded): the hour the Envoy
-// listener kept such a message for (its keep window, roleKeepWindow in
+// keptRoleMessageHoldBound is how long a message the daemon publishes with keep to a role and no
+// source session (keptRoleMessage) waits for a session to hold its role, counted from the later of
+// its row's making and the role's last ready (keptRoleMessageEnded): the hour the Envoy listener
+// kept such a message for (its keep window, roleKeepWindow in
 // packages/envoy/cmd/listener/role_keep.go) before it refused to keep a publish that names no
 // source session. So a session of the role that comes within the hour gets the message, as it got
 // the kept copy, and one that comes later does not, as it did not.
 const keptRoleMessageHoldBound = time.Hour
 
 // keptRoleMessage is one row that publishes with keep to the role of its issue and names no source
-// session, as its executor words it: a hook prompt (hookPrompt) or a phase-ended message
-// (phaseEnded). publishKeptToRole runs the one flow both take; the executors differ only in these
-// words and in what they do with the row's end (keptRoleMessageUndelivered).
+// session, as its executor words it. publishKeptToRole runs the one flow every such executor
+// takes; the executors differ only in the claim they publish to, in these words and in what they
+// do with the row's end (keptRoleMessageUndelivered).
 type keptRoleMessage struct {
 	// what names the kind in the end's error: "the hook prompt".
 	what string
@@ -48,9 +48,9 @@ type keptRoleMessage struct {
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
 // (keptRoleMessageEnded): why is the clause that says why no session of its role will be handed
-// it, which each executor words its end with. For a hook prompt it is a failure no retry repairs
-// (permanentRefusal), and the row is finished with the message on the issue that carries why
-// (finishRefused, record.HookPrompt.Undelivered); a phase-ended message logs it and ends its row.
+// it, which each executor words its end with. An executor that tells the issue finishes its row as
+// a failure no retry repairs (permanentRefusal), with a message on the issue that carries why
+// (finishRefused); one that tells nobody logs it and ends its row.
 type keptRoleMessageUndelivered struct {
 	what  string
 	why   string
@@ -115,8 +115,8 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 	return nil, nil
 }
 
-// publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage), the flow
-// hookPrompt and phaseEnded share. Each attempt reads the role's claim once (claimWakeOf), then:
+// publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
+// reads the role's claim once (claimWakeOf), then:
 //
 //   - The row's end, read before anything wakes or publishes (keptRoleMessageEnded): a role whose
 //     claim failed or was retired, or an hour that passed with no wake coming. It is answered as
@@ -139,8 +139,8 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //   - a live holder took the message: the row ends, with nothing logged;
 //   - the listener kept the message on the role's kept lane for one hour: the row ends with kept
 //     logged at Info with fields, the listener being the message's keeper from there; a listener
-//     that refuses to keep a publish naming no source session, as the daemon's hook prompts and
-//     phase-ended messages name none, never answers so;
+//     that refuses to keep a publish naming no source session, as none of these messages names
+//     one, never answers so;
 //   - no live session holds the role and the listener kept nothing (notify.ErrNoHolder), the
 //     role's claim records a session it does not hold and nothing was published (the gate's
 //     notify.ErrNoHolder), or a holder the listener calls unresponsive
@@ -157,12 +157,13 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // The row is not held for a holder as an architect's notice is held, and it can reach a later
 // session than the one it was written for: for a role nobody claims, the listener hands a kept
 // copy to the first session that claims the role inside the hour, and a waiting row reaches the
-// first session that holds the role inside the hour after the row was made
-// (keptRoleMessageHoldBound), which can be a later round's. That is intended — the role's topic
-// names the issue's role, not one session of it — and the hour bounds it: the listener drops a
-// copy no live holder took inside its hour (roleKeepWindow, packages/envoy/cmd/listener/
-// role_keep.go), and a row ends at its own, so no session is handed a message older than that,
-// and each message names its move back or its phases, so its reader judges which round it was for.
+// first session that holds the role inside the hour after the later of the row's making and the
+// role's last ready (keptRoleMessageHoldBound, keptRoleMessageEnded), which can be a later round's.
+// That is intended — the role's topic names the issue's role, not one session of it — and the hour
+// bounds it: the listener drops a copy no live holder took inside its hour (roleKeepWindow,
+// packages/envoy/cmd/listener/role_keep.go), and a row ends at its own, so no session is handed a
+// message past its hour, and each message names its move back or its phases, so its reader judges
+// which round it was for.
 //
 // Six other executors publish to a role's topic, each with its own rules for what the publisher
 // answers: updateAsk, through publishToRole, ends the row for a topic with no holder and retries
@@ -183,8 +184,8 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
-// the role answers. So whoever changes the rule for a topic with no holder must read all eight
-// executors, not this function alone.
+// the role answers. So whoever changes the rule for a topic with no holder must read all nine
+// executors, the three of this flow among them, not this function alone.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {

@@ -265,7 +265,7 @@ export function stubReads(): { mockRestore(): void }[] {
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       ...emptyPage,
       document: null,
-      open_questions: [],
+      entries: [],
     }),
     spyOn(api, "getIssueResults").mockResolvedValue({
       ...emptyPage,

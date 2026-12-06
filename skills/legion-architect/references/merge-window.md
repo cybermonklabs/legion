@@ -19,6 +19,6 @@ The read counts only the runs of the App that the base's rules require for `merg
 
 - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): the enqueue goes on.
 
-- A `failure` whose title starts `Held by ` or `Not judged: ` holds the head: enqueue nothing, turn no auto-merge on, name the title in your summary, and read the window again on each wake before you enqueue.
+- A `failure` whose title starts `Held by `, `Not judged: `, `Waiting for the queue cap: ` or `Waiting for #` holds the head: enqueue nothing, turn no auto-merge on, name the title in your summary, and read the window again on each wake before you enqueue.
 
 - A read that fails (the command exits other than 0), or any other run, decides nothing: enqueue nothing, turn no auto-merge on, name the failed read, or the run as the read printed it, in your summary, and read the window again on a later wake.

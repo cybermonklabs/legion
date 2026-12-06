@@ -264,4 +264,26 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 			t.Fatalf("the failure changed the tree: %q", status)
 		}
 	})
+
+	// A map the transform cannot run is at fault itself, not the merge base the carry transforms
+	// first: the carry gives the map's own refusal, and names no carry to the move's parent and no
+	// merge by hand.
+	t.Run("a settle rule the carry does not know", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"})
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		upstream := malformedMove(t, dir, base, splitGuideMap(), splitGuideMap("nonsense"))
+		testrepo.Git(t, dir, "checkout", "-q", "--detach")
+		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+		head := testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+		refused(t, o, "bad-move-map", dir, head, "")
+		file := manifest.RegistryDir + "/" + splitID + "/manifest.json"
+		testrepo.Contains(t, "the refusal", o.printed, `settle rule "nonsense" is none of`, "Next: fix "+file+" and run the command again")
+		for _, unwanted := range []string{"cannot take map", "by hand", "&& legion-carry"} {
+			if strings.Contains(o.printed, unwanted) {
+				t.Fatalf("the refusal of the map itself says %q, as if the merge base were at fault:\n%s", unwanted, o)
+			}
+		}
+	})
 }

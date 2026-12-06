@@ -91,11 +91,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	}
 	refused("after the migration")
 	var lanes []string
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			if kind != record.OutboxKindTaskBranch {
-				lanes = append(lanes, string(kind))
-			}
+	for _, kind := range laneKindsThroughOutboxKinds() {
+		if kind != record.OutboxKindTaskBranch {
+			lanes = append(lanes, string(kind))
 		}
 	}
 	slices.Sort(lanes)
@@ -150,10 +148,18 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through every migration above 20261129041016: %v", err)
 	}
+	// After every migration outbox_kinds holds each lane kind, those a migration above
+	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt)
+	// among them.
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
-	if !slices.Equal(held, every) {
-		t.Fatalf("after every migration outbox_kinds holds %v, want %v", held, every)
+	whole := slices.Clone(every)
+	for _, kind := range kindsAboveOutboxKinds {
+		whole = append(whole, string(kind))
+	}
+	slices.Sort(whole)
+	if !slices.Equal(held, whole) {
+		t.Fatalf("after every migration outbox_kinds holds %v, want %v", held, whole)
 	}
 	if err := queue("merge_holds_changed", `{"project": "LEGION"}`); !refusedForItsKind(err) {
 		t.Fatalf("queueing a merge_holds_changed row after every migration = %v, want the foreign key to refuse it (23503)", err)

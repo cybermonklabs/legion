@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -150,6 +151,36 @@ func (w world) insertIssue(issue model.Issue) {
 func (w world) issueEvent(kind string, issue model.Issue, at time.Time) int64 {
 	w.t.Helper()
 	return w.event(issueOwned(issue.Key), kind, alice, model.NewIssueEventPayload(issue, model.ReferenceChanges{}), at)
+}
+
+// storeDecisionsDocument inserts issue's decisions document as a release that knew no role stored
+// it, roleless under refs.RetiredDecisionsSlug, made at made, and answers its id.
+func (w world) storeDecisionsDocument(issue model.Issue, made time.Time) string {
+	w.t.Helper()
+	var id string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1, $2, $3, 'decisions.md', 'doc', $4, $5) returning id::text
+	`, issue.Key, issue.Project, refs.RetiredDecisionsSlug, w.encode(alice), made).Scan(&id); err != nil {
+		w.t.Fatalf("store the decisions document of %s: %v", issue.Key, err)
+	}
+	return id
+}
+
+// seedDecisionsDocument writes project ASOF and its issue key, number number, both made at made,
+// with the issue.created event, and the issue's decisions document (storeDecisionsDocument). It
+// answers the document's id and the payload of a document.retired event of it, which a test
+// completes with the role and the version mark its retirement records.
+func (w world) seedDecisionsDocument(key string, number int, made time.Time) (string, model.DocumentRetiredEventPayload) {
+	w.t.Helper()
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", number, "Retired decisions", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	id := w.storeDecisionsDocument(issue, made)
+	return id, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
+	}
 }
 
 // newComment is an issue's comment as its payload carries it.

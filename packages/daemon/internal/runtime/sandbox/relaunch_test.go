@@ -1377,7 +1377,7 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	// The controller reports on the generation it observed, and a condition of an earlier one is
 	// not read as this launch's, so the rig writes it as the controller would: after the Running
 	// patch, against the generation that patch produced.
-	apply := k8stesting.ObjectReaction(g.dyn.Tracker())
+	apply := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		handled, object, err := apply(a)
 		if !handled || err != nil || !modePatched(t, string(a.(k8stesting.PatchAction).GetPatch()), modeRunning) {
@@ -2344,7 +2344,7 @@ func TestALaunchWhoseRunningPatchTimesOutAfterApplyingLeavesItsSandboxSuspended(
 	t.Parallel()
 	g := newRig(t, nil)
 	g.setHold(true)
-	applyThenTimeOut := k8stesting.ObjectReaction(g.dyn.Tracker())
+	applyThenTimeOut := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)
 		if patch.GetName() != SandboxName(workerToken) || !modePatched(t, string(patch.GetPatch()), modeRunning) {

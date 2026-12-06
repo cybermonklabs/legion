@@ -3,13 +3,15 @@ import { describe, expect, test } from "bun:test";
 import type {
   AskV2,
   Comment,
-  Decision,
+  DecisionEntry,
   IssueCoverage,
   IssueDecisionsV2,
   MyReplyRow,
   MyThreadsV2,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { decisionBlockId } from "../decision-card/change-anchor";
+import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open-v2.json";
 import changesBody from "./fixtures/changes-v2.json";
 import coverageBody from "./fixtures/coverage-v2.json";
@@ -48,12 +50,17 @@ function askOf(question: string): AskV2 {
   return found;
 }
 
-function decisionOf(heading: string): Decision {
-  const found = (DECISIONS.items ?? []).find((decision) => decision.heading === heading);
+function decisionOf(heading: string): DecisionEntry {
+  const found = (DECISIONS.entries ?? []).find((decision) => decisionHeading(decision) === heading);
   if (found === undefined) throw new Error(`the captured decisions hold no "${heading}"`);
   return found;
 }
 
+function blockIdOf(decision: DecisionEntry): string {
+  const id = decisionBlockId(decision);
+  if (id === undefined) throw new Error(`decision ${decision.ref} has no block id`);
+  return id;
+}
 function rowOf(subject: string): MyReplyRow {
   const found = (REPLIES.items ?? []).find((row) => row.subject === subject);
   if (found === undefined) throw new Error(`the captured threads hold no "${subject}"`);
@@ -138,7 +145,7 @@ const NOTHING: WaitingReads = {
   asks: [],
   changes: [],
   coverage: COVERAGE,
-  decisions: { ...DECISIONS, items: [] },
+  decisions: { ...DECISIONS, entries: [] },
   issue: ISSUE_WITHOUT_APPROVALS,
   replies: repliesOf([]),
   viewer: READER,
@@ -178,29 +185,29 @@ describe("the item table", () => {
   });
 
   test("D1: a decision in the review list is one decision", () => {
-    expect(drawn({ decisions: { ...DECISIONS, items: [FIRST] } })).toEqual([
-      `decision-${FIRST.block_id}`,
+    expect(drawn({ decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([
+      `decision-${blockIdOf(FIRST)}`,
     ]);
   });
 
   test("D2: a kept decision is none", () => {
     expect([KEPT.kept?.kept_by, KEPT.waiting_review]).toEqual([READER, false]);
-    expect(drawn({ decisions: { ...DECISIONS, items: [KEPT] } })).toEqual([]);
+    expect(drawn({ decisions: { ...DECISIONS, entries: [KEPT] } })).toEqual([]);
   });
 
   test("D3: a decision with a person's Change newer than its words, matched by the anchor of a comments?artifact= row, is none", () => {
-    const second = { ...DECISIONS, items: [SECOND] };
+    const second = { ...DECISIONS, entries: [SECOND] };
     // The captured Change: the reader's comment anchored on the second decision's words.
     expect(CHANGES.map((comment) => [comment.author.id, comment.anchor?.quote])).toEqual([
       [READER, "Chosen so the count and the list agree."],
     ]);
     expect(drawn({ changes: CHANGES, decisions: second })).toEqual([]);
     // Without it, the decision waits for the reader's review.
-    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${SECOND.block_id}`]);
+    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${blockIdOf(SECOND)}`]);
   });
 
   test("D4: a decision whose every tie names no statement of the coverage read is none", () => {
-    const tied = new Set((FIRST.links ?? []).map((link) => link.to.ref));
+    const tied = new Set((FIRST.shaped ?? []).map((link) => link.to.ref));
     const untied: IssueCoverage = {
       ...COVERAGE,
       requirements: (COVERAGE.requirements ?? []).filter(
@@ -208,7 +215,7 @@ describe("the item table", () => {
       ),
     };
     expect(untied.requirements?.length).toBeGreaterThan(0);
-    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, items: [FIRST] } })).toEqual([]);
+    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([]);
   });
 
   test("A1: an approval request on the spec waiting on the reader is one item naming the spec and its version", () => {
@@ -219,8 +226,8 @@ describe("the item table", () => {
       {
         artifact_id: ISSUE.primary_artifact_id,
         name: "spec.md",
-        requested_version: 2,
-        version: 2,
+        requested_version: 4,
+        version: 4,
       },
     ]);
   });
@@ -253,8 +260,8 @@ describe("the item table", () => {
         {
           artifact_id: ISSUE.primary_artifact_id,
           name: "spec.md",
-          requested_version: 2,
-          version: 2,
+          requested_version: 4,
+          version: 4,
         },
       ],
       [],
@@ -332,14 +339,14 @@ describe("the item table", () => {
 
   test("V2: a decision to review whose node reads overtaken is none", () => {
     const node = (state: string): NodeStateRead => ({
-      block_id: FIRST.block_id,
+      block_id: blockIdOf(FIRST),
       id: "7d0e3c1a-2b4f-4e6d-9a8b-1c2d3e4f5a6b",
       state,
     });
-    const first = { ...DECISIONS, items: [FIRST] };
+    const first = { ...DECISIONS, entries: [FIRST] };
     expect(drawn({ decisions: first, nodes: [node("overtaken")] })).toEqual([]);
     expect(drawn({ decisions: first, nodes: [node("live")] })).toEqual([
-      `decision-${FIRST.block_id}`,
+      `decision-${blockIdOf(FIRST)}`,
     ]);
   });
 
@@ -352,8 +359,8 @@ describe("the item table", () => {
       `thread-${COMMENT.thread_id}`,
       `stale-${VERIFICATION_ID}`,
       `approval-${APPROVAL.id}`,
-      `decision-${SECOND.block_id}`,
-      `decision-${FIRST.block_id}`,
+      `decision-${blockIdOf(SECOND)}`,
+      `decision-${blockIdOf(FIRST)}`,
       `question-${REPLIED.id}`,
       `question-${IN_WORDS.id}`,
       `question-${BY_OPTION.id}`,
@@ -410,5 +417,5 @@ test("nothing waits on a reader whose login has not resolved", () => {
 });
 
 test("no decision is drawn until the Changes read answers, so none drawn leaves on its answer", () => {
-  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, items: [SECOND] } })).toEqual([]);
+  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, entries: [SECOND] } })).toEqual([]);
 });

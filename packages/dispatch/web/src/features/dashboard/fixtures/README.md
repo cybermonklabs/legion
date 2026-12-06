@@ -71,35 +71,35 @@ Every `read.ok` is true: no read of the sampler's own, which fails against the a
 
 ## The reads of one Dashboard seed
 
-`issue-v2.json`, `asks-open-v2.json`, `decisions-v2.json`, `coverage-v2.json`, `results-v2.json`, `my-replies-v2.json` and `changes-v2.json` are the reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the web client sends them to `/api/v2` and the server at this branch's working copy (INFRA-4771, on `87fb020d`) answered the person the seed signs in as, `alice`.
-`tiles.test.ts`, `waiting-items.test.ts`, `waiting-timing.test.tsx`, `WaitingList.test.tsx`, `ThreadItem.test.tsx`, `draft-matrix.thread-item.test.tsx` and `issue-page/waiting-walk.test.tsx` read them.
+`issue-v2.json`, `asks-open-v2.json`, `decisions-v2.json`, `coverage-v2.json`, `results-v2.json`, `my-replies-v2.json` and `changes-v2.json` are the reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the web client sends them to `/api/v2` and the server at this branch's working copy answered the person the seed signs in as, `alice`: INFRA-4771's forward merge of `legion/INFRA-6278` (`5ce27ee9`) into the branch (`db98c0c7`), with `GET /api/v2/issues/{key}/decisions` answering `entries` (R10) and read with no query, as `getIssueDecisions` reads it.
+`tiles.test.ts`, `ProgressTiles.test.tsx`, `useDashboardNames.test.tsx`, `waiting-items.test.ts`, `waiting-timing.test.tsx`, `WaitingList.test.tsx`, `ThreadItem.test.tsx`, `draft-matrix.thread-item.test.tsx` and `issue-page/waiting-walk.test.tsx` read them.
 The stack is the end-to-end harness's, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, as for `legion-issue/` above.
 
-The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/seed.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-11-30T20:21:08Z.
-The seed made the issue `ACME-1` on the path of a `main` without INFRA-1150 and INFRA-1253.
-`mainHolds()` answered `decisionsAreNodes: false` and `treeRead: false`, so the decisions document is `decisions.md`.
+The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/seed.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-12-07T07:14:48Z.
+The seed made the issue `ACME-1` on the path of a `main` with INFRA-1150 and without INFRA-1253.
+`mainHolds()` answered `decisionsAreNodes: true` and `treeRead: false`, so the decisions are `decision` blocks of the spec, and the decisions document, `decisionsDocumentId`, is the spec.
 
-The reads, at 2026-11-30T20:21:13Z, each with `Dispatch-Trees: 1`, which the web client sends on every read (`api/client.ts`), so each body carries the display trees the page reads:
+The reads, at 2026-12-07T07:15:31Z, each with `Dispatch-Trees: 1`, which the web client sends on every read (`api/client.ts`), so each body carries the display trees the page reads:
 
 ```sh
 COOKIE=$(mktemp)
 BASE="http://127.0.0.1:$DISPATCH_E2E_PORT"
 curl -sS -c "$COOKIE" -o /dev/null "$BASE/auth/_dev/signin?login=alice"
-get() { curl -sS -b "$COOKIE" -H 'Dispatch-Trees: 1' "$BASE$1"; }
+get() { curl -sS -f -b "$COOKIE" -H 'Dispatch-Trees: 1' "$BASE$1"; }
 get '/api/v2/issues/ACME-1?include=open_asks&include=children&include=progress&include=design_gates&include=reach&include=referenced_by_count' > issue-v2.json
 get '/api/v2/issues/ACME-1/asks?state=open' > asks-open-v2.json
-get '/api/v2/issues/ACME-1/decisions?include=open_questions' > decisions-v2.json
+get /api/v2/issues/ACME-1/decisions > decisions-v2.json
 get /api/v2/issues/ACME-1/coverage > coverage-v2.json
 get /api/v2/issues/ACME-1/checks > results-v2.json
 get '/api/v2/me/threads?issue=ACME-1&state=unread' > my-replies-v2.json
 ```
 
-`changes-v2.json` is the comments of the decisions document, the read Dashboard finds a Change in, after one Change.
-At 2026-11-30T20:21:13Z that read answered no comment.
-The reader then wrote a comment anchored on the second decision's words, as the decision card's Change writes one, and the read was made again:
+`changes-v2.json` is the comments of the decisions document, the spec, the read Dashboard finds a Change in, after one Change.
+At 2026-12-07T07:15:32Z that read answered no comment.
+The reader then wrote a comment anchored on the second decision's words, as the decision card's Change writes one, at 2026-12-07T07:15:32Z, and the read was made again:
 
 ```sh
-DOC=<the decisions document's id: the seed's decisionsDocumentId>
+DOC=<the decisions document's id: the seed's decisionsDocumentId, the spec's>
 curl -sS -f -b "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" \
   --data "{\"anchor\":{\"artifact\":\"$DOC\",\"quote\":\"Chosen so the count and the list agree.\"},\"body\":\"Count the threads apart.\"}" \
@@ -111,3 +111,4 @@ Each file is the answer as the server wrote it, formatted by `bunx biome format 
 Each list answered one page, its `total` rows within its `limit`, so each is the whole list `api` reads.
 Where a row of the item table needs a case the seed does not hold (an approval by another person, a request on a plan), `waiting-items.test.ts` changes one member of a captured body.
 Rows V1 and V2 give node states in the shape of dispatch://INFRA-1253's tree read (a node's `id`, `block_id` and `state`), which no server of this `main` answers.
+`decisions-v2.json` holds the issue's six decision records in `items` and its eleven entries in `entries`, the decision nodes the Decisions tab reads, and no `open_questions`, which the read does not ask for.

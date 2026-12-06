@@ -688,7 +688,9 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 }
 
 // proxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement: enrollment $1's live grants
-// (grantAndEnrollmentLive) but $2 that hold a placeholder of one of $3, one row per placeholder.
+// (grantAndEnrollmentLive) but $2 that hold a placeholder of one of $3, one row per placeholder,
+// in grant id, name and slot order: a grant holds one placeholder per name and slot, so no two
+// rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
@@ -699,7 +701,7 @@ var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.r
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where g.enrollment_id = $1 and g.id::text <> $2 and ` + grantAndEnrollmentLive("g", "e") + `
 		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
-		order by g.id`
+		order by g.id, p.name, p.slot`
 
 // ProxyGrantsOfEnrollment is every live grant of enrollment enrollmentID but exceptGrantID that
 // holds a placeholder of one of names, each answered as AirlockConnection answers a connection

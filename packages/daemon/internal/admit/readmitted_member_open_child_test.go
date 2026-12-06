@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -244,7 +245,12 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					seedMirrorChild(t, pool, crOpenChild, "backlog", crMember)
 				}
 
-				spPass(t, pool, admission)
+				spPassBeforeRank(t, pool, admission)
+				ask := rankAsk(t, admission)
+				answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
+				applyTestRank(t, pool, admission, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+				// Inspect the promotion itself. A subsequent rank answer is another pass:
+				// it may stop the root on its open child before the outbox delivers this start.
 
 				// 1. The root's carried implementing starts, open child or not.
 				root := issue(t, pool, crRoot)

@@ -415,6 +415,18 @@ func TestDispatchHostnameTakesLabelsTheReservedLabelRuleTakes(t *testing.T) {
 	}
 }
 
+// An appId of 9223372036854775807, the largest int64 and so the largest ID Dispatch reads from
+// DISPATCH_APP_ID at boot (auth.LoadAppFromEnv), is taken and renders as given; the next one up is
+// refused in TestDispatchResolverRefusesInvalidInputs.
+func TestDispatchAppIdTakesTheLargestIdDispatchReads(t *testing.T) {
+	args := dispatchArgs()
+	setApp(args)
+	args.AppId = "9223372036854775807"
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.Equal(t, "9223372036854775807", appEnv(t, m)["DISPATCH_APP_ID"])
+}
+
 func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 	// Each invalid identity replaces the key, so the test reaches the check for the field
 	// instead of the refusal for sending both credentials.
@@ -521,6 +533,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		}, err: []string{"appId", "required when appClientId is set"}},
 		{name: "a non-numeric app ID", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "12ab" }, err: []string{"appId", "numeric"}},
 		{name: "a zero app ID", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "0" }, err: []string{"appId", "numeric"}},
+		// Dispatch reads DISPATCH_APP_ID as an int64 and does not start on a larger one; the largest
+		// it reads renders (TestDispatchAppIdTakesTheLargestIdDispatchReads).
+		{name: "an app ID past the largest int64", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "9223372036854775808" }, err: []string{"appId", "from 1 to 9223372036854775807", "(not echoed)"}},
 		{name: "an invalid app private key secret name", input: "appPrivateKeySecretName", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretName = "Example_Key" }, err: []string{"appPrivateKeySecretName", "DNS subdomain"}},
 		{name: "an invalid app private key secret key", input: "appPrivateKeySecretKey", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretKey = "bad/key" }, err: []string{"appPrivateKeySecretKey", "must match"}},
 		{name: "a verdict App id without the App", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"verdictAppId is given without the GitHub App", "appClientId"}},
@@ -861,6 +876,14 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/" + seed}
 		}},
+		{"a seed in a queue cap's repository", "mergeWindowQueueCaps", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
+		}},
+		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
+			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
+		}},
 		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
 		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
 		{"a seed inside the sign-in domain", "signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = lower + ".example.com" }},
@@ -901,6 +924,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
 		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
+		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
+		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
+		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
+		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)

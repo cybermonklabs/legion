@@ -105,8 +105,6 @@ for tool in go bun python3 psql curl openssl sudo unshare setpriv; do
 done
 sudo -n true 2>/dev/null || { echo "rig: the agent machine's helper needs passwordless sudo" >&2; exit 1; }
 
-# scripts/e2e/lib/rig.sh's bounded waits, held ports and process start and stop: each service
-# logs to $work/logs/<name>.log.
 work="$(mktemp -d /tmp/legion-docs-broker.XXXXXX)"
 evidence=$work
 timeout_hook=
@@ -127,8 +125,6 @@ fail() {
 . "$root/packages/envoy/scripts/lib/exec-env.sh"
 mkdir -p "$work/logs" "$work/bin" "$work/agent"
 
-# What cleanup stops: the pids start_process sets (<name>_pid), Dispatch's port keeper among them,
-# and the helper's own, and the broker's database.
 broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
 broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port=''
 cleanup() {
@@ -160,8 +156,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# --- Binaries: the broker and its local token issuer, and the client and host helper the agent
-# machine runs. ---------------------------------------------------------------------------------
 note "building the broker, dev-oidc-issuer, agent-secrets and agent-secrets-helper"
 (cd "$root/packages/envoy" && CGO_ENABLED=0 go build -o "$work/bin/" ./cmd/dev-oidc-issuer &&
   CGO_ENABLED=0 go build -o "$work/bin/broker" ./cmd/cipherd &&
@@ -284,7 +278,6 @@ cp "$SCRIPT_DIR/agent/bashrc" "$home/.bashrc"
 touch "$home/.hushlogin"
 cp -r "$SCRIPT_DIR/agent/demo" "$home/demo"
 note "starting the agent machine $AGENT_HOST"
-# The helper writes its own pid and start (record_pid_sh, lib/process-tree.sh) before it runs.
 # shellcheck disable=SC2016,SC2154 # the inner sh expands its own positional parameters; record_pid_sh is lib/process-tree.sh's
 start_process agent sudo -n unshare --uts --fork -- env -i PATH="$work/bin:/usr/bin:/bin" \
   AGENT_SECRETS_URL="$broker_url" \

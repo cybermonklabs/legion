@@ -158,16 +158,10 @@ func ValidateRoleToken(token string) error {
 	return nil
 }
 
-// RoleToken is the token of issue's role under the Legion project token project, the one a valid
-// entry carries.
-func RoleToken(project, issue, role string) string {
-	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + role
-}
-
-// RoleTokenParts reads a role token back to the Legion project token and the issue key RoleToken
-// built it from: legion-<legion_project>-<issue lower-cased>-<role> (legionclaim.CutClaimToken),
-// the role one of Legion's six or a role the deployment defines. A token ValidateRoleToken refuses
-// reads as neither.
+// RoleTokenParts reads a role token back to the Legion project token and the issue key
+// legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
+// (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment defines. A
+// token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
@@ -191,7 +185,7 @@ func Validate(entry Entry) error {
 	if !legionclaim.IsRole(entry.Role) {
 		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if want := RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
+	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
 	}
 	if len(entry.Title) > maxTitleBytes {
@@ -249,8 +243,8 @@ func succession(entries []Entry) []Agent {
 }
 
 // issueOrder lists an issue's agents by role, the six in the order of the default steps and then every other role
-// by name, then by role token, then newest first, each role token's replacements derived among its
-// own sessions.
+// by name (legionclaim.CompareRoles), then by role token, then newest first, each role token's
+// replacements derived among its own sessions.
 func issueOrder(entries []Entry) []Agent {
 	byToken := map[string][]Entry{}
 	for _, entry := range entries {
@@ -260,17 +254,9 @@ func issueOrder(entries []Entry) []Agent {
 	for _, sessions := range byToken {
 		agents = append(agents, succession(sessions)...)
 	}
-	// rank is a role's place in legionclaim.Roles, and every role outside the six comes after them.
-	rank := func(role string) int {
-		if i := slices.Index(legionclaim.Roles, role); i >= 0 {
-			return i
-		}
-		return len(legionclaim.Roles)
-	}
 	slices.SortStableFunc(agents, func(a, b Agent) int {
 		return cmp.Or(
-			cmp.Compare(rank(a.Role), rank(b.Role)),
-			cmp.Compare(a.Role, b.Role),
+			legionclaim.CompareRoles(a.Role, b.Role),
 			cmp.Compare(a.RoleToken, b.RoleToken),
 			-oldestFirst(a.LegionAgentEntry, b.LegionAgentEntry),
 		)

@@ -195,7 +195,7 @@ type calloutPublishers struct {
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
 	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
+	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
 	}
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)

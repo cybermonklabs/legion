@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The routes a dashboard press can time are its `/api/v2` routes: `DISPATCH_TIMING_GET_ROUTES` and
+  `DISPATCH_TIMING_POST_ROUTES` name `/api/v2` patterns, and the new `DISPATCH_TIMING_PUT_ROUTES`
+  names an ask's answer, `PUT /api/v2/asks/{id}/state`, which `DISPATCH_TIMING_POST_ROUTES` no
+  longer holds. `DISPATCH_TIMING_V1_ROUTES` keeps the `/api/v1` patterns a page of the release
+  before times, for one release. `contracts.AllowsDispatchTiming`, which `bun run gen:go` writes,
+  grants a timing ID on both versions' routes and on the `PUT`.
+time: 2026-12-06T23:45:00Z
+custom:
+    Issue: INFRA-4771

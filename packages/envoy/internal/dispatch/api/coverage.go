@@ -276,6 +276,15 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 	return markdown, nil, err
 }
 
+// sliceMarkdown is markdown[from:to] held to the string's own bounds: a block range the document
+// read gives lies inside it, and a range that does not answers "" rather than panicking.
+func sliceMarkdown(markdown string, from, to int) string {
+	if from < 0 || to > len(markdown) || from > to {
+		return ""
+	}
+	return markdown[from:to]
+}
+
 // servingCounts is how many `check` and `plan_task` blocks serve one requirement.
 type servingCounts struct {
 	checks    int

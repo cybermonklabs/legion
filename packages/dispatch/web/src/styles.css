@@ -1044,6 +1044,7 @@ html:has([data-issue-page])
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
   width: max-content;
+  min-width: 1em;
   max-width: 24em;
   overflow-wrap: anywhere;
 }

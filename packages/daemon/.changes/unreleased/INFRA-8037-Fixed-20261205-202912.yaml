@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A pod's reviewer whose issue's pull request merged and whose branch was then deleted now starts on the pull request's last head. The shared clone does not hold that head, so the reviewer's role-init fetches it from GitHub into the reviewer's own clone, a partial clone of the shared clone. GitHub can send the head as a pack thin against commits the clone holds, and git must then read each delta base the clone lacks from the shared clone over the file transport, which that fetch refused: such a launch failed every time with `transport 'file' not allowed` and `could not fetch <blob> from promisor remote`. The fetch now allows the file transport beside https, so git reads those bases from the shared clone; a head GitHub does not hold either still refuses the start, naming it.
+time: 2026-12-05T20:29:12Z
+custom:
+  Issue: INFRA-8037

@@ -56,6 +56,7 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
     http.get("/api/v2/issues/:key/decisions", () =>
       Response.json({
         document: null,
+        entries: [],
         items: [],
         limit: 50,
         offset: 0,

@@ -566,6 +566,42 @@ func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 	}
 }
 
+// The retro beside the merge goes on after the merge moves its issue from merging into verifying,
+// where the issue waits for its close, which the retro does not hold: the start of the retro's
+// task that names the run, given again there as the sign-off's start still queued at the merge,
+// reaches the implementer. The outbox's fence of the start (retroHolds) asks
+// record.RetroTaskHolds of the issue as the store holds it, and the issue in verifying at the
+// retro's run takes the task, so the start resumes the implementer an idle release released, in
+// the session it kept, and its claim holds the retro's task as the row's own delivery; once its
+// process is up the task is sent to it, past the send's own fence (the daemon's
+// retroAfterCloseHolds, which asks RetroTaskHolds too). Its control: RetroTaskHolds without
+// verifying, under which the start finishes without acting and the implementer stays released
+// with no task.
+func TestARetroStartReachesTheImplementerWhileTheIssueVerifies(t *testing.T) {
+	t.Parallel()
+	verifying := retroClosedChild()
+	verifying.Phase, verifying.Status = phase.Verifying, "testing"
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), verifying})
+	machine, token := r.claimOf(verifying, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByReleased)
+	run := r.openRetroAfterClose(verifying, token)
+
+	if err := r.runner.execute(r.ctx, retroStart(t, verifying, claim.RoleImplementer, run, 86)); err != nil {
+		t.Fatalf("the retro start while %s verifies = %v, want the implementer resumed with the retro's task", verifying.Key, err)
+	}
+	if got := machine.Claim(); got.LastStartRow != 86 || got.State == supervise.StateSuspended {
+		t.Fatalf("the implementer after the retro start while %s verifies = %s by %s with last start %d, want it resumed by row 86: "+
+			"the retro beside the merge goes on through verifying", verifying.Key, got.State, got.SuspendedBy, got.LastStartRow)
+	}
+	relaunchedInItsSession(t, r.rt, token)
+	heldRetroTask(t, machine, 86, verifying, run)
+
+	bringUp(r.ctx, t, machine, token)
+	_, continueLine, _ := strings.Cut(retroTaskLine(verifying), "\n")
+	if prompts := r.promptsOf(token); len(prompts) != 1 || prompts[0].DeliveryID != "outbox:86" || !strings.Contains(prompts[0].Message, continueLine) {
+		t.Fatalf("the implementer's process was sent %+v, want the retro's task of row 86 once", prompts)
+	}
+}
+
 // A retro_bound row ends the retro after a close it bounds when it comes due (INFRA-5602's P5),
 // as a check_look row ends the look it bounds: it applies the bound's fact through the
 // workflow's handlers, under the event of the issue and the run, so the row run again is a

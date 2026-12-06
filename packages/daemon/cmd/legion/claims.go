@@ -472,10 +472,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 // one. Every other retry resumes the recorded session with fresh budgets, whatever its run of
 // refused turns (supervise's freshSession): a new session is the operator's or the controller's
 // choice, for an agent wedged in a way no budget counts, or a session its provider keeps refusing
-// when a new one would not be. The one exception is a claim held for OpenAI's cyber-policy
-// refusal, whose agent every retry starts in a new session, with the flag or without it and under
-// --failed as under --claim, since its recorded session would send the refused content to OpenAI
-// again.
+// when a new one would not be.
 func claimsRetry(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (this, or --failed)")
 	failed := c.flags.Bool("failed", false, "retry every claim the daemon holds failed")

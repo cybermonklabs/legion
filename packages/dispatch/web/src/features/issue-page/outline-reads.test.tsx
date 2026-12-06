@@ -52,6 +52,7 @@ function bodyReads(held: Held): typeof useOutlineReadsItself {
 /** The reads' answers with no row in them, each as `/api/v2` answers a list: one whole page. */
 const NO_DECISIONS = {
   document: null,
+  entries: [],
   items: [],
   limit: 50,
   offset: 0,

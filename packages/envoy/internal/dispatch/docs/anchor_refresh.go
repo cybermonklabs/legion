@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -206,7 +207,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			*stored = append(*stored, anchor.mark.id)
 		}
 	}
-	asks, err := loadAnchorRefreshedAsks(ctx, tx, storedAskIDs)
+	asks, scopes, err := loadAnchorRefreshedAsks(ctx, tx, storedAskIDs)
 	if err != nil {
 		return err
 	}
@@ -217,7 +218,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	ledger := queueFor(ctx, tx)
 	for index := range changed {
 		anchor := &changed[index]
-		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, comments, actor); err != nil {
+		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, scopes, comments, actor); err != nil {
 			return err
 		}
 		if ledger != nil {
@@ -265,12 +266,15 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 // row with the quote and orphaned flag that update writes. A row the transaction registered with
 // an event of its own (PendingAnchor.Event) prepares it now, in the read phase, and builds it when
 // the write phase reaches it; any other is taken from the rows read by id here, where the refresh
-// is worked out, and given the two fields the update writes.
+// is worked out, and given the two fields the update writes. An ask's event names the ask's scope
+// read with its row (scopes): the document its block is on where it is on one, which is not the
+// anchor's document this refresh rewrites, else that anchor's document.
 func (s *Service) anchorRefreshEvent(
 	ctx context.Context,
 	tx pgx.Tx,
 	anchor changedAnchor,
 	asks map[string]model.Ask,
+	scopes map[string]string,
 	comments map[string]model.CommentEventPayload,
 	actor model.Actor,
 ) (func() (model.Event, error), error) {
@@ -293,7 +297,7 @@ func (s *Service) anchorRefreshEvent(
 			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Type:    "ask.anchor_refreshed",
 			Actor:   actor,
-			Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopes[ask.ID]),
 		}
 	} else {
 		payload := comments[anchor.mark.id]
@@ -309,22 +313,25 @@ func (s *Service) anchorRefreshEvent(
 }
 
 // loadAnchorRefreshedAsks reads each ask of ids as its refresh event carries it, by id, in one
-// read of the rows and one of their opened events. Every id must name an ask.
-func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, error) {
+// read of the rows and one of their opened events, and each one's scope, read with its row
+// (refs.AskScopeColumn). Every id must name an ask.
+func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, map[string]string, error) {
 	asks := make(map[string]model.Ask, len(ids))
+	scopes := make(map[string]string, len(ids))
 	if len(ids) == 0 {
-		return asks, nil
+		return asks, scopes, nil
 	}
 	rows, err := tx.Query(ctx, `
 		select `+AskColumns+`, ba.id::text, ba.slug, ba.is_primary,
-			aa.project_key, aa.slug, aa.name, aa.is_primary
+			aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
 		from asks a
 		left join artifacts ba on ba.id = a.block_artifact_id
 		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
+		`+refs.AskScopeJoin("a", "sp")+`
 		where a.id = any($1::uuid[])
 	`, ids)
 	if err != nil {
-		return nil, fmt.Errorf("load refreshed asks: %w", err)
+		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -332,9 +339,10 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 		var blockArtifactPrimary *bool
 		var anchorProject, anchorSlug, anchorName *string
 		var anchorPrimary *bool
-		ask, err := ScanAsk(rows, &blockArtifactID, &blockArtifactSlug, &blockArtifactPrimary, &anchorProject, &anchorSlug, &anchorName, &anchorPrimary)
+		var scope *string
+		ask, err := ScanAsk(rows, &blockArtifactID, &blockArtifactSlug, &blockArtifactPrimary, &anchorProject, &anchorSlug, &anchorName, &anchorPrimary, &scope)
 		if err != nil {
-			return nil, fmt.Errorf("load refreshed asks: %w", err)
+			return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 		}
 		if blockArtifactID != nil {
 			ask.BlockArtifact = &model.AskBlockArtifact{
@@ -347,30 +355,33 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 			}
 		}
 		asks[ask.ID] = ask
+		if scope != nil {
+			scopes[ask.ID] = *scope
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load refreshed asks: %w", err)
+		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 	}
 	rows.Close()
 	for _, id := range ids {
 		if _, found := asks[id]; !found {
-			return nil, fmt.Errorf("load refreshed ask %q: %w", id, pgx.ErrNoRows)
+			return nil, nil, fmt.Errorf("load refreshed ask %q: %w", id, pgx.ErrNoRows)
 		}
 	}
 	openedEventIDs, err := events.OpenedEventIDs(ctx, tx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("load refreshed asks' opened events: %w", err)
+		return nil, nil, fmt.Errorf("load refreshed asks' opened events: %w", err)
 	}
 	for _, id := range ids {
 		openedEventID, ok := openedEventIDs[id]
 		if !ok {
-			return nil, fmt.Errorf("load refreshed ask %q opened event: ask has no event", id)
+			return nil, nil, fmt.Errorf("load refreshed ask %q opened event: ask has no event", id)
 		}
 		ask := asks[id]
 		ask.OpenedEventID = &openedEventID
 		asks[id] = ask
 	}
-	return asks, nil
+	return asks, scopes, nil
 }
 
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {

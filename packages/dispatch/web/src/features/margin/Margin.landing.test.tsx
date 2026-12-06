@@ -818,7 +818,8 @@ test("a press in the document takes over once the document has reported an empty
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   // The spec's margin reads the issue's decisions, which this issue has none of.
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    document: `dispatch://${issue.key}/artifact/decisions-md`,
+    document: null,
+    entries: [],
     items: [],
     limit: 50,
     offset: 0,

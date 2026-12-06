@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // The live-heap reading of a cold edit, which TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound
@@ -92,11 +93,13 @@ func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
 	t.Helper()
 	release := p.holdBlockIndexLease(t)
 	defer release()
-	idle, opened := p.collect(t)
+	// The window opens once the lease is held (requireNoBlockIndexPass).
+	opened := time.Now()
+	idle, offset := p.collect(t)
 	during()
 	last, _ := p.collect(t)
-	window := p.outputFrom(opened)
-	requireNoBlockIndexPass(t, window)
+	window := p.outputFrom(offset)
+	requireNoBlockIndexPass(t, window, opened)
 	held := max(idle.live, last.live)
 	next := idle.number + 1
 	for _, cycle := range collections(t, window) {

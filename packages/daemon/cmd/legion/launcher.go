@@ -93,7 +93,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr))
 	return cmd
 }
 
@@ -208,6 +208,67 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] --reviews-dir <dir> --clone <dir> --status-fd <n> -- <git argv…> (the init of the namespaces the git lock sweep's pack runs git in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+
+// newPackRefsCommand is `legion launcher pack-refs`, the launcher's fourth hidden subcommand: the
+// init of the user, mount, PID and IPC namespaces, or in a microVM pod the user, mount and IPC
+// namespaces, the git lock sweep's pack of the clone's loose refs runs git in, built over the
+// cover a role's namespace is built over, where every path a role's namespace covers — the roles
+// directory with every role's credentials among them, and the pod's shared config home — and the
+// volume's reviews directory (--reviews-dir) are each an empty filesystem of its own, and git runs
+// in the role's own unprivileged user namespace nested in it, so a link a role planted in the
+// clone reaches no file the role could not read itself and writes no reviewer's clone, and git can
+// neither unmount nor remount a cover (launcher.PackRefs). It starts git, the argv after --, as
+// its child in the clone, passes the stop's signals on to it, and reports git's own wait status on
+// the launcher's pipe, --status-fd. git's output is stdout and stderr as this process was given
+// them, which the launcher reads. --microvm tells it the pod runs in a GKE Sandbox microVM, which
+// changes its namespaces' cover at /proc and the check below, as it does the workspace read's.
+//
+// Run by hand in the container it refuses before it starts anything: it is not the init of a PID
+// namespace of its own, or, with --microvm, its user namespace is not the one-uid namespace the
+// launcher's clone makes. Every refusal, its usage's included, is a failure before git started, so
+// it exits launcher.PackRefsSetupFailedExit, the one status the launcher reads as a pack that did
+// not start. Its own lines pass the URL rule; git's output reaches the launcher as written.
+func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
+	own := redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(packRefsUsage, "usage: legion launcher "),
+		Short:  "the init of the namespaces the git lock sweep's pack runs git in (the launcher runs it, never a person)",
+		Hidden: true,
+	}
+	flags := cmd.Flags()
+	// The same registration role-init, the deleter and the workspace read make, so the pack's
+	// namespace is told the cover whole, and the pod's sandbox by the one name they are told it by.
+	cover := launcher.RoleCoverFlags(flags)
+	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	reviews := flags.String("reviews-dir", "", "the volume's reviews directory to cover, an absolute path")
+	clone := flags.String("clone", "", "the clone git runs in, an absolute path")
+	statusFD := flags.Int("status-fd", 0, "the descriptor to report git's own wait status on")
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		fmt.Fprintf(own, "legion launcher pack-refs: %v\n%s\n", err, packRefsUsage)
+		return exitCode(launcher.PackRefsSetupFailedExit)
+	})
+	cmd.RunE = runs(func(_ context.Context, args []string) int {
+		argv, err := afterDash(cmd, args)
+		if err != nil || len(argv) == 0 {
+			if err != nil {
+				fmt.Fprintf(own, "legion launcher pack-refs: %v\n", err)
+			}
+			fmt.Fprintln(own, packRefsUsage)
+			return launcher.PackRefsSetupFailedExit
+		}
+		if err := launcher.PackRefs(launcher.PackRefsConfig{
+			RoleCover: cover(), ReviewsDir: *reviews, Clone: *clone, StatusFD: *statusFD,
+			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
+		}); err != nil {
+			fmt.Fprintln(own, err)
+			return launcher.PackRefsSetupFailedExit
 		}
 		return 0
 	})

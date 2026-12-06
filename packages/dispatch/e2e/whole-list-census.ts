@@ -42,6 +42,8 @@ export const DRIVER_INSTANT_READS = {
   },
   // A message thread's root and each of its replies, whose bodies a row of the suite reads.
   listIssueMessages: { drawn: ["body", "replies/*/body"], route: "/api/v2/issues/{key}/messages" },
+  // The project's own documents, of which a row of the suite reads the id, name and kind.
+  listProjectArtifacts: { drawn: [], route: "/api/v2/projects/{key}/artifacts" },
   // A row of the suite reads what a session was sent (`kind`, `id`, `text`), not the question of
   // the ask an answer is of, which is all a cut leaves out of a row.
   listSessionAnswers: { drawn: [], route: "/api/v2/agents/{session_id}/answers" },

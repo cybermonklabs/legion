@@ -182,8 +182,8 @@ var readsWithoutAViewer = map[string]string{
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
-	"DocumentCopiedFrom": serverWork + " - settlement's claimCopies reads the copied_from each block node of its document holds, " +
-		"to retract it from a block that is no longer an ask copy",
+	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
+	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
 	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
@@ -218,21 +218,26 @@ var readsWithoutAViewer = map[string]string{
 		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
 		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
 		"lines already carry, and nothing of any other node",
-	"OwedItemBlocks": serverWork,
+	"OwedItemBlocks":  serverWork,
+	"OwedQueue.Count": serverWork + " - each pass of the forms drain counts what its queue still owes, for its log line and to end the bootstrap queue's drain",
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
 	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanDecisionNodes":  serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
 	"PlanItemIfOwed":     serverWork + " - a write's read phase plans the index an item it writes beside is owed",
+	"PlanOpenedAskTies":  serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",
 	"PlanReplace":        serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"QueueAskPartIDs":    nodeDetail,
 	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
 	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
 	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
-	"RecordExcerpts":     serverWork,
-	"RemovedBlockNode":   nodeDetail,
-	"ScopeSources":       serverWork,
-	"SourceText":         serverWork,
-	"StillOwed":          serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
+		"of the map for its reader put there",
+	"RecordExcerpts":   serverWork,
+	"RemovedBlockNode": nodeDetail,
+	"ScopeSources":     serverWork,
+	"SourceText":       serverWork,
+	"StillOwed":        serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
@@ -548,9 +553,21 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	// QuestionMap reads a document's own map; the copies it leaves pending are read by
+	// QuestionMapCopies, here over one copy of an ask, the statement it sends for one.
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
-			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
+			return err
+		})
+	})
+	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
+		record("QuestionMapCopies", "QuestionMapCopies of a map holding one copy", func() error {
+			_, err := QuestionMapCopies(ctx, recorder, who, QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			})
 			return err
 		})
 	})
@@ -606,7 +623,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))
-	_, _, write, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{})
+	_, _, write, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil {
 		t.Fatalf("index the linked document: %v", err)
 	}

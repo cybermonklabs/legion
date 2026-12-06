@@ -119,6 +119,7 @@ function answerReads() {
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       document: null,
+      entries: [],
       items: [],
       limit: 50,
       offset: 0,

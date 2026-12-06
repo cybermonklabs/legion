@@ -48,13 +48,13 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 // architectStalls reads the three arms over the architect of every root of read, in the order
 // the holders are read and, for each root, in the order a controller is told them: the architect
 // took nothing, its claim cannot be reached, the root is slow before its gate. The domain is the
-// selection's (readSlotHolders): a root holding a slot, a root in accepting, retro or merging and a root
-// released for a wait alike. A root in accepting, retro or merging holds no slot since
-// cybermonklabs/legion#3573, and a root waiting on another issue holds none since
-// cybermonklabs/legion#3715, so the first two arms read each of them here as they read it while
-// it held one. The third reads a root at admitted with no step of its design gate registered
-// alone, whose slot gives it the admission time its bound is weighed from; a root at admitted is
-// released for a wait only once its gate has opened, so the third holds for no released root.
+// selection's (readSlotHolders): a root holding a slot, a root in a phase that keeps none and a
+// root released for a wait alike. In accepting, retro or merging the effective review approval
+// of the root's head must bind a slot for it to keep one (record.SlotRule.KeepsSlotAt). The first
+// two arms read roots with no slot as they read the holders. The third reads a root at admitted
+// with no step of its design gate registered, whose slot gives it the admission time its bound
+// is weighed from. A root at admitted gives its slot back for a wait only once its gate has
+// opened, so the third arm holds for no released root.
 // sent names the roots whose architect start this pass wrote (resumeSlottedWorkers), which the
 // second arm reads; the sweep's gate and the state pass none, since the gate asks only where the
 // pass would send nothing (OwesEntryWork) and the state reads what the passes before it

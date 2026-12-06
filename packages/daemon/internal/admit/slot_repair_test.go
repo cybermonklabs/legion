@@ -341,11 +341,10 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 //
 // Each row reads its slot as well, because two of the four it passes over are answered by the
 // pass before the repair ever reads them: no slot of a member of a lingering tree survives the
-// pass's own release of the slots an issue no longer needs (record.NeedsSlot), and no slot of
-// an issue standing in accepting survives it either, since accepting keeps none
-// (record.KeepsSlot). Each row's guard stands behind the release, so what those two read is
-// the pass's answer rather than the guard; the architect's row is passed over by the repair's
-// own skip of the role whatever its slot says.
+// pass's own release of the slots an issue no longer needs (record.NeedsSlot), and the member
+// in accepting loses its slot because it has no live binding (record.KeepsSlot). Each row's
+// guard stands behind the release, so those two read the pass's answer rather than the guard.
+// The repair skips the architect's row because of its role, whatever its slot says.
 //
 // The repair of a start that can no longer act (finishFencedStarts) ends an owed start row
 // written before its worker was stopped, because the row's only effect when a slot came would be

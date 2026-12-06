@@ -54,8 +54,23 @@ const (
 // comment says why it may never be http.DefaultClient. Its dial, name resolution included, is
 // bounded by ProbeTimeout: a machine that has a metadata server reaches it on its own link at
 // once, and a laptop whose resolver or network holds the metadata server's name learns within
-// that bound that it has none, whichever read asked.
-var client = &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: ProbeTimeout}).DialContext}}
+// that bound that it has none, whichever read asked. A dial that succeeded keeps its connection
+// once that bound ends, as net.Dialer's Timeout does.
+var client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+	defer cancel()
+	return dial(ctx, network, address)
+}}}
+
+// dial is the dialer client's transport calls under ProbeTimeout: a net.Dialer's. Only a test of
+// this package replaces it, with a dial that waits for its context to end, so the bound's end is
+// read on that test's clock and not off how a machine routes an address no network answers.
+var dial = (&net.Dialer{}).DialContext
+
+// expiryClock is the clock an access token's expiry is read from (metadataTokenSource): the moment
+// the token was asked for, plus the lifetime its answer gives. It is the wall clock, which
+// oauth2.Token.Valid compares Expiry with, and only a test of this package replaces it.
+var expiryClock clock.Clock = clock.Real()
 
 // tokenURL is the identity-token URL for audience, honouring MetadataHostVar.
 func tokenURL(audience string) string {
@@ -196,8 +211,8 @@ func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 func AccessTokenSource() oauth2.TokenSource { return AccessTokenSourceOn(clock.Real()) }
 
 // AccessTokenSourceOn is AccessTokenSource with each token read's TokenTimeout on clk, as ProbeOn
-// is Probe with its bound on clk. A token's expiry stays on the wall clock, which
-// oauth2.Token.Valid reads it against.
+// is Probe with its bound on clk. A token's expiry is read on expiryClock, never on clk: it stays
+// on the wall clock, which oauth2.Token.Valid reads it against.
 func AccessTokenSourceOn(clk clock.Clock) oauth2.TokenSource { return metadataTokenSource{clk: clk} }
 
 // metadataTokenSource is AccessTokenSourceOn's oauth2.TokenSource, whose reads' bound runs on clk.
@@ -218,8 +233,8 @@ func (s metadataTokenSource) Token() (*oauth2.Token, error) {
 		return nil, fmt.Errorf("ask %s: %w", at, redact.Class(err))
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
-	// The wall clock, not s.clk: oauth2.Token.Valid compares Expiry with time.Now.
-	asked := time.Now()
+	// expiryClock, not s.clk: oauth2.Token.Valid compares Expiry with time.Now.
+	asked := expiryClock.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s could not be reached: %w", ErrNoMetadataServer, at, redact.Class(err))

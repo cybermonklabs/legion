@@ -76,11 +76,6 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // keeps every entry in one of the two. That any of them still takes or holds it is read off no
 // entry here.
 var itemRowWriters = map[string]map[string]string{
-	"cmd/dispatch-seed/write_deliveries.go": {
-		"transitionAsk": "the ask's owner lock, which its one caller holds: the delivery batch " +
-			"takes the owner lock of every ask it answers or declines before any other statement " +
-			"(writeDeliveries, store.LockOwners, through seedRun.askOwner)",
-	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
@@ -150,8 +145,9 @@ var itemRowWriters = map[string]map[string]string{
 		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
 			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
 			"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
-			"(docs.WriteRestoredAsks, under api's lockIssue), and the approval carry and " +
-			"settlement's restore of a retracted ask (lockArtifactOwner)",
+			"(docs.WriteRestoredAsks, under api's lockIssue), the approval carry and " +
+			"settlement's restore of a retracted ask (lockArtifactOwner), and the seed's delivery " +
+			"batch (cmd/dispatch-seed's writeDeliveries, store.LockOwners)",
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
 		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
@@ -176,6 +172,10 @@ var itemRowWriters = map[string]map[string]string{
 			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
 			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
 			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
+			"transaction it opens (restoreIssueDecisions, lockArtifactOwner)",
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
@@ -260,19 +260,23 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
 	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
-// cursorFillException is why a boot fill's batch (store's cursorFill.batch) is on the census with
+// cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
-// the fill names at run time (cursorFill.table), which is the shape this scan cannot read
-// (unspelledTableWrites), and that table is priority_members_fill or issue_resolved_fill, no item
-// row. The batch's other write is the recompute (priority_members_recompute,
-// issue_resolved_recompute), which writes priority_members or issue_resolved, no item row either,
-// so there is no owner lock for the batch to take. The locks it takes are priority_members_lock,
-// the advisory lock both projections' triggers take, and its progress row's, for the length of
-// the batch.
+// the fill names at run time (CursorFill.table), which is the shape this scan cannot read
+// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill or
+// issue_resolved_fill, no item row. The batch's other writes are the fill's own statements over its
+// issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
+// fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
+// issue is gone, which write priority_members or issue_resolved, no item row either, so there is
+// no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
+// progress row's, for the length of the batch.
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
-	"(priority_members_fill or issue_resolved_fill), no item row, and the batch's other write is " +
-	"the recompute (priority_members_recompute, issue_resolved_recompute), which writes " +
-	"priority_members or issue_resolved, no item row either"
+	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
+	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
+	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
+	"batch's delete of the rows whose issue is gone), which write priority_members or " +
+	"issue_resolved, no item row either"
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
@@ -415,15 +419,6 @@ const itemRowCallersTransaction = "runs inside another writer's transaction, whi
 	"it, or the block-index tick - and then telling the callee's statement from its caller's, " +
 	"which one call on one backend does not tell"
 
-// itemRowSeedDeliveryBatch is why the seed's answer or decline of an ask (transitionAsk) has no row
-// of the lock table: it writes inside the transaction of the delivery batch that calls it
-// (writeDeliveries), which takes the ask's owner lock before any other statement, and the seed's
-// own lock-step test, not the lock table, follows that batch.
-const itemRowSeedDeliveryBatch = "writes inside a transaction its caller opened and locked: the " +
-	"seed's delivery batch takes the owner lock of every ask it answers or declines before any " +
-	"other statement (writeDeliveries, store.LockOwners), and cmd/dispatch-seed's own lock-step " +
-	"test follows that batch (TestTheSeedsDeliveryWriteTakesTheStoreLockOrder)"
-
 // itemRowNoOwnerLock is why a writer that takes no owner lock has no row: there is nothing for it
 // to wait for, and the census entry says why it takes none.
 const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entry's exception: " +
@@ -438,7 +433,6 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
 	// Writers whose statements run in a transaction some other writer opened and locked.
-	"cmd/dispatch-seed/write_deliveries.go":    {"transitionAsk": itemRowSeedDeliveryBatch},
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
 	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},
@@ -447,6 +441,11 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/docs/ask_blocks.go": {
 		"createAskBlock":     itemRowCallersTransaction,
 		"reconcileAskBlocks": itemRowCallersTransaction,
+	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +
+			"request makes; its lock-step driver holds the restore behind the issue's owner lock " +
+			"(docs' TestTheDecisionsStepsWritersTakeTheStoreLockOrder)",
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "a boot pass of graphcensus.Backfill, no request's; its lock-step test " +

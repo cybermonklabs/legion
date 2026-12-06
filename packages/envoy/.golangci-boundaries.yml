@@ -1,0 +1,259 @@
+# golangci-lint's configuration for the boundaries of this module's code. The lint job's step
+# "Dispatch reaches Envoy through public packages" (.github/workflows/ci-job-lint.yaml) runs it from
+# this directory, with the golangci-lint that GolangciVersion in
+# tools/quality/internal/tools/golangci.go pins:
+#
+#   golangci-lint run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...
+#
+# Any finding fails the step, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
+# Envoy through public packages"). The root .golangci.yml is the quality report's, which only
+# reports; this file is the one that blocks.
+#
+# Its one rule set so far: Dispatch's server (internal/dispatch and cmd/dispatch, not
+# cmd/dispatch-seed) imports no package under internal/ but its own and those of the allow list
+# below, and uses none of the bus client's raw NATS handles. A file that imports a denied package
+# or uses a raw handle is excluded, under linters.exclusions.rules, by its path and by a text that
+# names only those packages or those handles, with the issue that removes them: a new denied
+# import or a new raw handle in an excluded file fails the step as it does in any other. Each pull
+# request that removes one of a file's packages or handles takes it out of that text, and deletes
+# the exclusion with the last one; golangci-lint warns of an exclusion that no finding matches
+# (warn-unused below). Other rule sets can be added to this file beside this one.
+#
+# Each rule names its own files here, not through the step's package patterns alone: a later
+# change can widen those patterns to more of Dispatch's packages and add rules of its own, and a
+# rule must keep to its files whatever packages the step loads. That holds for the _test.go files
+# too: the two rules here leave them out by their own file lists, depguard's files and
+# forbidigo's two scope exclusions below, so a later rule set that turns run.tests on keeps them
+# out of these two.
+version: "2"
+
+run:
+  # The exclusion paths below are relative to this file's directory, packages/envoy.
+  relative-path-mode: cfg
+  # false keeps the step from loading and type-checking the _test.go files while no rule reads
+  # them. A rule set that reads test files turns it on; each rule below leaves them out by its own
+  # file list either way.
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - forbidigo
+  settings:
+    depguard:
+      rules:
+        dispatch-reaches-envoy-through-public-packages:
+          # lax: an import is refused when it matches a deny entry and no allow entry longer than
+          # that deny entry. So each allow entry below, longer than the deny prefix, wins over it,
+          # and what is not under internal/ (the standard library, third-party modules,
+          # listenerwire and the module's other public packages) stays allowed. original would
+          # let the deny prefix win over every allow entry, and strict would refuse every import
+          # the allow list does not name.
+          list-mode: lax
+          # The rule's files: those under internal/dispatch/ and cmd/dispatch/ (which does not
+          # reach cmd/dispatch-seed), whatever packages the step loads, less the _test.go files.
+          files:
+            - "**/internal/dispatch/**"
+            - "**/cmd/dispatch/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal
+              desc: Dispatch reaches Envoy only through its public packages (dispatch://INFRA-7180)
+          # An entry ending in $ allows that package alone, and one ending in / the packages under
+          # it. A bare prefix would allow more than it names: internal/cipher would allow
+          # internal/cipherclient, and internal/clock internal/clock/clocktest.
+          allow:
+            - github.com/sjawhar/envoy/internal/dispatch/ # Dispatch: its own packages
+            - github.com/sjawhar/envoy/internal/contracts$ # the contracts kit, dispatch://INFRA-6472: shared generated contracts, until dispatch://INFRA-7099 and dispatch://INFRA-7100 publish Envoy's wire
+            - github.com/sjawhar/envoy/internal/cipher/ # Cipher, dispatch://INFRA-6724: not Envoy's
+            - github.com/sjawhar/envoy/internal/ciphertoken$ # Cipher, dispatch://INFRA-6724: not Envoy's
+            - github.com/sjawhar/envoy/internal/buildversion$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/nettimeout$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/clock$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/metrics$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/pglisten$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/pgmigrate$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/redact$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/fold$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/oidc$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/principal$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/redirects$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/weborigin$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/githubappjwt$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/googleidentity$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/serverwait$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            # The test kits are on the list because 14 files of Dispatch's test helper packages
+            # that are not _test.go files import them: agentstream/agentstreamtest/agentstreamtest.go,
+            # benchtime/buffers.go, docs/docstest/docstest.go,
+            # githubapp/githubapptest/request_timeout.go, mergewindow/mergewindowtest/harness.go,
+            # seven of store/storetest and two of textversions/textversionstest.
+            - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/logtest$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/testpg/testdb$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/explaintest$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/clock/clocktest$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/githubtest$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/testnats$ # shared test kit: only Dispatch's test helper packages import it
+    forbidigo:
+      # With type information forbidigo reads a selector as <package name>.<type>.<name>, a
+      # pointer taken off, beside the package's import path, so the pattern names bus.Client's
+      # methods and field alone: a Conn of net.Conn or of pgx.Conn stays allowed. Each of the five
+      # gives its caller the raw NATS connection or JetStream context: JS, Connection and the
+      # field Conn return it, and AddReconnectHook (internal/bus/recovery.go) and ConfirmMarkedBy
+      # (internal/bus/sever.go) hand it to the callback they take. forbidigo has no list of
+      # files: the first two exclusion rules below give this rule the depguard rule's.
+      analyze-types: true
+      forbid:
+        - pattern: ^bus\.Client\.(JS|Connection|Conn|AddReconnectHook|ConfirmMarkedBy)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles (dispatch://INFRA-7180)
+  exclusions:
+    # A file's exclusion is one rule per linter: its path, and a text that names only the
+    # packages it imports (depguard's finding, "import '<package>' is not allowed ...") or the
+    # handles it uses (forbidigo's, "use of `<selector>` forbidden ..."), so any other denied
+    # import or raw handle in that file is still a finding. An exclusion that no finding matches
+    # excludes what its file no longer holds: the pull request that made it so deletes it. The
+    # two scope rules first below are no such exclusion.
+    warn-unused: true
+    rules:
+      # The forbidigo rule's files, those of the depguard rule: these two drop each of its
+      # findings, named by its message, outside internal/dispatch/ and cmd/dispatch/ (which does
+      # not reach cmd/dispatch-seed), and in a _test.go file. A forbidigo rule added later, with a
+      # message of its own, keeps its own files. While the step reads only Dispatch's server, the
+      # first matches no finding, and while run.tests is false the second matches none either:
+      # golangci-lint's warning that each is unused says nothing stale.
+      - linters: [forbidigo]
+        text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
+        path-except: ^(internal/dispatch|cmd/dispatch)/
+      - linters: [forbidigo]
+        text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
+        path: _test\.go$
+      # dispatch://INFRA-7179 deletes cireconcile, the redeliver sweep and the window's cistore
+      # reads.
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus, cistore and envconf: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore|envconf)'
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7179
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection|JS)`
+      - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS|Conn)`
+      - path: ^internal/dispatch/cireconcile/cireconcile\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/cireconcile/heads\.go$ # bus and cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      - path: ^internal/dispatch/cireconcile/verify\.go$ # bus: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/redeliver/index\.go$ # kvwatch: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(kvwatch)'
+      - path: ^internal/dispatch/redeliver/state\.go$ # bus and kvwatch: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|kvwatch)'
+      - path: ^internal/dispatch/redeliver/sweep\.go$ # bus: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/window_facts\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/window_reconcile\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
+      # subscriber route onto the filtered queries.
+      - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
+      - path: ^internal/dispatch/outbox/role\.go$ # roles, session and bus: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles|session)'
+      - path: ^internal/dispatch/outbox/role_expiry_notices\.go$ # roles and bus: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
+      # A file with an import of each kind: dispatch://INFRA-7347 removes the one, and
+      # dispatch://INFRA-7349 the other.
+      - path: ^cmd/dispatch/main\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|envconf|roles)'
+      - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
+      # dispatch://INFRA-7349 moves every other bus import and raw handle onto the bus operations
+      # Envoy publishes.
+      - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/api/message_delivery\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/api/message_queue_publish\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable\.go$ # bus.Client's JS(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
+      - path: ^internal/dispatch/delivery/held_durable_export\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake_delivery\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake_delivery\.go$ # bus.Client's Connection(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection)`
+      - path: ^internal/dispatch/delivery/intake_tuning\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intakes\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/jobs\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus.Client's JS(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
+      - path: ^internal/dispatch/legion/intake\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/batch\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/mentions\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/send_answer\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+
+issues:
+  # A capped list would name fewer of a change's findings than it holds.
+  max-issues-per-linter: 0
+  max-same-issues: 0

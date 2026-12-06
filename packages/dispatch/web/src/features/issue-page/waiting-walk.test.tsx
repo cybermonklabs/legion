@@ -27,6 +27,7 @@ import handoffsBody from "../dashboard/fixtures/handoffs-v2.json";
 import issueBody from "../dashboard/fixtures/issue-v2.json";
 import myRepliesBody from "../dashboard/fixtures/my-replies-v2.json";
 import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
+import { decisionBlockId } from "../decision-card/change-anchor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
@@ -103,13 +104,11 @@ function six(): Store {
     ask.kind === "question" && ask.waiting_on === "human" && ask.waiting_on_person === READER;
   const kept = store.asks.find(mine);
   store.asks = store.asks.filter((ask) => !mine(ask) || ask.id === kept?.id);
-  const reviewed = itemsOf(store).flatMap((item) =>
-    item.kind === "decision" ? [item.decision.block_id] : []
-  );
+  const reviewed = itemsOf(store).flatMap((item) => (item.kind === "decision" ? [item.id] : []));
   store.decisions = {
     ...store.decisions,
-    items: store.decisions.items.filter(
-      (decision) => !reviewed.slice(1).includes(decision.block_id)
+    entries: (store.decisions.entries ?? []).filter(
+      (decision) => !reviewed.slice(1).includes(decisionBlockId(decision) ?? decision.node.id)
     ),
   };
   const kinds = itemsOf(store).map((item) => item.kind);
@@ -128,7 +127,7 @@ function six(): Store {
 function nothing(): Store {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, items: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, items: [] };
   store.issue = {
     ...store.issue,
@@ -350,7 +349,9 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
     case "decision":
       store.decisions = {
         ...store.decisions,
-        items: store.decisions.items.filter((decision) => decision.block_id !== item.id),
+        entries: (store.decisions.entries ?? []).filter(
+          (decision) => (decisionBlockId(decision) ?? decision.node.id) !== item.id
+        ),
       };
       return refresh(client, ["decisions", KEY]);
     case "thread":

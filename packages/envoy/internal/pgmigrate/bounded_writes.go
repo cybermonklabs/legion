@@ -204,11 +204,23 @@ type reviewedTrigger struct {
 // (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by bounded writes alone, and
 // the census admits it above the limit only beside them. Both run block_schema_changed, as
 // 20261109051232_graph_supertags created it and no later migration replaced it.
+//
+// The other three are the question map's (20261203165018_question_map_revisions): one trigger for
+// each write of a node, all running graph_nodes_question_revisions, which moves the kept revisions a
+// question-map poll answers 304 from. Each runs only for a node reserved for its author (or made
+// so, or no longer so) whose kind is artifact, ask, comment or message, so a bounded write of
+// supertag, attribute or any other node runs none of them.
 var reviewedTriggers = []reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_removed",
 		bounded: "it runs, after a delete of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
+	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_inserted",
+		bounded: "it runs, after an insert of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (for an artifact node the artifacts row whose ref_key is the node's id, through artifacts_ref_key_key; for an ask, comment or message node the row whose id::text is the node's id, through asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index (a probe of one entry, then the key's first 16 rows, locked without waiting) and deletes at most 16 and inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
+	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_changed",
+		bounded: "it runs, after an update of a node whose visibility changes, or whose made_by changes while either side is reserved for its author, and whose kind is artifact, ask, comment or message on either side (its when clause), graph_nodes_question_revisions, which reads one row of the node's own thing by a unique key for each of the node's sides (two only where an update of the primary key names another kind or id: artifacts_ref_key_key, asks_id_text, comments_id_text, messages_id_text) and bumps at most four keys for each side, eight in all, by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
+	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_deleted",
+		bounded: "it runs, after a delete of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (artifacts_ref_key_key, asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
 }
 
 // ReviewedTriggerNames is the names of the enabled triggers of table that reviewedTriggers holds,

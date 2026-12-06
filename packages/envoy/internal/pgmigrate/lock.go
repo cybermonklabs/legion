@@ -80,6 +80,36 @@ const FirstLockTimeout = 2 * time.Second
 // packages/envoy/infra/gcp/dispatch_kube.go), and the kubelet then restarts the pod.
 const IndexBuildLockTimeout = 5 * time.Minute
 
+// IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
+// concurrent index build runs with (ExecNonTransactional), set for its session alone and given
+// back after it. A build reads the server's setting otherwise, and production's Cloud SQL instance
+// holds the default, 64 MB (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt). An HNSW
+// build keeps its graph in that memory: a graph past it goes on to insert each further vector into
+// the index on disk, which pgvector warns "takes significantly more time". Each vector of 1,536
+// dimensions is about 6.5 kB of graph, so 64 MB holds about 9,800 of them, and the per-kind meaning
+// indexes of dispatch://INFRA-6601 hold 21,947 to 75,079 (production's counts on 2026-12-06). On
+// PostgreSQL 18.6 with pgvector 0.8.7, a build over 75,000 random vectors of 1,536 dimensions with
+// two parallel maintenance workers took 10 min 51 s at 64 MB and 2 min 56 s at 1 GB, and with
+// none took 2 min 51 s at 1 GB.
+// The build takes this or the session's own maintenance_work_mem, whichever is larger, so an
+// operator's larger setting stands. It runs with no parallel maintenance worker: a parallel HNSW
+// build asks the host for one dynamic shared memory segment of nearly the whole allotment
+// (pgvector's HnswBeginParallel), and a container holds /dev/shm to 64 MB by default, so a server
+// in one refused a 1 GB segment ("could not resize shared memory segment ... No space left on
+// device", a review's probe on PostgreSQL 18.6 and pgvector 0.8.7), where a serial build keeps its
+// graph in the backend's own memory and asks the host for nothing (cmd/dispatch-seed's
+// hnswBuildSettings says the same). Serial cost nothing measurable: the 75,000-vector build above
+// took 2 min 51 s serial and 2 min 56 s with two workers. A build runs one at a time under the
+// runner's advisory lock, so this is the one maintenance allotment a boot adds to the server.
+const IndexBuildMaintenanceWorkMem = "1GB"
+
+// indexBuildMemory sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
+// own maintenance_work_mem, whichever is larger, and to no parallel maintenance worker.
+const indexBuildMemory = `select set_config('maintenance_work_mem',
+         case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
+              then current_setting('maintenance_work_mem') else $1 end, false),
+       set_config('max_parallel_maintenance_workers', '0', false)`
+
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
 // which run together on a context of their own once the diagnosis is done: the diagnosis's own
 // context may have run out, and the one left by taking its cancellation off (context.WithoutCancel

@@ -1032,6 +1032,7 @@ function slotClient({
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
     ...emptyPage,
     document: null,
+    entries: [],
     open_questions: [],
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);

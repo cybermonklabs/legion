@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import type { ArtifactV2, Decision, DisplayTree, IssueDecisionsV2 } from "../../api/types";
+import type { ArtifactV2, DecisionEntry, DisplayTree, IssueDecisionsV2 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -36,6 +36,7 @@ import {
   anchorQuote,
   type ChangeAnchor,
   changeCommentInput,
+  decisionBlockId,
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
@@ -111,7 +112,7 @@ function keepFocusOnRow(control: HTMLElement): void {
 }
 
 /**
- * Each decision's Change the reader has open, by the decision's own address (`Decision.ref`),
+ * Each decision's Change the reader has open, by the decision's own address (`DecisionEntry.ref`),
  * with the words typed in it so far: `""` for a form opened with nothing typed yet, and no entry
  * for a Change that is closed, or whose words are out or landed. A row's body closes once the focus
  * leaves the rows, and Keep and Change go with it; held here, above the rows, the open form and
@@ -138,12 +139,13 @@ export function ChangeDraftsProvider({ children }: { children: ReactNode }): Rea
  * the focused row's and a row the reader pinned open, so the page offers one Keep and one
  * Change at a time, on the decision in front of the reader.
  *
- * Both writes are the ones that tab made, unchanged: Keep is the issue's
- * `PUT /api/v2/issues/{key}/decisions/{block_id}/state` to `kept`, carrying the sum of the text
+ * Both writes are the ones that tab made: Keep is the decision's state to `kept`, through the
+ * document the decisions read names for it (`api.keepDecision`), carrying the sum of the text
  * this node drew, so a decision the agent changed since is refused rather than agreed with, and
  * Change is a comment anchored to the words of the decision's first block (`anchorQuote`). They
- * are read from the decisions read the tree is already built from (`["decisions", <key>]`), so
- * the node makes no read of its own.
+ * are read from the entries of the decisions read the tree is already built from
+ * (`["decisions", <key>]`), so the node makes no read of its own. A decision whose entry names no
+ * block (`decisionBlockId`) takes neither.
  */
 export function DecisionActions({
   document,
@@ -151,12 +153,12 @@ export function DecisionActions({
   nodeReference,
   tabStops = false,
 }: {
-  /** The decisions document this node is a block of, which a Change is anchored to and whose
-   *  issue the Keep is written on; `undefined` for a decision whose document the issue read does
-   *  not carry. */
+  /** The document this node's `decision` block stands in - the spec, or another document of the
+   *  issue - which the Change is anchored in and whose issue the Keep is written on; `undefined`
+   *  for a decision whose document the issue read does not carry. */
   document: ArtifactV2 | undefined;
   isClosed: boolean;
-  /** The node's own `dispatch://` address, which is the decision's own (`Decision.ref`). */
+  /** The node's own `dispatch://` address, which is the decision's own (`DecisionEntry.ref`). */
   nodeReference: string | undefined;
   /** Whether Keep and Change keep their place in the tab order: false in a tree whose keys press
    *  them (`useTreeKeymap.ts`), true in a view that no tree's keys reach (R9). */
@@ -164,10 +166,14 @@ export function DecisionActions({
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
-  const decision = (decisions.data?.items ?? []).find((row) => row.ref === nodeReference);
-  if (decision === undefined || document === undefined || isClosed) return null;
+  const decision = (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
+  const blockId = decision === undefined ? undefined : decisionBlockId(decision);
+  if (decision === undefined || blockId === undefined || document === undefined || isClosed) {
+    return null;
+  }
   return (
     <DecisionControls
+      blockId={blockId}
       decision={decision}
       documentId={document.id}
       issueKey={issueKey}
@@ -177,12 +183,15 @@ export function DecisionActions({
 }
 
 function DecisionControls({
+  blockId,
   decision,
   documentId,
   issueKey,
   tabStops,
 }: {
-  decision: Decision;
+  /** The block of the document the decision is, which the Keep is written against. */
+  blockId: string;
+  decision: DecisionEntry;
   documentId: string;
   issueKey: string;
   tabStops: boolean;
@@ -221,10 +230,11 @@ function DecisionControls({
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
     // The sum of the text this node showed: a decision the agent changed since is refused
     // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see. The
-    // keep is the issue's (`PUT /api/v2/issues/{key}/decisions/{block_id}/state`): the route
-    // names the issue, never the decisions.md that holds the decision.
+    // keep names the document the decisions read names for the decision, so a decision of the
+    // second of two documents that share its block id is the one kept; an entry that names none
+    // is kept through the issue (`api.keepDecision`).
     write: (key: string, bounds) =>
-      api.keepDecision(key, decision.block_id, decision.text_sha256, bounds),
+      api.keepDecision(key, blockId, decision.text_sha256, decision.document?.artifact_id, bounds),
     onSuccess: (kept) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
@@ -235,7 +245,7 @@ function DecisionControls({
       }
       // The Keep is of the text this node showed, which the server took (`keptDecisions`).
       queryClient.setQueryData<IssueDecisionsV2>(decisionsKey, (view) =>
-        keptDecisions(view, kept, decision.text_sha256)
+        keptDecisions(view, kept, decision)
       );
     },
   });
@@ -316,7 +326,7 @@ function ChangeComposer({
 }: {
   /** The block the change is anchored to (`anchorBlock`), whose words the form quotes. */
   block: DisplayTree | undefined;
-  decision: Decision;
+  decision: DecisionEntry;
   documentId: string;
   /** Whether the field takes the caret as it mounts: it does when a press on Change opened the
    *  form, and not when the form comes back with its row's body. */
@@ -326,10 +336,10 @@ function ChangeComposer({
    *  write are named after. */
   name: string;
   onDone: () => void;
-  /** The words of `block` as the decisions document holds them, which the change is anchored to
-   *  (`anchorQuote`). */
+  /** The words of `block` as the document the decision's block stands in holds them, which the
+   *  change is anchored to (`anchorQuote`). */
   quote: string;
-  /** The decisions document, the record the quote is a passage of. */
+  /** That document, the record the quote is a passage of. */
   source: TextSource | undefined;
 }): ReactNode {
   // The quote as the reader reads the decision: the block's plain-text projection, so a
@@ -372,8 +382,8 @@ function ChangeComposer({
       drafts?.set(decision.ref, input.body);
     },
   });
-  // Whether the send is reading the decisions document's text, which it does before the comment
-  // goes out: Send is held while it does, as it is while the comment is out.
+  // Whether the send is reading the text of the document the decision's block stands in, which it
+  // does before the comment goes out: Send is held while it does, as it is while the comment is out.
   const [reading, setReading] = useState(false);
   // The one place inside a row that takes the tab order, and only while it is open: this is a
   // form a reader is typing in, so Tab walks its field, Send change and Cancel as it does in
@@ -404,14 +414,14 @@ function ChangeComposer({
         // twice. A refusal gives the words back to the draft (`onError`).
         keepFocusOnRow(event.currentTarget);
         drafts?.delete(decision.ref);
-        // Which of the quote's places in the decisions document is this decision's own, counted
-        // here, at the send, over the document's own reading, which the send reads once now:
-        // `changeAnchor` walks every decision above this one, which no render of a row pays for
-        // (decision 92). With no reading - the read failed - the anchor names no place: Dispatch
-        // takes it where the quote stands once, and refuses it where the quote stands more than
-        // once, which the form says in the page's words with the draft kept.
+        // Which of the quote's places in the document is this decision's own, counted here, at the
+        // send, over the document's own reading, which the send reads once now: `changeAnchor`
+        // walks the document's reading down to the decision's block, which no render of a row
+        // pays for (decision 92). With no reading - the read failed - the anchor names no place:
+        // Dispatch takes it where the quote stands once, and refuses it where the quote stands
+        // more than once, which the form says in the page's words with the draft kept.
         setReading(true);
-        void readChangeAnchor(queryClient, decision, documentId, issueKey, quote).then((anchor) => {
+        void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
           setReading(false);
           send.mutate({ anchor, body });
         });

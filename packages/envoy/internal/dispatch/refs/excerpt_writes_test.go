@@ -217,8 +217,9 @@ func citingParts(count int, rewritten map[int]string, uncited string) []part {
 
 // largeParts is parts and then paragraphs that cite nothing, blocks blocks in all: past docs'
 // block bound (blockIndexBound, 2,000 blocks) a version written through the upload path cannot cut
-// its excerpts in its request, and marks its mentions owed (ClearExcerpts) for the block-index
-// pass to record.
+// its excerpts in its request, and owes its document's excerpts in one row (OweExcerpts), with
+// every mention row set null as well (ClearExcerpts) while a process of the release before lives,
+// for the block-index pass to record.
 func largeParts(parts []part, blocks int) []part {
 	large := slices.Clone(parts)
 	for i := len(parts); i < blocks; i++ {
@@ -518,10 +519,12 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 // run on a twin document's version 2, updates all 50 rows, which proves the counter counts.
 //
 // A version of more than 2,000 blocks, written through the upload path, cannot cut its excerpts in
-// its request: its ClearExcerpts updates the 50 rows, and the block-index pass's record at that
-// version 50 more, each row once; a replay of the same version updates none. These two writes of
-// each row are the previous build's, which this release keeps and dispatch://INFRA-7808 makes one,
-// as R1 says.
+// its request. Where a process of the release before lives it sets every mention row null
+// (ClearExcerpts) beside its owed row, as that release does: that ClearExcerpts updates the 50
+// rows, and the block-index pass's record at that version 50 more, each row once; a replay of the
+// same version updates none. With no such process the version writes no mention row and its pass
+// writes only the rows whose excerpt changed
+// (TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows).
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -868,10 +871,13 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 // served answer (StoredExcerpts) the record it then queues (QueueRecordExcerpts) moves, for each
 // state of a mention row - owed; stamped below the version with the document's freshness below it,
 // or at it (a replay); stamped at the version; stamped below it in a document with no freshness
-// row - and each cut of the version's (equal to the stored one, different, without the target). The
-// two run in one transaction, as the write does; a row the record writes and ExcerptsMoved does not
-// name serves what it served, which the first check holds. Each pair also names which of the two
-// the rules give.
+// row; stamped below it in a document owed whole (OweExcerpts), at the pass that records the
+// version that owed it and at a version written after it - and each cut of the version's (equal
+// to the stored one, different, without the target). A document owed whole serves no row before
+// the record and the record ends that state, so a row left holding the version's cut moves too.
+// The two run in one transaction, as the write does; a row the record writes and ExcerptsMoved
+// does not name serves what it served, which the first check holds. Each pair also names which of
+// the two the rules give.
 //
 // The answer is a statement about served answers, and so it holds where main's reconciliation,
 // which takes no lock, records the row between the two phases: the version's read phase names an
@@ -920,6 +926,8 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	states := []struct {
 		name  string
 		state excerptState
+		// owed is the version the document's owed row holds (reference_excerpt_owed), 0 for none.
+		owed int
 		// replay says version 2 is written already, so the write is a replay of it (the
 		// block-index pass, the forms drain); else the write is version 2's own.
 		replay bool
@@ -950,11 +958,26 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			state:  excerptState{latest: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}},
 			replay: false, want: [3]outcome{{false, false}, {true, true}, {true, true}},
 		},
+		{
+			name:   "stamped below the version, the document owed whole by version 2",
+			state:  excerptState{latest: 2, freshness: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}},
+			owed:   2,
+			replay: true, want: [3]outcome{{true, false}, {true, true}, {false, true}},
+		},
+		{
+			name:   "stamped below the version, the document owed whole by version 1, before a version 2",
+			state:  excerptState{latest: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}},
+			owed:   1,
+			replay: false, want: [3]outcome{{true, false}, {true, true}, {false, true}},
+		},
 	}
 	for s, state := range states {
 		for c, candidate := range candidates {
 			t.Run(state.name+", "+candidate.name, func(t *testing.T) {
 				document := writeState(t, database, fmt.Sprintf("pair-%d-%d", s, c), state.state)
+				if state.owed > 0 {
+					writeOwedRow(t, database.Pool, document, state.owed)
+				}
 				servedBefore, wasServed := served(t, document)
 				before := documentRows(t, database.Pool, document)["CORE-1"]
 				var moved []Target

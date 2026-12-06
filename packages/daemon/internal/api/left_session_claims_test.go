@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The tests of this file are this package's half of dispatch://INFRA-3144. The record of a claim
@@ -362,41 +361,17 @@ func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role
 	}
 }
 
-// cyberPolicyFailure is the failure a claim held for OpenAI's cyber-policy refusal records.
-const cyberPolicyFailure = "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content"
-
-// heldArchitect is LEGION-208's root architect failed on OpenAI's cyber-policy refusal of its
-// session's content, recording that session: the claim whose retry leaves the session behind
-// whoever asks it, since a relaunch of the session would send that content again (supervise's
-// freshSession). Its tree is open, as admission's promotion of the root leaves it.
-func heldArchitect(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the lifecycle of LEGION-208: %v", err)
-	}
-	token := freshSessionToken(t, "LEGION-208", claim.RoleArchitect)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
-		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
-		State: supervise.StateFailed, Session: "ses_architect", SessionFile: "/sessions/ses_architect.jsonl",
-		FailureCause: supervise.CauseCyberPolicy, Failure: cyberPolicyFailure,
-	}, "role prompt"); err != nil {
-		t.Fatalf("create the held architect: %v", err)
-	}
-	return token
-}
-
-// heldController is the project's controller failed on OpenAI's cyber-policy refusal, recording
-// its session: the one controller the operator's retry reaches, since its keeper retries it no
-// more (supervise.Claim.KeeperRetries). Its claim is on no issue.
-func heldController(t *testing.T, h *harness) claim.Token {
+// failedController is the project's controller failed for a provider error that cannot clear,
+// recording its session. Its claim is on no issue.
+func failedController(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken(testProject)
 	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
-		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
-		Failure: cyberPolicyFailure,
+		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseProviderError,
+		Failure: "a provider error that cannot clear ended this claim's turn",
 	}, ""); err != nil {
-		t.Fatalf("create the held controller: %v", err)
+		t.Fatalf("create the failed controller: %v", err)
 	}
 	return token
 }
@@ -451,32 +426,17 @@ var leftSessionRoutes = []leftSessionRoute{
 		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the operator's legion claims retry, of an architect held for OpenAI's cyber-policy refusal: the asked retry, which leaves the session itself", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := heldArchitect(t, h)
-		operatorOn(t, h, token, "retry", nil, http.StatusOK, http.StatusAccepted)
-		return token, "LEGION-208", "ses_architect"
-	}},
-	{"the controller's retry_agent, of an architect held for OpenAI's cyber-policy refusal: the asked retry, which leaves the session itself", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := heldArchitect(t, h)
-		controllerOn(t, h, "/legion/v1/agents/retry", "LEGION-208", claim.RoleArchitect, http.StatusOK, http.StatusAccepted)
-		return token, "LEGION-208", "ses_architect"
-	}},
 }
 
 // leftControllerRoutes is each route of leftSessionRoutes that reaches the project controller's
-// claim, which is on no issue: take takes it on token, the held controller.
+// claim, which is on no issue: take takes it on token, the failed controller. The operator's
+// retry, in either form, does not reach it: its keeper retries it (supervise's askedRetry).
 var leftControllerRoutes = []struct {
 	name string
 	take func(t *testing.T, h *harness, token claim.Token)
 }{
 	{"the operator's legion claims forget-session", func(t *testing.T, h *harness, token claim.Token) {
 		operatorOn(t, h, token, "forget-session", ForgetSessionRequest{Session: "ses_controller"}, http.StatusOK)
-	}},
-	{"the operator's legion claims retry --fresh-session: the forget, then the asked retry with a fresh session", func(t *testing.T, h *harness, token claim.Token) {
-		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
-	}},
-	{"the operator's legion claims retry: the asked retry, which leaves the session itself", func(t *testing.T, h *harness, token claim.Token) {
-		operatorOn(t, h, token, "retry", nil, http.StatusOK, http.StatusAccepted)
 	}},
 }
 
@@ -488,13 +448,11 @@ var leftControllerRoutes = []struct {
 // and the controller's fresh_session (POST /legion/v1/claims/fresh-session), each of a ready
 // worker, which it suspends, forgets and resumes, and of a worker a stop retired, which it forgets
 // and starts with the asked retry of a fresh session (claimstart.go's machineRetry,
-// supervise.RequestAskedRetry{FreshSession}); and the asked retry the operator's `legion claims
-// retry` and the controller's retry_agent (POST /legion/v1/agents/retry) send for an architect held
-// for OpenAI's cyber-policy refusal, which leaves that session itself. Each queues one claim_release
-// row keyed by the claim's issue whose payload, decoded as the claim lane decodes it, names the
-// session left behind, committed by the time the store tells its wake that issue, once. The
-// project controller's claim, on no issue, forgotten through each route that reaches it, queues no
-// row and tells nothing.
+// supervise.RequestAskedRetry{FreshSession}). Each queues one claim_release row keyed by the
+// claim's issue whose payload, decoded as the claim lane decodes it, names the session left
+// behind, committed by the time the store tells its wake that issue, once. The project
+// controller's claim, on no issue, forgotten through the route that reaches it, queues no row and
+// tells nothing.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute(t *testing.T) {
 	for _, route := range leftSessionRoutes {
 		t.Run(route.name, func(t *testing.T) {
@@ -517,7 +475,7 @@ func TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute(t *testing
 		t.Run("the project controller's claim, on no issue: "+route.name, func(t *testing.T) {
 			h := newHarness(t)
 			told := releasingLeftSessions(t, h)
-			token := heldController(t, h)
+			token := failedController(t, h)
 
 			route.take(t, h, token)
 

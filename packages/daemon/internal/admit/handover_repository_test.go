@@ -65,7 +65,7 @@ func consumeHandOver(t *testing.T, pool *pgxpool.Pool, admission *Admission, res
 func consumeHandOverRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, resolved string, seq int64) {
 	t.Helper()
 	read := testRepositories.prepared(intake.DispatchIssue{ResolvedRepo: resolved})
-	if _, err := intake.ApplyFact(context.Background(), pool, "outbox", "handover:"+fencedChild+":1",
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover:"+fencedChild+":1",
 		intake.Handover{Issue: fencedChild, Tree: fencedRoot, Generation: 1, ResolvedRepo: resolved, Seq: seq,
 			RepositoryRead: read.RepositoryRead, RepositoryRefusal: read.RepositoryRefusal, RepositoryRefusalKind: read.RepositoryRefusalKind},
 		admission.engine, admission); err != nil {

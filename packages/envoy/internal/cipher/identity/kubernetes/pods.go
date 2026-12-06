@@ -34,14 +34,14 @@ func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
 	return podVerifier{verifier: verifier}
 }
 
-// verifier is the one oidc verifier of audiences on the cluster's key set, nil where the provider
-// trusts no cluster or the list is empty.
+// verifier is the one oidc verifier of audiences on the cluster's key set, judging exp on the
+// config's clock (Config.Clock), nil where the provider trusts no cluster or the list is empty.
 func (p *Provider) verifier(audiences []string) *oidc.Verifier {
 	if p.config.Issuer == "" || len(audiences) == 0 {
 		return nil
 	}
-	// NewWithKeysFor refuses only an empty list, which is checked above.
-	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
+	// NewWithKeysForOn refuses only an empty list, which is checked above.
+	verifier, _ := oidc.NewWithKeysForOn(p.config.Issuer, audiences, p.config.Keys, p.config.Clock)
 	return verifier
 }
 

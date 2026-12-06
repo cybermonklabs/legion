@@ -2,6 +2,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   jest,
@@ -115,7 +116,7 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { takeTaskSignals } from "@legion/pi-shared/task-values";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
-import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -177,6 +178,10 @@ import type { BranchEntry, CommandContext, SessionContext, TestPi } from "../tes
 // The NATS stand-in, the host mocks and the reset every row starts and ends with, which
 // `consumer-delivery.test.ts` shares.
 useExtensionHarness();
+restoreEnvironment(["ENVOY_ASK_NUDGE"]);
+beforeEach(() => {
+  delete process.env.ENVOY_ASK_NUDGE;
+});
 
 /** The Dispatch token a row hands the session in DISPATCH_TOKEN. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
@@ -285,6 +290,20 @@ const DIRECT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
 const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
 /** Another direct message from the same person: their next Send, not a retry of the first. */
 const NEXT_MESSAGE_ID = "55555555-5555-4555-8555-555555555555";
+
+const DIRECT_SEND_RELAY_HEADERS = { [RelayHeader.storedAt]: "2026-09-30T00:00:01.123456789Z" };
+
+function expectedDirectSendTiming(body: unknown) {
+  const elapsed =
+    typeof body === "object" && body !== null && "plugin_receipt_to_accept_ms" in body
+      ? body.plugin_receipt_to_accept_ms
+      : undefined;
+  expect(elapsed).toBeWithin(0, Infinity);
+  return {
+    envoy_stored_at: DIRECT_SEND_RELAY_HEADERS[RelayHeader.storedAt],
+    plugin_receipt_to_accept_ms: elapsed,
+  };
+}
 
 /**
  * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
@@ -1413,7 +1432,7 @@ async function bootSessionPod(
 }
 
 const UNASKED_WAIT_NUDGE =
-  "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: a decision block in the document it concerns (dispatch doc-edit with an ask block), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
+  "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
 
 /** Custom-message type of the nudge itself, which a session hears amid other deliveries. */
 const ASK_REMINDER_TYPE = "dispatch-ask-reminder";
@@ -1537,6 +1556,7 @@ async function bootAskNudge(
   });
   const fixture = createPi();
   const asked: { readonly prompt: string; readonly signal?: AbortSignal }[] = [];
+  const notifications: string[] = [];
   const selfCheck = options.selfCheck;
   if (options.selfCheckTimeoutMs === undefined) delete process.env.ENVOY_SELF_CHECK_TIMEOUT_MS;
   else process.env.ENVOY_SELF_CHECK_TIMEOUT_MS = String(options.selfCheckTimeoutMs);
@@ -1558,6 +1578,10 @@ async function bootAskNudge(
   };
   const context: SessionContext = {
     ...sessionContext(sessionID, options.hasUI ?? true),
+    ui: {
+      ...sessionContext(sessionID).ui,
+      notify: (message) => notifications.push(message),
+    },
     sessionManager: {
       ...topLevelSession,
       getSessionId: () => live,
@@ -1595,6 +1619,7 @@ async function bootAskNudge(
     asOf: () => lastAsOf,
     context,
     fixture,
+    notifications,
     queries,
     registrations,
     /** Resolves the next time the extension registers this session with the listener. */
@@ -1868,6 +1893,292 @@ describe("envoy OMP extension", () => {
     available = false;
     await beforeAgentStart({ prompt: "first session failed again" }, context);
     expect(notifications).toHaveLength(3);
+  });
+
+  describe("the ask self-check switch", () => {
+    // Each row needs a fresh plugin instance because static imports would share startup settings.
+    for (const [name, environment, enabled] of [
+      ["environment off", "off", undefined],
+      ["trimmed environment off", " \toff\n", undefined],
+      ["environment off overrides file true", "off", true],
+      ["session file false", undefined, false],
+      ["session file false overrides environment on", "on", false],
+      ["session file false overrides unknown environment", "false", false],
+      ["both off", "off", false],
+    ] as const) {
+      for (const input of ["typed input", "human Dispatch card"] as const) {
+        test(`ask-nudge switch ${name} skips every check for ${input}`, async () => {
+          if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
+          writeFileSync(
+            join(configDirectory, "envoy.json"),
+            JSON.stringify({
+              ...ASKGATE_OFF,
+              ...(enabled === undefined ? {} : { askNudge: { enabled } }),
+            })
+          );
+          const query = `ask-nudge-switch-off-${name.replaceAll(" ", "-")}-${input.replaceAll(" ", "-")}`;
+          if (input === "human Dispatch card") {
+            const run = await stopAfterDispatchCard(query);
+            expect(run).toEqual({
+              armedBeforeCard: false,
+              checks: [],
+              deliveries: ["envoy-message"],
+              openAskQueries: [],
+            });
+            return;
+          }
+          const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+          const session = await bootAskNudge(envoyExtension, "ses_switch_off", () => ({}));
+          await session.userTurn();
+          await session.stop();
+          await session.runStart();
+          await session.toolResult({
+            toolName: "read",
+            toolCallId: "switch-off-work",
+            input: { path: "README.md" },
+            isError: false,
+          });
+          await session.stop();
+          expect(session.queries).toEqual([]);
+          expect(session.asked).toEqual([]);
+          expect(session.fixture.deliveries).toEqual([]);
+        });
+      }
+    }
+
+    for (const [name, environment, enabled] of [
+      ["default", undefined, undefined],
+      ["explicitly enabled", "on", true],
+      ["empty environment", "", undefined],
+      ["whitespace environment", " \t\n", undefined],
+      ["trimmed environment on", " \ton\n", true],
+    ] as const) {
+      for (const input of ["typed input", "human Dispatch card"] as const) {
+        test(`ask-nudge switch ${name} still checks ${input}`, async () => {
+          if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
+          if (enabled !== undefined) {
+            writeFileSync(
+              join(configDirectory, "envoy.json"),
+              JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled } })
+            );
+          }
+          const query = `ask-nudge-switch-on-${name.replaceAll(" ", "-")}-${input.replaceAll(" ", "-")}`;
+          if (input === "human Dispatch card") {
+            const run = await stopAfterDispatchCard(query);
+            expect(run.armedBeforeCard).toBe(true);
+            expect(run.openAskQueries).toHaveLength(2);
+            expect(run.checks).toEqual([expect.stringContaining("WAITING or PROCEEDING")]);
+            expect(run.deliveries).toEqual(["envoy-message", ASK_REMINDER_TYPE]);
+            return;
+          }
+          const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+          const session = await bootAskNudge(envoyExtension, "ses_switch_on", () => ({}));
+          await session.userTurn();
+          await session.stop();
+          expect(session.queries).toHaveLength(2);
+          expect(session.asked).toHaveLength(1);
+          expect(
+            session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
+          ).toEqual([]);
+          expect(session.fixture.deliveries).toMatchObject([
+            { customType: ASK_REMINDER_TYPE, content: UNASKED_WAIT_NUDGE },
+          ]);
+        });
+      }
+    }
+
+    for (const environment of ["false", "OFF", " \tunknown\n"]) {
+      for (const enabled of [undefined, false] as const) {
+        test(`an unknown environment value ${JSON.stringify(environment)} warns once with the check ${enabled === false ? "disabled by the file" : "enabled"}`, async () => {
+          process.env.ENVOY_ASK_NUDGE = environment;
+          if (enabled === false) {
+            writeFileSync(
+              join(configDirectory, "envoy.json"),
+              JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled } })
+            );
+          }
+          const { default: envoyExtension }: EnvoyModule = await import(
+            `./envoy.ts?ask-nudge-unknown-${environment.trim()}-${enabled ?? "default"}`
+          );
+          const session = await bootAskNudge(envoyExtension, "ses_switch_unknown", () => ({}));
+          const state =
+            enabled === false
+              ? "askNudge.enabled=false turns the run-end self-check off"
+              : "the run-end self-check stays on";
+          const warning = `envoy: ENVOY_ASK_NUDGE=${JSON.stringify(environment.trim())} is not read; accepted values are off, on, or empty; ${state}`;
+          expect(
+            session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
+          ).toEqual([warning]);
+          await session.userTurn();
+          await session.stop();
+          await session.userTurn();
+          await session.stop();
+          if (enabled === false) {
+            expect(session.queries).toEqual([]);
+            expect(session.asked).toEqual([]);
+            expect(session.fixture.deliveries).toEqual([]);
+            expect(session.notifications.join("\n")).not.toContain("self-check stays on");
+          } else {
+            expect(session.queries).toHaveLength(4);
+            expect(session.asked).toHaveLength(2);
+          }
+          expect(
+            session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
+          ).toEqual([warning]);
+        });
+      }
+    }
+
+    for (const environment of ["on", "off"] as const) {
+      test(`the startup environment ${environment} is not read again during a turn`, async () => {
+        process.env.ENVOY_ASK_NUDGE = environment;
+        const file = join(configDirectory, "envoy.json");
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?ask-nudge-startup-${environment}`
+        );
+        const session = await bootAskNudge(envoyExtension, "ses_switch_startup", () => ({}));
+        process.env.ENVOY_ASK_NUDGE = environment === "on" ? "off" : "on";
+        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: false } }));
+        await session.userTurn();
+        await session.stop();
+        expect(session.queries).toHaveLength(environment === "on" ? 2 : 0);
+        expect(session.asked).toHaveLength(environment === "on" ? 1 : 0);
+      });
+    }
+
+    for (const environment of [undefined, "off"] as const) {
+      test(`ask-nudge switch reports an invalid session setting with environment ${environment ?? "unset"}`, async () => {
+        if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
+        const file = join(configDirectory, "envoy.json");
+        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: "no" } }));
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?ask-nudge-switch-invalid-${environment ?? "unset"}`
+        );
+        const session = await bootAskNudge(envoyExtension, "ses_switch_invalid", () => ({}));
+        const state =
+          environment === "off"
+            ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
+            : "the run-end self-check stays on";
+        const warning = `envoy: ${file}: askNudge.enabled must be true or false; ${state}`;
+        expect(
+          session.notifications.filter((notice) => notice.includes("askNudge.enabled"))
+        ).toEqual([warning]);
+        await session.userTurn();
+        await session.stop();
+        if (environment === "off") {
+          expect(session.queries).toEqual([]);
+          expect(session.asked).toEqual([]);
+          expect(session.fixture.deliveries).toEqual([]);
+          expect(session.notifications.join("\n")).not.toContain("self-check stays on");
+        } else {
+          expect(session.queries).toHaveLength(2);
+          expect(session.asked).toHaveLength(1);
+          expect(session.fixture.deliveries).toMatchObject([{ customType: ASK_REMINDER_TYPE }]);
+        }
+        expect(
+          session.notifications.filter((notice) => notice.includes("askNudge.enabled"))
+        ).toEqual([warning]);
+      });
+    }
+
+    for (const [name, section, diagnostic] of [
+      ["unknown key", { on: false }, "the one askNudge key is askNudge.enabled, true or false"],
+      ["non-object", false, "askNudge.enabled must be true or false"],
+    ] as const) {
+      test(`an invalid ${name} warns once and leaves the check enabled`, async () => {
+        const file = join(configDirectory, "envoy.json");
+        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: section }));
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?ask-nudge-invalid-${name}`
+        );
+        const session = await bootAskNudge(
+          envoyExtension,
+          "ses_switch_invalid_section",
+          () => ({})
+        );
+        const warnings = session.notifications.filter((notice) =>
+          notice.includes("askNudge.enabled")
+        );
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain(file);
+        expect(warnings[0]).toContain(diagnostic);
+        await session.userTurn();
+        await session.stop();
+        expect(session.queries).toHaveLength(2);
+        expect(session.asked).toHaveLength(1);
+      });
+    }
+
+    for (const unreadable of [false, true]) {
+      for (const environment of [undefined, "off"] as const) {
+        test(`a session file that ${unreadable ? "cannot be read" : "is not JSON"} warns with environment ${environment ?? "unset"}`, async () => {
+          if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
+          const file = join(configDirectory, unreadable ? "unreadable.json" : "envoy.json");
+          process.env.ENVOY_CONFIG_FILE = file;
+          if (unreadable) mkdirSync(file);
+          else writeFileSync(file, "{");
+          const { default: envoyExtension }: EnvoyModule = await import(
+            `./envoy.ts?ask-nudge-invalid-file-${unreadable}-${environment ?? "unset"}`
+          );
+          const session = await bootAskNudge(envoyExtension, "ses_switch_invalid_file", () => ({}));
+          const warnings = session.notifications.filter((notice) =>
+            notice.includes("askNudge.enabled")
+          );
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]).toContain(file);
+          expect(warnings[0]).toContain(unreadable ? "could not be read" : "invalid JSON");
+          expect(warnings[0]).toEndWith(
+            environment === "off"
+              ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
+              : "the run-end self-check stays on"
+          );
+          // A broken whole file also disables Dispatch. Repair its live configuration so the
+          // check can read asks, without re-reading the switch captured at plugin startup.
+          if (unreadable) rmSync(file, { recursive: true });
+          writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: false } }));
+          await session.userTurn();
+          await session.stop();
+          if (environment === "off") {
+            expect(session.queries).toEqual([]);
+            expect(session.asked).toEqual([]);
+            expect(session.fixture.deliveries).toEqual([]);
+            expect(session.notifications.join("\n")).not.toContain("self-check stays on");
+          } else {
+            expect(session.queries).toHaveLength(2);
+            expect(session.asked).toHaveLength(1);
+          }
+          expect(
+            session.notifications.filter((notice) => notice.includes("askNudge.enabled"))
+          ).toEqual(warnings);
+        });
+      }
+    }
+
+    for (const [name, section] of [
+      ["false", { enabled: false }],
+      ["invalid", { on: false }],
+    ] as const) {
+      test(`ask-nudge switch ignores a checkout's ${name} setting with a startup notice`, async () => {
+        mkdirSync(join(configDirectory, ".envoy"));
+        const checkout = join(configDirectory, ".envoy", "envoy.json");
+        writeFileSync(checkout, JSON.stringify({ askNudge: section }));
+        process.chdir(configDirectory);
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?ask-nudge-switch-checkout-${name}`
+        );
+        const session = await bootAskNudge(envoyExtension, "ses_switch_checkout", () => ({}));
+        expect(session.notifications.filter((notice) => notice.includes("askNudge"))).toEqual([
+          expect.stringContaining(
+            `askNudge in ${checkout} is not read; set it in ${join(configDirectory, "envoy.json")}`
+          ),
+        ]);
+        await session.userTurn();
+        await session.stop();
+        expect(session.queries).toHaveLength(2);
+        expect(session.asked).toHaveLength(1);
+        expect(session.fixture.deliveries).toMatchObject([{ customType: ASK_REMINDER_TYPE }]);
+      });
+    }
   });
 
   test("nudges a WAITING stop, and its own reply-only continuation nudges nothing", async () => {
@@ -4514,7 +4825,7 @@ describe("envoy OMP extension", () => {
   // Whether a document edit opened an ask is the server's reading of the document it wrote
   // (`advice.decision_blocks_added`), never a reading of the operations' markdown here: whether an
   // opener is a block depends on where it lands, as code or inside a blockquote or a list item.
-  test("a dispatch doc-edit spends the check exactly when the server reports a decision block it added", async () => {
+  test("a dispatch doc-edit spends the check exactly when the server reports an ask block it added", async () => {
     // The query creates a fresh extension module with isolated module-level awareness state.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-document-block"
@@ -4628,7 +4939,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a document written through dispatch issue or dispatch artifact spends the check only when it holds a decision block", async () => {
+  test("a document written through dispatch issue or dispatch artifact spends the check only when it holds an ask block", async () => {
     // The query creates a fresh extension module with isolated module-level awareness state.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-document-upload"
@@ -16121,7 +16432,7 @@ console.log(JSON.stringify(args));
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");
 
-      agent.push(directDispatchEnvelope("steer", "direct-send"));
+      agent.push(directDispatchEnvelope("steer", "direct-send"), "", DIRECT_SEND_RELAY_HEADERS);
       await delivered(1);
 
       expect(accepts).toEqual([
@@ -16129,7 +16440,10 @@ console.log(JSON.stringify(args));
           authorization: `Bearer ${DISPATCH_TOKEN}`,
           // The accept is a write, so it carries an Idempotency-Key of its own.
           key: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/),
-          body: { actor: { id: "ses_delivery", kind: "session" } },
+          body: {
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(accepts[0]?.body),
+          },
           path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         },
       ]);
@@ -17092,7 +17406,11 @@ console.log(JSON.stringify(args));
           }
         );
 
-        agent.push(directDispatchEnvelope("steer", "typed-input-picture-reply-session", { body }));
+        agent.push(
+          directDispatchEnvelope("steer", "typed-input-picture-reply-session", { body }),
+          "",
+          DIRECT_SEND_RELAY_HEADERS
+        );
         await requested.promise;
         await fixture.handlers.get("session_switch")?.(
           {},
@@ -17103,7 +17421,10 @@ console.log(JSON.stringify(args));
         await returned;
 
         expect(accepts.map((accept) => accept.body)).toEqual([
-          { actor: { id: "ses_delivery", kind: "session" } },
+          {
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(accepts[0]?.body),
+          },
         ]);
         await settled("the accepted picture Send's closure reply", replied(1));
         expect(replies).toEqual([
@@ -17139,7 +17460,11 @@ console.log(JSON.stringify(args));
           });
           broker.watch();
 
-          agent.push(directDispatchEnvelope("steer", slug, { body }));
+          agent.push(
+            directDispatchEnvelope("steer", slug, { body }),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
+          );
           await settled("the slash command's accept POST", acceptRequested.promise);
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -17150,7 +17475,10 @@ console.log(JSON.stringify(args));
           await returned;
 
           expect(accepts.map((accept) => accept.body)).toEqual([
-            { actor: { id: "ses_delivery", kind: "session" } },
+            {
+              actor: { id: "ses_delivery", kind: "session" },
+              ...expectedDirectSendTiming(accepts[0]?.body),
+            },
           ]);
           expect(replies).toEqual([
             {
@@ -18132,7 +18460,9 @@ console.log(JSON.stringify(args));
           agent.push(
             directDispatchEnvelope("steer", "shell-command-switched-in-body-read", {
               bodyTruncated: true,
-            })
+            }),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
           );
           await until("the delivery the moved host did not take to be reported", () =>
             warnings.some((warning) => warning.includes("the session it names is closed"))
@@ -18143,7 +18473,10 @@ console.log(JSON.stringify(args));
           expect(reads).toEqual(["ses_delivery"]);
 
           expect(accepts.map((accept) => accept.body)).toEqual([
-            { actor: { id: "ses_delivery", kind: "session" } },
+            {
+              actor: { id: "ses_delivery", kind: "session" },
+              ...expectedDirectSendTiming(accepts[0]?.body),
+            },
           ]);
           expect(replies).toEqual([]);
           expect(existsSync(join(other, "ran"))).toBe(false);
@@ -18832,7 +19165,7 @@ console.log(JSON.stringify(args));
         };
         const frame = directDispatchEnvelope("steer", "typed-send-left-before-accept");
 
-        agent.push(frame, inbox);
+        agent.push(frame, inbox, DIRECT_SEND_RELAY_HEADERS);
         await settled("the closed session to nak the frame", refused.promise);
 
         // The attempt was not spent. Nothing reached the host or replied to the person.
@@ -18844,6 +19177,8 @@ console.log(JSON.stringify(args));
           fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
         ).toEqual([]);
 
+        // The session the message names is open again, and the copy the listener sends again
+        // is taken: accepted as that session, and run as the person typed it.
         await moveHost(fixture, "ses_after_send");
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -18851,10 +19186,14 @@ console.log(JSON.stringify(args));
           "the resumed session's agent subject to be subscribed again",
           () => natsState.controls.get("notifications.agent.ses_delivery") !== agent
         );
-        natsState.controls.get("notifications.agent.ses_delivery")?.push(frame);
+        natsState.controls
+          .get("notifications.agent.ses_delivery")
+          ?.push(frame, "", DIRECT_SEND_RELAY_HEADERS);
         await until("the person's line to reach the host", () => inputs.length === 1);
 
-        expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+        expect(accepts.map((accept) => accept.body)).toEqual([
+          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+        ]);
         expect(inputs).toEqual([
           { options: { tag: DIRECT_MESSAGE_ID }, text: DIRECT_MESSAGE_BODY },
         ]);
@@ -19052,11 +19391,17 @@ console.log(JSON.stringify(args));
         move.fire = () => moveHost(fixture, "ses_after_send");
 
         const returned = deliveryHandback("dispatch-typed-send-left-in-accept");
-        agent.push(directDispatchEnvelope("steer", "typed-send-left-in-accept"));
+        agent.push(
+          directDispatchEnvelope("steer", "typed-send-left-in-accept"),
+          "",
+          DIRECT_SEND_RELAY_HEADERS
+        );
         await returned;
         await settled("the original session's reply", replied(1));
 
-        expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+        expect(accepts.map((accept) => accept.body)).toEqual([
+          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+        ]);
         expect(replies).toEqual([
           { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
         ]);

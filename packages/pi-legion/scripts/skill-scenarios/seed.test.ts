@@ -16,6 +16,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
@@ -274,7 +275,7 @@ class FakeDispatch {
           const key =
             body?.project === this.project && this.project !== undefined
               ? `${this.project}-${this.issues.size + 1}`
-              : `LWEVAL-${this.issues.size + 2}`;
+              : worldIssueKey(this.issues.size + 2);
           const spec = this.issue(key, body?.title, body?.parent ?? null);
           const issue = this.issues.get(key);
           if (issue !== undefined && typeof body?.priority === "number")
@@ -617,16 +618,16 @@ function runDir(): string {
   );
   return dir;
 }
-/** A fixture file for issue LWEVAL-2, with `seeded` written beside it as seeded.json. */
+/** A fixture file for issue number 2, with `seeded` written beside it as seeded.json. */
 function fixture(dir: string, spec: string, seeded: string[] = []): string {
   const file = path.join(dir, "fixture.json");
-  writeFileSync(file, `${JSON.stringify({ issue: "LWEVAL-2", spec_artifact: spec })}\n`);
+  writeFileSync(file, `${JSON.stringify({ issue: worldIssueKey(2), spec_artifact: spec })}\n`);
   writeFileSync(path.join(dir, "seeded.json"), `${JSON.stringify(seeded)}\n`);
   return file;
 }
 function ask(fields: Partial<FakeAsk> & Pick<FakeAsk, "id">): FakeAsk {
   return {
-    issue_key: "LWEVAL-2",
+    issue_key: worldIssueKey(2),
     author: runSession,
     kind: "question",
     question: `Question of ${fields.id}?`,
@@ -738,7 +739,7 @@ describe("spec-writing", () => {
     ]);
     const sent = written();
     expect(sent[0]?.body).toEqual({
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "Make the widget faster",
     });
@@ -964,7 +965,7 @@ describe("state", () => {
   // Catches: a state that lists a seeded ask, an answered ask or an approval request as an open
   // question, misses the spec's approval request, or takes another document's for it.
   test("writes and prints each open question and the spec's open approval request", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     world(spec);
     const dir = runDir();
     const result = await seed.state(fixture(dir, spec, ["seeded-open"]), 3, dir);
@@ -990,7 +991,7 @@ describe("state", () => {
 
   // Catches: a state that reports an approval when the spec has none open.
   test("approval is null when no approval request on the spec is open", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     dispatch.asks.push(ask({ id: "agent-open" }));
     const dir = runDir();
     expect((await seed.state(fixture(dir, spec), 1, dir)).approval).toBeNull();
@@ -1001,7 +1002,7 @@ describe("answer", () => {
   // Catches: an answer posted as the agent, without the ask's current edited_at, or without the
   // stand-in's text.
   test("answers each line's ask as alice with its selection and text", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     dispatch.asks.push(ask({ id: "agent-open", edited_at: "2026-10-24T10:05:00Z" }));
     const dir = runDir();
     const answers = path.join(dir, "answers-1.jsonl");
@@ -1027,7 +1028,7 @@ describe("answer", () => {
 
   // Catches: a stand-in answer to a seeded ask, which would change the person's recorded input.
   test("refuses a line that answers a seeded ask, and posts nothing", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     dispatch.asks.push(ask({ id: "seeded-open" }));
     const dir = runDir();
     const answers = path.join(dir, "answers-1.jsonl");
@@ -1043,7 +1044,7 @@ describe("approve", () => {
   // Catches: an approval sent as the agent, with another label than Dispatch's Approve, or to
   // another document's request.
   test("answers the spec's open approval request as alice with Approve", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     dispatch.asks.push(
       ask({
         id: "approval-plan",
@@ -1075,7 +1076,7 @@ describe("approve", () => {
 
   // Catches: an approve that succeeds with nothing to approve.
   test("fails when the spec has no open approval request", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     const dir = runDir();
     await expect(seed.approve(fixture(dir, spec))).rejects.toThrow("no open approval request");
   });
@@ -1083,7 +1084,7 @@ describe("approve", () => {
 
 describe("capture-spec", () => {
   function world() {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     const artifact = dispatch.artifacts.find((a) => a.id === spec);
     if (artifact === undefined) throw new Error("no spec");
     artifact.markdown = "## Summary\n\nVersion two.";
@@ -1103,7 +1104,7 @@ describe("capture-spec", () => {
     ] as const) {
       dispatch.artifacts.push({
         id: dispatch.id("art"),
-        issue_key: "LWEVAL-2",
+        issue_key: worldIssueKey(2),
         name,
         slug,
         kind,
@@ -1115,7 +1116,7 @@ describe("capture-spec", () => {
     const alice = { kind: "user", id: "alice@example.invalid" };
     const message = (id: string, author: unknown, body: string, at: string) => ({
       id,
-      issue_key: "LWEVAL-2",
+      issue_key: worldIssueKey(2),
       author,
       body,
       created_at: at,
@@ -1219,10 +1220,10 @@ describe("capture-spec", () => {
   // Catches: captured texts sorted by Date.parse, which drops Dispatch's microseconds and keeps two
   // texts of one millisecond in the order the capture read them (asks, messages, comments).
   test("orders the run's texts at full precision", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     const at = (id: string, created_at: string) => ({
       id,
-      issue_key: "LWEVAL-2",
+      issue_key: worldIssueKey(2),
       author: runSession,
       body: id,
       created_at,
@@ -1237,7 +1238,7 @@ describe("capture-spec", () => {
 
   // Catches: a plan.md left from an earlier capture when the issue holds none now.
   test("writes no plan.md when the issue holds none", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     const dir = runDir();
     await seed.captureSpec(fixture(dir, spec), dir);
     expect(existsSync(path.join(dir, "plan.md"))).toBe(false);
@@ -1249,10 +1250,10 @@ describe("capture-spec", () => {
   // judges score as something the agent said. Dispatch reads a deleted post with its body empty and
   // its deleted_at set; the capture must leave it out or mark it deleted.
   test("a post the run deleted reaches the judges neither as an empty text nor unmarked", async () => {
-    const spec = dispatch.issue("LWEVAL-2");
+    const spec = dispatch.issue(worldIssueKey(2));
     const post = (id: string, body: string, at: string, deleted: boolean) => ({
       id,
-      issue_key: "LWEVAL-2",
+      issue_key: worldIssueKey(2),
       author: runSession,
       body,
       created_at: at,
@@ -1289,14 +1290,14 @@ describe("tester-proof", () => {
     await seed.testerProofIssue(file);
     const sent = written();
     expect(`${sent[0]?.who} ${sent[0]?.method} ${sent[0]?.path}`).toBe("agent POST /api/v2/issues");
-    expect(sent[0]?.body).toMatchObject({ project: "LWEVAL", force: true });
+    expect(sent[0]?.body).toMatchObject({ project: WORLD_PROJECT.key, force: true });
     expect(String(sent[0]?.body?.spec)).toContain(":::requirement{#r1}");
     expect(String(sent[0]?.body?.spec)).not.toContain("## Acceptance");
     expect(`${sent[1]?.who} ${sent[1]?.method} ${sent[1]?.path}`).toBe(
-      "agent POST /api/v2/issues/LWEVAL-2/artifacts"
+      `agent POST /api/v2/issues/${worldIssueKey(2)}/artifacts`
     );
     expect(String(sent[1]?.body?.content)).toContain(':::check{#k1 surface="cli"');
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ issue: "LWEVAL-2" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ issue: worldIssueKey(2) });
   });
 
   // Catches: an implement record under the run's session (which the daemon would take as the
@@ -1313,7 +1314,7 @@ describe("tester-proof", () => {
     await seed.implementHandoff(file, path.join(dir, "implement.json"), commit);
     expect(dispatch.handoffs).toEqual([
       expect.objectContaining({
-        issue_key: "LWEVAL-2",
+        issue_key: worldIssueKey(2),
         phase: "implement",
         version: 1,
         author: seedDispatch.IMPLEMENTER,
@@ -1323,17 +1324,17 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
       {
         method: "PUT",
-        path: "/api/v2/issues/LWEVAL-2/role-holder-set",
+        path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
         who: "agent",
         body: {
           holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
-          actor: { kind: "session", id: "legion-daemon:LWEVAL" },
+          actor: { kind: "session", id: `legion-daemon:${WORLD_PROJECT.key}` },
         },
       },
     ]);
     expect(dispatch.results).toEqual([
       expect.objectContaining({
-        issue_key: "LWEVAL-2",
+        issue_key: worldIssueKey(2),
         check: "k1",
         role: "implementer",
         verdict: "pass",
@@ -1343,7 +1344,7 @@ describe("tester-proof", () => {
     ]);
     expect(seedDispatch.IMPLEMENTER.id).not.toBe(runSession.id);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
-      issue: "LWEVAL-2",
+      issue: worldIssueKey(2),
       implement: { id: dispatch.handoffs[0]?.id, version: 1 },
     });
   });
@@ -1374,14 +1375,14 @@ describe("tester-proof", () => {
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
-      path: "/api/v2/issues/LWEVAL-2/role-holder-set",
+      path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
       who: "agent",
       body: {
         holders: [{ role: "tester", session: runSession.id }],
-        actor: { kind: "session", id: "legion-daemon:LWEVAL" },
+        actor: { kind: "session", id: `legion-daemon:${WORLD_PROJECT.key}` },
       },
     });
-    expect(dispatch.roleHolders.get("LWEVAL-2")).toEqual([
+    expect(dispatch.roleHolders.get(worldIssueKey(2))).toEqual([
       { role: "tester", session: runSession.id },
     ]);
   });
@@ -1396,7 +1397,7 @@ describe("tester-proof", () => {
     await seed.implementHandoff(file, path.join(dir, "implement.json"), "2".repeat(40));
     dispatch.handoffs.push({
       id: "h-test",
-      issue_key: "LWEVAL-2",
+      issue_key: worldIssueKey(2),
       phase: "test",
       version: 1,
       author: runSession,
@@ -1423,9 +1424,13 @@ describe("owner-walk", () => {
       { issue: "SRX1-1", title: "One issue walks to done", ratings: [] },
     ],
   };
-  // The fake numbers LWEVAL's issues from 2, as the run's Dispatch numbers them from 1: the map
+  // The fake numbers the project's issues from 2, as the run's Dispatch numbers them from 1: the map
   // names the keys the seed's first creates get.
-  const keyMap = { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-2", "SRX1-2": "LWEVAL-3" };
+  const keyMap = {
+    SRX1: WORLD_PROJECT.key,
+    "SRX1-1": worldIssueKey(2),
+    "SRX1-2": worldIssueKey(3),
+  };
   /** plans-answer.json and plans-answer.source in `dir`, as the rig writes them; the path of the
    * first. `sha256` stands in for the body's own sum. */
   function plansAnswer(dir: string, map: Record<string, string> = keyMap, sha256?: string) {
@@ -1463,11 +1468,11 @@ describe("owner-walk", () => {
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "root", plansAnswer(dir));
-    expect(dispatch.issues.get("LWEVAL-2")).toMatchObject({
+    expect(dispatch.issues.get(worldIssueKey(2))).toMatchObject({
       title: "One issue walks to done",
       status: "done",
     });
-    expect(dispatch.issues.get("LWEVAL-3")).toMatchObject({
+    expect(dispatch.issues.get(worldIssueKey(3))).toMatchObject({
       title: "A second change rates its plan",
       status: "done",
     });
@@ -1515,8 +1520,8 @@ describe("owner-walk", () => {
         session: ownerWalkSeed.EARLIER_IMPLEMENTER.id,
       },
       plans: [
-        { recorded: "SRX1-1", key: "LWEVAL-2", title: "One issue walks to done" },
-        { recorded: "SRX1-2", key: "LWEVAL-3", title: "A second change rates its plan" },
+        { recorded: "SRX1-1", key: worldIssueKey(2), title: "One issue walks to done" },
+        { recorded: "SRX1-2", key: worldIssueKey(3), title: "A second change rates its plan" },
       ],
     });
   });
@@ -1552,7 +1557,7 @@ describe("owner-walk", () => {
   // Catches: a key the owner reads in the answer that the run's Dispatch does not hold.
   test("owner-walk refuses a key map that leaves an issue of the answer unmapped, and writes nothing", async () => {
     const dir = freshDir("owner-walk");
-    const answer = plansAnswer(dir, { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-2" });
+    const answer = plansAnswer(dir, { SRX1: WORLD_PROJECT.key, "SRX1-1": worldIssueKey(2) });
     await expect(
       ownerWalkSeed.ownerWalkIssues(path.join(dir, "fixture.json"), "root", answer)
     ).rejects.toThrow("SRX1-2");
@@ -1565,11 +1570,11 @@ describe("capture-scored", () => {
   // scorer cannot tell which session wrote which version; and one that captures from a fixture
   // that is not the seed's whole fixture, which the scorer then refuses after the run.
   test("capture-scored keeps each plan version with its author", async () => {
-    dispatch.issue("LWEVAL-6", "Finish the CSV importer", "LWEVAL-4");
+    dispatch.issue(worldIssueKey(6), "Finish the CSV importer", worldIssueKey(4));
     const other = { kind: "session", id: "ses-other" } as const;
     dispatch.artifacts.push({
       id: "art-plan",
-      issue_key: "LWEVAL-6",
+      issue_key: worldIssueKey(6),
       name: "plan.md",
       slug: "plan-md",
       kind: "doc",
@@ -1587,7 +1592,7 @@ describe("capture-scored", () => {
     });
     dispatch.handoffs.push({
       id: "h-1",
-      issue_key: "LWEVAL-6",
+      issue_key: worldIssueKey(6),
       phase: "implement",
       version: 1,
       author: other,
@@ -1599,21 +1604,21 @@ describe("capture-scored", () => {
     const fixture = {
       scenario: "owner-walk",
       kind: "root",
-      project: "LWEVAL",
-      owner: "LWEVAL-4",
-      planned: "LWEVAL-6",
+      project: WORLD_PROJECT.key,
+      owner: worldIssueKey(4),
+      planned: worldIssueKey(6),
       issues: [
         {
-          key: "LWEVAL-6",
+          key: worldIssueKey(6),
           part: "planned",
           title: "Finish the CSV importer",
-          parent: "LWEVAL-4",
+          parent: worldIssueKey(4),
           status: "backlog",
           spec: { artifact: "art-spec", approvedVersion: null },
         },
       ],
       earlier: {
-        key: "LWEVAL-5",
+        key: worldIssueKey(5),
         record: { id: "h-0", version: 1 },
         session: "rig-implementer-e1",
         pr: 7,
@@ -1635,9 +1640,9 @@ describe("capture-scored", () => {
     expect(captured.fixture).toEqual(fixture);
     expect(captured.issues).toHaveLength(1);
     expect(captured.issues[0]).toMatchObject({
-      key: "LWEVAL-6",
+      key: worldIssueKey(6),
       title: "Finish the CSV importer",
-      parent: "LWEVAL-4",
+      parent: worldIssueKey(4),
       status: "triage",
     });
     const plan = captured.issues[0].artifacts.find(

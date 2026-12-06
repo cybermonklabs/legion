@@ -1056,14 +1056,18 @@ func sendBigUpload(t *testing.T, handler http.Handler, issueKey, key string) sen
 // sendUpload posts file to the issue as big.bin, as sendBigUpload posts its 4 MiB.
 func sendUpload(t *testing.T, handler http.Handler, issueKey, key string, file []byte) sentUpload {
 	t.Helper()
-	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin",
-		"application/octet-stream", file)
+	return sendNamedUpload(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", key, "big.bin", "application/octet-stream", file)
+}
+
+func sendNamedUpload(t *testing.T, handler http.Handler, path, key, name, contentType string, file []byte) sentUpload {
+	t.Helper()
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": name}, name, contentType, file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	size := int64(body.Len())
 	sent := &countingBody{Reader: body}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", sent)
+	request := httptest.NewRequest(http.MethodPost, path, sent)
 	request.Header.Set("Content-Type", bodyType)
 	request.Header.Set("X-Dispatch-User", "alice")
 	if key != "" {
@@ -1169,6 +1173,90 @@ func TestARepeatOfAnUploadThatLandedReplaysItsAnswerAfterTheIssueCloses(t *testi
 	}
 }
 
+func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *testing.T) {
+	t.Parallel()
+	memory := filestest.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{files: memory})
+	issue := createArtifactIssue(t, handler)
+	issuePath := "/issues/" + issue.Key + "/artifacts"
+	projectPath := "/projects/TEST/artifacts"
+	agentPath := "/agents/" + agentSession + "/artifacts"
+	image := pngBytes("first upload")
+	for _, row := range []struct {
+		name, api, path, filename, mime string
+		content                         []byte
+	}{
+		{"v1 issue PNG", "/api/v1", issuePath, "v1.png", "image/png", image},
+		{"v1 project PNG", "/api/v1", projectPath, "v1.png", "image/png", image},
+		{"v1 agent PNG", "/api/v1", agentPath, "v1.png", "image/png", image},
+		{"v2 issue PNG", "/api/v2", issuePath, "v2.png", "image/png", image},
+		{"v2 project PNG", "/api/v2", projectPath, "v2.png", "image/png", image},
+		{"v2 agent PNG", "/api/v2", agentPath, "v2.png", "image/png", image},
+		{"v1 issue PDF", "/api/v1", issuePath, "report.pdf", "application/pdf", []byte("%PDF-1.7\n")},
+		{"v1 issue Markdown", "/api/v1", issuePath, "report.md", "text/markdown", []byte("# Report\n")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			key := strings.ReplaceAll(row.name, " ", "-")
+			path := row.api + row.path
+			first := sendNamedUpload(t, handler, path, key, row.filename, row.mime, row.content)
+			if first.Code != http.StatusCreated {
+				t.Fatalf("the first upload: status=%d body=%s", first.Code, first.Body.String())
+			}
+			landed := decodeBody[artifactUploadResponse](t, first.ResponseRecorder)
+			if landed.Artifact.ID == "" || landed.Artifact.Slug == "" || landed.Version.Number != 1 {
+				t.Fatalf("the first upload: artifact id=%q slug=%q version=%d, want a new artifact at version 1",
+					landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
+			}
+			if tag, err := database.Pool.Exec(t.Context(), `
+				update request_keys set `+unansweredUploadKey+`, leased_at = null
+				where idempotency_key = $1 and committed_at is not null
+			`, key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("rewrite the committed key's row: rows=%d err=%v", tag.RowsAffected(), err)
+			}
+
+			t.Run("lost answer", func(t *testing.T) {
+				repeat := sendNamedUpload(t, handler, path, key, row.filename, row.mime, row.content)
+				requireReplayedUpload(t, landed, repeat)
+			})
+			t.Run("different body", func(t *testing.T) {
+				other := pngBytes("different upload")
+				repeat := sendNamedUpload(t, handler, path, key, row.filename, "image/png", other)
+				if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+					t.Fatalf("another file under the same key: status=%d body=%s, want 422 %s",
+						repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyReused)
+				}
+				if memory.MIME(files.SHA256(other)) != "" {
+					t.Fatal("the file store holds the refused upload")
+				}
+			})
+
+			if versions := documentVersions(t, handler, landed.Artifact.ID); len(versions) != 1 || versions[0].Number != landed.Version.Number {
+				t.Fatalf("stored versions = %+v, want only version %d", versions, landed.Version.Number)
+			}
+			download := fmt.Sprintf("/api/v1%s/%s/versions/%d?download=true", row.path, landed.Artifact.Slug, landed.Version.Number)
+			read := dispatchRequest(t, handler, http.MethodGet, download, nil, "alice")
+			if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), row.content) {
+				t.Fatalf("read %s: status=%d body=%q, want 200 with the first upload's bytes %q", download, read.Code, read.Body.Bytes(), row.content)
+			}
+		})
+	}
+}
+
+const unansweredUploadKey = `status = null, headers = null, response = null`
+
+func requireReplayedUpload(t *testing.T, landed artifactUploadResponse, repeat sentUpload) {
+	t.Helper()
+	if repeat.Code != http.StatusCreated || !replayed(repeat.ResponseRecorder) || !repeat.readWhole {
+		t.Fatalf("the repeat: status=%d replayed=%v read whole=%v body=%s, want 201 replayed with its body read to the end",
+			repeat.Code, replayed(repeat.ResponseRecorder), repeat.readWhole, repeat.Body.String())
+	}
+	got := decodeBody[artifactUploadResponse](t, repeat.ResponseRecorder)
+	if got.Artifact.ID != landed.Artifact.ID || got.Artifact.Slug != landed.Artifact.Slug || got.Version.Number != landed.Version.Number {
+		t.Fatalf("the repeat: artifact id=%q slug=%q version=%d, want id=%q slug=%q version=%d",
+			got.Artifact.ID, got.Artifact.Slug, got.Version.Number, landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
+	}
+}
+
 // heldFileStore is a file store whose Put says it was reached and then waits for release. An upload
 // held there has claimed its key, and has not yet begun the transaction that locks its issue, so the
 // issue can close while the upload is in flight.
@@ -1236,14 +1324,12 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 // (TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled), one past its window, and one whose
 // holder died with nothing committed, which the next attempt takes over. Every key the keyed layer
 // answers itself is answered by it, whatever the issue's state: a first request that committed its
-// upload and is still running is KEY_IN_FLIGHT, unspooled, and one that committed and died before
-// its answer was kept is KEY_COMMITTED, once the layer has read the repeat's digest. Each case
-// lands an upload, closes the issue, and rewrites the key's row into the state it names; the stored
-// artifact is beside the point, since a repeat reads only the row.
+// upload and is still running is KEY_IN_FLIGHT, unspooled; if it died before its answer was
+// kept, the layer replays the stored version once it has read the repeat's digest. Each case
+// lands an upload, closes the issue, and rewrites the key's row into the state it names.
 func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
 	// unspooled).
-	unanswered := `status = null, headers = null, response = null`
 	for _, state := range []struct {
 		name      string
 		set       string
@@ -1251,9 +1337,9 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 		code      string
 		unspooled bool
 	}{
-		{name: "in flight, its upload committed", set: unanswered + `, leased_at = now()`, code: contracts.IdempotencyKeyInFlight, unspooled: true},
-		{name: "lapsed after committing its upload", set: unanswered + `, leased_at = null`, code: contracts.IdempotencyKeyCommitted},
-		{name: "abandoned with nothing committed", set: unanswered + `, leased_at = null, committed_at = null`, code: "ISSUE_CLOSED", unspooled: true},
+		{name: "in flight, its upload committed", set: unansweredUploadKey + `, leased_at = now()`, code: contracts.IdempotencyKeyInFlight, unspooled: true},
+		{name: "lapsed after committing its upload", set: unansweredUploadKey + `, leased_at = null`},
+		{name: "abandoned with nothing committed", set: unansweredUploadKey + `, leased_at = null, committed_at = null, recovery = null`, code: "ISSUE_CLOSED", unspooled: true},
 		{
 			name: "past its window", set: `created_at = now() - make_interval(secs => $1) - interval '1 minute'`,
 			args: []any{contracts.IdempotencyKeyTTL.Seconds()}, code: "ISSUE_CLOSED", unspooled: true,
@@ -1262,7 +1348,8 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 		t.Run(state.name, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 			issue := createArtifactIssue(t, handler)
-			if landed := sendBigUpload(t, handler, issue.Key, "an-upload"); landed.Code != http.StatusCreated {
+			landed := sendBigUpload(t, handler, issue.Key, "an-upload")
+			if landed.Code != http.StatusCreated {
 				t.Fatalf("the first upload: status=%d body=%s", landed.Code, landed.Body.String())
 			}
 			closeArtifactIssue(t, handler, issue.Key)
@@ -1272,6 +1359,10 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 			}
 			send := func() {
 				repeat := sendBigUpload(t, handler, issue.Key, "an-upload")
+				if state.code == "" {
+					requireReplayedUpload(t, decodeBody[artifactUploadResponse](t, landed.ResponseRecorder), repeat)
+					return
+				}
 				if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != state.code || !repeat.readWhole {
 					t.Fatalf("the repeat: status=%d body=%s read whole=%v, want 409 %s, its body read to the end",
 						repeat.Code, repeat.Body.String(), repeat.readWhole, state.code)

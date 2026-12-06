@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"time"
 )
@@ -329,6 +330,10 @@ type Request struct {
 	// run's end on Clock, since a context a clock other than the wall clock made need not
 	// report its deadline (a clocktest.Fake's does not). A nil Clock is the wall clock.
 	Clock Clock
+
+	// base is the transport the run's model calls go out through: http.DefaultTransport where
+	// nil, as every caller outside this package leaves it.
+	base http.RoundTripper
 }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.

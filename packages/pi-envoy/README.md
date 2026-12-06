@@ -462,6 +462,26 @@ word is WAITING steers the agent to open a question in Dispatch. The parse is st
 false WAITING has the agent page a person for nothing, while a false PROCEEDING is only silence.
 A Legion-driven session, a `task` subagent and a run with no UI context are never checked.
 
+The self-check is on by default.
+Either switch turns it off:
+
+- Set `ENVOY_ASK_NUDGE=off` in the session's environment.
+- Set `"askNudge": { "enabled": false }` in the session's own `envoy.json`.
+  A checkout's `.envoy/envoy.json` cannot set this switch.
+
+Either form turns the check off, even if the other setting enables it.
+Disabled sessions make no open-asks query for this check, start no hidden side turn, and send no reminder.
+Dispatch, Envoy and AskGate keep their own settings.
+The plugin reads both settings once at startup.
+A change takes effect after Oh My Pi restarts.
+An unset, empty or `on` environment value and a missing file or section leave the check on.
+The environment value is trimmed.
+An unknown value produces a startup warning naming the variable, value and accepted values.
+An invalid file setting produces a startup warning naming the file and `askNudge.enabled`.
+Each warning says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
+A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
+
 ## Development install
 
 This package declares one OMP extension entry in `package.json`, `extensions/envoy.ts`: Envoy

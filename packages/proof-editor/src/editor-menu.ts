@@ -1,0 +1,183 @@
+import { keydownHandler } from "@milkdown/prose/keymap";
+import type { EditorState } from "@milkdown/prose/state";
+import type { EditorView } from "@milkdown/prose/view";
+
+const menus = new WeakMap<EditorView, EditorMenu>();
+const tableShortcuts = new WeakMap<EditorView, () => boolean>();
+const tableMenuKeyDown = keydownHandler({
+  "Mod-/": (_state, _dispatch, view) => (view && tableShortcuts.get(view)?.()) ?? false,
+});
+
+export function registerTableMenuShortcut(view: EditorView, open: () => boolean): () => void {
+  tableShortcuts.set(view, open);
+  return () => {
+    tableShortcuts.delete(view);
+  };
+}
+
+export function menuKeyDown(view: EditorView, event: KeyboardEvent): boolean {
+  if (!view.editable || view.isDestroyed || event.isComposing) return false;
+  if (tableMenuKeyDown(view, event)) return true;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+  return menus.get(view)?.keyDown(event.key) ?? false;
+}
+
+export interface MenuChoice {
+  label: string;
+  offered?(state: EditorState): boolean;
+  pick(): void;
+}
+
+export function insertControl(box: HTMLElement, name: string, iconPath: string): HTMLButtonElement {
+  const { ownerDocument: doc } = box;
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.tabIndex = -1;
+  button.className = "proof-editor-menu-trigger";
+  button.hidden = true;
+  button.setAttribute("aria-label", name);
+  button.setAttribute("aria-haspopup", "menu");
+  button.setAttribute("aria-expanded", "false");
+  const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  const path = doc.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", iconPath);
+  svg.append(path);
+  button.append(svg);
+  keepEditorFocus(button);
+  box.append(button);
+  return button;
+}
+
+function keepEditorFocus(button: HTMLButtonElement): void {
+  const keep = (event: Event) => event.preventDefault();
+  button.addEventListener("pointerdown", keep);
+  button.addEventListener("mousedown", keep);
+}
+
+export function positionMenuControl(
+  button: HTMLButtonElement,
+  box: HTMLElement,
+  left: number,
+  lineMiddle: number,
+  fallbackLeft: (width: number) => number
+): void {
+  const bounds = box.getBoundingClientRect();
+  const editorWindow = box.ownerDocument.defaultView;
+  let clipLeft = 0;
+  for (
+    let ancestor = box.parentElement;
+    editorWindow && ancestor;
+    ancestor = ancestor.parentElement
+  ) {
+    const { overflowX } = editorWindow.getComputedStyle(ancestor);
+    if (overflowX && overflowX !== "visible") {
+      clipLeft = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
+      break;
+    }
+  }
+  const width = button.offsetWidth;
+  const gap = 4;
+  const controlLeft = left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width);
+  button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
+  button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
+}
+
+/** The box holds at most one menu. The editable, not the menu, keeps the keyboard focus. */
+export class EditorMenu {
+  private readonly dom: HTMLDivElement;
+  private readonly view: EditorView;
+  private readonly trigger: HTMLButtonElement;
+  private choices: readonly MenuChoice[] = [];
+  private buttons: HTMLButtonElement[] = [];
+  private active = 0;
+
+  constructor(view: EditorView, box: HTMLElement, trigger: HTMLButtonElement) {
+    menus.get(view)?.close();
+    this.view = view;
+    this.trigger = trigger;
+    this.dom = box.ownerDocument.createElement("div");
+    this.dom.className = "proof-editor-menu";
+    this.dom.setAttribute("role", "menu");
+    this.dom.setAttribute("aria-label", trigger.getAttribute("aria-label") ?? "");
+    box.append(this.dom);
+    trigger.setAttribute("aria-expanded", "true");
+    menus.set(view, this);
+  }
+
+  get isOpen(): boolean {
+    return menus.get(this.view) === this;
+  }
+
+  update(choices: readonly MenuChoice[], left: number, bottom: number): void {
+    if (!this.isOpen) return;
+    if (
+      choices.length !== this.choices.length ||
+      choices.some((item, i) => item !== this.choices[i])
+    ) {
+      const prior = this.choices[this.active];
+      this.choices = choices;
+      this.buttons = choices.map((item, i) => {
+        const button = this.dom.ownerDocument.createElement("button");
+        button.type = "button";
+        button.tabIndex = -1;
+        button.setAttribute("role", "menuitem");
+        button.textContent = item.label;
+        keepEditorFocus(button);
+        button.addEventListener("click", () => {
+          if (this.buttons[i] === button) this.pick(i);
+        });
+        return button;
+      });
+      this.dom.replaceChildren(...this.buttons);
+      this.activate(Math.max(choices.indexOf(prior), 0));
+    }
+    const box = this.dom.parentElement;
+    if (!box) return;
+    const bounds = box.getBoundingClientRect();
+    const x = left - bounds.left - box.clientLeft + box.scrollLeft;
+    this.dom.style.left = `${Math.max(0, Math.min(x, box.clientWidth - this.dom.offsetWidth))}px`;
+    this.dom.style.top = `${bottom - bounds.top - box.clientTop + box.scrollTop + 4}px`;
+  }
+
+  private activate(index: number): void {
+    this.buttons[this.active]?.removeAttribute("data-active");
+    this.active = index;
+    this.buttons[index]?.setAttribute("data-active", "");
+  }
+
+  private pick(index: number): void {
+    const item = this.choices[index];
+    if (!item || !this.isOpen) return;
+    this.close();
+    item.pick();
+  }
+
+  keyDown(key: string): boolean {
+    switch (key) {
+      case "ArrowUp":
+      case "ArrowDown": {
+        const delta = key === "ArrowDown" ? 1 : -1;
+        this.activate((this.active + delta + this.choices.length) % this.choices.length);
+        return true;
+      }
+      case "Enter":
+        this.pick(this.active);
+        return true;
+      case "Escape":
+        this.close();
+        this.view.focus();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  close(): void {
+    if (!this.isOpen) return;
+    menus.delete(this.view);
+    this.trigger.setAttribute("aria-expanded", "false");
+    this.dom.remove();
+  }
+}

@@ -5,8 +5,21 @@
 # of a gate on job lint to claim that go command, and this file holds one of the job's two gates, so
 # the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
 # the notices step. The tools module's tests run in the text-checks job (text-checks.py).
+#
+# The lint job's boundary step BOUNDARY_STEP runs under the notices step's condition, so its gate is
+# this filter too, and its go commands are claimed here: an exact entry, since its version read,
+# install and run are outside the simple form. Its Run stands for what golangci-lint loads, a build
+# of Dispatch's server: its packages without their tests, which run.tests false leaves out, nothing
+# run. The gate reads the configuration and the pin file the step reads, so a change to either
+# selects it (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
+], exact=[
+    pinned_step("lint", BOUNDARY_STEP, ENVOY, BOUNDARY_SCRIPT, [
+        (ENVOY, BOUNDARY_PACKAGES,
+         f"golangci-lint run over {' '.join(BOUNDARY_PACKAGES)}, which loads and type-checks those packages "
+         f"and everything they import, their tests aside ({BOUNDARY_CONFIG} sets run.tests to false)", {"mode": "build"}),
+    ]),
 ], reads=reads(
     (NOTICES_LOOPS, f"{at('lint', NOTICES_STEP)} runs it; it holds the loops"),
     (NOTICES, f"{NOTICES_LOOPS} runs it once per release target"),
@@ -15,6 +28,8 @@ GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     (RELEASE_BUILD_LEGION, f"{NOTICES_LOOPS} runs its link mode for each legion target"),
     (CLIENT_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
     (INFRA_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
+    (BOUNDARY_CONFIG, f"{at('lint', BOUNDARY_STEP)} runs golangci-lint with it"),
+    (GOLANGCI_PIN, f"{at('lint', BOUNDARY_STEP)} reads golangci-lint's version from its GolangciVersion line"),
 ))
 GATE = with_reads(GATE, [
     Read('**/*.go', "filter go_notices held **/*.go by hand before the filters were computed: it selected 945 file(s) no other read of this gate declares", but=('**/*_test.go', 'tools/**')),

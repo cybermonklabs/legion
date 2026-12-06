@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -12,14 +13,14 @@ import (
 // one error and exits when issue_resolved_fill has no row, rather than retrying forever.
 func TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
-	fillStopsWhenProgressGone(t, "delete from issue_resolved_fill", "RunIssueResolvedFill", runIssueResolvedFillOn)
+	fillStopsWhenProgressGone(t, "delete from issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
 // TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // issue_resolved_fill table itself is absent (SQLSTATE 42P01).
 func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
-	fillStopsWhenProgressGone(t, "drop table issue_resolved_fill", "RunIssueResolvedFill", runIssueResolvedFillOn)
+	fillStopsWhenProgressGone(t, "drop table issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
 // TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns holds a priority's whole list to one

@@ -247,6 +247,16 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
+Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
+`ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added` and
+`ask.follower_removed`) carries `scope_artifact_id`: the UUID of the document whose question map the
+event changes at the time of the write — the document the ask's block is on, else the document its
+anchor names, else the project document that owns it, else its issue's primary specification. It is
+one id, the ask's own document, not every document holding a copy of the ask. Events written before
+the field existed, or during a rollout by a pod of an older build, omit `scope_artifact_id`, as does
+an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
+back as bookkeeping alongside `thread_logins` and `references_changed`.
+
 ## Topics and subscriptions
 
 | Topic | What it is |

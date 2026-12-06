@@ -82,7 +82,7 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 		Generation: 1, Status: "todo", Rank: "A1", HandedOver: true})
 	carriedRoot(t, pool, "LEGION-200", phase.Implementing, "B")
 
-	// Both candidates are in the line, the child first by its tree root's rank.
+	// Both candidates are in the line, the child first by its own board rank.
 	assertWaiting(t, pool, []string{"LEGION-101", "LEGION-200"})
 
 	tick(t, pool, admission, "tick")

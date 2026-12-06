@@ -112,7 +112,10 @@ func init() {
 	// the page's read only where the count holds a read, and both read the rows the drive names.
 	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567",
 		`\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
+	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
+	copyRead("/repositories/{owner}/{repo}/merge-window-tail", "/merge-window/repos/{owner}/{name}/tail",
+		"/repositories/"+driveWindowRepo+"/merge-window-tail")
 	// A deployment reads the map from dashboard_assets through the router's asset store; the
 	// drive's store is a fake that holds its map in memory.
 	readRowDrives["GET /api/v2/source-maps/{file}"] = rowDrive{

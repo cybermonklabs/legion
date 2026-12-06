@@ -1087,8 +1087,9 @@ function wholeAbove(box: { y: number; height: number } | null, composerTop: numb
   return box !== null && box.y >= 0 && box.y + box.height <= composerTop;
 }
 
-/** Whole cards above the composer, of the rows a reader sees. A card with no box (not rendered)
- *  is `null`, as `boundingBox` answers for it, and is never above. */
+/** Measure the elements from one query, not indexed locators, because scrolling redraws the
+ *  window. Detached or undrawn rows have no layout box and must not count as zero-sized cards
+ *  above the composer. */
 async function wholeCardsAbove(agents: Locator, composer: Locator): Promise<number> {
   const composerTop = (await composer.boundingBox())?.y ?? 0;
   // Every card is measured in this one read of the page: the list is windowed and redraws on the

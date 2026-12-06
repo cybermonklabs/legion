@@ -60,6 +60,7 @@ function stubMarginReads(): MarginReads {
 function stubDecisionsRead(): Mock<typeof api.getIssueDecisions> {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
     document: null,
+    entries: [],
     items: [],
     limit: 50,
     offset: 0,

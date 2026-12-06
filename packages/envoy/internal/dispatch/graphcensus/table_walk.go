@@ -48,16 +48,28 @@ func (r *tableWalkReport[R]) Equal() bool {
 
 // Write prints the census summary and up to reportedDifferences disagreements per direction.
 func (r *tableWalkReport[R]) Write(w io.Writer) {
+	r.writeSides(w)
+	r.writeVerdict(w, r.Differences())
+}
+
+// writeSides prints the census summary and the differences found of each side, which Write
+// follows with the verdict, and PriorityMembersReport.Write with the rows whose fields differ first.
+func (r *tableWalkReport[R]) writeSides(w io.Writer) {
 	fmt.Fprintf(w, "census: %s table=%s walk=%s table_md5=%s walk_md5=%s only_in_table=%s only_in_walk=%s\n",
 		r.table, pgmigrate.Thousands(r.TableCount), pgmigrate.Thousands(r.WalkCount),
 		r.TableDigest, r.WalkDigest,
 		pgmigrate.Thousands(r.OnlyInTable), pgmigrate.Thousands(r.OnlyInWalk))
 	r.writeDifferences(w, "only_in_table", r.OnlyInTable, r.ReportedOnlyInTable)
 	r.writeDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)
-	if r.Equal() {
+}
+
+// writeVerdict prints the census's last line: ok where differences is zero, and REFUSED with their
+// count where it is not.
+func (r *tableWalkReport[R]) writeVerdict(w io.Writer, differences int64) {
+	if differences == 0 {
 		fmt.Fprintf(w, "census: %s ok\n", r.table)
 	} else {
-		fmt.Fprintf(w, "census: %s REFUSED (%s difference(s))\n", r.table, pgmigrate.Thousands(r.Differences()))
+		fmt.Fprintf(w, "census: %s REFUSED (%s difference(s))\n", r.table, pgmigrate.Thousands(differences))
 	}
 }
 
@@ -67,20 +79,20 @@ func (r *tableWalkReport[R]) writeDifferences(w io.Writer, side string, total in
 	for _, d := range found {
 		fmt.Fprintf(w, "census: %s %s %s\n", r.table, side, d.censusFields())
 	}
-	if total > int64(len(found)) {
-		fmt.Fprintf(w, "census: %s and %s more %s not printed\n", r.table, pgmigrate.Thousands(total-int64(len(found))), side)
+	r.writeNotPrinted(w, side, total, len(found))
+}
+
+// writeNotPrinted prints how many more of side's total than the printed it does not print, where
+// there are more.
+func (r *tableWalkReport[R]) writeNotPrinted(w io.Writer, side string, total int64, printed int) {
+	if total > int64(printed) {
+		fmt.Fprintf(w, "census: %s and %s more %s not printed\n", r.table, pgmigrate.Thousands(total-int64(printed)), side)
 	}
 }
 
-// censusTableWalk takes the census of table against its walk on database, in one repeatable-read
-// read-only transaction. terms is the `with` list that defines `tbl` and `walk`, each side's rows,
-// and `only_tbl` and `only_walk`, the rows each side holds that the other does not hold with the
-// same values. fields are a row's fields as text, each null written as \N, which each side's
-// digest reads (tableWalkSummary). sample is the select list a difference's row is read with, in
-// R's order, and order the order the report prints them in and the digests read the rows in. The
-// census counts the differences from those two terms and takes its samples from them, so the
-// counts and the samples read one predicate.
-func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, table, terms, fields, sample, order string) (*tableWalkReport[R], error) {
+// beginCensus begins the one read-only repeatable-read transaction a census of table reads both
+// sides in, so both read one snapshot.
+func beginCensus(ctx context.Context, database *store.Store, table string) (pgx.Tx, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -88,7 +100,29 @@ func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store,
 	if err != nil {
 		return nil, fmt.Errorf("begin %s census transaction: %w", table, err)
 	}
+	return tx, nil
+}
+
+// censusTableWalk takes the census of table against its walk on database, in one repeatable-read
+// read-only transaction (beginCensus, censusTableWalkIn).
+func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, table, terms, fields, sample, order string) (*tableWalkReport[R], error) {
+	tx, err := beginCensus(ctx, database, table)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback(ctx)
+	return censusTableWalkIn[R](ctx, tx, table, terms, fields, sample, order)
+}
+
+// censusTableWalkIn takes the census of table against its walk in tx, a transaction beginCensus
+// began. terms is the `with` list that defines `tbl` and `walk`, each side's rows, and `only_tbl`
+// and `only_walk`, the rows each side holds that the other does not hold with the same values.
+// fields are a row's fields as text, each null written as \N, which each side's digest reads
+// (tableWalkSummary). sample is the select list a difference's row is read with, in R's order, and
+// order the order the report prints them in and the digests read the rows in. The census counts the
+// differences from those two terms and takes its samples from them, so the counts and the samples
+// read one predicate.
+func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, table, terms, fields, sample, order string) (*tableWalkReport[R], error) {
 	report := tableWalkReport[R]{table: table}
 	if err := tx.QueryRow(ctx, terms+`,
 		`+tableWalkSummary("tbl_summary", "tbl", fields, order)+`,

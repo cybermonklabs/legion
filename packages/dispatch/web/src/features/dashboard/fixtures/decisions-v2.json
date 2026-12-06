@@ -1,357 +1,1175 @@
 {
   "items": [
     {
-      "block_id": "0eecb829-a28b-4ff9-842e-ee0e08bfe07c",
-      "heading": "Keep the list to what waits on the person",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-0eecb829-a28b-4ff9-842e-ee0e08bfe07c",
-      "text": "## Keep the list to what waits on the person\n\nChosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1.",
+      "block_id": "",
+      "heading": "Where does a person answer a question on this issue?",
+      "ref": "dispatch://ACME-1/ask/262d57d8-0706-4895-ae78-849adea2f13b",
+      "text": "Where does a person answer a question on this issue?",
       "text_tree": {
         "type": "doc",
         "content": [
           {
-            "type": "heading",
-            "attrs": { "level": 2 },
-            "content": [{ "type": "text", "text": "Keep the list to what waits on the person" }]
-          },
-          {
             "type": "paragraph",
             "content": [
-              {
-                "type": "text",
-                "text": "Chosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1."
-              }
+              { "type": "text", "text": "Where does a person answer a question on this issue?" }
             ]
           }
         ]
       },
-      "text_sha256": "52dd69eb5e8f0622dfab2c2f256d6f664adb9a1496b2c9b25d92f943184ddf2b",
-      "kind": "agent",
-      "unsure": false,
-      "replaced": false,
-      "asks": [],
-      "links": [
-        {
-          "from_block": "8ab2b135-6b18-4b73-8b69-651f8a24fcf6",
-          "to": {
-            "kind": "block",
-            "id": "ACME-1/spec#r1",
-            "block_id": "r1",
-            "issue_key": "ACME-1",
-            "project": "ACME",
-            "ref": "dispatch://ACME-1/spec#b-r1",
-            "document": "dispatch://ACME-1/spec",
-            "changed_version": 1,
-            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "made_at": "2026-11-30T20:21:11.752219Z",
-            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "changed_at": "2026-11-30T20:21:11.752219Z",
-            "parent": {
-              "kind": "artifact",
-              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
-              "ref": "dispatch://ACME-1/spec"
-            },
-            "parent_version": 1
-          },
-          "created_version": 1,
-          "created_at": "2026-11-30T20:21:12.888402Z",
-          "stale": false
-        }
-      ],
-      "changed_version": 1,
-      "changed_at": "2026-11-30T20:21:12.888402Z",
-      "kept": {
-        "artifact_id": "495f8f3f-2673-4cfb-b71c-26d41a484e0f",
-        "block_id": "0eecb829-a28b-4ff9-842e-ee0e08bfe07c",
-        "changed_version": 1,
-        "kept_by": "alice",
-        "kept_at": "2026-11-30T20:21:12.960472Z"
-      },
-      "waiting_review": false
-    },
-    {
-      "block_id": "4f3261aa-ac89-482c-9208-ceca7dfb951b",
-      "heading": "Answer each question where it is drawn",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-4f3261aa-ac89-482c-9208-ceca7dfb951b",
-      "text": "## Answer each question where it is drawn\n\nDecided in dispatch://ACME-1/ask/3fc85559-2c42-47a7-b2ed-346ad245c2cb. Shapes dispatch://ACME-1/spec#b-r2.",
-      "text_tree": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "heading",
-            "attrs": { "level": 2 },
-            "content": [{ "type": "text", "text": "Answer each question where it is drawn" }]
-          },
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Decided in dispatch://ACME-1/ask/3fc85559-2c42-47a7-b2ed-346ad245c2cb. Shapes dispatch://ACME-1/spec#b-r2."
-              }
-            ]
-          }
-        ]
-      },
-      "text_sha256": "cf978681a4ba6e1679a24afc19fd4f57d4d22555d98c6938a047e137d14389df",
+      "text_sha256": "36ef1b7c2d720ca26df793462919e154a9303eb6ebd78bc2f7e58125083c540a",
       "kind": "person",
       "unsure": false,
       "replaced": false,
-      "asks": ["3fc85559-2c42-47a7-b2ed-346ad245c2cb"],
-      "links": [
-        {
-          "from_block": "b992b6f7-5508-4662-8231-ac053c3bd408",
-          "to": {
-            "kind": "block",
-            "id": "ACME-1/spec#r2",
-            "block_id": "r2",
-            "issue_key": "ACME-1",
-            "project": "ACME",
-            "ref": "dispatch://ACME-1/spec#b-r2",
-            "document": "dispatch://ACME-1/spec",
-            "changed_version": 1,
-            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "made_at": "2026-11-30T20:21:11.752219Z",
-            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "changed_at": "2026-11-30T20:21:11.752219Z",
-            "parent": {
-              "kind": "artifact",
-              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
-              "ref": "dispatch://ACME-1/spec"
-            },
-            "parent_version": 1
-          },
-          "created_version": 1,
-          "created_at": "2026-11-30T20:21:12.888402Z",
-          "stale": false
-        }
-      ],
-      "changed_version": 1,
-      "changed_at": "2026-11-30T20:21:12.888402Z",
+      "asks": ["262d57d8-0706-4895-ae78-849adea2f13b"],
+      "links": [],
+      "changed_version": 0,
+      "changed_at": null,
       "kept": null,
       "waiting_review": false
     },
     {
-      "block_id": "e6ca2412-b6ea-4d46-8fc5-c13e4a67ed8f",
+      "block_id": "d-first",
       "heading": "Draw five items at a time",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-e6ca2412-b6ea-4d46-8fc5-c13e4a67ed8f",
-      "text": "## Draw five items at a time\n\nChosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3.",
+      "ref": "dispatch://ACME-1/spec#b-d-first",
+      "text": ":::decision{#d-first shaped=\"dispatch://ACME-1/spec#b-r1 dispatch://ACME-1/spec#b-r3\" replaced=\"false\"}\n### Draw five items at a time\n\nChosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3.\n:::\n",
       "text_tree": {
         "type": "doc",
         "content": [
           {
-            "type": "heading",
-            "attrs": { "level": 2 },
-            "content": [{ "type": "text", "text": "Draw five items at a time" }]
-          },
-          {
-            "type": "paragraph",
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-first",
+              "replaced": false,
+              "shaped": ["dispatch://ACME-1/spec#b-r1", "dispatch://ACME-1/spec#b-r3"]
+            },
             "content": [
               {
-                "type": "text",
-                "text": "Chosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3."
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Draw five items at a time" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Chosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3."
+                  }
+                ]
               }
             ]
           }
         ]
       },
-      "text_sha256": "a14aa1f9626276eaf581d4c479938124e21dc9e5f83fe27a015e65d2d35c61f0",
+      "text_sha256": "1d8b5f6768acb867ac9a883d7ca65ec6232ddbb980729dd09ff2ca42f03d4597",
       "kind": "agent",
       "unsure": false,
       "replaced": false,
       "asks": [],
       "links": [
         {
-          "from_block": "9a4e28a8-08ed-41da-8ceb-3e99f9af5c1d",
+          "from_block": "d-first",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r1",
             "block_id": "r1",
-            "issue_key": "ACME-1",
-            "project": "ACME",
             "ref": "dispatch://ACME-1/spec#b-r1",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "made_at": "2026-11-30T20:21:11.752219Z",
-            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "changed_at": "2026-11-30T20:21:11.752219Z",
-            "parent": {
-              "kind": "artifact",
-              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
-              "ref": "dispatch://ACME-1/spec"
-            },
-            "parent_version": 1
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r1}\nDashboard lists what waits on the person, newest first.\n:::"
           },
-          "created_version": 1,
-          "created_at": "2026-11-30T20:21:12.888402Z",
-          "stale": false
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
         },
         {
-          "from_block": "9a4e28a8-08ed-41da-8ceb-3e99f9af5c1d",
+          "from_block": "d-first",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r3",
             "block_id": "r3",
-            "issue_key": "ACME-1",
-            "project": "ACME",
             "ref": "dispatch://ACME-1/spec#b-r3",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "made_at": "2026-11-30T20:21:11.752219Z",
-            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "changed_at": "2026-11-30T20:21:11.752219Z",
-            "parent": {
-              "kind": "artifact",
-              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
-              "ref": "dispatch://ACME-1/spec"
-            },
-            "parent_version": 1
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r3}\nThe list draws five items at a time.\n:::"
           },
-          "created_version": 1,
-          "created_at": "2026-11-30T20:21:12.888402Z",
-          "stale": false
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
         }
       ],
-      "changed_version": 1,
-      "changed_at": "2026-11-30T20:21:12.888402Z",
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
       "kept": null,
       "waiting_review": true
     },
     {
-      "block_id": "5b7c6ed9-a251-459b-95b4-936a48253031",
-      "heading": "Draw every item at once",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-5b7c6ed9-a251-459b-95b4-936a48253031",
-      "text": "### Draw every item at once\n\nReplaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3.",
+      "block_id": "d-kept",
+      "heading": "Keep the list to what waits on the person",
+      "ref": "dispatch://ACME-1/spec#b-d-kept",
+      "text": ":::decision{#d-kept shaped=\"dispatch://ACME-1/spec#b-r1\" replaced=\"false\"}\n### Keep the list to what waits on the person\n\nChosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1.\n:::\n",
       "text_tree": {
         "type": "doc",
         "content": [
           {
-            "type": "heading",
-            "attrs": { "level": 3 },
-            "content": [{ "type": "text", "text": "Draw every item at once" }]
-          },
-          {
-            "type": "paragraph",
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-kept",
+              "replaced": false,
+              "shaped": ["dispatch://ACME-1/spec#b-r1"]
+            },
             "content": [
               {
-                "type": "text",
-                "text": "Replaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3."
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Keep the list to what waits on the person" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Chosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1."
+                  }
+                ]
               }
             ]
           }
         ]
       },
-      "text_sha256": "ea33b3d1932fa4daa4a95ee572dbcf0a276abefad68a6029a7997bd3522d24a1",
+      "text_sha256": "43663c0a5e488bf0b539f5859d9200588ae60c5d97ea83177438358247cc6eba",
+      "kind": "agent",
+      "unsure": false,
+      "replaced": false,
+      "asks": [],
+      "links": [
+        {
+          "from_block": "d-kept",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r1",
+            "block_id": "r1",
+            "ref": "dispatch://ACME-1/spec#b-r1",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r1}\nDashboard lists what waits on the person, newest first.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        }
+      ],
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
+      "kept": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "block_id": "d-kept",
+        "changed_version": 2,
+        "kept_by": "alice",
+        "kept_at": "2026-12-07T07:14:53.33571Z"
+      },
+      "waiting_review": false
+    },
+    {
+      "block_id": "d-replaced",
+      "heading": "Draw every item at once",
+      "ref": "dispatch://ACME-1/spec#b-d-replaced",
+      "text": ":::decision{#d-replaced shaped=\"dispatch://ACME-1/spec#b-r3\" replaced=\"true\"}\n### Draw every item at once\n\nReplaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3.\n:::\n",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-replaced",
+              "replaced": true,
+              "shaped": ["dispatch://ACME-1/spec#b-r3"]
+            },
+            "content": [
+              {
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Draw every item at once" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Replaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text_sha256": "d564727328c7b2ab487269bdefc11401df1739b571ed5e700191cd01e003aee3",
       "kind": "agent",
       "unsure": false,
       "replaced": true,
       "asks": [],
       "links": [
         {
-          "from_block": "de8cbca9-b619-4806-b41e-239a783087f7",
+          "from_block": "d-replaced",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r3",
             "block_id": "r3",
-            "issue_key": "ACME-1",
-            "project": "ACME",
             "ref": "dispatch://ACME-1/spec#b-r3",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "made_at": "2026-11-30T20:21:11.752219Z",
-            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "changed_at": "2026-11-30T20:21:11.752219Z",
-            "parent": {
-              "kind": "artifact",
-              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
-              "ref": "dispatch://ACME-1/spec"
-            },
-            "parent_version": 1
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r3}\nThe list draws five items at a time.\n:::"
           },
-          "created_version": 1,
-          "created_at": "2026-11-30T20:21:12.888402Z",
-          "stale": false
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
         }
       ],
-      "changed_version": 1,
-      "changed_at": "2026-11-30T20:21:12.888402Z",
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
       "kept": null,
       "waiting_review": false
     },
     {
-      "block_id": "55d9a22e-6fc2-4398-a764-2d2c42dd75a8",
-      "heading": "Count what waits by its items",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-55d9a22e-6fc2-4398-a764-2d2c42dd75a8",
-      "text": "## Count what waits by its items\n\nChosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4.",
+      "block_id": "a-person",
+      "heading": "Answer each question where it is drawn?",
+      "ref": "dispatch://ACME-1/ask/65e90a35-0d92-433d-88a7-61a6e563631e",
+      "text": "Answer each question where it is drawn?",
       "text_tree": {
         "type": "doc",
         "content": [
           {
-            "type": "heading",
-            "attrs": { "level": 2 },
-            "content": [{ "type": "text", "text": "Count what waits by its items" }]
-          },
-          {
             "type": "paragraph",
+            "content": [{ "type": "text", "text": "Answer each question where it is drawn?" }]
+          }
+        ]
+      },
+      "text_sha256": "691f689cbfe75e4337aeff8ff71d63a70ef916a1edb0f19037e0c3662a87b89e",
+      "kind": "person",
+      "unsure": false,
+      "replaced": false,
+      "asks": ["65e90a35-0d92-433d-88a7-61a6e563631e"],
+      "links": [
+        {
+          "from_block": "a-person",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r2",
+            "block_id": "r2",
+            "ref": "dispatch://ACME-1/spec#b-r2",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r2}\nEach item is answered where it is drawn.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:53.172123Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 45,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        }
+      ],
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
+      "kept": null,
+      "waiting_review": false
+    },
+    {
+      "block_id": "d-second",
+      "heading": "Count what waits by its items",
+      "ref": "dispatch://ACME-1/spec#b-d-second",
+      "text": ":::decision{#d-second shaped=\"dispatch://ACME-1/spec#b-r4\" replaced=\"false\"}\n### Count what waits by its items\n\nChosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4.\n:::\n",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-second",
+              "replaced": false,
+              "shaped": ["dispatch://ACME-1/spec#b-r4"]
+            },
             "content": [
               {
-                "type": "text",
-                "text": "Chosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4."
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Count what waits by its items" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Chosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4."
+                  }
+                ]
               }
             ]
           }
         ]
       },
-      "text_sha256": "097b03f1992cd7ac6705dfe6678e85a10c8167400772999d92aaadc9d3cb0e3d",
+      "text_sha256": "31ab630c5997d1f76927ad8aa21f2c60d2effcb6d7e1a6c8048d02abb1f93919",
       "kind": "agent",
       "unsure": false,
       "replaced": false,
       "asks": [],
       "links": [
         {
-          "from_block": "0e176abc-d25f-41da-89f1-aba82df883ca",
+          "from_block": "d-second",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r4",
             "block_id": "r4",
-            "issue_key": "ACME-1",
-            "project": "ACME",
             "ref": "dispatch://ACME-1/spec#b-r4",
             "document": "dispatch://ACME-1/spec",
-            "changed_version": 2,
-            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
-            "made_at": "2026-11-30T20:21:11.752219Z",
-            "changed_by": [
-              {
-                "kind": "session",
-                "id": "dashboard-planner",
-                "origin": { "session_title": "Planner (dashboard)" }
-              }
-            ],
-            "changed_at": "2026-11-30T20:21:13.021326Z",
-            "parent": {
-              "kind": "artifact",
-              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
-              "ref": "dispatch://ACME-1/spec"
-            },
-            "parent_version": 2
+            "changed_version": 4,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r4}\nThe count above the list is the number of its items, and no total.\n:::"
           },
-          "created_version": 2,
-          "created_at": "2026-11-30T20:21:12.972807Z",
-          "stale": false
+          "created_version": 3,
+          "created_at": "2026-12-07T07:14:53.371876Z",
+          "stale": false,
+          "changed_since_tie": true,
+          "event": 48,
+          "text_changed_event": 50,
+          "text_changed_at": "2026-12-07T07:14:53.464442Z"
         }
       ],
-      "changed_version": 2,
-      "changed_at": "2026-11-30T20:21:12.972807Z",
+      "changed_version": 3,
+      "changed_at": "2026-12-07T07:14:53.371876Z",
       "kept": null,
       "waiting_review": true
     }
   ],
-  "total": 5,
+  "total": 6,
   "limit": 50,
   "offset": 0,
-  "document": "dispatch://ACME-1/artifact/decisions-md",
-  "open_questions": []
+  "entries": [
+    {
+      "node": { "kind": "ask", "id": "b64cb52a-0a59-4b87-8e23-4ce12272572e" },
+      "ref": "dispatch://ACME-1/ask/b64cb52a-0a59-4b87-8e23-4ce12272572e",
+      "document": null,
+      "kind": "person",
+      "text": "Which reads does the first load send?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Which reads does the first load send?" }]
+          }
+        ]
+      },
+      "text_sha256": "d58a4bf4d476f2c1ab7d38d912ef33805ed0a80b1ba80dce55189e3ce99bf654",
+      "question": "Which reads does the first load send?",
+      "options": [],
+      "urgency": "med",
+      "multiple": false,
+      "answer_state": "open",
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": null,
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 0,
+      "changed_at": null,
+      "shaped": [],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "ask", "id": "1f5ef441-e45e-4db7-8a8c-565a3770f5f1" },
+      "ref": "dispatch://ACME-1/ask/1f5ef441-e45e-4db7-8a8c-565a3770f5f1",
+      "document": null,
+      "kind": "person",
+      "text": "Who reviews the tile words?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Who reviews the tile words?" }]
+          }
+        ]
+      },
+      "text_sha256": "19340c6fd40193487b6dd3ac250a63cfac2214bcc7ac836c3ff294205aa4d6d1",
+      "question": "Who reviews the tile words?",
+      "options": [],
+      "urgency": "med",
+      "multiple": false,
+      "answer_state": "open",
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": null,
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 0,
+      "changed_at": null,
+      "shaped": [],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "ask", "id": "75ce1416-2e62-45dd-9ee2-82ec961abb0f" },
+      "ref": "dispatch://ACME-1/ask/75ce1416-2e62-45dd-9ee2-82ec961abb0f",
+      "document": null,
+      "kind": "person",
+      "text": "Which order does the list take?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Which order does the list take?" }]
+          }
+        ]
+      },
+      "text_sha256": "1f27307837f6b822b5197b9eb9fd238120173869423bd19f620b160b63236216",
+      "question": "Which order does the list take?",
+      "options": [
+        { "label": "Newest first", "description": "Newest at the top." },
+        { "label": "Oldest first", "description": "Oldest at the top." }
+      ],
+      "urgency": "high",
+      "multiple": false,
+      "answer_state": "open",
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": null,
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 0,
+      "changed_at": null,
+      "shaped": [],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "ask", "id": "4c83dec0-a674-4672-b062-93837762bb25" },
+      "ref": "dispatch://ACME-1/ask/4c83dec0-a674-4672-b062-93837762bb25",
+      "document": null,
+      "kind": "person",
+      "text": "What does the line say when nothing waits?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "What does the line say when nothing waits?" }]
+          }
+        ]
+      },
+      "text_sha256": "e355be1b752d7cb8e3bd8d74f0c19f2260679b8e49ae85347102a11ffb3c1f0e",
+      "question": "What does the line say when nothing waits?",
+      "options": [],
+      "urgency": "med",
+      "multiple": false,
+      "answer_state": "open",
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": null,
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 0,
+      "changed_at": null,
+      "shaped": [],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "ask", "id": "c18c248f-87ce-4361-bd78-5c5a86a8f760" },
+      "ref": "dispatch://ACME-1/ask/c18c248f-87ce-4361-bd78-5c5a86a8f760",
+      "document": null,
+      "kind": "person",
+      "text": "Does a reply from here mark the thread read?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Does a reply from here mark the thread read?" }]
+          }
+        ]
+      },
+      "text_sha256": "41e2c009d131c0f3710ad141e8bfd96cff4e8bafc94c40b7359811b33b781871",
+      "question": "Does a reply from here mark the thread read?",
+      "options": [],
+      "urgency": "med",
+      "multiple": false,
+      "answer_state": "open",
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": null,
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 0,
+      "changed_at": null,
+      "shaped": [],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "ask", "id": "262d57d8-0706-4895-ae78-849adea2f13b" },
+      "ref": "dispatch://ACME-1/ask/262d57d8-0706-4895-ae78-849adea2f13b",
+      "document": null,
+      "kind": "person",
+      "text": "Where does a person answer a question on this issue?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Where does a person answer a question on this issue?" }
+            ]
+          }
+        ]
+      },
+      "text_sha256": "36ef1b7c2d720ca26df793462919e154a9303eb6ebd78bc2f7e58125083c540a",
+      "question": "Where does a person answer a question on this issue?",
+      "options": [],
+      "urgency": "med",
+      "multiple": false,
+      "answer_state": "answered",
+      "answer": "Where the question is drawn.",
+      "answer_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Where the question is drawn." }]
+          }
+        ]
+      },
+      "selected": [],
+      "answered_by": "alice",
+      "answered_at": "2026-12-07T07:14:52.81488Z",
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": { "kind": "person", "id": "alice" },
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 0,
+      "changed_at": null,
+      "shaped": [],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "block", "id": "ACME-1/spec#d-first" },
+      "ref": "dispatch://ACME-1/spec#b-d-first",
+      "document": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "ref": "dispatch://ACME-1/spec",
+        "block_id": "d-first",
+        "block": "ACME-1/spec#d-first"
+      },
+      "kind": "agent",
+      "text": ":::decision{#d-first shaped=\"dispatch://ACME-1/spec#b-r1 dispatch://ACME-1/spec#b-r3\" replaced=\"false\"}\n### Draw five items at a time\n\nChosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3.\n:::\n",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-first",
+              "replaced": false,
+              "shaped": ["dispatch://ACME-1/spec#b-r1", "dispatch://ACME-1/spec#b-r3"]
+            },
+            "content": [
+              {
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Draw five items at a time" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Chosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text_sha256": "1d8b5f6768acb867ac9a883d7ca65ec6232ddbb980729dd09ff2ca42f03d4597",
+      "question": null,
+      "options": null,
+      "urgency": null,
+      "multiple": null,
+      "answer_state": null,
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "title": "Planner (dashboard)"
+      },
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": true,
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
+      "shaped": [
+        {
+          "from_block": "d-first",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r1",
+            "block_id": "r1",
+            "ref": "dispatch://ACME-1/spec#b-r1",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r1}\nDashboard lists what waits on the person, newest first.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        },
+        {
+          "from_block": "d-first",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r3",
+            "block_id": "r3",
+            "ref": "dispatch://ACME-1/spec#b-r3",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r3}\nThe list draws five items at a time.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        }
+      ],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "block", "id": "ACME-1/spec#d-kept" },
+      "ref": "dispatch://ACME-1/spec#b-d-kept",
+      "document": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "ref": "dispatch://ACME-1/spec",
+        "block_id": "d-kept",
+        "block": "ACME-1/spec#d-kept"
+      },
+      "kind": "agent",
+      "text": ":::decision{#d-kept shaped=\"dispatch://ACME-1/spec#b-r1\" replaced=\"false\"}\n### Keep the list to what waits on the person\n\nChosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1.\n:::\n",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-kept",
+              "replaced": false,
+              "shaped": ["dispatch://ACME-1/spec#b-r1"]
+            },
+            "content": [
+              {
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Keep the list to what waits on the person" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Chosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text_sha256": "43663c0a5e488bf0b539f5859d9200588ae60c5d97ea83177438358247cc6eba",
+      "question": null,
+      "options": null,
+      "urgency": null,
+      "multiple": null,
+      "answer_state": null,
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "title": "Planner (dashboard)"
+      },
+      "kept_by": "alice",
+      "kept_text_sum": "43663c0a5e488bf0b539f5859d9200588ae60c5d97ea83177438358247cc6eba",
+      "replaced": false,
+      "kept": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "block_id": "d-kept",
+        "changed_version": 2,
+        "kept_by": "alice",
+        "kept_at": "2026-12-07T07:14:53.33571Z"
+      },
+      "waiting_review": false,
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
+      "shaped": [
+        {
+          "from_block": "d-kept",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r1",
+            "block_id": "r1",
+            "ref": "dispatch://ACME-1/spec#b-r1",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r1}\nDashboard lists what waits on the person, newest first.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        }
+      ],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "block", "id": "ACME-1/spec#d-replaced" },
+      "ref": "dispatch://ACME-1/spec#b-d-replaced",
+      "document": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "ref": "dispatch://ACME-1/spec",
+        "block_id": "d-replaced",
+        "block": "ACME-1/spec#d-replaced"
+      },
+      "kind": "agent",
+      "text": ":::decision{#d-replaced shaped=\"dispatch://ACME-1/spec#b-r3\" replaced=\"true\"}\n### Draw every item at once\n\nReplaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3.\n:::\n",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-replaced",
+              "replaced": true,
+              "shaped": ["dispatch://ACME-1/spec#b-r3"]
+            },
+            "content": [
+              {
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Draw every item at once" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Replaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text_sha256": "d564727328c7b2ab487269bdefc11401df1739b571ed5e700191cd01e003aee3",
+      "question": null,
+      "options": null,
+      "urgency": null,
+      "multiple": null,
+      "answer_state": null,
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "title": "Planner (dashboard)"
+      },
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": true,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
+      "shaped": [
+        {
+          "from_block": "d-replaced",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r3",
+            "block_id": "r3",
+            "ref": "dispatch://ACME-1/spec#b-r3",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r3}\nThe list draws five items at a time.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:52.845641Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 44,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        }
+      ],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "ask", "id": "65e90a35-0d92-433d-88a7-61a6e563631e" },
+      "ref": "dispatch://ACME-1/ask/65e90a35-0d92-433d-88a7-61a6e563631e",
+      "document": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "ref": "dispatch://ACME-1/spec",
+        "block_id": "a-person",
+        "block": "ACME-1/spec#a-person"
+      },
+      "kind": "person",
+      "text": "Answer each question where it is drawn?",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Answer each question where it is drawn?" }]
+          }
+        ]
+      },
+      "text_sha256": "691f689cbfe75e4337aeff8ff71d63a70ef916a1edb0f19037e0c3662a87b89e",
+      "question": "Answer each question where it is drawn?",
+      "options": [],
+      "urgency": "med",
+      "multiple": false,
+      "answer_state": "answered",
+      "answer": "Decided in dispatch://ACME-1/ask/262d57d8-0706-4895-ae78-849adea2f13b. Shapes dispatch://ACME-1/spec#b-r2.",
+      "answer_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Decided in dispatch://ACME-1/ask/262d57d8-0706-4895-ae78-849adea2f13b. Shapes dispatch://ACME-1/spec#b-r2."
+              }
+            ]
+          }
+        ]
+      },
+      "selected": [],
+      "answered_by": "alice",
+      "answered_at": "2026-12-07T07:14:53.23447Z",
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": { "kind": "person", "id": "alice" },
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": false,
+      "changed_version": 2,
+      "changed_at": "2026-12-07T07:14:52.845641Z",
+      "shaped": [
+        {
+          "from_block": "a-person",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r2",
+            "block_id": "r2",
+            "ref": "dispatch://ACME-1/spec#b-r2",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 1,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r2}\nEach item is answered where it is drawn.\n:::"
+          },
+          "created_version": 2,
+          "created_at": "2026-12-07T07:14:53.172123Z",
+          "stale": false,
+          "changed_since_tie": false,
+          "event": 45,
+          "text_changed_event": 5,
+          "text_changed_at": "2026-12-07T07:14:51.687301Z"
+        }
+      ],
+      "from_ask": [],
+      "readings": []
+    },
+    {
+      "node": { "kind": "block", "id": "ACME-1/spec#d-second" },
+      "ref": "dispatch://ACME-1/spec#b-d-second",
+      "document": {
+        "artifact_id": "ea4e78a2-15d7-40b7-a82e-70a4e3b617dc",
+        "ref": "dispatch://ACME-1/spec",
+        "block_id": "d-second",
+        "block": "ACME-1/spec#d-second"
+      },
+      "kind": "agent",
+      "text": ":::decision{#d-second shaped=\"dispatch://ACME-1/spec#b-r4\" replaced=\"false\"}\n### Count what waits by its items\n\nChosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4.\n:::\n",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "decision",
+            "attrs": {
+              "blockId": "d-second",
+              "replaced": false,
+              "shaped": ["dispatch://ACME-1/spec#b-r4"]
+            },
+            "content": [
+              {
+                "type": "heading",
+                "attrs": { "level": 3 },
+                "content": [{ "type": "text", "text": "Count what waits by its items" }]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Chosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text_sha256": "31ab630c5997d1f76927ad8aa21f2c60d2effcb6d7e1a6c8048d02abb1f93919",
+      "question": null,
+      "options": null,
+      "urgency": null,
+      "multiple": null,
+      "answer_state": null,
+      "answer": null,
+      "selected": null,
+      "answered_by": null,
+      "answered_at": null,
+      "resolution": null,
+      "declined": false,
+      "declined_note": null,
+      "uncertainty": null,
+      "uncertainty_reason": null,
+      "decided_by": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "title": "Planner (dashboard)"
+      },
+      "kept_by": null,
+      "kept_text_sum": null,
+      "replaced": false,
+      "kept": null,
+      "waiting_review": true,
+      "changed_version": 3,
+      "changed_at": "2026-12-07T07:14:53.371876Z",
+      "shaped": [
+        {
+          "from_block": "d-second",
+          "to": {
+            "kind": "block",
+            "id": "ACME-1/spec#r4",
+            "block_id": "r4",
+            "ref": "dispatch://ACME-1/spec#b-r4",
+            "document": "dispatch://ACME-1/spec",
+            "changed_version": 4,
+            "made_by": null,
+            "made_at": null,
+            "changed_by": null,
+            "changed_at": null,
+            "parent": null,
+            "parent_version": null,
+            "text": ":::requirement{#r4}\nThe count above the list is the number of its items, and no total.\n:::"
+          },
+          "created_version": 3,
+          "created_at": "2026-12-07T07:14:53.371876Z",
+          "stale": false,
+          "changed_since_tie": true,
+          "event": 48,
+          "text_changed_event": 50,
+          "text_changed_at": "2026-12-07T07:14:53.464442Z"
+        }
+      ],
+      "from_ask": [],
+      "readings": []
+    }
+  ],
+  "document": null
 }

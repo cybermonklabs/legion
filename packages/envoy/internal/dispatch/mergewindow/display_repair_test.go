@@ -15,7 +15,7 @@ func TestConflictPathsAreInertText(t *testing.T) {
 		v.Files = []string{"[approve](https://bad.test)", "`<b>\n@all"}
 		a[k] = v
 	}
-	_, v := verdictOf(t, mergewindow.Evaluate(s, a), 1)
+	_, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
 	if !strings.Contains(v.Line, "`[approve](https://bad.test)`") || !strings.Contains(v.Line, "`` `<b> @all ``") {
 		t.Fatalf("paths are not inert code spans: %s", v.Line)
 	}
@@ -31,7 +31,7 @@ func TestStaleStackNamesWhatWasNotJudged(t *testing.T) {
 			a[k] = v
 		}
 	}
-	_, v := verdictOf(t, mergewindow.Evaluate(s, a), 2)
+	_, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 2)
 	if v.Kind != mergewindow.NotJudged || !strings.Contains(v.Line, "the stack of #2, not up to date") {
 		t.Fatalf("stale stack = %+v", v)
 	}
@@ -42,7 +42,7 @@ func TestBeforeTheFirstReadNamesGitHub(t *testing.T) {
 		s := window(pull(1, noIssue))
 		s.DefaultBranch, s.BaseSHA, s.Unread = "", "", "GitHub not read yet"
 		s.PullRequests[0].StackKnown = known
-		v := mergewindow.Evaluate(s, nil)
+		v := mergewindow.Evaluate(s, nil).Heads
 		if len(v) != 1 || v[0].Title != "Not judged: GitHub not read yet" {
 			t.Fatalf("before first read, stack known %t = %+v", known, v)
 		}

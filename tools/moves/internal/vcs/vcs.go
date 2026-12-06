@@ -29,6 +29,8 @@ const (
 	Conflicted
 	// Applied is a move map applied to the checkout's head as uncommitted changes.
 	Applied
+	// ByHand is a carry legion-carry cannot make: the author merges the target by hand.
+	ByHand
 )
 
 // Checkout is one checkout the carry writes into. Every refusal is a *refuse.Refusal, and every
@@ -138,8 +140,8 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// shellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
+// ShellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
 // holds.
-func shellQuoted(s string) string {
+func ShellQuoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

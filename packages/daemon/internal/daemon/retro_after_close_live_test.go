@@ -103,12 +103,12 @@ const (
 )
 
 // The clauses R2 says a retro task after a close holds, in the words the daemon's task gives them
-// (workflow's retroAfterCloseTask and findingsClause): the issue is closed, the retro moves it
+// (workflow's retroAfterCloseTask and findingsClause): the issue is closed (retroClosedClause,
+// retro_task_text_test.go, beside the words of the retro beside the merge), the retro moves it
 // nowhere and the retro skill's steps that move work back do not apply, a requirement the retro
 // finds unmet goes to the tree's root architect, and a requirement another open child of the same
 // parent carries is pending and goes to no one.
 const (
-	retroClosedClause  = "This issue is closed"
 	retroNowhereClause = "the retro moves it nowhere"
 	retroSkillClause   = "steps that move work back do not apply"
 	retroFindingClause = "goes to the tree's root architect"
@@ -1643,12 +1643,15 @@ func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 }
 
 // todoChild is a person's move of a new child under parent to todo, which starts its first phase;
-// it answers the child's key once it is planning.
+// it answers the child's key once it is planning. The proof reads the retro of the line of the
+// release before the retro beside the merge, whose sign-off moves the child into its retro, so the
+// child's run is one of that release (keepTodaysLine).
 func (r *retroLive) todoChild(parent string) string {
 	r.t.Helper()
 	key := r.newKey()
 	r.person(key, "todo", parent, false)
 	r.startsPlanning(key)
+	keepTodaysLine(r.t, r.st, key)
 	return key
 }
 
@@ -1798,7 +1801,7 @@ func (r *retroLive) openPullRequest(key string) {
 // pullRequestOf is the number of key's pull request.
 func (r *retroLive) pullRequestOf(key string) int {
 	r.t.Helper()
-	for place, answer := range r.github.pullRequests() {
+	for place, answer := range r.github.pullRequests(false) {
 		var pull struct {
 			Number int `json:"number"`
 			Head   struct {
@@ -1937,11 +1940,6 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 		}
 	}
 	return count
-}
-
-// retroTaskText says whether message is a retro's task, and, with closed, one after a close.
-func retroTaskText(message string, closed bool) bool {
-	return strings.Contains(message, "Phase: retro.") && (!closed || strings.Contains(message, retroClosedClause))
 }
 
 // retroTask waits for the retro task the daemon sends issue's implementer after its close, and

@@ -41,6 +41,7 @@ import {
   type DrawnRow,
   type InstantRead,
   type ItemOf,
+  keyedBy,
   type ListPattern,
   type PageAt,
   type PageRead,
@@ -421,6 +422,13 @@ export type ListedAsk = DrawnRow<
   (typeof DRIVER_INSTANT_READS)["listIssueAsks"]["drawn"][number]
 >;
 
+/** One artifact as `listIssueArtifacts` and `listProjectArtifacts` answer it: the document's row
+ *  (`DRIVER_INSTANT_READS`), of whose members a cut leaves out none that a caller reads. */
+export type ListedArtifact = DrawnRow<
+  (typeof DRIVER_INSTANT_READS)["listProjectArtifacts"]["route"],
+  (typeof DRIVER_INSTANT_READS)["listProjectArtifacts"]["drawn"][number]
+>;
+
 /** One handoff as `listHandoffs` answers it: the document's row (`HandoffV2`) with the `body` that
  *  the route answers only as `include=body` asks for it. */
 export type HandoffWithBody = HandoffV2 & { readonly body: string };
@@ -557,13 +565,17 @@ export async function getIssue(key: string, options: ApiOptions = {}): Promise<I
   )) as IssueDetails;
 }
 
-/** `GET /api/v2/issues/{key}/decisions`, every page: the issue's decision records, each with
- *  whether it waits for the reader's review and the Keep a person recorded. */
+/** `GET /api/v2/issues/{key}/decisions`, every page: the issue's Decisions read, whose `entries`
+ *  are its decision nodes - each `decision` block, and each ask of the issue with its answer
+ *  state - as the Decisions tab reads them, beside its decision records, each with whether it
+ *  waits for the reader's review and the Keep a person recorded. A record is kept by its `ref`,
+ *  the dispatch:// address of its node: two records can share a `block_id` (a decision of each
+ *  of two documents, or two answered asks of the issue itself, which name none). */
 export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return getWholeList(
     "/api/v2/issues/{key}/decisions",
     { params: { key } },
-    { how: "by key", key: ({ block_id }) => block_id },
+    keyedBy("ref"),
     options
   );
 }
@@ -996,6 +1008,19 @@ export async function listIssueArtifacts(issue: string, options: ApiOptions = {}
   ).items;
 }
 
+/** `GET /api/v2/projects/{key}/artifacts?issue=none`, every page: the documents, files and images
+ *  the project holds of its own, which no issue holds, each with its latest version. */
+export async function listProjectArtifacts(project: string, options: ApiOptions = {}) {
+  return (
+    await getWholeListAt(
+      DRIVER_INSTANT_READS.listProjectArtifacts,
+      { params: { key: project }, query: { issue: "none" } },
+      byId.key,
+      options
+    )
+  ).items;
+}
+
 /** The one document a list of documents holds where a slug names it, which a slug names at most
  *  one of; `named` says what was read, and a list that holds none is the 404 the slug's own route
  *  answered. */
@@ -1091,19 +1116,31 @@ export function declineAsk(
   );
 }
 
-/** A person keeping one decision as its text reads now (`getIssueDecisions`'s `text_sha256`):
- *  `PUT /api/v2/issues/{key}/decisions/{block_id}/state` to `kept`. */
+/** A person keeping one decision as its text reads now (`getIssueDecisions`'s `text_sha256`), its
+ *  state to `kept`: through the document the decisions read names for it (`entry.document`),
+ *  `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state`, which keeps the decision that document
+ *  holds at the block, or, given no document, through the issue,
+ *  `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, which keeps the decision at that block of
+ *  the oldest of the issue's documents that holds one. */
 export function keepDecision(
   issue: string,
   block: string,
   textSha256: string,
+  document: string | undefined,
   options: ApiOptions = {}
 ) {
-  return put(
-    "/api/v2/issues/{key}/decisions/{block_id}/state",
-    { body: { state: "kept", text_sha256: textSha256 }, params: { block_id: block, key: issue } },
-    options
-  );
+  const body = { state: "kept", text_sha256: textSha256 } as const;
+  return document === undefined
+    ? put(
+        "/api/v2/issues/{key}/decisions/{block_id}/state",
+        { body, params: { block_id: block, key: issue } },
+        options
+      )
+    : put(
+        "/api/v2/artifacts/{id}/decisions/{block_id}/state",
+        { body, params: { block_id: block, id: document } },
+        options
+      );
 }
 
 /** `DELETE /api/v2/comments/{id}`: the comment's author withdraws it. The row keeps its place in

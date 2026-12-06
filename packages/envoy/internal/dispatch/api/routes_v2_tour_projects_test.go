@@ -211,6 +211,25 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				returned := seedLegionIssue(t, tour.database, project, 1, "Returned issue holding a slot", "b", nil, "")
+				starting := seedLegionIssue(t, tour.database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
+				return tourRequest{
+					Path: map[string]string{"key": project},
+					Body: deliveryRankRequest{
+						Returned: []string{returned},
+						Starting: []string{starting},
+						Holding:  []string{returned},
+						Waiting:  []string{starting},
+					},
+					As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Status: http.StatusOK,
 			Setup:   onProject(nil, map[string]any{"title": "Astrolabe calibration", "text": "The tour searches for its words."}),
 			Missing: projectMissing,
@@ -246,6 +265,21 @@ func projectsTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
+			},
+		},
+		{
+			// The tour's window serves tourWindowRepo with no queue cap, so the plan lists
+			// nothing and says why (refused). {owner}/{repo} names the window's record of a
+			// repository, and one it does not serve is 404 NOT_FOUND
+			// (mergeWindowRepositoryNotServedRefusal), whichever half names none.
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/merge-window-tail", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				owner, repo, _ := strings.Cut(tourWindowRepo, "/")
+				return tourRequest{Path: map[string]string{"owner": owner, "repo": repo}, As: alice}
+			},
+			Missing: []tourMissing{
+				{Param: "owner", Value: "not-served", Code: apicode.NotFound},
+				{Param: "repo", Value: "not-served", Code: apicode.NotFound},
 			},
 		},
 		{

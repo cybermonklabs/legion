@@ -145,6 +145,7 @@ export type {
   CredentialSession,
   DashboardBuildV2,
   Decision,
+  DecisionEntry,
   DecisionKeep,
   DecisionLink,
   DeclineAskStateInput,
