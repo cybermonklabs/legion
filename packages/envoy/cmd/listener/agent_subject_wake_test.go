@@ -915,7 +915,7 @@ func holdUntil(t *testing.T, delivered uint64, released <-chan struct{}) func(*n
 func requireNoException(t *testing.T, run unplaceableDeliveryRun) {
 	t.Helper()
 	marker := listenerTestEnvelope(run.item.Topic, "l1-exception-marker-"+id.New())
-	if err := publishDeliveryException(run.harness.client, marker, "delivery_failed", ""); err != nil {
+	if err := publishDeliveryException(run.harness.client, run.harness.config.privateProjects, marker, "", "delivery_failed", ""); err != nil {
 		t.Fatalf("publish the marker exception on %s's lane: %v", marker.Topic, err)
 	}
 	message, err := run.exceptions.NextMsgWithContext(testwait.Context(t))

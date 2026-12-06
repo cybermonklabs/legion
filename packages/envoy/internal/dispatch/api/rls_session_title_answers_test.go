@@ -244,6 +244,13 @@ func TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis(t *testing.T) {
 	}))
 	t.Cleanup(listener.Close)
 	w := newActorSightWorldWith(t, rlsServerConfig{envoyURL: listener.URL})
+	// A thread on no issue is held to each session party's content rule (access.PartyClause): the
+	// listener lists no projects for T, so the people tied to T bound it. alice's credential proved
+	// T (session_owners), as a token T's broker issued for her records, so alice, who sees HUSH,
+	// keeps T's thread once HUSH is private and bob, who does not, loses it.
+	if _, err := w.database.Pool.Exec(t.Context(), `insert into session_owners (session_id, login) values ($1, $2)`, sightHidden, rlsOwner); err != nil {
+		t.Fatalf("tie %s to %s: %v", sightHidden, rlsOwner, err)
+	}
 	titledSessionComment(t, w.rlsServer, w.issue, sightHidden, sightHiddenTitle, "The hidden tester names itself.")
 	answers := map[string]string{}
 	roots := map[string]string{}

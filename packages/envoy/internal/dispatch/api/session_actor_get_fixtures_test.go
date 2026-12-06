@@ -30,16 +30,20 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	w.seedGETAskThread(t, owner, blockAsks["wave"])
 
 	// A plan review can name a session; an ordinary document review names a person.
-	plan, planAsk := w.seedGETReviewedPlan(t, w.issue)
-	w.seedGETAskThread(t, owner, planAsk)
+	plan := w.seedGETReviewedPlan(t, w.issue)
 	both("/artifacts/{id}", "/artifacts/"+plan.Artifact.ID)
 	both("/artifacts/{id}/reviews", "/artifacts/"+plan.Artifact.ID+"/reviews")
 	add("/api/v1/issues/{key}/artifacts/{slug}", owner+"/artifacts/"+plan.Artifact.Slug)
-	for _, ask := range []string{planAsk, w.values["approvalAsk"]} {
+	// A plan takes no person's approval, so T asks again for an ordinary document's.
+	reapproval, reapprovalAsk := w.seedGETReapprovalRequest(t, w.issue)
+	w.seedGETAskThread(t, owner, reapprovalAsk)
+	both("/artifacts/{id}", "/artifacts/"+reapproval.Artifact.ID)
+	add("/api/v1/issues/{key}/artifacts/{slug}", owner+"/artifacts/"+reapproval.Artifact.Slug)
+	for _, ask := range []string{reapprovalAsk, w.values["approvalAsk"]} {
 		both("/asks/{id}", "/asks/"+ask+"?include=thread")
 	}
 	outside := actorWriteNewIssue(t, w, "")
-	outsidePlan, _ := w.seedGETReviewedPlan(t, outside.Key)
+	outsidePlan := w.seedGETReviewedPlan(t, outside.Key)
 	outsidePost, _ := w.seedGETCommentThread(t, "/api/v1/issues/"+outside.Key)
 	outsideRef := "dispatch://" + outside.Key + "/artifact/" + outsidePlan.Artifact.Slug
 	w.document(t, owner, "notes.md", "# Covered notes\n\nThe lantern also cites "+outsideRef+" and dispatch://"+outside.Key+"/comment/"+outsidePost+".\n")
@@ -161,16 +165,31 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	awaitSettledDocuments(t, w.database)
 }
 
-func (w *actorAnswerWorld) seedGETReviewedPlan(t *testing.T, issue string) (uploadedArtifact, string) {
+// seedGETReviewedPlan is issue's plan, approved by T's plan review: the approval names T as the
+// session that recorded it.
+func (w *actorAnswerWorld) seedGETReviewedPlan(t *testing.T, issue string) uploadedArtifact {
 	t.Helper()
 	plan := w.document(t, "/api/v1/issues/"+issue, "plan.md", "# Plan\n\nA covered lantern plan.\n")
 	awaitSettled(t, w.database, plan.Artifact.ID)
 	tour := &routeTour{database: w.database}
 	w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"version": tour.latestVersion(t, plan.Artifact.ID)}, http.StatusCreated)
-	w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/edits", map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A new lantern paragraph needs approval."}}}, http.StatusOK)
 	awaitSettled(t, w.database, plan.Artifact.ID)
-	ask := decodeBody[approvalRequestResponse](t, w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/approval-requests", nil, http.StatusCreated)).Ask.ID
-	return plan, ask
+	return plan
+}
+
+// seedGETReapprovalRequest is an ordinary document of issue that a person approved through T,
+// that T then changed, and whose approval T asked a person for again, with that request's ask: its
+// approval names T as the act of its review and as its requester. A plan takes no such request
+// (requestApproval refuses it with PLAN_APPROVED_BY_REVIEW), so this document is not one.
+func (w *actorAnswerWorld) seedGETReapprovalRequest(t *testing.T, issue string) (uploadedArtifact, string) {
+	t.Helper()
+	document := w.document(t, "/api/v1/issues/"+issue, "approval-notes.md", "# Approval notes\n\nA covered lantern passage.\n")
+	awaitSettled(t, w.database, document.Artifact.ID)
+	w.personT(t, rlsOwner, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
+	w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A new lantern paragraph needs approval."}}}, http.StatusOK)
+	awaitSettled(t, w.database, document.Artifact.ID)
+	ask := decodeBody[approvalRequestResponse](t, w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/approval-requests", nil, http.StatusCreated)).Ask.ID
+	return document, ask
 }
 
 func (w *actorAnswerWorld) seedGETAskThread(t *testing.T, owner, ask string) {

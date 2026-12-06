@@ -994,10 +994,21 @@ func titleCensusStatements(sources []moduleSource, root string, constants map[st
 	for _, source := range sources {
 		file := titleCensusRelative(root, source.path)
 		counts := map[string]int{}
+		// A package-level constant's own name resolves to its text (literalText reads every
+		// constant of the module), so sqlStatementsByFunction finds a constant's statement at its
+		// name and again at its value: one declaration, read once. A second statement of other
+		// text in the same value is still a site of its own.
+		declared := map[string]bool{}
 		for _, located := range sqlStatementsByFunction(source.file, constants) {
 			where := cmp.Or(located.function, located.value)
 			if where == "" {
 				continue
+			}
+			if located.function == "" {
+				if declared[where+"\x00"+located.statement] {
+					continue
+				}
+				declared[where+"\x00"+located.statement] = true
 			}
 			for _, kind := range titleCensusKinds(located.statement) {
 				counts[where+" "+kind]++
