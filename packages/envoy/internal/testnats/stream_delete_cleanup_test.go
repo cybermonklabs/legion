@@ -10,15 +10,17 @@ import (
 	"testing"
 )
 
-// The fixtures in testdata/ are dumps of every goroutine of a test process (runtime.Stack) that ran
-// a nats-server v2.15.1 whose stream delete's cleanup goroutine was made to sleep 1.5 s first, so a
-// dump could hold it, captured on 2026-12-04: one right after a stream's delete, which holds the
-// one goroutine that delete started, and the same process's dump 3 s later, which holds none. The
-// third row is the later dump with every line naming nats-server taken out, as the dump of a
-// process whose server's function names changed would read. AwaitStreamDeleteCleanups reads the
-// dump again while it holds such a goroutine, ends at one that holds none, and fails the test,
-// naming nats-server's frame, at one that holds no goroutine of nats-server at all. Each row hands
-// the wait its dump first and the later dump at every read after it.
+// The fixtures in testdata/ are runtime.Stack dumps of every goroutine in a test process
+// running nats-server v2.15.1.
+// The stream delete's cleanup goroutine slept 1.5 s before cleanup so a dump could capture it.
+// The first dump holds the one goroutine a stream delete started.
+// The same process's dump 3 s later holds none.
+// The third row removes every line naming nats-server from the later dump.
+// This represents a process whose server's function names changed.
+// AwaitStreamDeleteCleanups reads again while a dump holds a cleanup goroutine.
+// It ends when a dump holds none.
+// It fails the test, naming nats-server's frame, when a dump holds no nats-server goroutine.
+// Each row supplies its dump first and the later dump for every read after it.
 func TestTheCapturedGoroutineDumpsShowAStreamDeletesCleanup(t *testing.T) {
 	t.Parallel()
 	present := readDump(t, "stack-cleanup-present.txt")

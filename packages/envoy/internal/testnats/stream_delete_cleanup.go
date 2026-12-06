@@ -32,8 +32,8 @@ const serverFrame = "github.com/nats-io/nats-server/v2/server."
 // process, so the process's own goroutines show it. The wait is on every server's deletes, each of
 // which ends after two removals of a directory. It fails t when the dump holds no goroutine of
 // nats-server at all, so a server whose function names changed cannot pass for one with no delete
-// running. nats-server v2.15.3 starts no such goroutine (nats-io/nats-server 68144dbd65), and there
-// the wait ends at its first read.
+// running.
+// nats-server v2.15.3 starts no such goroutine, so the wait ends at its first read.
 func AwaitStreamDeleteCleanups(t testing.TB) {
 	t.Helper()
 	// One buffer serves every read: each dump is read whole before the next is taken.

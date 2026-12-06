@@ -11,13 +11,13 @@
  *  nothing, so the corpus every baseline was taken against is the corpus this entry wrote
  *  once.
  *
- *  ONE DAY. Every row it writes, `seededAt`, and the date each row's page shows fall on one day
- *  of `VISUAL_TIME_ZONE`, the zone both visual projects draw their pages in
- *  (`e2e/visual-day.ts` says which pages head their rows by day, and what a seed written across
- *  midnight did to them). Each row holds its page's date `PAGE_CLOCK_LEAD_MS` after the write
- *  ended, so when the span from the write's start to that instant crosses into the next day,
- *  this waits until that day starts and writes the corpus again, once: the seed takes seconds,
- *  so a second crossing is a fault, and fails the seed by name. */
+ *  ONE DAY. Every row it writes, `seededAt`, and the date each row's page shows must fall on one
+ *  day of `VISUAL_TIME_ZONE`.
+ *  Both visual projects draw their pages in that zone (`e2e/visual-day.ts`).
+ *  Each row holds its page's date `PAGE_CLOCK_LEAD_MS` after the write ends.
+ *  If the span from the write's start to that instant crosses into the next day, this seed waits
+ *  until that day starts and writes the corpus again once.
+ *  The seed takes seconds, so a second crossing fails the seed by name. */
 import { writeFileSync } from "node:fs";
 
 import type { ReviewSeed, VisualSeed } from "./review-routes";

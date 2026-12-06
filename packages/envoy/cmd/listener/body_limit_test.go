@@ -52,11 +52,11 @@ type bodyLimitRig struct {
 
 func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Helper()
-	// These bounds of a request this rig serves run on fake, which nothing moves: the routes'
-	// (listenerDeps.clock), the Slack answer budget's, the bus's acknowledgement bound and each
-	// call of the legion agent store. The rows assert what a body of each size is answered, not
-	// how soon, so a loaded machine ends no request (body_limit at the limit, merge-group runs
-	// 46921937800 and 47147023246).
+	// The routes (listenerDeps.clock), Slack answer budget, bus acknowledgement bound and
+	// legion agent store calls use the fake clock below.
+	// Nothing advances that clock.
+	// The rows assert the response to each body size, not response timing.
+	// Machine load must not end a request.
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)

@@ -192,10 +192,6 @@ function HandoffFields({
   // layout and `IntersectionObserver` have updated which entries stand in the band.
   useEffect(() => {
     if ((body === undefined && failures === 0) || loader === undefined) return;
-    if (typeof requestAnimationFrame !== "function") {
-      loader.drawn();
-      return;
-    }
     const frame = requestAnimationFrame(() => loader.drawn());
     return () => cancelAnimationFrame(frame);
   }, [body, failures, loader]);

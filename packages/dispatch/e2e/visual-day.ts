@@ -5,16 +5,14 @@
  *  zone: the Activity tab's "Today" and "Yesterday" (`dayLabel`,
  *  `web/src/features/activity/activity-model.ts`), and a priority's history, which reads its
  *  today from the page's clock (`web/src/features/priorities/PriorityMargin.tsx`). Each row
- *  holds its page's date a minute after the seed finished (`seededAt`, `e2e/visual.e2e.ts`). A
- *  seed that wrote its rows before midnight, read by a page whose clock stood past it, headed
- *  those rows "Yesterday": a merge-group run seeded at 23:59:37Z failed `issue-activity` and
- *  `priority` on it.
+ *  holds its page's date a minute after the seed finished (`seededAt`, `e2e/visual.e2e.ts`).
  *
- *  So every row the seed writes, `seededAt`, and the date the page shows fall on one day of
- *  `VISUAL_TIME_ZONE`. `e2e/playwright.config.ts` draws both visual projects' pages in that zone,
- *  whatever zone the host or the container runs in, and `e2e/visual-seed.ts` writes the corpus
- *  again after midnight when the span from its first write to the page's held date would leave
- *  one day of it (`dayCrossing`).
+ *  Every row the seed writes, `seededAt`, and the date the page shows must fall on one day of
+ *  `VISUAL_TIME_ZONE`.
+ *  `e2e/playwright.config.ts` draws both visual projects' pages in that zone, whatever zone the
+ *  host or the container runs in.
+ *  `e2e/visual-seed.ts` writes the corpus again after midnight when the span from its first write
+ *  to the page's held date would cross into another day (`dayCrossing`).
  *
  *  It imports nothing: the config, which the container loads, and the seed, which the host runs,
  *  both read the one zone from here. */

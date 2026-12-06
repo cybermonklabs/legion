@@ -26,11 +26,8 @@ import (
 // (server/events.go:1122-1153); the registration of a route between two members records none
 // (server/route.go:2372-2389). The meta leader's count of online peers, JetStreamClusterPeers
 // (server/jetstream_cluster.go:947-974), reads that leader's record alone, so the leader can hold
-// every member's statistics while another member still holds none of a peer's: in CI, 26 of 672
-// fresh three-member clusters had such a member when the leader's count alone was waited for, each
-// for up to 850 ms (dispatch://INFRA-1599). A meta group that elects that member in the meantime
-// refuses the step, as TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember's
-// three-copy stream was refused in envoy-go job 145935499356.
+// every member's statistics while another still lacks a peer's.
+// A meta group that elects that member can refuse a create or raise.
 func (c *Cluster) statisticsHeld() error {
 	var running []string
 	for i, server := range c.Servers {

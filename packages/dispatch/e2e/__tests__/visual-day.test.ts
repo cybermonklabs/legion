@@ -11,8 +11,6 @@ import { calendarDay, dayCrossing, nextDayStart, PAGE_CLOCK_LEAD_MS } from "../v
 const at = (iso: string): Date => new Date(iso);
 
 test("the calendar day of an instant is the day its zone's clock reads", () => {
-  // The time of day the seed ended at in the merge-group run whose rows were drawn under
-  // "Yesterday" (run 46773944057, 2026-12-01).
   const seededAt = at("2026-12-06T23:59:37Z");
   expect(calendarDay(seededAt, "UTC")).toBe("2026-12-06");
   expect(calendarDay(seededAt, "America/New_York")).toBe("2026-12-06");
@@ -31,8 +29,6 @@ test("a window inside one UTC day does not cross", () => {
 });
 
 test("a window that ends past UTC midnight crosses, and the next day starts at that midnight", () => {
-  // The failed run's shape: the seed began before midnight and ended at 23:59:37Z, so its rows'
-  // pages, whose clocks stood at 00:00:37Z, read the next day.
   const start = at("2026-12-06T23:59:30Z");
   const end = at("2026-12-06T23:59:37Z");
   const midnight = at("2026-12-07T00:00:00.000Z");

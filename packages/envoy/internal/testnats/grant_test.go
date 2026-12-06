@@ -151,12 +151,13 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	}
 }
 
-// The fixtures in testdata/ are the data of the server's authErrorEvent for two refused connects
-// with no credential to a granted server, captured from nats-server v2.15.1 on 2026-12-04: one
-// whose client named itself fixture-named, and one whose client gave no name, whose event has no
-// name key. The wait of TestAGrantedServerHoldsEachUserToItsGrant takes an event for its refused
-// client only at that client's exact name, so the named event must read as fixture-named and no
-// other name, and the unnamed one as the empty string with no error, an event the wait skips.
+// The fixtures in testdata/ are nats-server v2.15.1 authErrorEvent data for refused connects
+// with no credential to a granted server.
+// One client named itself fixture-named.
+// The other gave no name, so its event has no name key.
+// TestAGrantedServerHoldsEachUserToItsGrant waits for its refused client's exact name.
+// The named event must read as fixture-named and no other name.
+// The unnamed event must read as the empty string with no error, so the wait skips it.
 func TestTheCapturedAuthErrorEventsNameTheirRefusedClient(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

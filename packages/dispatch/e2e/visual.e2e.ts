@@ -202,13 +202,13 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     // Pinned from the corpus rather than from a fixed literal, because what the label reads
     // is the gap between the two: a literal would drift against a corpus written now.
     //
-    // Held, not started: `setFixedTime` keeps `Date` at that instant for the whole row, so the
-    // page's DATE is the corpus's day too, which the Activity tab's and a priority's "Today"
-    // and "Yesterday" headings read in the page's own zone. Both projects draw in
-    // `VISUAL_TIME_ZONE` (e2e/playwright.config.ts), and the seed keeps every row it wrote,
-    // `seededAt`, and this held instant on one day of that zone, writing the corpus again after
-    // midnight when they would fall on two (e2e/visual-seed.ts, e2e/visual-day.ts). Before
-    // that, a seed that ended at 23:59:37Z had its rows drawn here under "Yesterday".
+    // `setFixedTime` keeps `Date` at that instant for the whole row.
+    // The Activity tab's and a priority's "Today" and "Yesterday" headings read the page's date
+    // in its own zone.
+    // Both projects use `VISUAL_TIME_ZONE` (e2e/playwright.config.ts).
+    // Every row the seed writes, `seededAt`, and this held instant must fall on one day of that zone.
+    // The seed writes the corpus again after midnight when they would fall on two days
+    // (e2e/visual-seed.ts, e2e/visual-day.ts).
     await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + PAGE_CLOCK_LEAD_MS));
     await page.goto(route.path(seed));
     // Read the live context's pointer rather than the row's name. The layout uses this query.
