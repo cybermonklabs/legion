@@ -235,14 +235,24 @@ const storeDeletes = [
   { table: "graph_nodes", keep: "kind IN ('supertag', 'attribute')" },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
+// The singleton rows the reset keeps and writes back to the value their migration seeded. The
+// suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and a
+// pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where an
+// earlier scenario moved it, it would pass over every event of the next one below that id. The copy
+// of document_block_texts into document_block_spans keeps its state in one row (migration
+// 20261202155453), which the copy and the contract migration's constraint read, so the table is
+// never empty: its cursor and verification range name documents the reset deletes, and its
+// mismatches count their keys, so it is written back to what that migration seeds where
+// document_block_texts holds no row, as the reset leaves it. Each pass needs its row, so it is
 // written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
 // holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "document_block_spans_copy",
+    set: "cursor = NULL, sweeping = false, copied_at = now(), verifying = false, verify_artifact = NULL, verify_block = NULL, verify_version = NULL, verified_at = now(), mismatches = 0",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
