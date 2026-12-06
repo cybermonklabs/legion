@@ -19,18 +19,13 @@ type Options struct {
 	OpClient func(vault string, run secretstore.RunChild) Client
 	// Whoami reads whom op is signed in as; unset, opWhoami.
 	Whoami func(ctx context.Context, run secretstore.RunChild, deadline secretstore.CallDeadline) (OpAccount, error)
-	// Read, when set, is what every value read of the writer goes through: it is handed the read
-	// and answers in its place, so a test can count value reads or refuse them. A 1Password item's
-	// value comes with the item's read, so a value read is no call of its own. It has no
-	// production default: unset, a read goes straight to the store.
-	Read func(ctx context.Context, source string, read func(ctx context.Context, source string) (string, error)) (string, error)
 }
 
 // StoreID is the 1Password store's ID, Backend.ID.
 func (Options) StoreID() string { return Backend{}.ID() }
 
 // WithDefaults is o with every unset collaborator its production default, the one main passes no
-// options for. Read has no default and stays nil.
+// options for.
 func (o Options) WithDefaults() Options {
 	if o.SDKClient == nil {
 		o.SDKClient = NewSDKClient

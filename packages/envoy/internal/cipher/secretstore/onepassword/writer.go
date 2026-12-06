@@ -20,22 +20,11 @@ type Writer struct {
 	// prefix is the agent secrets' title prefix the broker's settings name, from which a printed
 	// command names a secret as a session asks for it.
 	prefix string
-	// read is Options.Read as the writer was opened with it, nil for none.
-	read func(ctx context.Context, source string, read func(ctx context.Context, source string) (string, error)) (string, error)
 	// deadline bounds each store call it makes (secretstore.WriterOptions.CallDeadline).
 	deadline secretstore.CallDeadline
 }
 
 var _ secretstore.Writer = (*Writer)(nil)
-
-// Read answers the secret's value as the Store does, through Options.Read where one is set.
-func (w *Writer) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
-	read := func(ctx context.Context, source string) (string, error) { return w.Store.Read(ctx, source, opts) }
-	if w.read != nil {
-		return w.read(ctx, source, read)
-	}
-	return read(ctx, source)
-}
 
 // Close holds nothing open: the SDK releases its client when the writer is collected.
 func (w *Writer) Close() error { return nil }

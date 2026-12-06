@@ -4,8 +4,9 @@
 // which every writer the forms open reaches through op signed in as ada@example.com, behind a
 // client that counts each call and fails the ones a test asks it to. A 1Password item's value
 // comes with the item's read, so a value read is no call of its own: the rig counts and refuses
-// the forms' value reads where every one goes through, Options.Read. The forms open their store
-// with the options the rig armed (testStores.onepassword), as they do for every other store.
+// the forms' value reads at the writer itself, wrapping each 1Password writer a form opens
+// (openSecretBackend). The forms open their store with the options the rig armed
+// (testStores.onepassword), as they do for every other store.
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
@@ -67,7 +69,9 @@ type onePasswordRig struct {
 
 // newOnePasswordTypeStore makes an empty vault and arms the writer options a form run on this
 // store opens with (testStores.onepassword): every writer reaches the vault through op signed in
-// as ada@example.com, with neither OP_SERVICE_ACCOUNT_TOKEN nor OP_ACCOUNT set.
+// as ada@example.com, with neither OP_SERVICE_ACCOUNT_TOKEN nor OP_ACCOUNT set. Until t ends,
+// every 1Password writer a form opens is wrapped so the rig counts and refuses its value reads
+// (valueReadWriter); t.Cleanup puts openSecretBackend back.
 func newOnePasswordTypeStore(t *testing.T) onePasswordTypeStore {
 	t.Helper()
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "")
@@ -85,18 +89,35 @@ func newOnePasswordTypeStore(t *testing.T) onePasswordTypeStore {
 		Whoami: func(context.Context, secretstore.RunChild, secretstore.CallDeadline) (onepassword.OpAccount, error) {
 			return onepassword.OpAccount{Email: "ada@example.com"}, nil
 		},
-		Read: func(ctx context.Context, source string, read func(context.Context, string) (string, error)) (string, error) {
-			rig.mu.Lock()
-			rig.values++
-			refuse := rig.refuseValues
-			rig.mu.Unlock()
-			if refuse != nil {
-				return "", refuse
-			}
-			return read(ctx, source)
-		},
+	}
+	open := openSecretBackend
+	t.Cleanup(func() { openSecretBackend = open })
+	openSecretBackend = func(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
+		w, err := open(ctx, opts, base, settings)
+		if err != nil || settings.Store != onepassword.Name {
+			return w, err
+		}
+		return valueReadWriter{Writer: w, rig: rig}, nil
 	}
 	return onePasswordTypeStore{rig: rig, st: stores}
+}
+
+// valueReadWriter is a 1Password writer whose every value read the rig counts, and answers with
+// the rig's refusal where one is set (refuseValueReads).
+type valueReadWriter struct {
+	secretstore.Writer
+	rig *onePasswordRig
+}
+
+func (w valueReadWriter) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	w.rig.mu.Lock()
+	w.rig.values++
+	refuse := w.rig.refuseValues
+	w.rig.mu.Unlock()
+	if refuse != nil {
+		return "", refuse
+	}
+	return w.Writer.Read(ctx, source, opts)
 }
 
 // stores are the writer options the rig armed this store's fakes in, which a form run on it opens

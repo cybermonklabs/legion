@@ -881,7 +881,13 @@ func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.
 	return s, nil
 }
 
-// openSecretBackend opens the writer of the store settings.Store names, from the store registry
+// openSecretBackend opens the writer of the store the broker's settings name (openStoreWriter).
+// Nothing in this program replaces it: onepassword_rig_test.go does, wrapping the 1Password writer
+// so its rig counts and refuses the forms' value reads, which on that store answer the item a
+// read of its tags just kept and so make no call the rig's client sees.
+var openSecretBackend = openStoreWriter
+
+// openStoreWriter opens the writer of the store settings.Store names, from the store registry
 // (backends.Lookup), AWS Secrets Manager where the settings name none (secretstore.DefaultName): a
 // broker that predates `store` names none. Each store's OpenWriter checks the settings before any
 // call of its store, and signs in from the environment, not a flag; every child it starts runs
@@ -889,7 +895,7 @@ func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.
 // and so is a development store (Backend.Development, the memory store) named by a broker not on
 // this machine: such a store is a local stack's, and its settings would have this command write a
 // file a remote broker chose.
-func openSecretBackend(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
+func openStoreWriter(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
 	backend, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
 		return nil, fmt.Errorf("the broker's settings name an unknown secret store %s", settings.words(strconv.Quote(settings.Store)))

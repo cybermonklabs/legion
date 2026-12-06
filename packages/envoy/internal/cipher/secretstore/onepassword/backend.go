@@ -124,7 +124,7 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 		client = h.OpClient(vault, opts.Run)
 		signIn = opSignIn{account: account, opAccount: os.Getenv(accountVariable)}
 	}
-	return &Writer{Store: New(client, vault, Unlimited, nil), SignIn: signIn, prefix: s.Prefix, read: h.Read, deadline: opts.CallDeadline}, nil
+	return &Writer{Store: New(client, vault, Unlimited, nil), SignIn: signIn, prefix: s.Prefix, deadline: opts.CallDeadline}, nil
 }
 
 // HelpRows are the 1Password variables of the CLI's environment table.
