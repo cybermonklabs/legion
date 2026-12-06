@@ -28,14 +28,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
@@ -547,51 +544,18 @@ func backlogMoveLateral(issue, gate string) string {
 		) moved on true`
 }
 
-// priorityMembersReread is how long a server keeps an answer that the fill of priority_members has
-// not recorded itself done before it reads the fill's record again (priorityMembersFilled).
-const priorityMembersReread = time.Second
-
-// priorityMembersRead is what a server has read of the fill of priority_members
-// (store.FillPriorityMembers): whether the fill's record reads done, which it keeps once read for
-// the life of the process, since nothing sets a finished fill's record back; and the moment, on the
-// server's clock in nanoseconds, before which it reads the record no more after it read it not done.
-type priorityMembersRead struct {
-	filled   atomic.Bool
-	rereadAt atomic.Int64
-}
-
 // priorityMembersFilled answers whether readPriorities reads the stored membership: whether the
 // fill of priority_members has recorded itself done (store.PriorityMembersFillDone) and the read is
 // of the present. A read at a cut keeps the walk, since priority_members holds the membership now
 // and no shadow gives it at a cut (asof). The server reads the fill's record once and keeps a true
 // answer for the life of the process, so a filled deployment pays no read of it per request. A
-// false answer it reads again at most once a priorityMembersReread, on the first request after
-// that, so a process started before the fill finished turns to the stored membership within a
-// second of the finish. A read of the record that fails answers false, since the walk answers right
-// on any store, and the next read after priorityMembersReread tries again.
+// false answer it reads again at most once a fillRecordReread, on the first request after that, so
+// a process started before the fill finished turns to the stored membership within a second of the
+// finish. A read of the record that fails answers false, since the walk answers right on any
+// store, and the next read after fillRecordReread tries again (fillRecordRead.done).
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return false
-	}
-	if s.priorityMembers.filled.Load() {
-		return true
-	}
-	now := s.clock().Now().UnixNano()
-	at := s.priorityMembers.rereadAt.Load()
-	if now < at || !s.priorityMembers.rereadAt.CompareAndSwap(at, now+int64(priorityMembersReread)) {
-		return false
-	}
-	done, err := s.deps.Store.PriorityMembersFillDone(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers", "error", err)
-		}
-		return false
-	}
-	if done {
-		s.priorityMembers.filled.Store(true)
-	}
-	return done
+	return s.priorityMembers.done(ctx, s.clock(), s.deps.Store.PriorityMembersFillDone,
+		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
 }
 
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
