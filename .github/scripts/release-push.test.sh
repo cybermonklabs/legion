@@ -1310,6 +1310,8 @@ check "  an unquoted \${{ in a condition written whole is refused with the one-e
   "$(is "$(attest_gate "always() \${{ && needs.worker_image_attest.result == 'success'")" "$one_expression")"
 check "  an unquoted }} is refused with the template-delimiter diagnostic" \
   "$(is "$(attest_gate "always() }} && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+check "  an unquoted \${{ inside one \${{ }} is refused with the template-delimiter diagnostic" \
+  "$(is "$(attest_gate "\${{ always() \${{ && needs.worker_image_attest.result == 'success' }}")" "invalid condition: template delimiters outside a single-quoted literal")"
 for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
   check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
     "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
