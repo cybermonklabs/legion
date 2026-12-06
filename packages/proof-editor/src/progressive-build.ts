@@ -204,7 +204,7 @@ function isTheDocumentsOwn(tr: Transaction): boolean {
 }
 
 /** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` uses. */
-interface DOMObserver {
+export interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
   /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
@@ -216,7 +216,7 @@ interface DOMObserver {
  *  each move of the selection the browser reports, and dispatches what it finds. `EditorView`
  *  keeps it in a `domObserver` field its declarations leave out, and prosemirror-view exports
  *  neither the class nor a type for it, so it is read through a cast to the members used here. */
-function domObserverOf(view: EditorView): DOMObserver {
+export function domObserverOf(view: EditorView): DOMObserver {
   const observed = view as unknown as { domObserver: DOMObserver };
   return observed.domObserver;
 }

@@ -105,51 +105,87 @@ function fakeDial() {
   return { dial, presented, reconnects: () => reconnects, reconnected: reconnected.promise }
 }
 
+/** `credential` with the time of each renewal the keeper asks of it kept in `asked`: what the
+ *  keeper decides, apart from how long the trade and the reconnect after it take. Each is kept as
+ *  the keeper calls it, before its trade, so once a timer of the keeper's has run, what it asked
+ *  is there (`askedOf` in `@legion/envoy-client`'s nats-credential-keeper.test.ts). */
+function renewalsOf(credential: BrokerNatsCredential): {
+  readonly credential: BrokerNatsCredential
+  readonly asked: number[]
+} {
+  const asked: number[] = []
+  return {
+    asked,
+    credential: {
+      ...credential,
+      renew: (signal, waitForReady) => {
+        asked.push(Date.now())
+        return credential.renew(signal, waitForReady)
+      },
+    },
+  }
+}
+
 test("dialChannelNats keeps the broker token renewed until it is stopped", async () => {
-  const broker = shortTokenBroker()
-  const home = makeDirectory()
-  const tokenFile = join(home, "token")
-  await writeFile(tokenFile, `${fixtureSecret("machine")}\n`)
-  const credential = brokerNatsCredential(
-    {
-      HOME: home,
-      AGENT_SECRETS_URL: broker.url,
-      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
-    },
-    "ses_channel",
-  )
-  const fake = fakeDial()
-  const warnings: string[] = []
-  const opened = await dialChannelNats(
-    {
-      natsUrls: ["nats://nats.test:4222"],
-      natsServersSetting: "ENVOY_NATS_URL",
-      natsCredential: { kind: "broker", broker: credential },
-    },
-    "claude-envoy-channel-ses_channel",
-    (text) => warnings.push(text),
-    fake.dial,
-  )
-  const [first] = broker.minted
-  if (first === undefined) throw new Error("the broker minted no token before the dial")
-  expect(fake.presented).toEqual([first])
-  expect(opened.followSession).toBeDefined()
-  // The keeper renews 1 s before the 2 s token lapses and reconnects with the next one. It is
-  // stopped the moment it does, so no renewal is in flight at the stop.
-  await fake.reconnected
-  opened.stop()
-  expect(fake.reconnects()).toBe(1)
-  expect(fake.presented.at(-1)).not.toBe(first)
-  expect(warnings).toEqual([])
-  const minted = broker.minted.length
-  // A real 2.5 s, two renewals at this token's life: the row reads that nothing renews after the
-  // stop, and a renewal is a trade over a real socket, which a fake clock moved past it would not
-  // let land before the row looks.
-  await Bun.sleep(2_500)
-  expect(fake.reconnects()).toBe(1)
-  expect(broker.minted).toHaveLength(minted)
-}, 15_000)
+  // The keeper's timer, the token's expiry and every deadline of the trade run on the row's clock,
+  // while each trade is a real HTTP trade at the broker, on turns of the event loop that the fake
+  // clock leaves alone.
+  jest.useFakeTimers()
+  try {
+    const broker = shortTokenBroker()
+    const home = makeDirectory()
+    const tokenFile = join(home, "token")
+    await writeFile(tokenFile, `${fixtureSecret("machine")}\n`)
+    const { credential, asked } = renewalsOf(
+      brokerNatsCredential(
+        {
+          HOME: home,
+          AGENT_SECRETS_URL: broker.url,
+          AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+          AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+        },
+        "ses_channel",
+      ),
+    )
+    const fake = fakeDial()
+    const warnings: string[] = []
+    const opened = await dialChannelNats(
+      {
+        natsUrls: ["nats://nats.test:4222"],
+        natsServersSetting: "ENVOY_NATS_URL",
+        natsCredential: { kind: "broker", broker: credential },
+      },
+      "claude-envoy-channel-ses_channel",
+      (text) => warnings.push(text),
+      fake.dial,
+    )
+    const [first] = broker.minted
+    if (first === undefined) throw new Error("the broker minted no token before the dial")
+    expect(fake.presented).toEqual([first])
+    expect(opened.followSession).toBeDefined()
+    // The keeper renews 1 s before the 2 s token lapses, and reconnects with the next one. It is
+    // stopped the moment it does, before the renewal's end arms the next one.
+    jest.advanceTimersByTime(1_000)
+    expect(asked).toHaveLength(1)
+    await fake.reconnected
+    opened.stop()
+    const minted = broker.minted.length
+    // A stopped keeper arms nothing once its renewal ends, so a minute on, past every renewal this
+    // token's life would have brought, it has asked for none: a renewal it did ask for shows here
+    // as its timer runs, before its trade lands, so the minted tokens are read after it.
+    await turn()
+    jest.advanceTimersByTime(60_000)
+    await turn()
+    expect(asked).toHaveLength(1)
+    expect(fake.reconnects()).toBe(1)
+    expect(fake.presented.at(-1)).not.toBe(first)
+    expect(warnings).toEqual([])
+    expect(broker.minted).toHaveLength(minted)
+  } finally {
+    // A fake clock left behind stops the timers of every row after this one.
+    jest.useRealTimers()
+  }
+})
 
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {
   // #4153's rule: a trade made before the pod's registration is retried for as long as the session
@@ -626,6 +662,8 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dials += 1
     throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
   }
+  /** The wait between two dials, which ends only when the row ends it. */
+  const redial = Promise.withResolvers<void>()
   const failure = dialChannelNats(
     {
       natsUrls: ["nats://nats.test:4222"],
@@ -638,15 +676,15 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dial,
     stopping.signal,
     { firstDelayMs: 200, maxDelayMs: 200, budgetMs: Number.POSITIVE_INFINITY },
+    { delay: () => redial.promise },
   ).then(
     () => "dialled",
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   expect(await failure).toBe(STOPPING)
-  // The wait the stop cut short has run out by now, and it started nothing.
-  const after = Promise.withResolvers<void>()
-  setTimeout(after.resolve, 400)
-  await after.promise
+  // The wait the stop cut short ends now, and it starts nothing.
+  redial.resolve()
+  await turn()
   expect(dials).toBe(1)
 })
 

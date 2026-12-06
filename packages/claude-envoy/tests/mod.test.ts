@@ -11,6 +11,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
+import { turn as loopTurn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import type {
   EngineInterface,
   HookStream,
@@ -110,10 +111,65 @@ const store = new Map<string, string>()
 
 let session: Session | undefined
 let scratch: string | undefined
-/** True once the tests are over: the mod's waits end at once from then on, so its poll loop spends
- *  its reconnect backoff instantly on the socket this file has unlinked instead of sleeping 31 s
- *  into the next test file. */
-let over = false
+
+/** A sleep of the host's clock (`$.clock.sleep`) that `hostClock` holds until it is due. */
+interface HeldSleep {
+  readonly due: number
+  readonly ms: number
+  readonly wake: () => void
+}
+
+/**
+ * The host's clock (`$.clock.sleep`) as this file holds it, modelled on
+ * `packages/proof-editor/tests/held-clock.ts`: it runs no timer, so each wait the mod spends on
+ * the host's clock — its connect backoff, its poll floor, the row window (`PROMPT_ROW_MS`) and
+ * the turn-start guard (`TURN_START_MS`) — ends only when a row steps the clock past it, and a
+ * loaded machine moves none of them.
+ */
+function createHeldHostClock() {
+  let now = 0
+  let released = false
+  /** Every sleep not woken yet, the earliest due first, ties in the order they were asked. */
+  const held: HeldSleep[] = []
+  return {
+    /** `$.clock.sleep`: held until `step` moves the clock to its end; at once after `release`. */
+    sleep: (ms: number): Promise<void> => {
+      if (released) return Promise.resolve()
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const due = now + ms
+      const later = held.findIndex((sleep) => sleep.due > due)
+      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
+      return promise
+    },
+    /** The delay each held sleep was asked for, the earliest due first. */
+    pending: (): number[] => held.map((sleep) => sleep.ms),
+    /** Moves the clock `ms` on, waking each sleep due by then, the earliest first, and waiting
+     *  out one turn of the real event loop after each, inside which what it set going settles:
+     *  a sleep that wakeup asks for is woken too, where it is due by then. */
+    step: async (ms: number): Promise<void> => {
+      const until = now + ms
+      for (;;) {
+        const next = held[0]
+        if (next === undefined || next.due > until) break
+        held.shift()
+        now = next.due
+        next.wake()
+        await loopTurn()
+      }
+      now = until
+    },
+    /** Wakes every held sleep, and every later sleep ends at once: once the tests are over, the
+     *  mod's poll loop spends its reconnect backoff at once on the socket this file has unlinked
+     *  instead of holding it into the next test file. */
+    release: (): void => {
+      released = true
+      for (const sleep of held.splice(0)) sleep.wake()
+    },
+  }
+}
+
+/** The host's clock the mod is given (`engineOn`). */
+const hostClock = createHeldHostClock()
 
 /** One request over the socket, as the host's own `$.http.fetch({ socketPath })` makes it. */
 function fetchOverSocket(url: string, init: HttpInit = {}): Promise<HttpResponse> {
@@ -202,11 +258,7 @@ function engineOn(directory: string): EngineInterface {
       },
     },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: {
-      sleep: async (ms) => {
-        if (!over) await Bun.sleep(ms)
-      },
-    },
+    clock: { sleep: hostClock.sleep },
     // This plugin's own store, which 2.1.310 keeps as a JSON file: a value round-trips as
     // `JSON.parse(JSON.stringify(value))` and `keys()` answers in insertion order (the issue's
     // store spike, `/legion/scratch/tmp/infra-1026-store/README.md`).
@@ -318,14 +370,14 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
-/** Poll until `holds`, which is how this file waits on work the mod does off a hook: the
- *  prompt at unread rows goes out after `turn.complete` has returned. */
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (holds()) return
-    await Bun.sleep(5)
-  }
-  throw new Error(`timed out waiting for ${what}`)
+/** Turns of the event loop until `holds`, which is how this file waits on work the mod does off a
+ *  hook: the prompt at unread rows goes out after `turn.complete` has returned. No clock moves
+ *  meanwhile, the host's own included (`hostClock`), so the bound names a hang and nothing else. */
+function until(what: string, holds: () => boolean): Promise<void> {
+  return turnsUntil(holds, what, {
+    state: () =>
+      `${submits.length} submits, ${appends.length} appends, host sleeps held: [${hostClock.pending().join(", ")}]`,
+  })
 }
 
 /** `prompt` with the mark it carries put aside, so a prompt the mod submitted and the prompt
@@ -394,11 +446,11 @@ beforeAll(async () => {
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
   // The mod probes the socket off the hook, so the link is up a moment after `session.start`
   // returns; the server says when, rather than this file guessing a delay.
-  while (!server.connected()) await Bun.sleep(5)
+  await until("the mod connected to the server", () => server.connected())
 })
 
 afterAll(async () => {
-  over = true
+  hostClock.release()
   await session?.server.close()
   session = undefined
   if (scratch !== undefined) await rm(scratch, { recursive: true, force: true })
@@ -862,9 +914,8 @@ test("a pointer prompt the engine holds past the row window still has its row st
 
   // The turn's end points the model at that unread row, and the engine holds the prompt it
   // submits for 2.5 s — past `PROMPT_ROW_MS` (2 s) — before taking it and writing its row.
-  // The wait is real because the window is: the mod spends it on the host's own clock
-  // (`$.clock.sleep`, which this file answers with `Bun.sleep`), and there is no handle on
-  // that wait to advance, so crossing the window means crossing it in real time.
+  // The mod spends that window on the host's own clock (`$.clock.sleep`), which this file
+  // holds (`hostClock`), so the row steps that clock 2.5 s on while the engine holds the submit.
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   await turnComplete(
@@ -873,10 +924,10 @@ test("a pointer prompt the engine holds past the row window still has its row st
     async (e) => ({ text: e.answer }),
   )
   await until("the pointer submit to be in flight", () => holdNextPrompt === undefined)
-  await Bun.sleep(2_500)
+  await hostClock.step(2_500)
   held.resolve()
   await until("the pointer submitted", () => submits.length === sent + 1)
 
   expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("pointer")
   await turn("turn-after-slow-pointer", 1)
-}, 20_000)
+})

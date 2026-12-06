@@ -121,10 +121,18 @@ async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
   return read
 }
 
-/** Wait until the link has a poll in hand, which `connected()` reports: the server's own signal,
- *  rather than a delay long enough to hope the poll arrived. */
-async function untilPolled(link: ModLink): Promise<void> {
-  while (!link.connected()) await Bun.sleep(5)
+/** Sends a poll to a link no mod is talking to, and resolves once the link holds it. The listener
+ *  goes on before the poll goes out, so the link's own rising edge (`onConnected`, which the poll
+ *  fires as the link takes it) says the poll is there, rather than a delay long enough to hope it
+ *  arrived. A link that reports no edge is waited on until the poll comes back by itself, at its
+ *  hold at the latest. The poll's answer is returned inside an object, because an async function
+ *  that returned the bare promise would wait for the answer. */
+async function heldPoll(link: ModLink): Promise<{ readonly answer: Promise<Answer> }> {
+  const edge = Promise.withResolvers<void>()
+  link.onConnected(() => edge.resolve())
+  const answer = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
+  await Promise.race([edge.promise, answer])
+  return { answer }
 }
 
 /** A socket file with nothing behind it, as a server killed before it could unlink one leaves: a
@@ -263,10 +271,9 @@ test("a request made while a poll is held is answered at once, not after the hol
   const dir = await directory()
   const link = await start(dir, "s8")
   const startedAt = Date.now()
-  const poll = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
+  const poll = await heldPoll(link)
   const answered = link.request("command.list", undefined)
-  const requests = polled(await poll)
+  const requests = polled(await poll.answer)
   expect(Date.now() - startedAt).toBeLessThan(MOD_POLL_HOLD_MS - 1_000)
   expect(requests).toHaveLength(1)
   const [request] = requests
@@ -280,14 +287,13 @@ test("a request made while a poll is held is answered at once, not after the hol
 test("the liveness probe is answered while a poll is held", async () => {
   const dir = await directory()
   const link = await start(dir, "s9")
-  const poll = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
+  const poll = await heldPoll(link)
   expect(await call(link.socketPath, "GET", MOD_ROUTE_HEALTH)).toEqual({
     status: 200,
     body: { link: MOD_HEALTH_MARKER },
   })
   expect(link.connected()).toBe(true)
-  expect(polled(await poll)).toEqual([])
+  expect(polled(await poll.answer)).toEqual([])
 }, 20_000)
 
 test("events reach the owner in the order the mod posted them", async () => {
@@ -438,11 +444,10 @@ test("the link reports the first poll of a mod that never said hello, and only t
   })
   expect(link.connected()).toBe(false)
 
-  const poll = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
+  const poll = await heldPoll(link)
   expect(rises).toBe(1)
   const answered = link.request("session.model", undefined)
-  const [request] = polled(await poll)
+  const [request] = polled(await poll.answer)
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
     results: [{ id: request?.id ?? "", ok: true, value: "claude-opus-5" }],
   })
@@ -530,7 +535,6 @@ test("a card no mod answered is written once, by its resend, when the mod finall
   await showing
 
   const next = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
   const model = link.request("session.model", undefined)
   const held = polled(await next)
   expect(held.map((request) => request.call)).toEqual(["session.model"])
@@ -558,10 +562,9 @@ test("no card is answered as delivered while no mod has ever connected", async (
   // Nor does the queue hold them: the mod that starts now is held with nothing to do, and the
   // first work it is handed is the call made after it. A queue that had kept the three would
   // answer this poll with them instead, and write cards Envoy has long since sent again.
-  const poll = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
+  const poll = await heldPoll(link)
   const model = link.request("session.model", undefined)
-  const held = polled(await poll)
+  const held = polled(await poll.answer)
   expect(held.map((request) => request.call)).toEqual(["session.model"])
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
     results: [{ id: held[0]?.id ?? "", ok: true, value: "claude-opus-5" }],

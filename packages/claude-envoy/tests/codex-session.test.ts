@@ -1,9 +1,10 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { describe, expect, jest, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
@@ -28,7 +29,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { FakeNats, waitFor } from "./channel-session-harness"
+import { FakeNats } from "./channel-session-harness"
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -276,9 +277,9 @@ describe("the Codex live view", () => {
     stream.event({ at: 14, callId: "c1", kind: "tool-result", output: "README.md" })
     stream.delivered("mid-turn words", "message-2")
     control("watch")
-    await Bun.sleep(10)
+    await turn()
     control("replay", "_INBOX.1")
-    await Bun.sleep(10)
+    await turn()
     const reply = published.find((entry) => entry.subject === "_INBOX.1")?.payload as {
       frames: {
         kind: string
@@ -324,7 +325,7 @@ describe("the Codex live view", () => {
     const stream = startCodexAgentStream({ connection, sessionId: "s2" })
     stream.event({ at: 1, id: "u1", kind: "user", text: "hello" })
     control("replay", "_INBOX.2")
-    await Bun.sleep(10)
+    await turn()
     expect(published.find((entry) => entry.subject === "_INBOX.2")?.payload).toMatchObject({
       frames: [],
     })
@@ -344,10 +345,10 @@ describe("the Codex live view", () => {
       connection,
       sessionId: "s2",
     })
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([])
     admission.admit("s2")
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([agentStreamControlSubject("s2")])
     stream.stop()
   })
@@ -360,13 +361,13 @@ describe("the Codex live view", () => {
       connection,
       sessionId: "s3",
     })
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([agentStreamControlSubject("s3")])
     stream.rebind("s4")
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([])
     admission.admit("s4")
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([agentStreamControlSubject("s4")])
     stream.stop()
   })
@@ -382,10 +383,10 @@ describe("the Codex live view", () => {
     stream.rebind("s6")
     stream.rebind("s7")
     admission.admit("s6")
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([])
     admission.admit("s7")
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([agentStreamControlSubject("s7")])
     stream.stop()
   })
@@ -405,10 +406,10 @@ describe("the Codex live view", () => {
     stream.rebind("s9")
     stream.rebind("s10")
     waits.get("s9")?.resolve()
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([])
     waits.get("s10")?.resolve()
-    await Bun.sleep(10)
+    await turn()
     expect([...subscribed]).toEqual([agentStreamControlSubject("s10")])
     stream.stop()
   })
@@ -427,10 +428,10 @@ describe("the Codex live view", () => {
     first.closeForGood()
     const swapped = fakeConnection()
     stream.useConnection(swapped.connection)
-    await Bun.sleep(10)
+    await turn()
     expect([...swapped.subscribed]).toEqual([])
     admission.admit("s12")
-    await Bun.sleep(10)
+    await turn()
     expect([...swapped.subscribed]).toEqual([agentStreamControlSubject("s12")])
     expect([...first.subscribed]).toEqual([])
     stream.stop()
@@ -446,10 +447,10 @@ describe("the Codex live view", () => {
     first.closeForGood()
     const swapped = fakeConnection()
     stream.useConnection(swapped.connection)
-    await Bun.sleep(10)
+    await turn()
     expect([...swapped.subscribed]).toEqual([agentStreamControlSubject("s13")])
     swapped.control("watch")
-    await Bun.sleep(10)
+    await turn()
     stream.event({ at: 1, id: "u1", kind: "user", text: "after the swap" })
     expect(swapped.published.length).toBeGreaterThan(0)
     stream.stop()
@@ -459,39 +460,51 @@ describe("the Codex live view", () => {
   // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
   // for an id it moved off, or once it stopped, while that retake waits.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
-    const nats = new FakeNats()
-    const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
-    const subject = agentStreamControlSubject("s15")
-    const renewed = agentStreamControlSubject("s16")
-    const takes = (taken: string): number =>
-      nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
-    const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
-      name: "NatsError",
-      code: "PERMISSIONS_VIOLATION",
-    })
-    expect(takes(subject)).toBe(1)
+    // The retake waits on `setTimeout`, which the fake clock holds: the row moves it.
+    jest.useFakeTimers()
+    try {
+      const nats = new FakeNats()
+      const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
+      const subject = agentStreamControlSubject("s15")
+      const renewed = agentStreamControlSubject("s16")
+      const takes = (taken: string): number =>
+        nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
+      const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
+        name: "NatsError",
+        code: "PERMISSIONS_VIOLATION",
+      })
+      expect(takes(subject)).toBe(1)
 
-    const endedAt = performance.now()
-    nats.failSubscription(subject, refusal)
-    await waitFor(async () => takes(subject) === 2, "the control subject taken again")
-    expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
-    expect(nats.liveSubscriptions(subject)).toBe(1)
+      nats.failSubscription(subject, refusal)
+      await turn()
+      jest.advanceTimersByTime(999)
+      expect(takes(subject)).toBe(1)
+      jest.advanceTimersByTime(1)
+      expect(takes(subject)).toBe(2)
+      expect(nats.liveSubscriptions(subject)).toBe(1)
 
-    nats.failSubscription(subject, refusal)
-    await Bun.sleep(100)
-    stream.rebind("s16")
-    expect(takes(renewed)).toBe(1)
-    await Bun.sleep(1_500)
-    expect(takes(subject)).toBe(2)
-    expect(takes(renewed)).toBe(1)
+      nats.failSubscription(subject, refusal)
+      await turn()
+      jest.advanceTimersByTime(100)
+      stream.rebind("s16")
+      expect(takes(renewed)).toBe(1)
+      jest.advanceTimersByTime(1_500)
+      await turn()
+      expect(takes(subject)).toBe(2)
+      expect(takes(renewed)).toBe(1)
 
-    nats.failSubscription(renewed, refusal)
-    await Bun.sleep(100)
-    stream.stop()
-    await Bun.sleep(1_500)
-    expect(takes(renewed)).toBe(1)
-    expect(nats.liveSubscriptions(renewed)).toBe(0)
-  }, 15_000)
+      nats.failSubscription(renewed, refusal)
+      await turn()
+      jest.advanceTimersByTime(100)
+      stream.stop()
+      jest.advanceTimersByTime(1_500)
+      await turn()
+      expect(takes(renewed)).toBe(1)
+      expect(nats.liveSubscriptions(renewed)).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })
 
 /** The Dispatch message every frame of these rows delivers. */
@@ -608,7 +621,7 @@ describe("the Codex router of a person's messages", () => {
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
     const { asked, delivered, replies, router } = await harness("unused")
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
-    await Bun.sleep(10)
+    await turn()
     expect(asked).toEqual(["which file?"])
     expect(replies).toEqual([{ body: "answer to which file?" }])
     expect(delivered).toEqual([])
@@ -617,7 +630,6 @@ describe("the Codex router of a person's messages", () => {
   test("a / message is answered that it was not run", async () => {
     const { delivered, replies, router } = await harness("/model gpt-y")
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await Bun.sleep(10)
     expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
     expect(delivered).toEqual([])
   })

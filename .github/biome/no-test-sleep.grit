@@ -1,0 +1,335 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+predicate sleep($wait, $why) {
+  register_diagnostic(span=$wait, message=`no-test-sleep: $why in a test file; use a fake clock or wait for the fact itself.`)
+}
+
+// A sleep a file reaches is of one of two kinds, named by a string: "bun", Bun.sleep or Bun.sleepSync, members of the
+// Bun object, and "timers", the setTimeout of node:timers/promises, a member of that module. The kind is a string, never
+// a pattern passed on through a parameter: on Biome 2.5.15 such a parameter keeps the first node it matched and then
+// matches only that node's text, so a binding's second call, or a destructuring's second name, would go unreported.
+predicate reports($wait, $kind) {
+  or {
+    and { $kind <: "bun", sleep($wait, `a call that sleeps on the real clock`) },
+    and { $kind <: "timers", sleep($wait, `a call of the setTimeout of node:timers/promises`) }
+  }
+}
+
+// The key, as a regular expression over the key's own text, under which `$what` is reached: "sleep" is the sleep, a
+// member of its object, and "object" the object, a member of its parent (Bun of `globalThis`, the `promises` of
+// node:timers). A key is the name bare, as an identifier or a member's name is written, or a string literal of it in
+// either quote.
+pattern key_of($kind, $what) {
+  or {
+    r"[\"']?(?:sleep|sleepSync)[\"']?" where { $kind <: "bun", $what <: "sleep" },
+    r"[\"']?Bun[\"']?" where { $kind <: "bun", $what <: "object" },
+    r"[\"']?setTimeout[\"']?" where { $kind <: "timers", $what <: "sleep" },
+    r"[\"']?promises[\"']?" where { $kind <: "timers", $what <: "object" }
+  }
+}
+
+// `$inner`, bare or in parentheses.
+pattern bare($inner) {
+  or {
+    $inner,
+    JsParenthesizedExpression(expression=$inner)
+  }
+}
+
+// A member of `$object` under `$key`: `.key`, `?.key`, `["key"]` or `?.["key"]`. A computed key is one only as a string
+// literal, never a name that holds one.
+pattern member($object, $key) {
+  or {
+    JsStaticMemberExpression(object=bare($object), member=$key),
+    JsComputedMemberExpression(object=bare($object), member=JsStringLiteralExpression() as $literal) where {
+      $literal <: $key
+    }
+  }
+}
+
+pattern timers_module() {
+  or {
+    `"node:timers/promises"`,
+    `"timers/promises"`
+  }
+}
+
+// `require(...)` or `await import(...)` of `$module`.
+pattern loads($module) {
+  or {
+    `require($source)`,
+    `await import($source)`
+  } where { $source <: $module }
+}
+
+// The object of the sleeps of `$kind` as a file names it. Bun: `Bun`, Bun as a member of `globalThis`, or a load of
+// the bun module. node:timers/promises: a load of it, with node: or without, or the `promises` of a load of node:timers.
+pattern object_of($kind) {
+  or {
+    `Bun` where { $kind <: "bun" },
+    member(`globalThis`, key_of($kind, "object")) where { $kind <: "bun" },
+    loads(`"bun"`) where { $kind <: "bun" },
+    loads(timers_module()) where { $kind <: "timers" },
+    member(loads(`"node:timers"`), key_of($kind, "object")) where { $kind <: "timers" }
+  }
+}
+
+// Each call of `$callee`, an optional call among them, `$callee` bare or in parentheses.
+pattern call_of($callee, $kind) {
+  JsCallExpression(callee=bare($callee)) as $wait where { reports($wait, $kind) }
+}
+
+// What a name bound to `$what` does, through the whole file: each call of the name, where it holds the sleep, and each
+// call of the sleep as a member of the name, where it holds the sleep's object.
+pattern follows($kind, $what) {
+  or {
+    $local where { $what <: "sleep", $program <: contains call_of($local, $kind) },
+    $local where {
+      $what <: "object",
+      $program <: contains call_of(member($local, key_of($kind, "sleep")), $kind)
+    }
+  }
+}
+
+// A name the file binds to `$value`, which holds `$what`, and each call through it: a `const`, `let` or `var`
+// (`const local = value`), or a later assignment to one (`local = value`).
+pattern aliases($value, $kind, $what) {
+  or {
+    JsVariableDeclarator(id=JsIdentifierBinding() as $local, initializer=JsInitializerClause(expression=bare($value))),
+    JsAssignmentExpression(left=JsIdentifierAssignment() as $local, right=bare($value))
+  } where { $local <: follows($kind, $what) }
+}
+
+// A property of an object pattern, declared or assigned, that binds a name under the key of `$what`, and each call
+// through the name: `{ key }`, `{ key: local }`, `{ "key": local }` or `{ ["key"]: local }`. A pattern of its own, so
+// that each property binds a `$local` of its own.
+pattern destructured($kind, $what) {
+  or {
+    or {
+      JsObjectBindingPatternShorthandProperty(identifier=$local),
+      JsObjectAssignmentPatternShorthandProperty(identifier=$local)
+    } where { $local <: key_of($kind, $what) },
+    or {
+      JsObjectBindingPatternProperty(member=$member),
+      JsObjectAssignmentPatternProperty(member=$member)
+    } as $property where {
+      $member <: or {
+        JsLiteralMemberName() where { $member <: key_of($kind, $what) },
+        JsComputedMemberName(expression=JsStringLiteralExpression() as $literal) where {
+          $literal <: key_of($kind, $what)
+        }
+      },
+      $property <: not contains or {
+        JsObjectBindingPattern(),
+        JsArrayBindingPattern(),
+        JsObjectAssignmentPattern(),
+        JsArrayAssignmentPattern()
+      },
+      $property <: contains or {
+        JsIdentifierBinding(),
+        JsIdentifierAssignment()
+      } as $local
+    }
+  } where { $local <: follows($kind, $what) }
+}
+
+// Each name a destructuring takes from `$value` under the key of `$what`, in a `const`, `let` or `var` or in a later
+// assignment to one, and each call through it. Only the pattern's own properties are read, not a pattern nested in one.
+pattern destructures($value, $kind, $what) {
+  or {
+    JsVariableDeclarator(id=JsObjectBindingPattern(properties=$properties), initializer=JsInitializerClause(expression=bare($value))),
+    JsAssignmentExpression(left=JsObjectAssignmentPattern(properties=$properties), right=bare($value))
+  } where { $properties <: some destructured($kind, $what) }
+}
+
+// An import of `$module`, matched against the string the import names.
+pattern import_of($module) {
+  JsImport() as $import where {
+    $import <: contains JsModuleSource() as $source,
+    $source <: $module
+  }
+}
+
+// A specifier of an import of `$module` that binds a name to its export of `$what`, and each call through the name:
+// `{ key }` or `{ key as local }`, beside a default specifier or not.
+pattern imports($module, $kind, $what) {
+  or {
+    JsShorthandNamedImportSpecifier(local_name=$local) where { $local <: key_of($kind, $what) },
+    JsNamedImportSpecifier(name=key_of($kind, $what), local_name=$local)
+  } as $specifier where { $specifier <: within import_of($module), $local <: follows($kind, $what) }
+}
+
+// A specifier of an import of `$module` that binds a name to the module itself, the object of the sleeps of `$kind`,
+// and each call through the name: `import local` or `import * as local`, beside other specifiers or not.
+pattern imports_whole($module, $kind) {
+  or {
+    JsDefaultImportSpecifier(local_name=$local),
+    JsNamespaceImportSpecifier(local_name=$local)
+  } as $specifier where {
+    $specifier <: within import_of($module),
+    $local <: follows($kind, "object")
+  }
+}
+
+// Each call of a sleep of `$kind`: named directly, or reached through one binding the file makes of the sleep, of its
+// object, or of the module that is its object.
+pattern sleeps($kind) {
+  or {
+    call_of(member(object_of($kind), key_of($kind, "sleep")), $kind),
+    aliases(member(object_of($kind), key_of($kind, "sleep")), $kind, "sleep"),
+    destructures(object_of($kind), $kind, "sleep"),
+    aliases(object_of($kind), $kind, "object"),
+    destructures(`globalThis`, $kind, "object") where { $kind <: "bun" },
+    destructures(loads(`"node:timers"`), $kind, "object") where { $kind <: "timers" },
+    imports(`"bun"`, $kind, "sleep") where { $kind <: "bun" },
+    imports_whole(`"bun"`, $kind) where { $kind <: "bun" },
+    imports(timers_module(), $kind, "sleep") where { $kind <: "timers" },
+    imports_whole(timers_module(), $kind) where { $kind <: "timers" },
+    imports(`"node:timers"`, $kind, "object") where { $kind <: "timers" }
+  }
+}
+
+pattern set_timeout_callee() {
+  or {
+    `setTimeout`,
+    `globalThis.setTimeout`,
+    `window.setTimeout`,
+    `global.setTimeout`
+  }
+}
+
+pattern scope() {
+  or {
+    JsFunctionBody(),
+    JsBlockStatement(),
+    JsModule(),
+    JsScript()
+  }
+}
+
+// A callback whose only job is to call `$r`: `() => $r(...)`, `() => { $r(...); }`, the function forms, or `$r` itself.
+// The callback forms come first: a bare `$r` would match any argument, a callback included.
+pattern gives_resolver($r) {
+  or {
+    JsArrowFunctionExpression(body=JsCallExpression(callee=$r)),
+    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r))
+    ])),
+    JsFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r))
+    ])),
+    $r
+  }
+}
+
+// For a resolver of Promise.withResolvers(): the resolver itself, or a callback that calls it with no value. A callback
+// that resolves with a value is a stand-in's delayed answer or a timeout guard, which does not only wait.
+pattern gives_plain_resolver($r) {
+  or {
+    JsArrowFunctionExpression(body=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[]))),
+    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[
+      ]))),
+    ])),
+    JsFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[
+      ]))),
+    ])),
+    $r
+  }
+}
+
+pattern sleep_timeout_call($r) {
+  JsCallExpression(callee=set_timeout_callee(), arguments=JsCallArguments(args=[
+    gives_resolver($r), ...
+  ]))
+}
+
+pattern sleep_promise_body($r) {
+  or {
+    sleep_timeout_call($r),
+    `void $inner` where { $inner <: sleep_timeout_call($r) },
+    JsFunctionBody(statements=[JsExpressionStatement(expression=sleep_timeout_call($r))]),
+    JsFunctionBody(statements=[JsReturnStatement(argument=sleep_timeout_call($r))])
+  }
+}
+
+pattern sleep_promise_executor() {
+  or {
+    JsArrowFunctionExpression(parameters=JsParameters(items=[
+      JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
+    ]), body=sleep_promise_body($r)),
+    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=sleep_promise_body($r)),
+    JsFunctionExpression(parameters=JsParameters(items=[
+      JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
+    ]), body=sleep_promise_body($r))
+  }
+}
+
+pattern declares_resolver($resolver, $scope) {
+  JsVariableDeclarator(id=$binding, initializer=JsInitializerClause(expression=JsCallExpression(callee=`Promise.withResolvers`))) as $declarator where {
+    $resolver <: or {
+      JsIdentifierExpression() as $name where {
+        $binding <: contains or {
+          JsObjectBindingPatternShorthandProperty(identifier=JsIdentifierBinding() as $bound) where {
+            $bound <: `resolve`,
+            $bound <: $name
+          },
+          JsObjectBindingPatternProperty(member=or {
+            `resolve`,
+            `"resolve"`,
+            `'resolve'`
+          }) as $prop where {
+            $prop <: contains JsIdentifierBinding() as $bound where { $bound <: $name }
+          }
+        }
+      },
+      `$holder.resolve` where { $binding <: $holder }
+    },
+    $declarator <: within scope() as $own,
+    $own <: $scope
+  }
+}
+
+// The nodes a sleep is named or bound at, listed so that Biome 2.5.15 matches each once: with `sleeps` called alone at
+// the top, it reports each call through a `const` that declares one name twice.
+or {
+  or {
+    JsCallExpression(),
+    JsVariableDeclarator(),
+    JsAssignmentExpression(),
+    JsShorthandNamedImportSpecifier(),
+    JsNamedImportSpecifier(),
+    JsDefaultImportSpecifier(),
+    JsNamespaceImportSpecifier()
+  } as $node where {
+    $node <: or {
+      sleeps("bun"),
+      sleeps("timers")
+    }
+  },
+  JsCallExpression(callee=$callee) as $wait where {
+    $callee <: or {
+      `$_.waitForTimeout`,
+      `$_?.waitForTimeout`,
+      `waitForTimeout`,
+      `$_["waitForTimeout"]`
+    },
+    sleep($wait, `a call that sleeps on the real clock`)
+  },
+  JsNewExpression(callee=`Promise`, arguments=JsCallArguments(args=[
+    sleep_promise_executor()
+  ])) as $wait where { sleep($wait, `a promise that only waits for setTimeout`) },
+  JsCallExpression(callee=set_timeout_callee(), arguments=$arguments) as $wait where {
+    $arguments <: JsCallArguments(args=[gives_plain_resolver($resolver), ...]),
+    $resolver <: or {
+      JsIdentifierExpression(),
+      `$_.resolve`
+    },
+    $wait <: within scope() as $scope where {
+      $scope <: contains declares_resolver($resolver, $scope)
+    },
+    sleep($wait, `a resolver of Promise.withResolvers given to setTimeout`)
+  }
+}

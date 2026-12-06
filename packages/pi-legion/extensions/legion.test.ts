@@ -2215,9 +2215,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       daemonRequests(pane.requests)
         .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
         .map((request) => request.body);
-    /** Runs every interval callback the pane armed, as the host does when the period is up. */
+    /** Runs every interval callback the pane armed, as the host does when the period is up, and,
+     * as the host does, awaits none of what each starts: a report the daemon holds open holds no
+     * reading. */
     const ticks = async (pane: ClaimPane) => {
-      for (const tick of pane.intervals) await tick();
+      for (const tick of pane.intervals) {
+        void tick();
+        await Promise.resolve();
+      }
     };
 
     // INFRA-945: the daemon releases no claim whose last report is older than its last turn, so
@@ -3390,82 +3395,86 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // off: a daemon slower than 3 s still takes it. One is open at a time, so a slow daemon gets
     // one request rather than one at every 5 s reading, and the first reading after its answer
     // sends what has changed since.
-    test(
-      "a phase worker's report between turns is not cut off at the turn-end bound, and no second one is sent while it is open",
-      async () => {
-        const jobsRunning = (...types: string[]): AsyncJobSnapshot => ({
-          running: types.map((type, i) => ({
-            id: `job_${i}`,
-            type,
-            status: "running",
-            label: type,
-            startTime: i,
-          })),
-          recent: [],
-          delivery: { queued: 0, delivering: false, pendingJobIds: [] },
-        });
-        let jobs = jobsRunning();
-        // The daemon answers at once until `holding`; from then on it holds each report until the
-        // case releases it, and fails it as `fetch` does if its caller aborts it.
-        const signals: (AbortSignal | undefined)[] = [];
-        let holding = false;
-        let release: ((answer: Response) => void) | undefined;
-        const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
-          const signal = init?.signal ?? undefined;
-          signals.push(signal);
-          if (!holding) return new Response(null, { status: 204 });
-          const answer = Promise.withResolvers<Response>();
-          signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true });
-          release = answer.resolve;
-          return answer.promise;
-        };
-        const worker = await bootStalling({ activity, asyncJobs: () => jobs });
-        await worker.arrives(assignment);
-        const answered = async (): Promise<void> => {
-          const drained = Promise.withResolvers<void>();
-          setImmediate(drained.resolve);
-          await drained.promise;
-        };
+    test("a phase worker's report between turns is not cut off at the turn-end bound, and no second one is sent while it is open", async () => {
+      const jobsRunning = (...types: string[]): AsyncJobSnapshot => ({
+        running: types.map((type, i) => ({
+          id: `job_${i}`,
+          type,
+          status: "running",
+          label: type,
+          startTime: i,
+        })),
+        recent: [],
+        delivery: { queued: 0, delivering: false, pendingJobIds: [] },
+      });
+      let jobs = jobsRunning();
+      // The daemon answers at once until `holding`; from then on it holds each report until the
+      // case releases it, and fails it as `fetch` does if its caller aborts it.
+      const signals: (AbortSignal | undefined)[] = [];
+      let holding = false;
+      let release: ((answer: Response) => void) | undefined;
+      /** Resolves once a held report has reached the daemon. */
+      const startedHeld = Promise.withResolvers<void>();
+      const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
+        const signal = init?.signal ?? undefined;
+        signals.push(signal);
+        if (!holding) return new Response(null, { status: 204 });
+        startedHeld.resolve();
+        const answer = Promise.withResolvers<Response>();
+        signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true });
+        release = answer.resolve;
+        return answer.promise;
+      };
+      const worker = await bootStalling({ activity, asyncJobs: () => jobs });
+      await worker.arrives(assignment);
 
-        const { warnings } = await loggedWarnings(async () => {
-          await worker.settles("Pushed.");
-          expect(activityReports(worker)).toHaveLength(1);
+      const { warnings } = await loggedWarnings(async () => {
+        await worker.settles("Pushed.");
+        expect(activityReports(worker)).toHaveLength(1);
 
+        // Each bound is a `setTimeout` inside `withBound`, armed before its request goes out, so
+        // the clock is Bun's fake one from the held report on: the case moves it past the
+        // turn-end bound itself, and a bound that does not fire gives nothing to await.
+        jest.useFakeTimers();
+        try {
           holding = true;
           jobs = jobsRunning("bash");
           await ticks(worker);
+          await startedHeld.promise;
           expect(activityReports(worker)).toHaveLength(2);
 
           // Past the turn-end bound, the report is still open, and a reading that sees a newer
-          // change sends nothing beside it. The wait is real on purpose, as the bound case above
-          // is: each bound is a real `setTimeout` inside `withBound`, and a bound that does not
-          // fire gives nothing to await.
-          await Bun.sleep(ACTIVITY_REPORT_BOUND_MS + 300);
+          // change sends nothing beside it.
+          jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS + 300);
+          await turn();
           expect(signals).toHaveLength(2);
           expect(signals[1]?.aborted).toBe(false);
           jobs = jobsRunning("bash", "task");
           await ticks(worker);
+          await turn();
           expect(activityReports(worker)).toHaveLength(2);
 
           holding = false;
           release?.(new Response(null, { status: 204 }));
-          await answered();
+          await turn();
           await ticks(worker);
+          await turn();
           expect(activityReports(worker)).toHaveLength(3);
           expect(activityReports(worker).at(-1)).toMatchObject({
             activity: { backgroundWork: { running: true, kinds: ["async-job", "subagent"] } },
           });
-        });
+        } finally {
+          jest.useRealTimers();
+        }
+      });
 
-        expect(
-          warnings.filter(
-            (warning) =>
-              warning.message === "legion: this session's activity report did not reach the daemon"
-          )
-        ).toEqual([]);
-      },
-      ACTIVITY_REPORT_BOUND_MS + 10_000
-    );
+      expect(
+        warnings.filter(
+          (warning) =>
+            warning.message === "legion: this session's activity report did not reach the daemon"
+        )
+      ).toEqual([]);
+    });
 
     // A failed activity report is sent again at the next reading, so a daemon that refuses every
     // report fails one every 5 s. The pane writes the warn line of a failed report once per claim
@@ -4404,26 +4413,31 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const measurements = (calls: readonly string[]): number =>
       calls.filter((name) => name === "loadMCPConfigs").length;
 
+    /** What each interval callback returned at the readings of the last `ticks` call: this
+     * plugin's settles once the work its reading started has ended. */
+    let lastTicks: unknown[] = [];
+
     /** `count` readings of the pane's managed interval: every callback it armed, as the host runs
-     * them when the period is up — the Envoy heartbeat's and this plugin's. */
+     * them when the period is up — the Envoy heartbeat's and this plugin's. As the host does, it
+     * awaits none of what a reading starts, so a measurement held open holds no reading; what
+     * each callback returned is kept for `drain`. */
     const ticks = async (pane: ClaimPane, count: number): Promise<void> => {
+      lastTicks = [];
       for (let reading = 0; reading < count; reading += 1) {
-        for (const tick of pane.intervals) await tick();
+        for (const tick of pane.intervals) {
+          lastTicks.push(tick());
+          await Promise.resolve();
+        }
       }
     };
 
-    /** Lets what a tick started run to its end: the interval callback awaits neither the activity
-     * report nor the schedule's tick, so a few turns of the event loop stand in for the awaits
-     * the production caller does not make. It waits on no duration — three `setTimeout(0)` turns
-     * cover the measurement's own file reads and the send's fetch — and a test asserting that
-     * something happened waits on that event instead; this is for asserting that nothing did.
-     */
+    /** Lets what the last `ticks` call started run to its end: every activity report, measurement
+     * and send its readings started, then one turn of the event loop for what their ends set
+     * going. It waits on that work itself, at no count of turns; a test asserting that something
+     * happened waits on that event instead, and this is for asserting that nothing did. */
     const drain = async (): Promise<void> => {
-      for (let turn = 0; turn < 3; turn += 1) {
-        const passed = Promise.withResolvers<void>();
-        setTimeout(passed.resolve, 0);
-        await passed.promise;
-      }
+      await Promise.allSettled(lastTicks);
+      await turn();
     };
 
     interface CapabilitySession {

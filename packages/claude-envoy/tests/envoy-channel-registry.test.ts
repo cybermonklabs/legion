@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import {
   BUS_UNANSWERED_PREFIX,
   canonicalTopic,
@@ -6,6 +6,7 @@ import {
   uncapturedTopicWarning,
 } from "@legion/contracts"
 import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelSession,
   executeEnvoyTool,
@@ -49,6 +50,9 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
 }
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("drops local topics named by a human Dispatch subscription removal", async () => {
   const calls: string[] = []
@@ -326,6 +330,7 @@ test("a removal's registry write the listener's message bus did not answer is re
 })
 
 test("a persistent reconciliation failure retries once after a delay of its own, then waits for the next heartbeat, rather than hot-looping", async () => {
+  jest.useFakeTimers()
   const stateDirectory = scratchState()
   const nats = new FakeNats()
   let getInterestAttempts = 0
@@ -359,25 +364,28 @@ test("a persistent reconciliation failure retries once after a delay of its own,
     // One at startup (`syncRegisteredInterests`, swallowed there) and one from the heartbeat the
     // handoff pid requests. The call that failure buys waits out a delay rather than going at
     // once, so a listener that is already slow is not asked again in the same breath.
-    await waitFor(
-      async () => getInterestAttempts >= 2 && scheduled.length === 1,
+    await turnsUntil(
+      () => getInterestAttempts >= 2 && scheduled.length === 1,
       "the startup read, the first reconciliation attempt, and the one extra call it schedules",
     )
     expect(scheduled[0]?.delayMs).toBeGreaterThanOrEqual(20_000)
     expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(40_000)
     scheduled[0]?.run()
-    await waitFor(async () => getInterestAttempts >= 3, "the extra call itself")
-    // A real wait, not a guessed one: proving the guard holds needs to observe a
-    // window in which nothing further happens, and nothing else here produces an
-    // event to wait for instead — a hot loop would have run thousands of times
-    // over 150 ms (measured: ~9,000 in 300 ms without this fix).
-    await Bun.sleep(150)
+    await turnsUntil(() => getInterestAttempts >= 3, "the extra call itself")
+    // Advance 150 ms of fake time one millisecond and one event-loop turn at a time: a hot loop
+    // would fire repeatedly across these turns, whereas the guard schedules nothing more until
+    // the next heartbeat.
+    const end = performance.now() + 150
+    await turnsUntil(() => performance.now() >= end, "150 ms of fake time", {
+      each: () => jest.advanceTimersByTime(1),
+    })
     expect(getInterestAttempts).toBe(3)
     // The extra call failed too: the session waits for the next heartbeat rather than asking
     // for a second one.
     expect(scheduled).toHaveLength(1)
   } finally {
     await session.shutdown()
+    jest.useRealTimers()
   }
 })
 

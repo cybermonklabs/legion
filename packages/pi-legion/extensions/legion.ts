@@ -844,12 +844,12 @@ export default function legionExtension(pi: PiApi): void {
       // only when each of its live roles has said it runs nothing. The stall watch's sweep has
       // its own interval, above.
       context.setInterval(() => {
-        if (paneContext !== undefined) {
-          void reportActivity(paneContext, { turnEnd: false });
-        }
+        const activity =
+          paneContext === undefined ? undefined : reportActivity(paneContext, { turnEnd: false });
         // Neither is awaited: a measurement that runs for up to 10 s never delays the activity
-        // report the daemon reads to decide whether the pod may be released.
-        void capabilitySchedule?.tick();
+        // report the daemon reads to decide whether the pod may be released. The host ignores
+        // what the callback returns; a test reads it to wait for the work this reading started.
+        return Promise.allSettled([activity, capabilitySchedule?.tick()]);
       }, SESSION_ACTIVITY_PERIOD_MS);
     }
     registerLegionTool();

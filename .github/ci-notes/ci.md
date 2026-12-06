@@ -2844,6 +2844,53 @@ nested biome.json that sets none (packages/claude-envoy's), which stays at Biome
 1 MiB. With the mark read as one exact letter, the pinned Biome's `!` made the script blind to
 every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are what failed.
 
+### The sleep rule of the whole-tree check
+
+The whole-tree check also runs the sleep rule, a Biome plugin, .github/biome/no-test-sleep.grit, that reports each real-clock sleep of a test file with its file and line: a call of `Bun.sleep` or `Bun.sleepSync`, a call of `waitForTimeout`, and a promise that only waits for `setTimeout`.
+Such a promise is a `new Promise` whose executor only gives its resolver to `setTimeout`, a resolver of `Promise.withResolvers()` given to `setTimeout`, or a call of the `setTimeout` of `node:timers/promises`.
+The matcher reads syntax only.
+It reports a call of `Bun.sleep`, `Bun.sleepSync` or the `setTimeout` of `node:timers/promises` that the file names directly, with or without optional chaining (`Bun?.sleep(1)`, `Bun.sleep?.(1)`), a string literal as the bracket key (`Bun["sleepSync"](1)`) or `globalThis` (`globalThis.Bun.sleep(1)`), and as a member of a `require(...)` or an `await import(...)` of its module (`require("node:timers/promises").setTimeout(10)`, `(await import("timers/promises")).setTimeout(10)`, `require("node:timers").promises.setTimeout(10)`).
+It reports such a call that the file reaches through one binding it makes of the function, of `Bun` or of its module (`bun`, `node:timers/promises`, `timers/promises`, or the `promises` of `node:timers`): a destructuring whose key is an identifier, a string literal or a computed string literal, in a `const`, `let` or `var` or in a later assignment (`const { sleep: nap } = Bun`, `const { ["sleep"]: c } = Bun`, `const { Bun: b } = globalThis`, `const { promises } = require("node:timers")`, `({ sleep: doze } = Bun)`), a `const`, `let` or `var` alias (`const clock = Bun`, `const doze = Bun.sleep`), a later assignment to a `let` or `var` (`let late; late = Bun.sleep`), an import (`import { sleep } from "bun"`, `import * as timers from "timers/promises"`, `import { promises } from "node:timers"`), and a `require(...)` or an `await import(...)` (`const later = require("node:timers/promises")`); the bound name is called itself or with the function as its member, optionally or not (`nap?.(1)`, `later["setTimeout"](10)`).
+It follows no value through a function argument, a return value, an object property, a second alias (`const other = clock`) or a computed key that is no string literal (`Bun[key]`).
+The matcher follows a bound name through the whole file, not its scope alone, and reports each call through it, so in a file that binds it so, a call of the same name bound to something else is reported too.
+It reads each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file outside packages/dispatch/e2e and packages/dispatch/web/src.
+The check stands alone: the rule for those two paths is dispatch://INFRA-7719's, which has not landed, and the check requires nothing of it.
+An override of each configuration whose files it reads names the plugin: the root biome.json, packages/claude-envoy/biome.json, which extends nothing and so takes none of the root's overrides, and packages/test-fixtures/biome.json, whose inherited globs match paths from its own directory, so the root's override reaches none of its files.
+
+A test file that keeps a sleep is on the Bun list, .github/biome/bun-sleep-allowlist.json, with one of two categories, a wait for an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
+The plugin override of its configuration leaves it out with one `!` entry.
+Biome refuses a comment in biome.json, so the reason is in the list, and the check holds the list and the `!` entries equal.
+The list holds only paths of its initial seed, the 24 test files of `.github/scripts/check-biome-tree-sleeps.ts#SEED`, which the table "Initial Bun seed" of the spec of dispatch://INFRA-7832 fixed from the sleeps of main at d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd.
+The seed is a constant of the check: no run derives it from the list, from a scan or from that commit, and no flag turns it off.
+So a test file outside the seed, a new or a renamed one too, converts its sleeps rather than joining the list.
+
+After the Biome run, whatever its status, the whole-tree check runs .github/scripts/check-biome-tree-sleeps.ts, which fails the step where something would keep the rule from a test file or let the list grow.
+It exits 2, never clean, when it cannot read the policy: the matcher or the list missing or not JSON, a base it cannot read, a list at the base that is not JSON, or a Biome output it cannot parse.
+It exits 1 for each of these:
+
+- an entry of the list is out of order, names no tracked test file in scope, has no category of the two or no reason of eight words, or names a path outside the initial seed;
+- the plugin does not report its canary under a configuration whose overrides name it, or no canary can go under that configuration (`.github/scripts/check-biome-tree-sleeps.ts#checkCanaries`);
+- Biome does not read a test file in scope: a verbose lint run over them must list each one under `Files processed:`, so a `files.includes` force-ignore, a .gitignore line or a linter turned off fails by the file's name;
+- no plugin override of a test file's configuration includes it, or the linter is off for it, or a plugin override leaves out a directory or a glob other than the root's four scope paths, or the `!` entries and the list's keys differ;
+- a real comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` that names `lint`, `lint/plugin` or `lint/plugin/no-test-sleep` among its categories, first or after other rules' (Biome 2.5.15 honours each category of `biome-ignore lint/suspicious/noExplicitAny lint/plugin: why`), read with TypeScript's parser so that a string holds none (on Biome 2.5.15 a range that starts with `lint` leaves the plugin's diagnostic standing, and the check refuses it all the same); `lint/pluginX` and `lint/plugin/other` are not the rule's category;
+- a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
+- where the base holds a list, a key of the list that the list at the base does not hold, since the list only gets shorter: a seed path that left the list cannot come back.
+
+The canary is there because Biome's own clean run does not show that the plugin ran on Biome 2.5.15.
+That Biome can skip a configured plugin and say nothing (biomejs/biome#12955, fixed in 2.6.7), and it reports a plugin that fails to run as an info and exits 0 (biomejs/biome#12851, fixed in 2.6.5).
+So in each run, each configuration whose overrides name the plugin gets a canary, a test file that holds one `Bun.sleep` call and is no tracked file.
+It sits at a path that configuration holds, as the nearest one up its tree, that its plugin override includes and leaves in, that the linter is on for, and that Biome reads; where no such path can be made, the check fails naming the configuration.
+One lint run of the canaries, under the tree's own configurations, must report the plugin's diagnostic on each, and a configuration whose canary has none fails by its name.
+The canary run is the check's first Biome run: Biome 2.5.15 prints no report for a matcher it cannot compile, which is a canary the plugin did not report, and that matcher makes the later verbose and plugin-only runs exit 2.
+Each canary has a name of its run's own and is removed before the next check, whatever Biome did; the other checks read only the files git tracks, so they never see one.
+A run stopped by a signal while Biome lints the canaries can leave one behind, named `check-biome-tree-canary-<id>.test.ts`: the next whole-tree run reports its sleep, naming it, and deleting it ends that report.
+Before its last line, a run names the configurations whose canary the plugin reported.
+
+The base is `BIOME_SLEEP_BASE` where it is set, on a pull request the merge base of its head with origin/main (found by `.github/scripts/check-biome-tree-sleeps.ts#mergeBaseWithMain`, so a one-commit-deep checkout becomes no partial clone), and on a merge group the commit the queue built the group on.
+Any other run compares with no base: it holds the list to the seed alone, which proves no shrink-only result, and says so.
+Where the base holds no list, as the base of the first list does, the seed is the limit too: the list may hold the seed less the files whose sleeps were converted or removed, since the stale check refuses a listed file with no sleep left and the entry check a listed path that is no tracked file.
+The run's last line says what it compared the list with, the seed alone or the seed and the list at the base: a clean run prints `check-biome-tree: sleep policy clean:`, with the count of test files in scope and the count listed, and a failing run prints the count of problems.
+
 ## Why Biome is pinned
 
 Every package.json that names `@biomejs/biome` names it as `2.5.15` exactly, so bun.lock holds one
