@@ -21,14 +21,21 @@ function runSharedUndo(state: EditorState, action: "undo" | "redo"): boolean {
   return true;
 }
 
-const sharedKeys = keydownHandler({
-  "Mod-z": (state) => runSharedUndo(state, "undo"),
+// prosemirror-keymap (1.2.3, `keydownHandler`, dist/index.js:103-109) looks a letter key held with
+// Shift up again without its Shift when no binding takes it as pressed, and Chromium reports
+// Playwright's ControlOrMeta+Shift+z as key "z" with Shift held. So one handler for all three keys
+// would undo on a redo key that found nothing to redo. A key held with Shift is looked up in the
+// redo bindings alone: with nothing for Yjs to redo, it goes on to the keymaps, where `redoKey`
+// (./redo-key.ts) takes it.
+const sharedUndoKey = keydownHandler({ "Mod-z": (state) => runSharedUndo(state, "undo") });
+const sharedRedoKeys = keydownHandler({
   "Mod-Shift-z": (state) => runSharedUndo(state, "redo"),
   "Mod-y": (state) => runSharedUndo(state, "redo"),
 });
 
 export function sharedUndoKeyDown(view: EditorView, event: KeyboardEvent): boolean {
-  return view.editable && sharedKeys(view, event);
+  if (!view.editable) return false;
+  return sharedRedoKeys(view, event) || (!event.shiftKey && sharedUndoKey(view, event));
 }
 
 export function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {

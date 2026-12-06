@@ -38,6 +38,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { clipboard } from "@milkdown/plugin-clipboard";
 import {
+  CollabKeymapPluginKey,
   type CollabService,
   collab,
   collabServiceCtx,
@@ -1249,11 +1250,22 @@ async function theConstruction(
           }
           collabService.connect();
           if (beforeConnect) {
-            // Write edits to Yjs before plugin views dispatch their own non-history updates.
+            // The collab plugins go first, so that edits reach Yjs before plugin views dispatch
+            // their own non-history updates. The collab keymap stays behind the other keymaps, as
+            // in local mode: its one keydownHandler looks a redo key held with Shift up again as
+            // Mod-z when Yjs has nothing to redo (prosemirror-keymap 1.2.3, dist/index.js:103-109),
+            // so ahead of them it would undo where `redoKey` takes the key.
             const collabPlugins = view.state.plugins.filter(
               (plugin) => !beforeConnect.includes(plugin)
             );
-            const plugins = [...collabPlugins, ...beforeConnect];
+            const collabKeymap = collabPlugins.filter(
+              (plugin) => plugin.spec.key === CollabKeymapPluginKey
+            );
+            const plugins = [
+              ...collabPlugins.filter((plugin) => !collabKeymap.includes(plugin)),
+              ...beforeConnect,
+              ...collabKeymap,
+            ];
             editor.ctx.set(prosePluginsCtx, plugins);
             view.updateState(view.state.reconfigure({ plugins }));
           }

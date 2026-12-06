@@ -8,12 +8,13 @@
  *    node's attributes for an inline node that is not text, so at main the mark on the reference
  *    stayed in the person's editor and never reached the room.
  *  - The redo key redoes the last undo, whichever undo history took it, and with nothing left to
- *    redo it changes nothing (`src/redo-key.ts`). The live editor keeps two undo histories:
- *    prosemirror-history's, and y-prosemirror's undo manager's, which takes Mod-z once
- *    prosemirror-history has nothing left to undo. At main Mod-Shift-z went to
- *    prosemirror-history's empty redo first and never reached the undo manager's; and a second
- *    Mod-Shift-z after a redo took the word that redo gave back out again, since with both
- *    redos declining the key, prosemirror-keymap looked it up again without its Shift, as Mod-z.
+ *    redo it changes nothing (`src/redo-key.ts` and `src/shared-undo.ts`). The live editor keeps
+ *    two undo histories: prosemirror-history's, and y-prosemirror's undo manager's. The spec page
+ *    this row opens runs shared Undo (`ArtifactDocument`), which sends Mod-z and the redo keys to
+ *    the undo manager first; an editor in `local` mode sends them to prosemirror-history first.
+ *    At the merge base `3602398c` a second Mod-Shift-z after a redo took the word that redo gave
+ *    back out again on this page: with nothing left to redo, prosemirror-keymap looked the key up
+ *    again without its Shift, as Mod-z, in shared Undo's handler and in the collab keymap.
  *
  *  The headless rows of the same keys are packages/proof-editor/tests/editor-marks-and-redo.test.ts.
  *  Each row reads back its settled version through the API, as a row in a browser reads one
@@ -183,9 +184,9 @@ test("Mod-i and Mod-b over a paragraph holding a footnote reference mark its wor
  *  (tests/editor-marks-and-redo.test.ts stops capturing between its keys for the same reason). */
 const personsGapMs = 600;
 
-/** The most presses of Mod-z the person makes before the word must be gone. One takes it in
- *  Chromium at this head (prosemirror-history's undo); the bound is what ends the presses where
- *  none does, so the row fails on the word rather than pressing on. */
+/** The most presses of Mod-z the person makes before the word must be gone. One takes it on the
+ *  spec page (shared Undo's undo through the undo manager); the bound is what ends the presses
+ *  where none does, so the row fails on the word rather than pressing on. */
 const undoPresses = 4;
 
 /** The text of each paragraph `page`'s editor draws, read from the text a caret can enter alone:
@@ -242,11 +243,10 @@ test("Mod-Shift-z redoes the last undo, whichever undo history took it, in both 
     await lacks(person, "the word after the person's undos");
     await lacks(second, "the undone word in the second browser");
 
-    // In Chromium prosemirror-history takes that undo, and the redo redoes it there. The other
-    // path, where y-prosemirror's undo manager took the last undo once prosemirror-history had
-    // nothing left to undo, is the headless row of
-    // packages/proof-editor/tests/editor-marks-and-redo.test.ts that undoes a typed word through
-    // both histories and presses Mod-Shift-z once.
+    // On the spec page shared Undo takes that undo through the undo manager, and the redo redoes
+    // it there. The headless rows of packages/proof-editor/tests/editor-marks-and-redo.test.ts
+    // cover the other paths too: an undo through both histories in `local` mode, redone with one
+    // Mod-Shift-z, and the redo key with nothing left to redo in both modes.
     const sentBeforeRedo = updatesSent.person();
     await person.keyboard.press("ControlOrMeta+Shift+z");
     await holds(person, "the redo in the person's editor");

@@ -10,9 +10,11 @@
  * - A comment, a suggestion or an ask, which would mark no text over a selection holding an
  *   inline node that is not text alone, is refused as over an empty selection
  *   (`src/dispatch-action-bar.ts`'s `act`).
- * - Mod-Shift-z redoes the last undo, whichever undo history took it: prosemirror-history's, or
- *   y-prosemirror's undo manager's, which takes Mod-z once prosemirror-history has nothing left to
- *   undo; and with nothing left to redo, the redo key changes nothing (`src/redo-key.ts`).
+ * - Mod-Shift-z redoes the last undo, whichever undo history took it: in `local` mode
+ *   prosemirror-history's, or y-prosemirror's undo manager's, which takes Mod-z once
+ *   prosemirror-history has nothing left to undo; in `shared` mode (`src/shared-undo.ts`) the undo
+ *   manager's first. With nothing left to redo, the redo key changes nothing in either mode
+ *   (`src/redo-key.ts`).
  */
 
 import { expect, test } from "bun:test";
@@ -237,5 +239,48 @@ test("The redo key with nothing left to redo changes nothing: after the redo of 
         expect(Y.encodeStateAsUpdate(ydoc), `the room after the ${nth} ${redoKey}`).toEqual(room);
       }
     });
+  }
+});
+
+test("In shared mode, the redo key with nothing left to redo changes nothing: after shared Undo's redo of a typed word's undo through Yjs, a second and a third press leave the editor and the room as they were", async () => {
+  // Shared Undo (`src/shared-undo.ts`) takes the keys from the view's own handleKeyDown, ahead of
+  // every keymap, so Mod-z undoes the word through Yjs and the first redo key redoes it there.
+  // With nothing left for Yjs to redo, the key must go on to the keymaps' redo commands, and never
+  // be looked up again without its Shift, as Mod-z, whose undo would take the word back out.
+  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z as key z", "Mod-y"] as const) {
+    await inEditor(
+      "Write to:",
+      async ({ press, redoDepths, view, ydoc }) => {
+        placeCaret(view, view.state.doc.child(0).nodeSize - 1);
+        typeText(view, " word");
+        press("Mod-z");
+        expect(texts(view.state.doc), "shared Undo's undo").toEqual(["Write to:"]);
+        expect(redoDepths().yjs, "shared Undo's undo went through Yjs").toBe(1);
+        press(redoKey);
+        expect(texts(view.state.doc), `the first ${redoKey}, the redo of that undo`).toEqual([
+          "Write to: word",
+        ]);
+        expect(redoDepths(), `nothing left to redo after the first ${redoKey}`).toEqual({
+          history: 0,
+          yjs: 0,
+        });
+        await microtasks();
+        const roomDoc = yXmlFragmentToProseMirrorRootNode(
+          ydoc.getXmlFragment("prosemirror"),
+          view.state.schema
+        );
+        expect(texts(roomDoc), `the room after the first ${redoKey}`).toEqual(["Write to: word"]);
+        const room = Y.encodeStateAsUpdate(ydoc);
+        for (const nth of ["second", "third"]) {
+          press(redoKey);
+          expect(texts(view.state.doc), `the editor after the ${nth} ${redoKey}`).toEqual([
+            "Write to: word",
+          ]);
+          await microtasks();
+          expect(Y.encodeStateAsUpdate(ydoc), `the room after the ${nth} ${redoKey}`).toEqual(room);
+        }
+      },
+      { undo: "shared" }
+    );
   }
 });

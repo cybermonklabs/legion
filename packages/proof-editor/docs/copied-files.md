@@ -206,7 +206,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
-    In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins to the front of the view and `prosePluginsCtx`.
+    In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins but the collab keymap (`CollabKeymapPluginKey`) to the front of the view and `prosePluginsCtx`; the keymap stays behind the other keymaps, as in local mode, because its one keydown handler looks a redo key held with Shift up again as Mod-z, and ahead of them it would undo where `redoKey` (`./redo-key`) takes the key.
     The handle's `destroy` releases the manager after disconnecting the collab service.
 
 67. `src/lib.ts` installs `pasteDefaultAttrsCtx` from `./clipboard-paste` right before `clipboardPastePlugin` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), each with a comment saying why, so a paste of text holds each at its default, as an upload of the same text stores it.

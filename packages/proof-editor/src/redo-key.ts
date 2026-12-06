@@ -27,6 +27,11 @@
  * has nothing to redo there either: the first command of the key ran it whenever its redo stack
  * held an item. Both of Milkdown's redo keys take the same three commands, so Mod-y redoes, and
  * changes nothing with nothing left to redo, as Mod-Shift-z does.
+ *
+ * In `shared` mode (`src/shared-undo.ts`), shared Undo takes the redo key first, from the view's
+ * own handleKeyDown, and redoes through Yjs. With nothing for it to redo, the key reaches these
+ * commands, so with nothing left to redo in prosemirror-history either, `nothingLeftToRedo` takes
+ * it there too.
  */
 
 import type { Command } from "@milkdown/kit/prose/state";
