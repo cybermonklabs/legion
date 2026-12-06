@@ -1088,16 +1088,14 @@ What each part is for:
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
   settlement) among them. The sign-off is recorded on the acceptance's step, and the task's first
   move into `merging` in that run takes it, so only that move's start of the merger is marked. The
-  daemon stores the mark on the merger's claim, tied to the start's outbox row and the merger's
-  entry (`claims.sign_off_mark_row`, `claims.sign_off_mark_at`, `claims.sign_off_mark_entry`), and
-  it stands until the merger's session is ready or takes a turn, a later start row runs against
-  the claim, or the marked launch fails or its issue leaves the start, so a restart and a pause
-  keep the merger in the first queue; the start a pause writes for the stopped launch keeps it only
-  while the issue stands in `merging` on that entry. A sign-off an earlier release made counts only
-  where the store's records prove it outstanding; where they prove neither that nor its use, the
-  merger's start keeps the second queue and the log names it at Warn (`workflow: the merger's start
-  keeps the second queue: ...`), and each boot logs how many such sign-offs stand, zero included.
-  At each turn the pacing
+  daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
+  or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
+  the start or the claim retires, so a restart and a pause keep the merger in the first queue; the
+  start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
+  that start's work. A sign-off an earlier release made counts only where the store's records
+  prove it outstanding; where they prove neither that nor its use, the merger's start keeps the
+  second queue and the log names it at Warn (`workflow: the merger's start keeps the second queue:
+  ...`), and each boot logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate. The daemon's line

@@ -19,10 +19,11 @@
 -- cannot be marked again. A pause's start that carries the mark on marks the claim only while the
 -- issue stands in merging on that entry (internal/daemon's outbox).
 --
--- The backfill reads the sign-offs an earlier release made, with no timestamp. It reads each issue
--- whose task that merges stands past the acceptance's place and before any merger start: a later
--- step, the retro, or a hold for children from the retro or the merge. A run with no plan rows walks
--- today's line, whose acceptance is step 5 of the task default.
+-- The backfill reads the sign-offs an earlier release made without comparing any step's start
+-- time with another's. It reads each issue whose task that merges stands past the acceptance's
+-- place and before any merger start: a later step, the retro, or a hold for children from the
+-- retro or the merge. A run with no plan rows walks today's line, whose acceptance is step 5 of the
+-- task default.
 --   * An acceptance whose counted run ended at an earlier generation signed off nothing of this
 --     run, and nothing is written.
 --   * Where it ended at the issue's generation, the step the task stands at may have been entered at

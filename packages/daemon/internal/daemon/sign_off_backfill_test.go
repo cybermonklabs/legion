@@ -36,7 +36,7 @@ func (rollsBack) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, err
 
 // The backfill of store migration 20261206053940_sign_off_wake reads the sign-offs an earlier
 // release made from the daemon's own records, and the engine and the boot act on what it proved.
-// Five issues with no plan rows are signed off in their acceptance and moved into the retro; four
+// Six issues with no plan rows are signed off in their acceptance and moved into the retro; five
 // of them then enter merging and are sent back to the retro by their merger. The migration's way
 // back then leaves the records as the release before it left them, as a rollback does, and the
 // roll forward runs the backfill.
@@ -45,19 +45,20 @@ func (rollsBack) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, err
 //     proved owed, and the merger's start of its move into merging is marked.
 //   - One sent back stands in a retro entered back from the merge: the sign-off is proved used, and
 //     that start is unmarked, with no line.
-//   - The other three stand in a retro whose entry orders nothing against the merge of their
+//   - The other four stand in a retro whose entry orders nothing against the merge of their
 //     generation: the records prove neither. Each start is unmarked, and once its move has
 //     committed the engine names it, Warn, with the issue, the generation, the merger's claim, the
 //     reason the store holds and the count of such starts since the engine was built. A move
 //     whose transaction rolls back names nothing and leaves the sign-off to the next move. A
 //     sign-off this release records over one of them makes that one owed: its start is marked and
-//     unnamed.
+//     unnamed. One is then done, closed with its flag standing: it owes no merger start.
 //
 // The boot logs the count of unproved sign-offs at every boot, 0 before the backfill, 3 after it
-// at two boots in a row, and 0 once each was taken; a later move of an issue whose sign-off was
-// taken names nothing. Negative controls: a backfill that marks every issue past the owner's
-// acceptance marks the used and the unproved issues' starts, and one that marks none leaves the
-// owed start unmarked; either fails here.
+// at two boots in a row, the done issue's not among them, and 0 once each was taken; neither a
+// later move of an issue whose sign-off was taken nor the done issue names anything. Negative
+// controls: a backfill that marks every issue past the owner's acceptance marks the used and the
+// unproved issues' starts, and one that marks none leaves the owed start unmarked; either fails
+// here, and so does a count that reads the done issue's flag.
 func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -140,7 +141,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	boot("before the backfill", 0)
 	owed := intoRetro()
 	used := intoRetro()
-	unproved := []string{intoRetro(), intoRetro(), intoRetro()}
+	unproved := []string{intoRetro(), intoRetro(), intoRetro(), intoRetro()}
 	for _, key := range append([]string{used}, unproved...) {
 		intoMerging(key, "retro-"+key)
 		sentBack(key)
@@ -171,6 +172,10 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	}
 	if got := unprovedOf(used) + unprovedOf(owed); got != "" {
 		t.Fatalf("the backfill could not prove the sign-off of %s or %s (%q); want both proved", used, owed, got)
+	}
+	finished := unproved[3]
+	if _, err := r.pool.Exec(ctx, `update issues set phase = 'done', status = 'done' where key = $1`, finished); err != nil {
+		t.Fatalf("close %s: %v", finished, err)
 	}
 	boot("after the backfill", 3)
 	boot("again after the backfill", 3)

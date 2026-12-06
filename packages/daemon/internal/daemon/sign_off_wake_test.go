@@ -456,8 +456,8 @@ func (s *owingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 // With no plan rows the acceptance is the last step before the retro and the merge, and a tester's
 // and a reviewer's phase starts of two other issues run beside the merger's, the tester's before it
 // and the reviewer's after it: the merger launches at the earliest held turn, ahead of all 22.
-// Negative control: on main at 45001f65 nothing marks that start, so it launches 22nd from the
-// second queue, and its line names the queue "other" and no reason.
+// Negative control: without the mark the start launches 22nd from the second queue, and its line
+// names the queue "other" and no reason.
 //
 // On the plan `implementer acceptance:owner reviewer` the reviewer's approval passes the task's last
 // step after the sign-off: on the line of the retro beside the merge that pass starts the merger,
@@ -593,15 +593,15 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 // hour before the merger's task was queued, so the owed order alone would launch that resume
 // first. The boot's pass places the merger in the first queue from the claim the store holds
 // (placeRelaunches): it launches first, and its wake line names the first queue with the reason
-// "sign-off". Negative control: on main at 45001f65 the claim carries no mark of the sign-off, the
-// pass places the merger in the second queue behind the resume, and it launches second.
+// "sign-off". Negative control: without the mark the pass places the merger in the second queue
+// behind the resume, and it launches second.
 //
 // A pause: 20 displaced relaunches wait in the second queue, and the project is paused through the
 // daemon's pause service; the merger's start, which the workflow queued before the pause, then
 // runs as a row leased before the pause began runs, and the pause's gate holds the merger's launch
 // with no place in the pacing. The resume's release of that launch joins the first queue
 // (supervise's letOutHeldLaunch): the merger launches at the earliest held turn, ahead of the 20,
-// with the reason "sign-off". Negative control: on main at 45001f65 the release joins the second
+// with the reason "sign-off". Negative control: without the mark the release joins the second
 // queue behind the 20, and the merger launches last.
 //
 // A pause that begins while the merger's launch waits in the pacing stops the claim with that

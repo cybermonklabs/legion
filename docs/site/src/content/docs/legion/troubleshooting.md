@@ -1117,12 +1117,11 @@ Its record says the death was charged, and the boot raises the relaunch that dea
 the restart's own wave and in the pacing's first queue, ahead of the launches the previous daemon
 did not finish, without waiting for the runtime to report the death a second time.
 A merger started after an architect's sign-off whose launch had not run before the restart is on
-that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim,
-tied to the start's outbox row and the merger's entry (`claims.sign_off_mark_row`,
-`claims.sign_off_mark_at`, `claims.sign_off_mark_entry`), until the merger's session is ready or
-takes a turn, a later start row runs against the claim, or the marked launch fails or its issue
-leaves the start, so a restart and a pause keep it there, while a later start of the merger in
-`merging`, for a merge forward, a CI settlement or a held merge's retry, waits in the second queue.
+that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
+until the merger's session is ready or takes a turn, a later start of the merger runs, or the
+marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause
+keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
+settlement or a held merge's retry, waits in the second queue.
 A merger whose sign-off an earlier release made, which the store's records could not prove owed,
 waits in the second queue too, and the daemon names its start at Warn with the reason
 (`workflow: the merger's start keeps the second queue: ...`); each boot logs how many such

@@ -3913,28 +3913,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		found := machine.Claim()
 		state := found.State
-		// The merger's start that the move into merging owes after the owner's sign-off marks its
-		// claim for this row before it asks for the launch, so that launch waits in the pacing's
-		// first queue, and keeps it when the daemon restarts or a pause ends before the launch runs:
-		// the store holds the mark and the boot reads it (placeRelaunches). It is marked here,
-		// before the state switch, in every state: with a free token the launch runs within the
-		// decision that brings the claim back, so a mark written after that decision would come too
-		// late for the launch's place, and a restart in between would rebuild the launch unmarked.
-		// A retired claim is marked too: its mark stands only for this row
-		// (supervise.Claim.SignOffMarked), which the retry below brings it back for. The mark is
-		// the row's own creation time, for the reason the message mark is: a retry of this row after
-		// the merger has been ready, or has taken a turn, writes a mark that does not stand. The
-		// machine is told the mark the store holds whether it stands or not, since its own record
-		// of this row can be ahead of the store's (a write of StartedBy still owed), and it reads
-		// whether the mark stands.
-		//
-		// A pause's start of the merger carries on the launch of the marked start the pause stopped
-		// (workflow.PauseWakeRow), so it keeps that start's entry and its mark only while that work
-		// stands (signOffCarriedOn). Once the issue has left it, or entered merging again with no new
-		// sign-off, the row runs as any pause's start, and a mark it wrote on an earlier try ends.
-		// Where it does carry the mark, it brings the claim back for that start's work, merging at
-		// this generation, so the machine judges the work again at the launch's admission and where
-		// its park ends (workflowRuntime.phaseHolds holds it to the mark's entry too).
+		// A start that carries the owner's sign-off marks the claim before the state switch, in
+		// every state, a retired claim among them: a free token launches within the decision that
+		// brings the claim back, so a later mark would miss the launch's place. The machine is told
+		// the mark the store holds, an ended one too, since its own record of this row can be ahead
+		// of the store's. A pause's start keeps the mark only while the work of the start it carries
+		// on stands (signOffCarriedOn), and then brings the claim back for that merging work, so the
+		// machine judges it again at admission and where the park ends (workflowRuntime.phaseHolds).
 		carriesSignOff := false
 		if payload.AfterSignOff {
 			entry, carried := payload.Entry, true
@@ -3951,7 +3936,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return fmt.Errorf("end the sign-off mark of claim %s for a pause's start of work the issue left: %w", token, err)
 				}
 				r.log.Info("outbox pause start of the merger carries no sign-off mark: the issue left the work of the start it carries on",
-					"row", row.ID, "issue", issue.Key, "phase", issue.Phase, "entry", entry)
+					"row", row.ID, "issue", issue.Key, "entry", entry)
 			} else {
 				mark, err := store.MarkClaimSignOff(ctx, r.pool, token, row.ID, row.CreatedAt.UTC(), entry)
 				if err != nil {

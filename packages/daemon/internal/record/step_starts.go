@@ -187,11 +187,13 @@ func (s *Postgres) TakeSignOff(ctx context.Context, tx pgx.Tx, issue string, pla
 }
 
 // UnprovedSignOffs is how many issues of project stand at their generation on a sign-off the
-// backfill could prove neither owed nor used (SignOffTaken.Unproved).
+// backfill could prove neither owed nor used (SignOffTaken.Unproved), and are not done: a finished
+// issue's run owes no merger start.
 func (s *Postgres) UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
 	var count int64
 	if err := tx.QueryRow(ctx, `select count(*) from step_starts s join issues i on i.key = s.issue
-		where i.project = $1 and s.sign_off_unproved is not null and s.sign_off_generation = i.generation`, project).Scan(&count); err != nil {
+		where i.project = $1 and i.phase <> 'done' and s.sign_off_unproved is not null
+			and s.sign_off_generation = i.generation`, project).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count the unproved sign-offs of %s: %w", project, err)
 	}
 	return count, nil
