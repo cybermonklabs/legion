@@ -132,6 +132,10 @@ var (
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
+	// DocumentIsRetired is new text written to a retired document other than an issue's decisions.
+	DocumentIsRetired = Condition{"document retired"}
+	// IssueDecisionsDocumentIsRetired is new text written to an issue's retired decisions document.
+	IssueDecisionsDocumentIsRetired = Condition{"issue decisions document retired"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
 	DocumentHistoryLoads = Condition{"document history loads"}
 	// ReviewedVersionMoved is a review naming the version its caller read, where the review would
@@ -396,13 +400,6 @@ var (
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
 	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
-	// DocumentIsRetired is a write of new text into a retired document (docs.RetireDocument) that is
-	// no issue's decisions document, such as a new quote or mark anchor in it, or the accept or the
-	// reject of a suggestion in it (api's documentRetiredRefusal).
-	DocumentIsRetired = Condition{"document retired"}
-	// IssueDecisionsDocumentIsRetired is a write of new text into an issue's decisions document once
-	// it is retired, which is refused as a new decisions document is (api's decisionsAreNodes).
-	IssueDecisionsDocumentIsRetired = Condition{"issue decisions document retired"}
 )
 
 // The conditions of an issue's write and of the members of an issue's body.

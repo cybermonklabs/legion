@@ -101,15 +101,9 @@ var (
 	targetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	quoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
 	anchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.AnchorDocumentMissing, Code: apicode.NotFound}
+	retiredDocumentWriteRefusal  = apicode.Refusal{Condition: apicode.DocumentIsRetired, Code: apicode.DocumentRetired}
+	retiredDecisionsRefusal      = apicode.Refusal{Condition: apicode.IssueDecisionsDocumentIsRetired, Code: apicode.DecisionsAreNodes}
 	editLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
-)
-
-// The refusals of a write of new text into a retired document, which retiredDocumentRefusal
-// answers: an issue's decisions document is refused as a new one is (decisionsAreNodes), and any
-// other DOCUMENT_RETIRED (documentRetiredRefusal).
-var (
-	retiredDocumentWriteRefusal = apicode.Refusal{Condition: apicode.DocumentIsRetired, Code: apicode.DocumentRetired}
-	retiredDecisionsRefusal     = apicode.Refusal{Condition: apicode.IssueDecisionsDocumentIsRetired, Code: apicode.DecisionsAreNodes}
 )
 
 // markdownWriteRefusals are the refusals of markdown a write puts into a document whole or in

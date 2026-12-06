@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// commentStates is every comment row as the store holds it, in id order: its body, its thread's
-// resolution, its anchor, its suggestion and its delete.
 func commentStates(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var states string
@@ -27,8 +25,6 @@ func commentStates(t *testing.T, database *store.Store) string {
 	return states
 }
 
-// askStates is every ask row as the store holds it, in id order: its question, its options, its
-// anchor, its state and its answer.
 func askStates(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var states string
@@ -41,8 +37,6 @@ func askStates(t *testing.T, database *store.Store) string {
 	return states
 }
 
-// suggestionPending reports whether the comment id holds a suggestion nobody accepted or rejected,
-// in an open thread, whose anchor is not orphaned.
 func suggestionPending(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
 	var pending bool
