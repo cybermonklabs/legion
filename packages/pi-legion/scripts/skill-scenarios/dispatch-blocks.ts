@@ -13,11 +13,13 @@
  * from one commit (rebuild.ts runStagedCase); the tests build it from this repository's
  * packages/envoy, at this repository's commit (dispatch-fixtures.ts repositoryParser). A build is
  * kept, one per commit and per digest of the program's sources (keptDispatchBlocks), so the runs of
- * one commit and the test processes of one commit share one build.
+ * one commit and the test processes of one commit share one build. A build runs with the variables
+ * of the caller's environment `go build` reads alone (BUILD_ENVIRONMENT).
  *
- * Each call runs the built program once, its request as JSON on stdin and its answer as JSON on
- * stdout: a call carries all the program reads (the held document's text and block ids), so the
- * program holds nothing between calls and no child outlives a run. A call that fails, one that
+ * Each call runs the built program once, with `PATH` alone in its environment
+ * (PROGRAM_ENVIRONMENT), its request as JSON on stdin and its answer as JSON on stdout: a call
+ * carries all the program reads (the held document's text and block ids), so the program holds
+ * nothing between calls and no child outlives a run. A call that fails, one that
  * exits nonzero or that a signal kills (ParserFailed), is answered nothing: the stand-in keeps a
  * line naming the call and the error and stops the run, a rig error, which no score takes
  * (dispatch-replay.ts, rebuild.ts runStagedCase, owner-cases-score.ts ownerCases). The program
@@ -145,6 +147,44 @@ export const SOURCE_FILES = [
 const KEPT_BUILD_WAIT_MS = 900_000;
 /** How often a call that waits for another's build looks for it. */
 const KEPT_BUILD_POLL_MS = 250;
+
+/** The variables of the caller's environment a build of the program keeps, each one `go build`
+ *  reads to find go, its home, its caches and module downloads, its flags, its proxy and checksum
+ *  database and its toolchain; it drops every other, so no credential of the launcher's (rig.sh's,
+ *  a Job's) reaches the build. */
+const BUILD_ENVIRONMENT = [
+  "PATH",
+  "HOME",
+  "GOCACHE",
+  "GOPATH",
+  "GOMODCACHE",
+  "GOFLAGS",
+  "GOTMPDIR",
+  "GOMAXPROCS",
+  "GOPROXY",
+  "GOSUMDB",
+  "GONOSUMDB",
+  "GOPRIVATE",
+  "GOTOOLCHAIN",
+  "CGO_ENABLED",
+  "TMPDIR",
+];
+
+/** The variables of the caller's environment the program runs with: `PATH` alone. It reads none:
+ *  dispatch-blocks.go reads its arguments and stdin, and the packages it links read a variable
+ *  only on the way of a call it never makes (a bus's connection, a credential's lookup), so no
+ *  credential of the launcher's reaches it. */
+const PROGRAM_ENVIRONMENT = ["PATH"];
+
+/** Each of `names` that the caller's environment sets, with its value. */
+function environmentOf(names: readonly string[]): Record<string, string> {
+  return Object.fromEntries(
+    names.flatMap((name) => {
+      const value = process.env[name];
+      return value === undefined ? [] : [[name, value]];
+    })
+  );
+}
 
 /** A typed block's attribute as Dispatch's blocks read lists it (model.BlockAttributeValue): its
  *  name, its value unescaped and unquoted, and the kind the block schema declares it. */
@@ -408,6 +448,7 @@ export function buildDispatchBlocks(
       return Bun.spawnSync(
         ["go", "-C", module, "build", ...flags, "-o", binary, "./cmd/dispatch-blocks"],
         {
+          env: environmentOf(BUILD_ENVIRONMENT),
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",
@@ -432,6 +473,7 @@ const Built = z.strictObject({ commit: commitId, glue: parserGlue, docsGlue: par
  *  the form of its glue and the form of its docs glue, as it names them. */
 export function openDispatchBlocks(binary: string): DispatchBlocks {
   const result = Bun.spawnSync([binary, "built"], {
+    env: environmentOf(PROGRAM_ENVIRONMENT),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -755,9 +797,11 @@ export class DispatchParser {
   }
 }
 
-/** What `build`'s program prints for `command`, given `input` on its stdin. */
+/** What `build`'s program prints for `command`, given `input` on its stdin, run with
+ *  PROGRAM_ENVIRONMENT alone. */
 function run(build: DispatchBlocks, command: string, input?: string): string {
   const result = Bun.spawnSync([build.binary, command], {
+    env: environmentOf(PROGRAM_ENVIRONMENT),
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",

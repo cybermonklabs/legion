@@ -10,14 +10,18 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { z } from "zod";
 import {
   buildDispatchBlocks,
+  DispatchBlocks,
   docsGlueForm,
   ENVOY_MODULE,
   glueForm,
   keptDispatchBlocks,
+  openDispatchBlocks,
 } from "./dispatch-blocks";
 import { repositoryParser } from "./dispatch-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -253,7 +257,7 @@ test("a kept build's lock whose holder is gone is taken over at once, and one a 
   expect(builds.length).toBe(2);
 }, 60_000);
 
-// Catches: kept builds, which every later call runs with its whole environment, kept where another
+// Catches: kept builds, which every later call runs, kept where another
 // user can put a program of their own: a kept builds' directory left writable by others, or a
 // kept build opened from a directory other users can write, or one other users can write.
 test("the kept builds' directory is made 0700, and a kept build that another user can write, or whose directory they can write, is refused", () => {
@@ -279,4 +283,80 @@ test("the kept builds' directory is made 0700, and a kept build that another use
   chmodSync(binary, 0o755);
   expect(keptDispatchBlocks(directory, commit, build).commit).toBe(commit);
   expect(builds.length).toBe(1);
+});
+
+/** The variables of the caller's environment `go build` reads, which a build of the program keeps
+ *  and no other. */
+const GO_BUILD_NAMES = [
+  "PATH",
+  "HOME",
+  "GOCACHE",
+  "GOPATH",
+  "GOMODCACHE",
+  "GOFLAGS",
+  "GOTMPDIR",
+  "GOMAXPROCS",
+  "GOPROXY",
+  "GOSUMDB",
+  "GONOSUMDB",
+  "GOPRIVATE",
+  "GOTOOLCHAIN",
+  "CGO_ENABLED",
+  "TMPDIR",
+];
+
+// Catches: the parser's program, or the build of it, run with the launcher's whole environment, so
+// a credential that rig.sh's environment holds in a Job (here a planted variable) reaches a program
+// that reads none: the program, opened (`dispatch-blocks built`) and called (`schema`), must see
+// `PATH` alone, and `go build` the variables it reads alone. Each program here is a stand-in that
+// writes the names of its environment where the row reads them: the parser answering as a build
+// names itself, and a `go` first on PATH that fails the build.
+test("the parser runs with PATH alone, and its build with the variables go build reads alone", () => {
+  const restore = captureEnvironment(["SKILL_SCENARIOS_PLANTED_TOKEN", "PATH", "GOFLAGS"]);
+  try {
+    process.env.SKILL_SCENARIOS_PLANTED_TOKEN = "planted";
+    process.env.GOFLAGS = "-p=1";
+    const directory = fresh();
+    const names = path.join(directory, "names");
+    const noting = `require("node:fs").appendFileSync(${JSON.stringify(names)}, JSON.stringify(Object.keys(process.env).sort()) + "\\n");`;
+    const commit = "e".repeat(40);
+    const program = path.join(directory, "dispatch-blocks");
+    writeFileSync(
+      program,
+      [
+        `#!${process.execPath}`,
+        noting,
+        `console.log(process.argv[2] === "built" ? ${JSON.stringify(JSON.stringify({ commit, glue: built.glue, docsGlue: built.docsGlue }))} : "{}");`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    const bin = path.join(directory, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "go"),
+      [`#!${process.execPath}`, noting, "process.exit(1);", ""].join("\n"),
+      { mode: 0o755 }
+    );
+    expect(openDispatchBlocks(program).commit).toBe(commit);
+    expect(new DispatchBlocks(program, commit, built.glue, built.docsGlue).embeddedSchema()).toBe(
+      "{}\n"
+    );
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    expect(() => buildDispatchBlocks(ENVOY_MODULE, commit, path.join(directory, "built"))).toThrow(
+      /^dispatch-blocks\.go does not build against /
+    );
+    const seen = readFileSync(names, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => z.array(z.string()).parse(JSON.parse(line)));
+    expect(seen.slice(0, 2)).toEqual([["PATH"], ["PATH"]]);
+    expect({
+      count: seen.length,
+      read: seen[2]?.filter((name) => !GO_BUILD_NAMES.includes(name)),
+      kept: ["PATH", "GOFLAGS"].filter((name) => seen[2]?.includes(name)),
+    }).toEqual({ count: 3, read: [], kept: ["PATH", "GOFLAGS"] });
+  } finally {
+    restore();
+  }
 });

@@ -47,6 +47,11 @@
  * own. A read of the run's Dispatch that fails, and a version whose blocks cannot be read, are
  * answered 502.
  *
+ * A request whose path net/http cannot unescape (a `%` that two hex digits do not follow) is
+ * answered as the daemon's net/http server answers it before any route sees it, 400 with `400 Bad
+ * Request` in plain text (go-request-path.ts); a path it unescapes names the record's key as the
+ * daemon's mux reads it, each escape unescaped.
+ *
  * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
  * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
  * what reached the daemon. A completion's line carries the record it named; the line of an owner's
@@ -111,6 +116,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
+import { badRequestPath, goPathSegments } from "./go-request-path";
 import {
   PlanAnswer,
   PlanRequest,
@@ -809,9 +815,11 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
 /** `GET /legion/v1/issues/<key>/record`, and the key it names. */
 const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
 
-/** The answer to one request: the POST routes `handle` serves, then the three GET routes, then
- * the 404 every other request gets. */
+/** The answer to one request: net/http's 400 for a path it cannot unescape, then the POST routes
+ * `handle` serves, then the three GET routes, then the 404 every other request gets. */
 async function answer(method: string, route: string, body: unknown): Promise<Answer> {
+  const segments = goPathSegments(route);
+  if (segments === undefined) return { response: badRequestPath() };
   if (method === "POST") return handle(route, body);
   if (method === "GET") {
     if (route === "/healthz") {
@@ -824,7 +832,7 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
     if (route === "/legion/v1/state") return { response: json(200, STATE) };
     const record = RECORD_ROUTE.exec(route);
     if (!controller && record !== null) {
-      const held = STATE.issues?.[decodeURIComponent(record[1] ?? "")];
+      const held = STATE.issues?.[segments[3] ?? ""];
       return {
         response:
           held === undefined

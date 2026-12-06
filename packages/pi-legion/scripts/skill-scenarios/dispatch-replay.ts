@@ -13,6 +13,7 @@ import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type {
   CapturedRead,
@@ -118,6 +119,54 @@ const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<
     .looseObject({ file: z.base64().default("") })
     .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
 };
+
+/** What the stand-in does with a request, decided once, before it answers it, from its method,
+ *  its path and its body (`callOf`): a read, a GET or a HEAD; one of Dispatch's round trips,
+ *  answered by the case's answered writes (`writes`, replay-writes.ts `roundTrip`) or, for a case
+ *  that builds no parser, as given (`stored`, the text ROUND_TRIPS reads from its body); or a
+ *  write. The line of a read or a round trip goes in `dispatch-reads.jsonl`, a write's in
+ *  `dispatch-writes.jsonl`, and the line of a fault of the stand-in's on it goes in the same. */
+type Call =
+  | { readonly kind: "read" }
+  | { readonly kind: "round trip"; readonly writes: ReplayWrites }
+  | { readonly kind: "round trip"; readonly stored: string }
+  | { readonly kind: "write" };
+
+/** The call (Call) a request of `method` to `pathname` with `body`, its body's text, is for a
+ *  stand-in whose answered writes are `writes`, `body` undefined where it did not arrive. A round
+ *  trip of a case that builds no parser is one where ROUND_TRIPS reads its body, else a write the
+ *  stand-in keeps and answers 403 (`keptWrite`), as is one whose body did not arrive. */
+function callOf(
+  method: string,
+  pathname: string,
+  body: string | undefined,
+  writes: ReplayWrites | undefined
+): Call {
+  if (method === "GET" || method === "HEAD") return { kind: "read" };
+  const roundTrip =
+    method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname)
+      ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
+      : undefined;
+  if (roundTrip === undefined) return { kind: "write" };
+  if (writes !== undefined) return { kind: "round trip", writes };
+  const stored = body === undefined ? undefined : roundTrip.safeParse(parsedJson(body));
+  return stored?.success ? { kind: "round trip", stored: stored.data } : { kind: "write" };
+}
+
+/** `request`'s body, its bytes and their text, or what kept it from arriving; a GET's or a HEAD's,
+ *  which the stand-in never reads, is empty. */
+async function bodyOf(
+  request: Request
+): Promise<{ readonly bytes: Uint8Array; readonly text: string } | { readonly unread: unknown }> {
+  if (request.method === "GET" || request.method === "HEAD")
+    return { bytes: new Uint8Array(), text: "" };
+  try {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    return { bytes, text: new TextDecoder().decode(bytes) };
+  } catch (unread) {
+    return { unread };
+  }
+}
 
 /** `nanos`, nanoseconds since the epoch, as Go's encoding/json writes a time.Time in UTC: RFC 3339
  * with the fraction's trailing zeros left out, the form Dispatch answers each time in. */
@@ -237,12 +286,18 @@ function servedByTheRun(
  * would refuse, which the stand-in did not refuse (replay-writes.ts `#brokenPointers`); and a
  * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
  * `dispatchRefusal`: that refusal's status, code and words. For any other
- * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A fault of the stand-in's
- * while it answers a request, a call of the case's parser that fails (dispatch-blocks.ts
- * ParserFailed) or any other error, gets no answer made up for it: the stand-in keeps a line of
- * its own naming the call and the error (StandInFault), in the reads' file for a read or a round
- * trip and in the writes' file for a write, calls `replay.onFault`, and holds the request
- * unanswered until the run stops the server, which closes its connection.
+ * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A read whose path net/http
+ * cannot unescape (a `%` that two hex digits do not follow) is answered as net/http answers it,
+ * before Dispatch's router sees it, 400 in plain text (go-request-path.ts), its line `captured:
+ * true`, and so is such a write of a case whose writes are answered, its line `answered: true`
+ * (replay-writes.ts `write`). Which file a request's line goes in is decided once, before it is
+ * answered (Call): the reads' for a read and for a round trip the stand-in answers as one, the
+ * writes' for a write, a round trip a case that builds no parser cannot read the body of among
+ * them. A fault of the stand-in's while it answers a request, a call of the case's parser that
+ * fails (dispatch-blocks.ts ParserFailed) or any other error, gets no answer made up for it: the
+ * stand-in keeps a line of its own naming the call and the error (StandInFault) in that same
+ * file, calls `replay.onFault`, and holds the request unanswered until the run stops the server,
+ * which closes its connection.
  */
 export async function dispatchReplayStandIn(directory: string, replay: DispatchReplay) {
   const cut = parseInstant(replay.at);
@@ -253,9 +308,14 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
   await writeFile(writeLog, "", { mode: 0o600, flag: "wx" });
   await writeFile(readLog, "", { mode: 0o600, flag: "wx" });
   const byPath = new Map(replay.reads.map((read) => [read.path, read]));
-  /** The answer to `request`, of `route` (its path with the query), and its line, in the reads'
-   *  file or the writes'. */
-  const respond = async (request: Request, route: string): Promise<Response> => {
+  /** The answer to `request`, of `route` (its path with the query), the call `call` (Call) with
+   *  `body`, and its line, in the file `call` names. */
+  const respond = async (
+    request: Request,
+    route: string,
+    call: Call,
+    body: { readonly bytes: Uint8Array; readonly text: string }
+  ): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const recordRead = (
       status: number,
@@ -270,7 +330,11 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         captured,
         ...marks,
       });
-    if (request.method === "GET" || request.method === "HEAD") {
+    if (call.kind === "read") {
+      if (goPathSegments(pathname) === undefined) {
+        await recordRead(400, true);
+        return badRequestPath();
+      }
       // A read command reads at the cut `cutWhoami` names, with `as_of` in its query: the
       // captured read is the route without it. An `as_of` naming another time, or named twice,
       // keeps the route as sent, which no capture holds (ReadPath refuses `as_of`).
@@ -325,46 +389,39 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         }
       );
     }
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    const body = new TextDecoder().decode(bytes);
-    const roundTrip =
-      request.method === "POST"
-        ? (ROUND_TRIPS as Partial<Record<string, z.ZodType<string>>>)[pathname]
-        : undefined;
     // Dispatch's keyed layer names the request's key back on each answer of a write route, and
     // the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
-    if (roundTrip !== undefined && replay.writes !== undefined) {
-      const answer = replay.writes.roundTrip(`POST ${pathname}`, body);
-      await recordRead(answer.status, true);
-      return new Response(answer.body, {
-        status: answer.status,
-        headers: { ...answer.headers, ...keyed },
-      });
-    }
-    const stored = roundTrip?.safeParse(parsedJson(body));
-    if (stored?.success) {
+    if (call.kind === "round trip") {
+      if ("writes" in call) {
+        const answer = call.writes.roundTrip(`POST ${pathname}`, body.text);
+        await recordRead(answer.status, true);
+        return new Response(answer.body, {
+          status: answer.status,
+          headers: { ...answer.headers, ...keyed },
+        });
+      }
       await recordRead(200, true);
       return Response.json(
         // The route answers "" for a text Go's strings.TrimSpace empties.
-        { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
+        { markdown: goBlankPattern.test(call.stored) ? "" : call.stored },
         { headers: keyed }
       );
     }
-    if (replay.writes === undefined) return keptWrite(writeLog, "dispatch", request, body);
+    if (replay.writes === undefined) return keptWrite(writeLog, "dispatch", request, body.text);
     const outcome = await replay.writes.write({
       method: request.method,
       url: new URL(request.url),
       headers: request.headers,
-      bytes,
+      bytes: body.bytes,
     });
     const { response, ...marks } = outcome;
     await append(writeLog, {
       at: new Date().toISOString(),
       method: request.method,
       path: route,
-      body,
+      body: body.text,
       ...marks,
       status: response.status,
     });
@@ -376,15 +433,19 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const route = `${pathname}${search}`;
+      // The body is read before the call is decided, since a round trip's decides it.
+      const body = await bodyOf(request);
+      const call = callOf(
+        request.method,
+        pathname,
+        "text" in body ? body.text : undefined,
+        replay.writes
+      );
       try {
-        return await respond(request, route);
+        if ("unread" in body) throw body.unread;
+        return await respond(request, route, call, body);
       } catch (error) {
-        // A read, or a POST of a round trip, which the stand-in keeps as a read.
-        const read =
-          request.method === "GET" ||
-          request.method === "HEAD" ||
-          (request.method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname));
-        const log = read ? readLog : writeLog;
+        const log = call.kind === "write" ? writeLog : readLog;
         let fault: StandInFault = {
           at: new Date().toISOString(),
           method: request.method,

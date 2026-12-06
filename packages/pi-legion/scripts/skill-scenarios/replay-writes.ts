@@ -99,7 +99,7 @@
 import { randomUUID } from "node:crypto";
 import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
-import { goBlankPattern } from "@legion/contracts/go-blank";
+import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
 import { blocksOf, capturedAnchoredComments, capturedListed } from "./captured-reads";
@@ -113,6 +113,7 @@ import {
   type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { chosenComponents, filedIssue } from "./filed-issue";
+import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
@@ -312,13 +313,17 @@ function isPicture(bytes: Uint8Array): boolean {
   );
 }
 
+/** A version of a document the run holds. */
 type HeldVersion = {
   readonly number: number;
-  readonly created_at: string;
-  readonly summary: string | null;
-  readonly authors: readonly Json[];
-  readonly token?: string;
+  /** The version as a read of its document lists it (model.Version): for a captured version the
+   *  capture's own entry of it, each member kept (`named`, `size`, `mime`, `sha256` and `token`
+   *  among them); for one the run wrote, the members Dispatch gives a version it writes
+   *  (`#writeVersion`). */
+  readonly listed: Json;
+  /** The text of a version the run wrote as a text, which a read of the version answers. */
   readonly markdown?: string;
+  /** The bytes and the type of a version the run wrote as a file's. */
   readonly bytes?: Uint8Array;
   readonly mime?: string;
 };
@@ -361,14 +366,11 @@ type IssueState = {
   writes: number;
 };
 
-/** What one write took into the run's memory on its way to storing: the id of each captured
- *  document it took in (`#adopt`) and the key of each issue it made a state for (`#state`), which
- *  `write` drops again where the write stores nothing (`#drop`). */
-type Taken = { readonly documents: string[]; readonly issues: string[] };
-
 /** An upload's fields, from its JSON body or its multipart form (`#uploadInput`). */
 type UploadInput = {
   readonly name: string | undefined;
+  /** The summary Dispatch stores with the version, null where it stores none: where the upload
+   *  names none or an empty one (api/artifacts.go uploadArtifact, documentSummary). */
   readonly summary: string | null;
   readonly precondition: unknown;
   readonly actor: Json;
@@ -399,10 +401,6 @@ export class ReplayWrites {
   /** The comments the capture holds anchored to each block, by artifact id and then block id
    *  (`#anchoredComments`). */
   #anchored: Map<string, Map<string, number>> | undefined;
-  /** What the write being answered has taken into memory so far (Taken); undefined between
-   *  writes. `write` sets it only around the call that changes the run's memory, which runs whole,
-   *  so no other write's answer comes between it and the drop. */
-  #taking: Taken | undefined;
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
@@ -437,7 +435,6 @@ export class ReplayWrites {
         writes: 0,
       };
       this.#issues.set(key, state);
-      this.#taking?.issues.push(key);
     }
     return state;
   }
@@ -565,7 +562,7 @@ export class ReplayWrites {
     const latest = doc.versions.at(-1);
     return {
       ...doc.artifact,
-      versions: doc.versions.map((version) => this.#version(version)),
+      versions: doc.versions.map((version) => version.listed),
       ...(doc.approval === undefined
         ? doc.artifact.kind === "doc" && latest !== undefined
           ? { approval: { state: "draft", latest_version: latest.number } }
@@ -574,21 +571,11 @@ export class ReplayWrites {
     };
   }
 
-  #version(version: HeldVersion): Json {
-    return {
-      authors: version.authors,
-      created_at: version.created_at,
-      named: false,
-      number: version.number,
-      summary: version.summary,
-      ...(version.token === undefined ? {} : { token: version.token }),
-      ...(version.bytes === undefined
-        ? {}
-        : { mime: version.mime, sha256: hex(version.bytes), size: version.bytes.byteLength }),
-    };
-  }
-
-  /** The captured artifact `id` and the issue whose read lists it. */
+  /** The captured artifact `match` takes, of issue `key` where given, and the issue it is of: as an
+   *  issue's read or its documents' list lists it, each of which lists every document of its
+   *  issue, else as a read of the document alone holds it, by its id or by its issue and its slug
+   *  (`GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}`: dispatch-http.ts
+   *  getArtifact, getIssueArtifact), where it is a document of an issue. */
   #capturedArtifact(
     match: (artifact: Json) => boolean,
     key?: string
@@ -606,18 +593,31 @@ export class ReplayWrites {
       const artifact = listed.find((entry): entry is Json => isJson(entry) && match(entry));
       if (artifact !== undefined) return { artifact, issueKey: owner };
     }
+    for (const path of this.#byPath.keys()) {
+      if (!/^\/api\/v1\/(?:artifacts\/[^/?]+|issues\/[^/?]+\/artifacts\/[^/?]+)$/.test(path))
+        continue;
+      const artifact = this.#captured(path);
+      if (
+        isJson(artifact) &&
+        typeof artifact.issue_key === "string" &&
+        (key === undefined || artifact.issue_key === key) &&
+        match(artifact)
+      )
+        return { artifact, issueKey: artifact.issue_key };
+    }
     return undefined;
   }
 
-  /**
-   * The held document `id`, taking a captured one into the run's memory at its first write
-   * (`#adopt`).
-   */
+  /** The document `id` as the run holds it, else as the capture holds it, built afresh at each
+   *  call and stored by none (`#capturedDocument`): a write over it stores it at its storing step
+   *  (`#store`). */
   #document(id: string): HeldDocument | undefined {
     const held = this.#documents.get(id);
     if (held !== undefined) return held;
     const captured = this.#capturedArtifact((artifact) => artifact.id === id);
-    return captured === undefined ? undefined : this.#adopt(captured.artifact, captured.issueKey);
+    return captured === undefined
+      ? undefined
+      : this.#capturedDocument(captured.artifact, captured.issueKey);
   }
 
   /** What the capture holds of document `id`'s live text (CapturedParse): its plain read of the
@@ -626,8 +626,8 @@ export class ReplayWrites {
    *  stands (captured-reads.ts capturedListed), or its refusal. A captured read is the same all
    *  run, so each is read once, and every reader of it meets the same block ids, the ids a block
    *  the capture does not list is given being new each time the parser reads the text: a read of
-   *  its blocks before any write over it (`capturedBlocks`), its adoption at that write (`#adopt`)
-   *  and the pointer check (`#pointedDocument`). */
+   *  its blocks before any write over it (`capturedBlocks`), its build for each write over it
+   *  (`#capturedDocument`) and the pointer check (`#pointedDocument`). */
   #capturedParsed(id: string): CapturedParse {
     let captured = this.#capturedParses.get(id);
     if (captured === undefined) {
@@ -648,37 +648,46 @@ export class ReplayWrites {
     return captured;
   }
 
-  /** The captured document `artifact` of issue `issueKey`, held from here on: its artifact as the
-   *  capture lists it, its versions, its live text as the case's parser reads it, and its token as
-   *  the capture's read of its text holds it (`#capturedParsed`). */
-  #adopt(artifact: Json, issueKey: string): HeldDocument {
-    const id = String(artifact.id);
-    const captured = this.#capturedParsed(id);
-    const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
-      (version): HeldVersion => ({
-        number: Number(version.number),
-        created_at: String(version.created_at ?? ""),
-        summary: text(version.summary) ?? null,
-        authors: Array.isArray(version.authors) ? version.authors.filter(isJson) : [],
-        ...(typeof version.token === "string" ? { token: version.token } : {}),
-        ...(typeof version.mime === "string" ? { mime: version.mime } : {}),
-      })
-    );
+  /** The captured document `artifact` of issue `issueKey`, built afresh and stored nowhere (a write
+   *  over it stores it at its storing step, `#store`): its artifact as the capture lists it, each
+   *  version as the capture lists it, its live text as the case's parser reads it, and its token
+   *  as the capture's read of its text holds it (`#capturedParsed`), else as the entry of its
+   *  latest version does (a file's). Each call builds another object, so a write builds it once
+   *  and reads each part of it, its token and its blocks among them, from that one object. */
+  #capturedDocument(artifact: Json, issueKey: string): HeldDocument {
+    const captured = this.#capturedParsed(String(artifact.id));
+    const versions = (Array.isArray(artifact.versions) ? artifact.versions : [])
+      .filter(isJson)
+      .map((version): HeldVersion => ({ number: Number(version.number), listed: version }));
     const { versions: _versions, approval, ...rest } = artifact;
-    const doc: HeldDocument = {
+    return {
       artifact: rest,
       issueKey,
       versions,
       markdown: captured.markdown,
       text: captured.text,
-      token: text(captured.live?.token) ?? versions.at(-1)?.token,
+      token: text(captured.live?.token) ?? text(versions.at(-1)?.listed.token),
       approval: isJson(approval) ? approval : undefined,
     };
+  }
+
+  /**
+   * Stores `doc`, the document a write wrote: among the documents the run holds and its issue's,
+   * so each later read of it is answered from the run's memory rather than the capture. It is the
+   * storing step of each write that writes a document: `#hold` for a new one, and the end of
+   * `#upload`, `#edit` and `#requestApproval` for one the run holds or the capture does.
+   *
+   * No undo backs it: every refusal a write makes (a refusal Dispatch makes, NotAnswered,
+   * NotCaptured) comes before its first change of the run's memory, whether this store, an issue
+   * state (`#state`), a version (`#writeVersion`) or a key taken (`#takeKey`), so a write refused,
+   * answered as not captured or not answered leaves the run's memory as it found it, and each later
+   * read answers as though the write never came. Each write keeps that order.
+   */
+  #store(doc: HeldDocument): void {
+    const id = String(doc.artifact.id);
     this.#documents.set(id, doc);
-    this.#taking?.documents.push(id);
-    const state = this.#state(issueKey);
+    const state = this.#state(doc.issueKey);
     if (!state.documents.includes(id)) state.documents.push(id);
-    return doc;
   }
 
   /** The document of issue `key` the run holds that `named` takes, if any. */
@@ -690,14 +699,15 @@ export class ReplayWrites {
     return undefined;
   }
 
-  /** The document `name` or its slug names on issue `key`, held or captured. */
+  /** The document `name` or its slug names on issue `key`, as the run holds it, else built from the
+   *  capture and stored by none (`#capturedDocument`). */
   #documentNamed(key: string, name: string): HeldDocument | undefined {
     const slug = artifactSlug(name);
     const named = (artifact: Json) => artifact.name === name || artifact.slug === slug;
     const held = this.#heldNamed(key, named);
     if (held !== undefined) return held;
     const captured = this.#capturedArtifact(named, key);
-    return captured === undefined ? undefined : this.#adopt(captured.artifact, key);
+    return captured === undefined ? undefined : this.#capturedDocument(captured.artifact, key);
   }
 
   /** Whether an artifact of issue `key` is the document a block pointer names `document`: the
@@ -819,20 +829,22 @@ export class ReplayWrites {
     };
   }
 
-  /** Holds `doc`, a new document (`#newDocument`), among its issue's documents, as its role's
-   *  where it has one. */
+  /** Holds `doc`, a new document (`#newDocument`), among its issue's documents (`#store`), as its
+   *  role's where it has one. */
   #hold(doc: HeldDocument): void {
-    const id = String(doc.artifact.id);
-    this.#documents.set(id, doc);
-    const state = this.#state(doc.issueKey);
-    state.documents.push(id);
+    this.#store(doc);
     const role = text(doc.artifact.role);
     const member = role === undefined ? undefined : ROLE_MEMBERS[role];
-    if (member !== undefined) state.patch[member] = id;
+    if (member !== undefined) this.#state(doc.issueKey).patch[member] = String(doc.artifact.id);
   }
 
-  /** The document's next version, of `content`: a text as the case's parser stores it, or a
-   *  file's bytes. */
+  /** The document's next version, of `content`, a text as the case's parser stores it or a file's
+   *  bytes, with `summary`, the one Dispatch stores with it or null where it stores none, listed as
+   *  Dispatch lists a version it writes (model.Version; docs/mutation.go versionInsert,
+   *  api/artifacts.go queueFileVersion): `named` where it stores a summary, its `size`, the bytes
+   *  it stores (a text's markdown, a file's bytes), and a file's type, sha256 and token
+   *  (model.FileVersionToken). A document's version carries no token, as Dispatch gives none
+   *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds. */
   #writeVersion(
     doc: HeldDocument,
     actor: Json,
@@ -841,16 +853,32 @@ export class ReplayWrites {
   ): HeldVersion {
     const number = (doc.versions.at(-1)?.number ?? 0) + 1;
     const token = tokenOf("bytes" in content ? content.bytes : content.markdown);
-    const version: HeldVersion = {
-      number,
-      created_at: this.#now(),
-      summary,
+    const listed: Json = {
       authors: [actor],
-      token,
-      ...("bytes" in content
-        ? { bytes: content.bytes, mime: content.mime }
-        : { markdown: content.markdown }),
+      created_at: this.#now(),
+      named: summary !== null,
+      number,
+      summary,
     };
+    const version: HeldVersion =
+      "bytes" in content
+        ? {
+            number,
+            listed: {
+              ...listed,
+              mime: content.mime,
+              sha256: hex(content.bytes),
+              size: content.bytes.byteLength,
+              token,
+            },
+            bytes: content.bytes,
+            mime: content.mime,
+          }
+        : {
+            number,
+            listed: { ...listed, size: Buffer.byteLength(content.markdown, "utf8") },
+            markdown: content.markdown,
+          };
     doc.versions.push(version);
     doc.token = token;
     if (!("bytes" in content)) {
@@ -896,26 +924,21 @@ export class ReplayWrites {
    *  layer does, the block pointers an answered write introduced that Dispatch would refuse
    *  (`#brokenPointers`), and the refusal Dispatch's parser made that an answer is, where it is
    *  one. A write refused (a refusal Dispatch makes, NotAnswered) or answered as not captured
-   *  (NotCaptured) stores nothing, so what it took into memory on its way, a captured document it
-   *  took in or an issue it made a state for, goes again (`#drop`): every later read answers as
-   *  though the write never came. Any other error, a call of the case's parser that failed
-   *  (ParserFailed) among them, is thrown after that drop: a fault of the stand-in's, which gets
-   *  no answer (dispatch-replay.ts). */
+   *  (NotCaptured) stores nothing, since each refusal comes before the write changes the run's
+   *  memory (`#store`): every later read answers as though the write never came. A write whose path
+   *  net/http cannot unescape is answered as net/http answers it, before Dispatch's keyed layer or
+   *  its mux sees the request, so with no Idempotency-Key (go-request-path.ts). Any other error, a
+   *  call of the case's parser that failed (ParserFailed) among them, is thrown: a fault of the
+   *  stand-in's, which gets no answer (dispatch-replay.ts). */
   async write(request: WriteRequest): Promise<WriteOutcome> {
+    const segments = goPathSegments(request.url.pathname);
+    if (segments === undefined) return { response: badRequestPath(), answered: true };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
-    const taken: Taken = { documents: [], issues: [] };
     let answer: Answer;
     try {
-      const answering = await this.#route(request);
-      this.#taking = taken;
-      try {
-        answer = answering();
-      } finally {
-        this.#taking = undefined;
-      }
+      answer = await this.#route(request, segments);
     } catch (error) {
-      this.#drop(taken);
       if (error instanceof Refused) answer = error.answer;
       else if (error instanceof NotCaptured) {
         return {
@@ -941,49 +964,33 @@ export class ReplayWrites {
     };
   }
 
-  /** Drops what a write that stored nothing took into memory (Taken): each captured document it
-   *  took in, from the documents held and from its issue's, and each issue state it made. */
-  #drop({ documents, issues }: Taken): void {
-    for (const id of documents) {
-      const held = this.#issues.get(this.#documents.get(id)?.issueKey ?? "")?.documents;
-      const at = held?.indexOf(id) ?? -1;
-      if (at !== -1) held?.splice(at, 1);
-      this.#documents.delete(id);
-    }
-    for (const issue of issues) this.#issues.delete(issue);
-  }
-
-  /** The call that answers the write `request` names, once the one read of it that waits, a
-   *  multipart upload's form, is done: the call then runs whole, so `write` can drop what it took
-   *  where it stores nothing with no other write's answer between. */
-  async #route(request: WriteRequest): Promise<() => Answer> {
+  /** The answer of the write `request` names, `segments` its path's segments (go-request-path.ts
+   *  goPathSegments). */
+  async #route(request: WriteRequest, segments: readonly string[]): Promise<Answer> {
     const { method, url } = request;
-    const [api, v1, kind, id, sub, ...rest] = apiSegments(url.pathname);
+    const [api, v1, kind, id, sub, ...rest] = segments;
     const route = `${method} ${url.pathname}`;
     if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
     const json = (pattern: string) => this.#jsonBody(`${method} ${pattern}`, request.bytes);
     if (kind === "issues" && id === undefined && method === "POST")
-      return () => this.#fileIssue(json("/api/v1/issues"));
+      return this.#fileIssue(json("/api/v1/issues"));
     if (kind === "issues" && id !== undefined) {
       if (sub === undefined && method === "PATCH")
-        return () => this.#updateIssue(id, json("/api/v1/issues/{key}"));
+        return this.#updateIssue(id, json("/api/v1/issues/{key}"));
       if (sub === "claim" && (method === "POST" || method === "DELETE"))
-        return () =>
-          this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
+        return this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
       if (sub === "comments" && method === "POST")
-        return () => this.#comment(id, json("/api/v1/issues/{key}/comments"));
+        return this.#comment(id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
-        return () => this.#message(id, json("/api/v1/issues/{key}/messages"));
-      if (sub === "artifacts" && method === "POST") {
-        const input = await this.#uploadInput(request);
-        return () => this.#upload(id, input);
-      }
+        return this.#message(id, json("/api/v1/issues/{key}/messages"));
+      if (sub === "artifacts" && method === "POST")
+        return this.#upload(id, await this.#uploadInput(request));
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return () => this.#edit(id, request.bytes);
+      if (sub === "edits") return this.#edit(id, request.bytes);
       if (sub === "approval-requests")
-        return () => this.#requestApproval(id, json("/api/v1/artifacts/{id}/approval-requests"));
+        return this.#requestApproval(id, json("/api/v1/artifacts/{id}/approval-requests"));
     }
     throw new NotAnswered(`${route} is not a write the stand-in answers`);
   }
@@ -1014,26 +1021,54 @@ export class ReplayWrites {
   }
 
   /** Whether comment `id` of issue `key` is one the run wrote or a captured read holds: the
-   *  issue's comments, or the comment's own read. */
+   *  issue's comments, or the read of a comment (`GET /api/v1/comments/{id}`, dispatch-http.ts
+   *  getComment) as its comment or as one of its replies, where it is a comment of the issue, as
+   *  loadOwnedComment reads one (commentHasOwner). */
   #commentKnown(key: string, id: string): boolean {
     if (this.#issues.get(key)?.comments.some((comment) => comment.id === id)) return true;
     const listed = this.#captured(`/api/v1/issues/${key}/comments`);
     if (Array.isArray(listed) && listed.some((comment) => isJson(comment) && comment.id === id))
       return true;
-    const read = this.#captured(`/api/v1/comments/${id}`);
-    return isJson(read) && isJson(read.comment) && read.comment.issue_key === key;
+    const ofIssue = (comment: unknown) =>
+      isJson(comment) && comment.id === id && comment.issue_key === key;
+    return [...this.#byPath.keys()].some((path) => {
+      if (!/^\/api\/v1\/comments\/[^/?]+$/.test(path)) return false;
+      const read = this.#captured(path);
+      return (
+        isJson(read) &&
+        (ofIssue(read.comment) || (Array.isArray(read.replies) && read.replies.some(ofIssue)))
+      );
+    });
   }
 
   /** Whether ask `id` of issue `key` is one the run opened or a captured read holds: the issue's
-   *  open asks, or its asks' list. */
+   *  open asks; a read of its asks under any query (dispatch-http.ts listIssueAsks sends
+   *  `?state=`; `?thread=1` lists them too, and `?order=activity` answers a page of their
+   *  threads), each of which lists asks of the issue alone; or an ask's own read (`GET
+   *  /api/v1/asks/{id}`, dispatch-http.ts getAsk, which `dispatch read dispatch://KEY/ask/<id>`
+   *  makes), where it holds an ask of the issue itself, as describeAsk reads one: of `key`, on no
+   *  document. An answered ask is in no issue read's open asks, so a reply under one is known only
+   *  by these. */
   #askKnown(key: string, id: string): boolean {
     const held = (asks: unknown) =>
       Array.isArray(asks) && asks.some((ask) => isJson(ask) && ask.id === id);
-    return (
-      held(this.#issues.get(key)?.asks) ||
-      held(this.#issue(key)?.open_asks) ||
-      held(this.#captured(`/api/v1/issues/${key}/asks`))
-    );
+    if (held(this.#issues.get(key)?.asks) || held(this.#issue(key)?.open_asks)) return true;
+    const asks = `/api/v1/issues/${key}/asks`;
+    return [...this.#byPath.keys()].some((path) => {
+      if (path === asks || path.startsWith(`${asks}?`)) {
+        const listed = this.#captured(path);
+        return held(listed) || (isJson(listed) && held(listed.threads));
+      }
+      if (!/^\/api\/v1\/asks\/[^/?]+$/.test(path)) return false;
+      const read = this.#captured(path);
+      return (
+        isJson(read) &&
+        isJson(read.ask) &&
+        read.ask.id === id &&
+        read.ask.issue_key === key &&
+        (read.ask.artifact_id ?? null) === null
+      );
+    });
   }
 
   #fileIssue(input: Json): Answer {
@@ -1296,7 +1331,7 @@ export class ReplayWrites {
       const decoded = markdown ? new TextDecoder().decode(bytes) : undefined;
       return {
         name: field("name"),
-        summary: field("summary") ?? null,
+        summary: field("summary") || null,
         precondition: precondition === undefined ? undefined : parsedJson(precondition),
         actor: isJson(actor) ? actor : UNKNOWN_ACTOR,
         content: decoded === undefined ? { bytes, mime } : { markdown: decoded },
@@ -1308,7 +1343,7 @@ export class ReplayWrites {
     const content = text(body.content);
     return {
       name: text(body.name),
-      summary: text(body.summary) ?? null,
+      summary: text(body.summary) || null,
       precondition: body.precondition ?? undefined,
       actor: actorOf(body),
       content: { markdown: content ?? "" },
@@ -1341,7 +1376,6 @@ export class ReplayWrites {
     const project = text(this.#known(key, "upload").project) ?? issueProject(key);
     if (project === undefined) throw new NotAnswered(`${key} names no project`);
     const holder = this.#documentNamed(key, name);
-    const state = this.#state(key);
     if (holder === undefined) {
       if (precondition !== undefined) {
         throw refusal(
@@ -1353,7 +1387,9 @@ export class ReplayWrites {
       const base = artifactSlug(name);
       const taken = new Set(
         [
-          ...state.documents.map((id) => this.#documents.get(id)?.artifact.slug),
+          ...(this.#issues.get(key)?.documents ?? []).map(
+            (id) => this.#documents.get(id)?.artifact.slug
+          ),
           ...(this.#capturedIssueSlugs(key) ?? []),
         ].filter((slug) => slug !== undefined)
       );
@@ -1373,14 +1409,15 @@ export class ReplayWrites {
       if (isRefusal(content)) throw parserRefused(content);
       const doc = this.#newDocument(key, project, name, slug, input.kind, input.actor);
       const broken = "bytes" in content ? [] : this.#brokenPointers(doc, content, undefined);
+      // The upload's storing step: each of its refusals is above (`#store`).
       this.#hold(doc);
       const version = this.#writeVersion(doc, input.actor, content, input.summary);
-      state.writes++;
+      this.#state(key).writes++;
       return new Answer(
         201,
         {
           artifact: this.#artifact(doc),
-          version: this.#version(version),
+          version: version.listed,
           ...this.#advice(key, askBlocks("bytes" in content ? undefined : content)),
         },
         broken,
@@ -1443,13 +1480,15 @@ export class ReplayWrites {
       holder.markdown === undefined || "bytes" in content
         ? []
         : this.#brokenPointers(holder, content, live);
+    // The upload's storing step: each of its refusals is above (`#store`).
     const version = this.#writeVersion(holder, input.actor, content, input.summary);
-    state.writes++;
+    this.#store(holder);
+    this.#state(key).writes++;
     return new Answer(
       201,
       {
         artifact: this.#artifact(holder),
-        version: this.#version(version),
+        version: version.listed,
         ...this.#advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
       broken,
@@ -1506,9 +1545,14 @@ export class ReplayWrites {
     const parsed = parsedJson(body);
     const input = isJson(parsed) ? parsed : {};
     const broken = edited.changed ? this.#brokenPointers(doc, edited.text, live) : [];
+    // The edit's storing step: each of its refusals is above (`#store`). An edit that changes the
+    // text writes a version, named with its summary where it carries one that is not blank
+    // (api/artifacts.go applyEdits: NamedVersion, else SnapshotVersion).
+    const summary = goTrimSpace(text(input.summary) ?? "") || null;
     const version = edited.changed
-      ? this.#writeVersion(doc, actorOf(input), edited.text, text(input.summary) ?? null)
+      ? this.#writeVersion(doc, actorOf(input), edited.text, summary)
       : undefined;
+    this.#store(doc);
     this.#state(doc.issueKey).writes++;
     return new Answer(
       200,
@@ -1519,7 +1563,7 @@ export class ReplayWrites {
         lost_ops: [],
         token: doc.token,
         unchanged_ops: edited.unchanged,
-        version: version === undefined ? null : this.#version(version),
+        version: version?.listed ?? null,
         written: edited.written,
         ...this.#advice(doc.issueKey, askBlocks(edited.changed ? edited.text : live)),
       },
@@ -1558,9 +1602,15 @@ export class ReplayWrites {
         coverage_unread: true,
         version: latest,
       });
+    // The request's storing step: each of its refusals is above (`#store`). An answered request
+    // stores its document whether or not it changes it, as an answered edit does.
+    this.#store(doc);
     if (standing?.state === "approved" && standing.version === latest) return answer(200, null);
+    // The open request is the ask the document's approval names: Dispatch stores an issue
+    // document's approval ask on its issue alone, with no artifact_id (api/reviews.go
+    // requestApproval, ownerForArtifact).
     const open = this.#state(doc.issueKey).asks.find(
-      (ask) => ask.artifact_id === id && ask.state === "open"
+      (ask) => ask.id === standing?.ask_id && ask.state === "open"
     );
     if (
       open !== undefined &&
@@ -1575,7 +1625,7 @@ export class ReplayWrites {
     const ask: Json = open ?? {
       anchor: null,
       answer: null,
-      artifact_id: id,
+      artifact_id: null,
       asked_of: null,
       asked_of_at: null,
       asked_of_by: null,
@@ -1622,7 +1672,9 @@ export class ReplayWrites {
    * (`#anchorPosition`).
    */
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
-    const [api, v1, kind, id, sub, name, part, ...rest] = apiSegments(pathname);
+    const segments = goPathSegments(pathname);
+    if (segments === undefined) return undefined;
+    const [api, v1, kind, id, sub, name, part, ...rest] = segments;
     if (api !== "api" || v1 !== "v1" || id === undefined || rest.length > 0) return undefined;
     const json = (body: unknown, status = 200): ServedRead => ({
       status,
@@ -1699,7 +1751,13 @@ export class ReplayWrites {
           };
         }
         if (version?.markdown === undefined) return undefined;
-        return json({ ...this.#version(version), markdown: version.markdown });
+        // A read of one version of a document gives the sha256 of the markdown it answers
+        // (api/artifacts.go serveArtifactVersion).
+        return json({
+          ...version.listed,
+          markdown: version.markdown,
+          sha256: hex(version.markdown),
+        });
       }
       return undefined;
     }
@@ -1739,7 +1797,9 @@ export class ReplayWrites {
    * or the parser refuses it. The CLI reads it before an edit and before an approval request.
    */
   capturedBlocks(pathname: string, query: URLSearchParams): ServedRead | undefined {
-    const [api, v1, kind, id, sub, ...rest] = apiSegments(pathname);
+    const segments = goPathSegments(pathname);
+    if (segments === undefined) return undefined;
+    const [api, v1, kind, id, sub, ...rest] = segments;
     if (
       api !== "api" ||
       v1 !== "v1" ||
@@ -1812,15 +1872,6 @@ export class ReplayWrites {
       }),
     };
   }
-}
-
-/** The segments of `pathname`, a request's path, each decoded, from the one after its leading
- *  slash: `["api", "v1", …]` for a path of Dispatch's API. */
-function apiSegments(pathname: string): string[] {
-  return pathname
-    .split("/")
-    .slice(1)
-    .map((segment) => decodeURIComponent(segment));
 }
 
 /** A held document's live text as the case's parser reads it; undefined where the stand-in holds

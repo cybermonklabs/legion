@@ -144,8 +144,8 @@ export type DispatchReadLine = z.infer<typeof DispatchReadLine>;
  * ParserFailed, a call that exited nonzero or that a signal killed) or the stand-in's own. The
  * stand-in answers that request nothing, and the run stops as a rig error (rebuild.ts
  * runStagedCase); a run whose logs hold such a line is no scored run (owner-cases-score.ts
- * ownerCases). It goes in the reads' file for a read or a round trip, and in the writes' file for
- * a write. */
+ * ownerCases). It goes in the file the request's own line goes in (dispatch-replay.ts Call): the
+ * reads' for a read or a round trip the stand-in answers as one, the writes' for a write. */
 export const StandInFault = z.strictObject({
   at: instant,
   method: z.string().regex(/^[A-Z]+$/),

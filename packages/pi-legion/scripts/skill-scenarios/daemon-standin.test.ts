@@ -105,6 +105,34 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
   });
 });
 
+// Catches: a record read whose path holds a `%` that two hex digits do not follow, or escapes that
+// name bytes that are no UTF-8, answered with Bun's 500 (decodeURIComponent's URIError), where the
+// daemon's net/http server refuses the first 400 in plain text before any route sees it and reads
+// the second as a key it holds no record of; or either left out of the log. The control: the
+// claim's own issue, its key written with an escape, is its record.
+test("a record read whose path net/http cannot unescape is answered 400 as net/http answers it, and logged", async () => {
+  await withStandin(
+    freshDir(),
+    [PROJECT, "LWEVAL-7", "architect", ...REPO, "accepting"],
+    async (standin) => {
+      const malformed = await fetch(`${standin.url}/legion/v1/issues/%zz/record`);
+      const notUtf8 = await fetch(`${standin.url}/legion/v1/issues/%ff/record`);
+      const escaped = await fetch(`${standin.url}/legion/v1/issues/LWEVAL%2D7/record`);
+      expect([
+        [malformed.status, malformed.headers.get("content-type"), await malformed.text()],
+        [notUtf8.status, LegionErrorResponse.parse(await notUtf8.json()).code],
+        [escaped.status, LegionIssueRecordResponse.parse(await escaped.json()).key],
+      ]).toEqual([
+        [400, "text/plain; charset=utf-8", "400 Bad Request"],
+        [404, "RECORD_NOT_FOUND"],
+        [200, "LWEVAL-7"],
+      ]);
+      expect(lineOf(standin, "/legion/v1/issues/%zz/record")).toMatchObject({ status: 400 });
+      expect(lineOf(standin, "/legion/v1/issues/%ff/record")).toMatchObject({ status: 404 });
+    }
+  );
+});
+
 // Catches: a sign-off or a move back answered 404, logged without the body the scorer reads
 // (score.ts's acceptance clause names W from it), or a body that does not parse answered 200 or
 // left out of the log.
