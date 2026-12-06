@@ -230,19 +230,16 @@ func (s *DecisionStep) log() *slog.Logger {
 	return logTo(s.logger)
 }
 
-// decisionStepLock is the session key the step's first two phases take ("DDECISNS"), defined in
-// advisorystore (the decision-step row).
+// decisionStepLock is the session key the step's first two phases take ("DDECISNS").
 // kept for one release: decisions-step
 const decisionStepLock = advisorystore.DecisionStepKey
 
-// decisionRestoreLock is the session key the step's third phase takes ("DRESTORE"), defined in
-// advisorystore (the decision-restore row) apart from decisionStepLock: a pass of the third phase
-// holds it, and never the step's own lock, which a booting process waits for while phase 1 owes a
-// row (Boot).
+// decisionRestoreLock is the session key the step's third phase takes ("DRESTORE"), apart from
+// decisionStepLock: a pass of the third phase holds it, and never the step's own lock, which a
+// booting process waits for while phase 1 owes a row (Boot).
 // kept for one release: decisions-step
 const decisionRestoreLock = advisorystore.DecisionRestoreKey
 
-// stepTake is the registry's take of key, one of the step's two session locks, in mode.
 // kept for one release: decisions-step
 func stepTake(key int64, mode advisorystore.Mode) advisorystore.Take {
 	switch key {
@@ -278,10 +275,10 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 	return &stepConn{conn: conn}, nil
 }
 
-// lock takes key through the registry (stepTake), waiting for it where wait and otherwise trying
-// it once, and reports whether the connection holds it. key counts as held from before the
-// statement, so a statement that fails leaves release to unlock it, or to close the connection
-// where Postgres does not answer that the unlock freed it.
+// lock takes key, waiting for it where wait and otherwise trying it once, and reports whether the
+// connection holds it. key counts as held from before the statement, so a statement that fails
+// leaves release to unlock it, or to close the connection where Postgres does not answer that the
+// unlock freed it.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key

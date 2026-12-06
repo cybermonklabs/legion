@@ -322,8 +322,7 @@ var (
 		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
 		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
 		KeyCapturedAt: "e8ab7618",
-		// The same statements as decision-step's, on this row's own key.
-		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
