@@ -3,6 +3,11 @@
 // of a server or listener it closed: a freed port is any process's to take, and on a machine that
 // runs other tests beside this one another process took it and answered HTTP.
 //
+// It also holds an address of a test's own for a listener a client dials (loopback.go's LoopbackIP
+// and ListenLoopback), for a test that serves a fake, a relay or a proxy. They live here rather
+// than in internal/testnats so that a test depends on internal/testnats only when it starts a NATS
+// server, which is what bazel/services-inventory.sh takes such a dependency to mean.
+//
 // The Envoy module keeps the same file at packages/envoy/internal/testport/testport.go. The two
 // are copies, not one package imported twice, for the reason packages/daemon/internal/testtmp
 // gives: Go's internal rule keeps each module from importing the other's. Change one and change

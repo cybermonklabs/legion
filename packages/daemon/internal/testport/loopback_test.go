@@ -1,4 +1,4 @@
-package testnats
+package testport
 
 import (
 	"net"

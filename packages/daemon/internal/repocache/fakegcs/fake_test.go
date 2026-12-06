@@ -37,7 +37,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
@@ -647,7 +647,7 @@ func TestCloudStorageV4Conformance(t *testing.T) {
 }
 
 // startDouble makes a double over a directory of the test's, serves it on a loopback address of
-// its own (testnats.ListenLoopback, the module's listener for a fake a client dials), and stops it
+// its own (testport.ListenLoopback, the module's listener for a fake a client dials), and stops it
 // when the test ends.
 func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	t.Helper()
@@ -658,7 +658,7 @@ func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the double: %v", err)
 	}

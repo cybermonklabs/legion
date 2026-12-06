@@ -36,6 +36,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 const (
@@ -109,7 +111,7 @@ type startOptions struct {
 //
 // On a Docker daemon of this machine (dockerDaemon.local) the two ports are published on a
 // loopback address of the container's own and ports the kernel chose there
-// (loopbackPorts, loopback.go), so a client another test left dialing an earlier container's port
+// (loopbackPorts), so a client another test left dialing an earlier container's port
 // cannot reach this one; a publish Docker refuses because a probed port was taken in between is
 // tried again on a fresh address and ports, up to startTries starts, and the error then names
 // every refusal. On another machine's daemon Docker picks the published ports.
@@ -146,6 +148,43 @@ func start(image string, o startOptions) (*Container, error) {
 // startTries bounds the starts start makes, each on a fresh loopback address and ports, while
 // Docker refuses to publish a port because something took the probed one first.
 const startTries = 5
+
+// loopbackPorts answers an address testport.LoopbackIP picks and n ports on it the kernel chose,
+// for Docker to publish a container's ports on. Docker, asked for port 0 on an address, picks the
+// port from its own record of what it has published there, and in envoy-infra-go it picked one
+// already held, refusing the start with "failed to listen on TCP socket: address already in use".
+// The kernel, asked for port 0, never hands out a port that is held. The probes are closed before
+// loopbackPorts returns, so another program can take one of the ports before Docker binds it:
+// start retries a publish refused for that (addressInUse) on a fresh address and fresh ports. That
+// freed-port race is a class of its own; a port another process must bind cannot be held here. It
+// is a copy of packages/envoy/internal/testport's LoopbackPorts, as testport.LoopbackIP is. It is a
+// variable so a test can take a probed port before Docker binds it, as another program can, and so
+// check start's retry (TestAStartRetriedAfterARefusedPublishEnforcesItsUsers).
+var loopbackPorts = func(n int) (string, []int, error) {
+	host := testport.LoopbackIP().String()
+	listeners := make([]net.Listener, 0, n)
+	defer func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}()
+	ports := make([]int, 0, n)
+	for range n {
+		listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			return "", nil, err
+		}
+		listeners = append(listeners, listener)
+		ports = append(ports, listener.Addr().(*net.TCPAddr).Port)
+	}
+	return host, ports, nil
+}
+
+// addressInUse reports whether err is a bind refused because something already listens on the
+// address, as Docker words it ("failed to listen on TCP socket: address already in use").
+func addressInUse(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "address already in use")
+}
 
 // startAt creates and runs one container of image, with clientPublish and monitorPublish as Docker
 // create's two --publish values, and dials the published ports at dial.
