@@ -24,6 +24,8 @@
 
 import { readFileSync } from "node:fs";
 
+import { validateCensus } from "./shapes/census";
+
 interface SubjectIssueCounts {
   readonly comments: number;
   readonly candidates: number;
@@ -102,6 +104,7 @@ function scaled(parts: ShapeParts, scale: (count: number) => number): ShapeParts
 const census: unknown = JSON.parse(
   readFileSync(new URL("./shapes/census.json", import.meta.url), "utf8")
 );
+validateCensus(census);
 
 const censusParts: ShapeParts = {
   subject_issue: {
