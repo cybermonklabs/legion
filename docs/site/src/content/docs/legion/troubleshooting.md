@@ -1497,8 +1497,45 @@ End the job in the reporting session, or ask the controller to stop or retry tha
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 
+**A held task names its background hold in `pendingTask`.**
+While reported background work holds a phase task, `read_record` and `read_state` show `backgroundHold` on the held claim's `pendingTask`.
+`role` is the agent name of the claim whose work holds the task: the name its claim token ends in, such as `implementer` or `implementer-2`, not the role of the step that agent runs now.
+`kinds` lists the known kinds that the holder's report named, among `async-job`, `claude-background-task` and `subagent`, and is absent when the report named none of them.
+`since` is the time of the report that opened the hold's episode.
+A later report of the same launch with the same kinds keeps that time, so `since` shows how long the task has waited.
+A report with other kinds, or a hold by another claim or by a new launch of the holder, opens a new episode with its own time.
+A hold that ends and comes back is a new episode too.
+The wait for a turn's missing report records no hold, so the task shows no `backgroundHold` during that wait.
+A caller below daemon API contract entry `20261206151806` gets the older shape of the task, without `backgroundHold`.
+For such a caller, a task without `backgroundHold` does not show that no hold exists.
+
+**The holder gets one message for each episode of a hold.**
+For each episode, the daemon sends one message on the role topic of the claim whose work holds the task, also when that work holds the claim's own task.
+The message names the held task's phase and issue, and the role of the held claim, or says that the task is the holder's own.
+It names the known kinds and the time of the report that opened the episode, in UTC with its fraction of a second.
+It ends with what releases the task: `The daemon sends that task once this work is finished or stopped and a turn of yours has ended.`
+Later decisions, retries and daemon restarts send no second message for the same episode.
+The message goes through the daemon's role-message outbox, so it can arrive after the hold has ended.
+It is not an instruction to stop work.
+Whether the hold still stands shows in the held claim's `pendingTask`, through `read_record` or `read_state`.
+
+**When a hold ends, or the daemon restarts, each task the hold held decides again.**
+Each of these events makes every claim whose task the hold held decide that task at once:
+
+- the daemon stores a report from the holder's session that no background work runs, also when the session's request ends right after the daemon stored it;
+
+- the holder's launch stops counting: a relaunch, a suspension, a failure, a retirement, or a process the daemon found gone or dead;
+
+- the daemon starts again.
+  At boot it reads every recorded hold again, so a hold that ended while no daemon ran is cleared.
+  A hold whose work still runs keeps its episode and its `since`, and its holder gets no second message.
+
+`backgroundHold` leaves the task when the decision finds the hold ended, even when the task stays pending.
+The task can still wait for another reason: a turn of another claim or of its own agent, a project pause, an update round, a send in flight, or the background work of another claim, which records a hold of its own.
+
 **The daemon's log shows what each adoption did.**
 Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.
+The daemon's lines about the end of a background hold carry no `claim`, but their `holder` attribute holds a token of the same form.
 So search the daemon's own log for the key and the `-` after it, without regard to case: the `-` keeps out the lines of a longer key, such as `WIDGETS-120` for `WIDGETS-12`.
 Read the log of the daemon's pod under Kubernetes, or the output of `legion start` under tmux:
 
@@ -1506,7 +1543,8 @@ Read the log of the daemon's pod under Kubernetes, or the output of `legion star
 kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
   -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
-  -e 'lost to the transport' -e 'for an earlier prompt of this phase task'
+  -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
+  -e 'background hold' -e 'whose background work'
 ```
 
 `kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
@@ -1527,6 +1565,20 @@ A search that finds no line for a time before the first line does not show that 
   `reason` distinguishes reported running work from a missing report near turn end.
   `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
+
+- `supervise: queued a notice to the claim whose background work holds this phase task` is the message to the holder for one episode of a hold.
+  It names the held task's `claim`, `delivery` and `issue`, the holding claim's token as `holder`, and the episode's known `kinds`, its `since` and its ID as `episode`.
+  The daemon writes this line once for each episode, when it queues the message.
+  `supervise: could not queue the background hold notice` is a message that the daemon could not queue, with `delivery`, `issue`, `holder`, `episode` and `error`.
+  The daemon writes each distinct error once for each episode and tries again later, except for an issue of another project, which it does not retry.
+
+- `supervise: a report that no background work runs ended the background holds it made; each held claim decides its task again` is a report that ended a hold.
+  `holder` is the token of the claim whose session reported, `generation` its launch, `received` the daemon's time when it received the report, `reported` the report's own time, and `decide` the tokens of the claims that decide their tasks again.
+  `supervise: a stored activity report could not be read again; a background hold it may have ended waits for the held claim's next decision` is a stored report that the daemon could not read back, with `holder`, `generation`, `received` and `error`.
+  A hold that such a report ended stays on the task until the held claim's next decision.
+
+- `supervise: the launch whose background work held phase tasks no longer counts; each held claim drops the hold` is a holder whose launch stopped counting, such as after a relaunch or a suspension.
+  It names `holder`, `generation` and `decide`, as the report line does.
 
 - `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
 - `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.

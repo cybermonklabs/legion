@@ -32,7 +32,16 @@
     "interrupted": true,
     "sendFailures": 2,
     "lastSendFailureAt": "2026-09-22T09:31:02Z",
-    "lastSendError": "prompt the agent: context deadline exceeded"
+    "lastSendError": "prompt the agent: context deadline exceeded",
+    "backgroundHold": {
+      "role": "tester",
+      "kinds": [
+        "async-job",
+        "subagent"
+      ],
+      "since": "2026-09-22T09:31:01Z",
+      "episode": "Q7MZ4K2VXH3ALP6TNB5RWYCJDE"
+    }
   },
   "suspensionHeld": true,
   "pluginContract": 0,

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The daemon API schemas describe contract entry `20261206151806` (`background-hold`): a claim
+    view's `pendingTask` carries an optional `backgroundHold`, with `role`, the holding claim's
+    agent name, `kinds`, among `async-job`, `claude-background-task` and `subagent`, and `since`,
+    the time of the report that opened the hold. `LegionOperatorClaimResponse`'s `pending` carries
+    the same hold with its `episode`. A caller below the entry is served each claim view's task
+    without the key.
+time: 2026-12-06T18:43:43Z
+custom:
+    Issue: pr7569

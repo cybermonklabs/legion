@@ -276,12 +276,21 @@ type BackgroundWork struct {
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string
 	for _, kind := range w.Kinds {
-		switch kind {
-		case "async-job", "subagent", "claude-background-task":
+		if KnownBackgroundWorkKind(kind) {
 			known = append(known, kind)
 		}
 	}
 	return known
+}
+
+// KnownBackgroundWorkKind reports whether kind is safe to retain in activity records and
+// background-hold notices, which share the same three known words.
+func KnownBackgroundWorkKind(kind string) bool {
+	switch kind {
+	case "async-job", "subagent", "claude-background-task":
+		return true
+	}
+	return false
 }
 
 // PhaseActivity is when the reminder armed in the session is due; NextReminderAt is null when no

@@ -400,6 +400,39 @@ func withoutStartWaitsForPodKey(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
+// stripBackgroundHolds takes `backgroundHold` off the pending task of every claim view of one
+// issue of a decoded state body, which is what a caller below backgroundHoldContract is served of
+// it (api's withoutBackgroundHold): the task stays, every other field of it as it is. It is the
+// one statement of that strip over a decoded body: withoutBackgroundHoldKey below reads it for a
+// whole body, and the contract table of memory_test.go reads it for the body it expects.
+func stripBackgroundHolds(issue map[string]any) {
+	for _, view := range decodedClaimViews(issue) {
+		if task, held := view["pendingTask"].(map[string]any); held {
+			delete(task, "backgroundHold")
+		}
+	}
+}
+
+// withoutBackgroundHoldKey is a state body with no claim view's pending task carrying
+// `backgroundHold`, which is what a caller below backgroundHoldContract is served of a state that
+// carries one. It serves the table below as withoutQuietKeys does: a row's baseline is the full
+// state with exactly the keys that row's own contract holds back taken out of it.
+func withoutBackgroundHoldKey(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var served map[string]any
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	for _, issue := range served["issues"].(map[string]any) {
+		stripBackgroundHolds(issue.(map[string]any))
+	}
+	encoded, err := json.Marshal(served)
+	if err != nil {
+		t.Fatalf("encode the state %s without its tasks' background holds: %v", body, err)
+	}
+	return encoded
+}
+
 // stripCachesSources takes `source` off every capability row of a decoded state body whose source
 // is `caches`, which is what a caller below cachesSourceContract is served of the capability
 // report (api's withoutUnadmittedCapabilitySources): the row stays, every other field of it as it
@@ -1125,6 +1158,11 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				}
 				if tc.contract < entryNumber(slotsReadingContract) {
 					want = withoutSlotsReadingBody(t, want)
+				}
+				// Every row a pod's claims place is below the background-hold entry, so only the three
+				// rows served this daemon's own body are served a held task's `backgroundHold`.
+				if tc.contract < entryNumber(backgroundHoldContract) {
+					want = withoutBackgroundHoldKey(t, want)
 				}
 				if !tc.giveUps {
 					want = withoutIntakeGiveUpsKey(t, want)

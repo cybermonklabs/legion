@@ -298,6 +298,18 @@ type Options struct {
 	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
 	// changes nothing else.
 	ClaimActivity ClaimActivityStore
+	// ActivityStored is told of each activity report the store took at the launch the report
+	// authenticated for (ClaimActivityStore answered known): the claim, that launch's generation,
+	// and receivedAt, the daemon's clock (Now) read before the write. The store may have dropped
+	// the report as older than the one it holds, so the hook reads the stored report again rather
+	// than trust the request's; the daemon's hook reads the store only where some claim records a
+	// hold that launch's background work made. It is called before the route answers 204, on a
+	// context that outlives the request and ends with the API's drain, so a caller that hangs up
+	// once the store took its report still has it read. It decides nothing in the request: the
+	// daemon's hook posts an event to each claim whose phase task that launch's background work
+	// held, which that claim's machine decides on its own feed. A report refused, or one the store
+	// could not write, tells no one. Nil tells no one.
+	ActivityStored func(ctx context.Context, token claim.Token, generation uint64, receivedAt time.Time)
 	// GateRegistrationRead is told of each register_gate call once every Dispatch read it makes
 	// is made and before its fact is applied: the issue it registers, on the route's own context
 	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
@@ -457,13 +469,15 @@ type server struct {
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted func(issue, task string)
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
-	// releaseRecordStore Options.ReleaseRecords and claimActivity Options.ClaimActivity.
+	// releaseRecordStore Options.ReleaseRecords, claimActivity Options.ClaimActivity and
+	// activityStored Options.ActivityStored.
 	promptAgents       []string
 	capabilityReported func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	// roleHoldersChanged is Options.RoleHoldersChanged.
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
+	activityStored     func(ctx context.Context, token claim.Token, generation uint64, receivedAt time.Time)
 	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
 	// signOffWritten Options.AfterSignOffStatusWrite.
 	gateRead        func(ctx context.Context, issue string)
@@ -568,6 +582,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		roleHoldersChanged:  opts.RoleHoldersChanged,
 		releaseRecordStore:  opts.ReleaseRecords,
 		claimActivity:       opts.ClaimActivity,
+		activityStored:      opts.ActivityStored,
 		gateRead:            opts.GateRegistrationRead,
 		signOffWritten:      opts.AfterSignOffStatusWrite,
 		statusWriteRead:     opts.StatusWriteRead,
@@ -772,17 +787,26 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// decision is the context a route runs a decision of token's claim on. It outlives the request,
-// so a caller that hangs up mid-request does not leave a registration or a stop half done, and it
-// ends once the daemon's stop has drained the API (Options.Drained). Until the caller calls the
-// returned function, which it does once the decision is made, the claim is recorded as decided by
-// a route (RouteDecisions). A route that decides other claims too records each of them (begin).
+// decision is the context a route runs a decision of token's claim on. It outlives the request
+// (outliving), so a caller that hangs up mid-request does not leave a registration or a stop half
+// done. Until the caller calls the returned function, which it does once the decision is made, the
+// claim is recorded as decided by a route (RouteDecisions). A route that decides other claims too
+// records each of them (begin).
 func (s *server) decision(r *http.Request, token claim.Token) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	stop := context.AfterFunc(s.drained, cancel)
+	ctx, cancel := s.outliving(r)
 	ended := s.decisions.begin([]claim.Token{token})
 	return ctx, func() {
 		ended()
+		cancel()
+	}
+}
+
+// outliving is a context that keeps r's values, outlives r, and ends once the daemon's stop has
+// drained the API (Options.Drained). The caller calls the returned function once its work is done.
+func (s *server) outliving(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	stop := context.AfterFunc(s.drained, cancel)
+	return ctx, func() {
 		stop()
 		cancel()
 	}

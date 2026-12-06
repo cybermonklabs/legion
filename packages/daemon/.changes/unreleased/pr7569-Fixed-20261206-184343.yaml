@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A phase task that reported background work holds now names the hold: from daemon API contract entry `20261206151806`, `read_record` and `read_state` show the held claim's `pendingTask.backgroundHold`, with the holding claim's agent name as `role`, the known `kinds` and, as `since`, the time of the report that opened the hold. The holding claim is told once for each hold on its role topic, also when its work holds its own task. A stored report that no background work runs, the end of the holder's launch and a daemon restart each make every claim the hold held decide its task again at once.
+time: 2026-12-06T18:43:43Z
+custom:
+  Issue: pr7569

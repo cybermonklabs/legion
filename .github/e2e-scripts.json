@@ -293,6 +293,17 @@
       "jj": true
     },
     {
+      "script": "background-hold.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "BACKGROUND_HOLD_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/background-hold.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, and with no argument it makes six runs of the live rig, one for each case on the checkout and one for each case's control on the tree of the commit before the change; it fetches that commit and the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, gives that tree its own bun install, and builds each listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container. The 120-minute limit is provisional until a hosted run measures the six runs",
+      "jj": true
+    },
+    {
       "script": "plan-ratings.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

@@ -315,7 +315,52 @@ type Delivery struct {
 	// is the delivery's own column (pending_task_deliveries.start_at), so a restart between the
 	// queue and the send still starts the working copy first.
 	StartAt StartAt
+	// BackgroundHold is the reported running background work of a claim of the issue that holds
+	// this task (adoptionHeld), one episode of it, recorded so the held claim's record names its
+	// holder and the holder is told once per episode. Nil is no
+	// hold, and so is the short wait for a turn's missing report (AwaitingReport), which records
+	// none. It belongs to the task and not to one prompt of it, so every copy and rewrite of the
+	// delivery keeps it: rewritePending, takeBackPending, which rotates the id (rotateTaskID), and
+	// the build of a machine over a stored row. A new task queued in the task's place (queue)
+	// starts with none. A change replaces the pointer and never edits the value, or its Kinds, in
+	// place: copyClaim copies a delivery shallowly, so a published claim shares the value the
+	// machine holds. The store keeps it in pending_task_deliveries' background_* columns and reads
+	// it only under the delivery id it was written for (store's claimSelect), since a daemon of
+	// the release before writes the claim's next task over the row without naming them.
+	BackgroundHold *BackgroundHold
 }
+
+// BackgroundHold is one episode of a background hold of a pending task (Delivery.BackgroundHold):
+// one held delivery, one holder at one generation and one set of kinds. A refreshed report with
+// the same kinds keeps the episode and its start; another holder, generation or set of kinds, or
+// a hold that ends and comes again, is a new episode with a new Episode.
+type BackgroundHold struct {
+	// Holder is the claim whose reported running work holds the task: another role of the issue,
+	// or the held claim itself.
+	Holder claim.Token
+	// HolderGeneration is the launch generation of the holder whose report holds the task, so an
+	// end of that launch, or a clear it reports, is told from one of another launch.
+	HolderGeneration uint64
+	// Kinds is the sorted set of the known kinds that report named (claim.BackgroundWork's
+	// KnownKinds words). A report that named none holds the task with no kinds, which is nil, as
+	// the store reads it back.
+	Kinds []string
+	// Since is the At of the report that opened the episode, the hold's start. A refresh moves
+	// the claim's report time and not this, so a reader sees how long the task has waited.
+	Since time.Time
+	// Episode is the episode's own identity, which the daemon mints when the episode opens
+	// (newBackgroundHoldEpisode) and never derives from a report time a refresh moves or from the
+	// delivery id a take-back rotates. The holder's notice is queued once under it.
+	Episode string
+	// NoticeQueued says the holder's notice of this episode is in the outbox, so no later
+	// decision asks for it again.
+	NoticeQueued bool
+}
+
+// newBackgroundHoldEpisode mints the Episode of a background hold that opens: crypto/rand's Text,
+// as a fresh delivery id is (rotateTaskID), whose 128 random bits make each episode's id its own,
+// so the once-only key of the holder's notice is never one an earlier episode already used.
+func newBackgroundHoldEpisode() string { return rand.Text() }
 
 // StartAt is a task's start of the working copy at its issue's branch (Delivery.StartAt): the
 // branch and its base (runtime.StartAt), what the runtime answered once the start ran (Started,
@@ -1589,6 +1634,8 @@ func renderedID(was string, news, held []byte) string {
 // daemon read the process wrongly as ended. The claim then goes with the delivery in one write,
 // and a write that fails leaves the mark on the id the task keeps.
 func (m *Machine) rewritePending(ctx context.Context, id, task string, kept, news []byte) error {
+	// A copy of the whole delivery, so the task keeps what no rewrite of its text changes, its
+	// background hold among them (Delivery.BackgroundHold).
 	next := *m.claim.Pending
 	was := next.ID
 	next.ID, next.Task, next.Kept, next.News = id, task, kept, news
@@ -3373,6 +3420,8 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 		}
 		moved = m.moveTelling(p.ID, "")
 	}
+	// A copy of the whole delivery under the new id: the background hold is the task's, not one
+	// prompt's, so it keeps its episode across the rotation (Delivery.BackgroundHold).
 	next := *p
 	next.ID = id
 	method := "PutDelivery"

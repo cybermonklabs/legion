@@ -2629,10 +2629,13 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return w.enqueueOutboxRows(ctx, issue, "", payloads)
 }
 
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
+// enqueueOutboxOnce marks the event processed and queues the row in the same transaction, so
+// another daemon, or this one after a restart, that queues under the same event ID writes no
+// second row. Like enqueueOutbox, it answers false and writes nothing for an issue of another
+// project; it answers false for an event already processed too, and a caller that must tell the
+// two apart reads the project first (plan.backgroundHoldNotice).
+func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, payload record.OutboxPayload) (bool, error) {
+	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{payload})
 }
 
 func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {

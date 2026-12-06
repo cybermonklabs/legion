@@ -52,6 +52,23 @@ type StreamTurnEnd struct{ Claim claim.Token }
 // meanwhile simply holds again.
 type IssueTurnEnded struct{ Claim claim.Token }
 
+// BackgroundHoldCleared says that the background hold a pending task's record names may have
+// ended. Three senders post it: the activity route's hook, once the launch HolderGeneration of
+// Holder stored a report that no background work runs, with the daemon's time of receipt
+// (ReceivedAt); that launch's own machine, at the accepted publish where the launch stopped
+// counting for the background read (Deps.BackgroundLaunchEnded); and the daemon's restore, which
+// reads every recorded hold again. The last two receive no report, and their ReceivedAt is zero.
+// The event carries no fact of its own: where the record names this holder and launch, the row
+// reads the hold again in every state (refreshBackgroundHold), which clears, replaces or keeps it
+// as the read says, so one that is late or posted twice keeps a hold that still stands; a record
+// of another hold changes nothing.
+type BackgroundHoldCleared struct {
+	Claim            claim.Token
+	Holder           claim.Token
+	HolderGeneration uint64
+	ReceivedAt       time.Time
+}
+
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
 // the frame (stream.ToolStep): the only fact on the wire that says an agent mid-turn is still
 // moving. It is what the claim's step record is built from (toolStepped), and it is no part of
@@ -213,6 +230,9 @@ const (
 	// The hold lapses then, and the firing decides the adoption again (adoptionRetryDue) rather
 	// than leave the task to the next sweep.
 	TimerAdoptionRetry TimerKind = "adoption_retry"
+	// TimerHoldReread retries an unfinished recorded hold's read, write or notice in every
+	// state. It belongs to the claim, not a delivery id a take-back can rotate.
+	TimerHoldReread TimerKind = "hold_reread"
 	// TimerPause is the gate's own stop of a claim whose launch it held while the project is paused
 	// (pauseGate, pauseStopDue): armed at once by the decision that held the launch, so the stop is
 	// the claim's next decision, and again at the probe interval when that stop fails. A claim with
@@ -1023,6 +1043,8 @@ func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 
+func (BackgroundHoldCleared) isEvent() {}
+
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
 type eventKind string
@@ -1051,6 +1073,8 @@ const (
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	// The grace deadline of an adoption hold that awaits a turn's report (armAdoptionRetry).
 	onAdoptionRetryTimer eventKind = timerPrefix + eventKind(TimerAdoptionRetry)
+	// A recorded hold's unfinished read, write or notice (armHoldReread).
+	onHoldRereadTimer eventKind = timerPrefix + eventKind(TimerHoldReread)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
 	onPauseTimer eventKind = timerPrefix + eventKind(TimerPause)
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod).
@@ -1095,6 +1119,9 @@ const (
 
 	onMessageMarked eventKind = "message_marked"
 
+	// A background hold the pending task's record names may have ended (BackgroundHoldCleared).
+	onBackgroundHoldCleared eventKind = "background_hold_cleared"
+
 	timerPrefix eventKind = "timer:"
 )
 
@@ -1110,6 +1137,8 @@ func kindOf(ev Event) eventKind {
 		return onTurnEnd
 	case IssueTurnEnded:
 		return onIssueTurnEnd
+	case BackgroundHoldCleared:
+		return onBackgroundHoldCleared
 	case StreamToolStep:
 		return onToolStep
 	case StreamAnswered:
@@ -1385,6 +1414,17 @@ func fillTable(t *builder) {
 	t.ignore(onIssueTurnEnd, noSend, unready...)
 	t.ignore(onIssueTurnEnd, noSend, gone...)
 
+	// A background hold the task's record names may have ended: its holder's clearing report, the
+	// end of its holder's launch, or a restore (BackgroundHoldCleared). A record names a hold in
+	// every state a task is kept in, and a gate of sendPending keeps adoptionHeld's own read from
+	// running in most of them, so the record is read again in every state; only a claim that can
+	// send then sends, through the gates sendPending already holds, and the rest send at a turn's
+	// end, a resume or a sweep, as they did. A record of another hold changes nothing.
+	t.row(onBackgroundHoldCleared, "a background hold the task's record names may have ended: read the hold again, then send what the claim holds where nothing else holds it",
+		backgroundHoldCleared, []ClaimState{StateWorking}, prompted...)
+	t.row(onBackgroundHoldCleared, "a background hold the task's record names may have ended: read the hold again; nothing is sent in this state",
+		backgroundHoldCleared, nil, slices.Concat(unready, gone, []ClaimState{StateWorking})...)
+
 	// The calls of a turn, which are the one thing that says an agent mid-turn is still moving.
 	// The row writes the claim's step columns through the store's own narrow call and leaves the
 	// claim exactly where it found it (toolStepped), so it is a row of every state a process of
@@ -1439,6 +1479,11 @@ func fillTable(t *builder) {
 	t.ignore(onAdoptionRetryTimer, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
 	t.ignore(onAdoptionRetryTimer, noSend, unready...)
 	t.ignore(onAdoptionRetryTimer, noSend, gone...)
+
+	t.row(onHoldRereadTimer, "retry the recorded background hold and send only where the claim can send", holdRereadDue,
+		[]ClaimState{StateWorking}, prompted...)
+	t.row(onHoldRereadTimer, "retry the recorded background hold without sending", holdRereadDue,
+		nil, slices.Concat(unready, gone, []ClaimState{StateWorking})...)
 
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)

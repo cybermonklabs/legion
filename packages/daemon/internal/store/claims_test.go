@@ -101,10 +101,22 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	// or this fails; the times are compared below as instants.
 	untimed := func(d supervise.Delivery) supervise.Delivery {
 		d.QueuedAt, d.DeliveredAt, d.ConfirmedAt, d.CheckLook.OpenedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		if d.BackgroundHold != nil {
+			// A hold is immutable and shared with the caller's claim; compare its report time as
+			// an instant without changing that record while preparing the reflection comparison.
+			hold := *d.BackgroundHold
+			hold.Since = time.Time{}
+			d.BackgroundHold = &hold
+		}
 		return d
 	}
 	if !reflect.DeepEqual(untimed(*gotPending), untimed(*wantPending)) {
 		t.Errorf("pending delivery read back = %+v, want %+v", *gotPending, *wantPending)
+	}
+	if gotPending.BackgroundHold != nil && wantPending.BackgroundHold != nil &&
+		!gotPending.BackgroundHold.Since.Equal(wantPending.BackgroundHold.Since) {
+		t.Errorf("pending delivery BackgroundHold.Since = %v, want %v",
+			gotPending.BackgroundHold.Since, wantPending.BackgroundHold.Since)
 	}
 	for _, field := range []struct {
 		name      string

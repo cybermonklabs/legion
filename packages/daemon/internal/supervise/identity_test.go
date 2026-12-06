@@ -278,7 +278,7 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	var asked []string
 	const limit = 4 * time.Hour
 	since := h.clock.Now()
-	h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(_ context.Context, issue string, _ claim.Token) (AdoptionBackgroundHold, error) {
 		asked = append(asked, issue)
 		if !running {
 			return AdoptionBackgroundHold{}, nil
@@ -354,7 +354,7 @@ func TestAnAdoptionHoldWithoutANoticeRouteSaysSo(t *testing.T) {
 	}
 	h.deps.AdoptionBackgroundLimit = time.Hour
 	since := h.clock.Now()
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string, claim.Token) (AdoptionBackgroundHold, error) {
 		return AdoptionBackgroundHold{Holder: testToken, Since: since}, nil
 	}
 	attempts := 0
@@ -507,7 +507,7 @@ func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
 		return testToken, true
 	}
 	bgReads := 0
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string, claim.Token) (AdoptionBackgroundHold, error) {
 		bgReads++
 		return AdoptionBackgroundHold{}, nil
 	}
@@ -558,7 +558,7 @@ func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
 		return testToken, otherSending
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string, claim.Token) (AdoptionBackgroundHold, error) {
 		// The implementer's send becomes visible while the tester reads activity reports.
 		otherSending = true
 		return AdoptionBackgroundHold{}, nil
@@ -627,7 +627,7 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		reads++
 		return testerToken, true
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string, claim.Token) (AdoptionBackgroundHold, error) {
 		reads++
 		return AdoptionBackgroundHold{Holder: testerToken, Kinds: []string{"subagent"}}, nil
 	}

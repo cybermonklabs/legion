@@ -1,8 +1,8 @@
 //go:build e2e
 
 // The rig's two options of localRuntime's launch, the end of what a generation left under its
-// state home (endRoleProcesses), the rig's worker-stream relay and its front to the listener
-// (RIG.md).
+// state home (endRoleProcesses), the rig's worker-stream relay, its front to the listener and its
+// front to the daemon's API (RIG.md).
 //
 // The rig launches every process it runs for the daemon through localruntime_live_test.go's
 // runtime, localRuntime itself, with no wrapper: each worker the real `legion worker-shim` around
@@ -29,13 +29,17 @@
 //
 // rigRelay carries every shim's connection to the daemon's worker stream and records the frames
 // each side sends; rigFront is the address every pane and the daemon reach the listener at, which
-// carries each request to it and refuses a blocked session's registrations. Both carry what they
-// are given unchanged otherwise. The seams one check alone uses are added by that check's piece.
+// carries each request to it and refuses a blocked session's registrations; and rigDaemonFront,
+// where a proof asks for it, is the address every pane reaches the daemon's API at, which keeps
+// each claim's registration answer in memory and can leave a claim's activity reports unanswered.
+// Each carries what it is given unchanged otherwise. The seams one check alone uses are added by
+// that check's piece.
 package daemon
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,7 +143,8 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 // rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
 // of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
 // (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. It changes nothing it carries.
+// each frame the daemon sends the shim and each turn's start and end the shim sends the daemon. It
+// changes nothing it carries.
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
@@ -153,7 +158,8 @@ type rigRelay struct {
 
 // relayConn is the record of one connection the relay carried, named by the launch its boot
 // token was minted for (the token itself is never printed): what a check reads, as a copy
-// (connsOf).
+// (connsOf, connsOfClaim). fromShim holds the shim's turn frames alone, agent_start and
+// agent_end, each read whole however the shim chunked it (shimTurnFrame).
 type relayConn struct {
 	id         int
 	bootToken  string
@@ -164,6 +170,7 @@ type relayConn struct {
 	helloAt    time.Time
 	ackAt      time.Time
 	toShim     []relayFrame
+	fromShim   []relayFrame
 }
 
 // relayLink is one connection while the relay carries it: its record and its two sockets. Its
@@ -176,10 +183,13 @@ type relayLink struct {
 	shim, daemon net.Conn
 }
 
-// relayFrame is one line the daemon sent a shim: when the relay carried it, and its type.
+// relayFrame is one line the relay carried: when it carried it, its type, and for a prompt the
+// daemon sent, the logical delivery it carries (shimwire.Prompt.DeliveryID), which a step names a
+// send of one task by.
 type relayFrame struct {
-	at  time.Time
-	typ string
+	at       time.Time
+	typ      string
+	delivery string
 }
 
 // label names a connection as a note prints it.
@@ -313,8 +323,13 @@ func (r *rigRelay) carry(shim net.Conn) {
 	<-done
 }
 
-// copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
+// copyLines copies one direction line by line, and records each frame of the daemon's to the shim
+// and each turn frame of the shim's to the daemon. The shim's are read through a reassembly of its
+// rpc_chunk sequences, one for the direction, as the daemon's own reader reads them
+// (internal/stream's Conn.read): agent_end carries the turn's whole transcript, so it is the frame
+// that crosses chunked, and a count of the shim's raw lines would miss a turn's end.
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
+	var chunks shimwire.Reassembler
 	for {
 		line, err := from.ReadBytes('\n')
 		if len(line) > 0 {
@@ -325,6 +340,10 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 					c.rec.ackAt = frame.at
 				}
 				c.rec.toShim = append(c.rec.toShim, frame)
+				r.mu.Unlock()
+			} else if turn, ok := shimTurnFrame(&chunks, line); ok {
+				r.mu.Lock()
+				c.rec.fromShim = append(c.rec.fromShim, turn)
 				r.mu.Unlock()
 			}
 			if _, werr := to.Write(line); werr != nil {
@@ -337,25 +356,66 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	}
 }
 
-// relayFrameOf is the record of one line: its type, read without the frame's own rules, so a line
-// no frame decodes is still recorded.
+// relayFrameOf is the record of one line: its type and, for a prompt, its delivery, read without
+// the frame's own rules, so a line no frame decodes is still recorded.
 func relayFrameOf(line []byte) relayFrame {
 	var head struct {
-		Type string `json:"type"`
+		Type       string `json:"type"`
+		DeliveryID string `json:"deliveryId"`
 	}
 	_ = json.Unmarshal(line, &head)
-	return relayFrame{at: time.Now(), typ: head.Type}
+	return relayFrame{at: time.Now(), typ: head.Type, delivery: head.DeliveryID}
+}
+
+// shimTurnFrame is the record of line where it is, or where it completes an rpc_chunk sequence
+// that is, a turn's start or end the shim sent (shimwire.TypeAgentStart, shimwire.TypeAgentEnd),
+// and false for every other line. A sequence the reassembly drops records nothing.
+func shimTurnFrame(chunks *shimwire.Reassembler, line []byte) (relayFrame, bool) {
+	frame := relayFrameOf(line)
+	if frame.typ == shimwire.TypeRPCChunk {
+		decoded, err := shimwire.Decode(line)
+		if err != nil {
+			return relayFrame{}, false
+		}
+		chunk, ok := decoded.(shimwire.RPCChunk)
+		if !ok {
+			return relayFrame{}, false
+		}
+		whole, err := chunks.Push(chunk)
+		if err != nil || whole == nil {
+			return relayFrame{}, false
+		}
+		frame = relayFrameOf(whole)
+	} else {
+		_ = chunks.Interrupt()
+	}
+	if frame.typ != shimwire.TypeAgentStart && frame.typ != shimwire.TypeAgentEnd {
+		return relayFrame{}, false
+	}
+	return frame, true
 }
 
 // connsOf is a copy of the record of every connection bootToken's shims made, oldest first.
 func (r *rigRelay) connsOf(bootToken string) []relayConn {
+	return r.connsWhere(func(c relayConn) bool { return c.bootToken == bootToken })
+}
+
+// connsOfClaim is a copy of the record of every connection the launches of token made, whichever
+// generation, oldest first.
+func (r *rigRelay) connsOfClaim(token claim.Token) []relayConn {
+	return r.connsWhere(func(c relayConn) bool { return c.known && c.claim == token })
+}
+
+// connsWhere is a copy of the record of every connection keep takes, oldest first.
+func (r *rigRelay) connsWhere(keep func(relayConn) bool) []relayConn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var conns []relayConn
 	for _, c := range r.links {
-		if c.rec.bootToken == bootToken {
+		if keep(c.rec) {
 			copied := c.rec
 			copied.toShim = slices.Clone(c.rec.toShim)
+			copied.fromShim = slices.Clone(c.rec.fromShim)
 			conns = append(conns, copied)
 		}
 	}
@@ -404,36 +464,21 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	if err != nil {
 		t.Fatalf("parse the listener's address %s: %v", listenerURL, err)
 	}
-	listener, err := testnats.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the rig's front to the listener: %v", err)
-	}
 	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}}
-	server := httptest.NewUnstartedServer(f)
-	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
-	// reach; that socket is closed unused, and the front serves on its own address.
-	_ = server.Listener.Close()
-	server.Listener = listener
-	server.Start()
-	t.Cleanup(server.Close)
-	f.url = server.URL
+	f.url = serveLoopback(t, f, "the listener")
 	return f
 }
 
 func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodPost && (req.URL.Path == "/v1/interests/subscribe" || req.URL.Path == "/v1/roles/set") {
-		body, err := io.ReadAll(req.Body)
-		req.Body.Close()
-		if err != nil {
-			http.Error(w, "read the request", http.StatusBadRequest)
+		body, ok := peekBody(w, req)
+		if !ok {
 			return
 		}
 		var named struct {
 			SessionID string `json:"session_id"`
 		}
 		_ = json.Unmarshal(body, &named)
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		req.ContentLength = int64(len(body))
 		f.mu.Lock()
 		blocked := f.blocked[named.SessionID]
 		if blocked {
@@ -441,16 +486,8 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.mu.Unlock()
 		if blocked {
-			// The connection is closed with nothing written on it, as an unreachable listener
-			// leaves the request. A writer that cannot be hijacked is aborted instead, which the
-			// server ends the same way.
-			if hijacker, ok := w.(http.Hijacker); ok {
-				if conn, _, err := hijacker.Hijack(); err == nil {
-					_ = conn.Close()
-					return
-				}
-			}
-			panic(http.ErrAbortHandler)
+			endUnanswered(w)
+			return
 		}
 	}
 	f.proxy.ServeHTTP(w, req)
@@ -481,4 +518,211 @@ func (f *rigFront) refusals(session string) []rigFrontRefusal {
 		}
 	}
 	return out
+}
+
+// endUnanswered ends a request with the connection closed and nothing written on it, as a server
+// the caller cannot reach leaves it. A writer that cannot be hijacked is aborted instead, which
+// the server ends the same way.
+func endUnanswered(w http.ResponseWriter) {
+	if hijacker, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hijacker.Hijack(); err == nil {
+			_ = conn.Close()
+			return
+		}
+	}
+	panic(http.ErrAbortHandler)
+}
+
+// serveLoopback serves h at a loopback address of its own (testnats.ListenLoopback,
+// docs/testing.md) until the test ends, and answers its URL; what names what the front carries
+// requests to, for a failure to listen.
+func serveLoopback(t *testing.T, h http.Handler, what string) string {
+	t.Helper()
+	listener, err := testnats.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the rig's front to %s: %v", what, err)
+	}
+	server := httptest.NewUnstartedServer(h)
+	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
+	// reach; that socket is closed unused, and the front serves on its own address.
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// peekBody reads req's body whole and puts the bytes back as its body, so the proxy still sends
+// it on. A body that cannot be read is answered 400, and peekBody answers false.
+func peekBody(w http.ResponseWriter, req *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(req.Body)
+	req.Body.Close()
+	if err != nil {
+		http.Error(w, "read the request", http.StatusBadRequest)
+		return nil, false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.ContentLength = int64(len(body))
+	return body, true
+}
+
+// ---- the daemon's front --------------------------------------------------------------------------
+
+// rigDaemonFront is the address every pane reaches the daemon's API at where a proof asks for it
+// (rigOptions.daemonFront): a reverse proxy that carries each request to the daemon and each answer
+// back unchanged, and keeps, in this process's memory alone, each claim's newest registration
+// answer with the session that registration named (registration), which is what a step needs to
+// post as that claim's session. Nothing of a registration is printed or written anywhere:
+// rigRegistration prints as its claim and generation alone. It records each claim route a pane
+// posts (posts): the route and the claim it names, never the secret or the session the request
+// carries. And it can leave one claim's activity reports unanswered (blockActivity), as a daemon
+// its session cannot reach leaves them, so a turn ends with its report owed.
+type rigDaemonFront struct {
+	url   string
+	proxy *httputil.ReverseProxy
+
+	mu         sync.Mutex
+	registered map[claim.Token]rigRegistration
+	blocked    map[claim.Token]bool
+	recorded   []rigFrontPost
+}
+
+// rigRegistration is the registration answer the daemon gave a claim's session: the claim, the
+// session the request named, the generation and the secret the session's later calls carry.
+type rigRegistration struct {
+	token      claim.Token
+	session    string
+	generation uint64
+	secret     string
+}
+
+// String names the registration by its claim and generation alone, so no format verb a failure
+// line uses prints its secret or its session.
+func (g rigRegistration) String() string {
+	return fmt.Sprintf("the registration of %s at generation %d", g.token, g.generation)
+}
+
+// GoString is String, for %#v.
+func (g rigRegistration) GoString() string { return g.String() }
+
+// rigFrontPost is one claim route a pane posted through the daemon's front: when it reached the
+// front, the route, the claim it named (none for a registration, which names a boot token), and
+// whether the front left it unanswered (blockActivity).
+type rigFrontPost struct {
+	at      time.Time
+	path    string
+	claim   claim.Token
+	refused bool
+}
+
+// rigRegisteringSession is the context key under which a registration's request carries the
+// session it names to the answer's read (keepRegistration).
+type rigRegisteringSession struct{}
+
+// rigActivityRoute and rigRegisterRoute are the claim routes the front reads: a session's activity
+// report and its registration (packages/daemon/internal/api).
+const (
+	rigActivityRoute = "/legion/v1/claims/activity"
+	rigRegisterRoute = "/legion/v1/claims/register"
+)
+
+// newRigDaemonFront serves the front to the daemon at daemonURL, at a loopback address of its own
+// (testnats.ListenLoopback, docs/testing.md), until the test ends. A daemon the rig restarts serves
+// on the same port, so the front carries on to it.
+func newRigDaemonFront(t *testing.T, daemonURL string) *rigDaemonFront {
+	t.Helper()
+	target, err := url.Parse(daemonURL)
+	if err != nil {
+		t.Fatalf("parse the daemon's address %s: %v", daemonURL, err)
+	}
+	f := &rigDaemonFront{proxy: httputil.NewSingleHostReverseProxy(target),
+		registered: map[claim.Token]rigRegistration{}, blocked: map[claim.Token]bool{}}
+	f.proxy.ModifyResponse = f.keepRegistration
+	f.url = serveLoopback(t, f, "the daemon")
+	return f
+}
+
+func (f *rigDaemonFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/legion/v1/claims/") {
+		f.proxy.ServeHTTP(w, req)
+		return
+	}
+	body, ok := peekBody(w, req)
+	if !ok {
+		return
+	}
+	// The request's secret is never decoded here: only the fields the record keeps.
+	var named struct {
+		ClaimToken claim.Token `json:"claimToken"`
+		SessionID  string      `json:"sessionId"`
+	}
+	_ = json.Unmarshal(body, &named)
+	post := rigFrontPost{at: time.Now(), path: req.URL.Path, claim: named.ClaimToken}
+	if req.URL.Path == rigRegisterRoute {
+		req = req.WithContext(context.WithValue(req.Context(), rigRegisteringSession{}, named.SessionID))
+	}
+	f.mu.Lock()
+	post.refused = req.URL.Path == rigActivityRoute && f.blocked[named.ClaimToken]
+	f.recorded = append(f.recorded, post)
+	f.mu.Unlock()
+	if post.refused {
+		endUnanswered(w)
+		return
+	}
+	f.proxy.ServeHTTP(w, req)
+}
+
+// keepRegistration is the proxy's read of each answer: a registration the daemon answered 200 is
+// kept as its claim's newest (registration), with the session its request named. The answer's body
+// is read whole and given back unchanged.
+func (f *rigDaemonFront) keepRegistration(response *http.Response) error {
+	session, registering := response.Request.Context().Value(rigRegisteringSession{}).(string)
+	if !registering || response.StatusCode != http.StatusOK {
+		return nil
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		return err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	var answer claim.RegisterResponse
+	if json.Unmarshal(body, &answer) != nil || answer.ClaimToken == "" || answer.Secret == "" {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.registered[answer.ClaimToken] = rigRegistration{token: answer.ClaimToken, session: session,
+		generation: answer.Generation, secret: answer.Secret}
+	return nil
+}
+
+// registration is token's newest registration answer, and false while its session has registered
+// through the front with none.
+func (f *rigDaemonFront) registration(token claim.Token) (rigRegistration, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	registered, ok := f.registered[token]
+	return registered, ok
+}
+
+// blockActivity leaves every activity report of token unanswered until unblockActivity.
+func (f *rigDaemonFront) blockActivity(token claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blocked[token] = true
+}
+
+// unblockActivity lets token's activity reports through again.
+func (f *rigDaemonFront) unblockActivity(token claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.blocked, token)
+}
+
+// posts is every claim route a pane posted through the front, oldest first.
+func (f *rigDaemonFront) posts() []rigFrontPost {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.recorded)
 }
