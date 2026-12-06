@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -43,9 +44,11 @@ func carriedSpec(term, definition string, wind bool) string {
 func answerAtTheEnd(t *testing.T, tree specFormTree, issue formIssue, chosen string, options ...string) {
 	t.Helper()
 	const question = "Which wind does this spec use?"
-	asks := insertDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2,
-		map[string]string{"wind": question})
+	insertDecisionMarkdown(t, tree.handler, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+	asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wind": question})
 	answerDecisionBlock(t, tree.handler, asks["wind"], "alice", []string{chosen}, "", nil)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 	waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 3)
 }
 
@@ -80,28 +83,31 @@ func TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough(t *testing.T) 
 		{"zephyr under Wind", "zephyr", "The warm wind of one harbour.", true, false},
 		{"control, sirocco under Wind", "sirocco", "The hot wind of one desert.", true, true},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
-		x := createFormIssue(t, tree.handler, tree.root, "Approved first", carriedSpec("mistral", "The cold north wind of one coast.", c.wind))
-		approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
-		y := createFormIssue(t, tree.handler, tree.root, "Defines zephyr", specWithTerms(termLine("zephyr", "The west wind of one valley.")))
-		approveFormDocument(t, tree.handler, y.PrimaryArtifactID)
-		listed := specFormTerm{Term: "zephyr", Definition: "The west wind of one valley.", Document: "spec.md", Version: 1, Issue: y.Key}
-		if got, count := listedOf(t, tree.handler, y.PrimaryArtifactID, "zephyr"); count != 1 || got != listed {
-			t.Fatalf("%s: control, before the block: the list holds zephyr %d times, as %#v; want %#v", c.why, count, got, listed)
-		}
-		answerAtTheEnd(t, tree, x, c.term, termLine(c.term, c.definition), "Other: Another wind.")
+		t.Run(c.why, func(t *testing.T) {
+			t.Parallel()
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+			x := createFormIssue(t, tree.handler, tree.root, "Approved first", carriedSpec("mistral", "The cold north wind of one coast.", c.wind))
+			approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
+			y := createFormIssue(t, tree.handler, tree.root, "Defines zephyr", specWithTerms(termLine("zephyr", "The west wind of one valley.")))
+			approveFormDocument(t, tree.handler, y.PrimaryArtifactID)
+			listed := specFormTerm{Term: "zephyr", Definition: "The west wind of one valley.", Document: "spec.md", Version: 1, Issue: y.Key}
+			if got, count := listedOf(t, tree.handler, y.PrimaryArtifactID, "zephyr"); count != 1 || got != listed {
+				t.Fatalf("%s: control, before the block: the list holds zephyr %d times, as %#v; want %#v", c.why, count, got, listed)
+			}
+			answerAtTheEnd(t, tree, x, c.term, termLine(c.term, c.definition), "Other: Another wind.")
 
-		if got, count := listedOf(t, tree.handler, y.PrimaryArtifactID, "zephyr"); count != 1 || got != listed {
-			t.Errorf("%s: after the answer, the list holds zephyr %d times, as %#v; want %#v", c.why, count, got, listed)
-		}
-		if read := specFormReadOf(t, tree.handler, y.PrimaryArtifactID); read.FindingsTotal != 0 {
-			t.Errorf("%s: the read of %s, whose zephyr the list holds, has findings %+v; want none", c.why, y.Key, read.Findings)
-		}
-		if c.carries {
-			requireCarriedReview(t, tree.handler, x.PrimaryArtifactID, 3, 1, nil)
-			continue
-		}
-		requireNoCarryOverATerm(t, tree, x, c.why)
+			if got, count := listedOf(t, tree.handler, y.PrimaryArtifactID, "zephyr"); count != 1 || got != listed {
+				t.Errorf("%s: after the answer, the list holds zephyr %d times, as %#v; want %#v", c.why, count, got, listed)
+			}
+			if read := specFormReadOf(t, tree.handler, y.PrimaryArtifactID); read.FindingsTotal != 0 {
+				t.Errorf("%s: the read of %s, whose zephyr the list holds, has findings %+v; want none", c.why, y.Key, read.Findings)
+			}
+			if c.carries {
+				requireCarriedReview(t, tree.handler, x.PrimaryArtifactID, 3, 1, nil)
+				return
+			}
+			requireNoCarryOverATerm(t, tree, x, c.why)
+		})
 	}
 }
 
@@ -124,15 +130,18 @@ func TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice(t *testing.T) {
 		{"control, bora twice under Wind, which nothing defines", "levanter", termLine("bora", "The dry wind of one winter coast."), true, true},
 		{"control, bora and foehn under Wind", "levanter", termLine("foehn", "The dry wind of one winter coast."), true, true},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
-		x := createFormIssue(t, tree.handler, tree.root, "Approved first", carriedSpec(c.term, "The east wind of one sea.", c.wind))
-		approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
-		answerAtTheEnd(t, tree, x, "bora", cold, c.second)
-		if c.carries {
-			requireCarriedReview(t, tree.handler, x.PrimaryArtifactID, 3, 1, nil)
-			continue
-		}
-		requireNoCarryOverATerm(t, tree, x, c.why)
+		t.Run(c.why, func(t *testing.T) {
+			t.Parallel()
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+			x := createFormIssue(t, tree.handler, tree.root, "Approved first", carriedSpec(c.term, "The east wind of one sea.", c.wind))
+			approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
+			answerAtTheEnd(t, tree, x, "bora", cold, c.second)
+			if c.carries {
+				requireCarriedReview(t, tree.handler, x.PrimaryArtifactID, 3, 1, nil)
+				return
+			}
+			requireNoCarryOverATerm(t, tree, x, c.why)
+		})
 	}
 }
 
@@ -155,54 +164,59 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 		{"lease", true},
 		{"sirocco", false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
-		issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
-		verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md",
-			"# Verification\n\n## Terms\n\n- "+termLine(test.term, otherLease)+"\n")
-		reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
-		reviewDocument(t, tree.handler, verification.ID, "alice", "approved", "")
-		agentEdit(t, tree.handler, issue.PrimaryArtifactID, 2, replaceOp("Dispatch keeps each message.", "Dispatch stores each message."))
-		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true})).Ask
-		if len(request.Approval.Documents) != 2 {
-			t.Fatalf("%s: the request names %+v, want the spec and the Verification document", test.term, request.Approval.Documents)
-		}
-		listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
-		approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
-		reparentFormIssue(t, tree.handler, issue.Key, tree.root)
-		if got, count := listedOf(t, tree.handler, listed.PrimaryArtifactID, "lease"); count != 1 || got.Issue != listed.Key {
-			t.Fatalf("%s: the list holds lease %d times, as %#v; want once, from %s", test.term, count, got, listed.Key)
-		}
-		if test.breaks {
-			refused := answerFormApproval(t, tree.handler, request.ID, docs.ApprovalOptionApprove, "")
-			if refused.Code != http.StatusConflict {
-				t.Fatalf("control: the person's own Approve of the request: status=%d body=%s, want 409", refused.Code, refused.Body.String())
+		t.Run(test.term, func(t *testing.T) {
+			t.Parallel()
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+			issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
+			verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md",
+				"# Verification\n\n## Terms\n\n- "+termLine(test.term, otherLease)+"\n")
+			reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
+			reviewDocument(t, tree.handler, verification.ID, "alice", "approved", "")
+			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 2, replaceOp("Dispatch keeps each message.", "Dispatch stores each message."))
+			request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true})).Ask
+			if len(request.Approval.Documents) != 2 {
+				t.Fatalf("%s: the request names %+v, want the spec and the Verification document", test.term, request.Approval.Documents)
 			}
-			body := decodeBody[specFormError](t, refused)
-			if body.Code != "SPEC_FORM" || len(body.Findings) != 1 || body.Findings[0].Document != "verification.md" ||
-				body.Findings[0].Rule != "term-second-definition" || body.Findings[0].Node != "lease" {
-				t.Fatalf("control: the person's own Approve of the request is refused with %+v, want the second definition of lease in verification.md", body)
+			listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+			approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
+			reparentFormIssue(t, tree.handler, issue.Key, tree.root)
+			if got, count := listedOf(t, tree.handler, listed.PrimaryArtifactID, "lease"); count != 1 || got.Issue != listed.Key {
+				t.Fatalf("%s: the list holds lease %d times, as %#v; want once, from %s", test.term, count, got, listed.Key)
 			}
-		}
+			if test.breaks {
+				refused := answerFormApproval(t, tree.handler, request.ID, docs.ApprovalOptionApprove, "")
+				if refused.Code != http.StatusConflict {
+					t.Fatalf("control: the person's own Approve of the request: status=%d body=%s, want 409", refused.Code, refused.Body.String())
+				}
+				body := decodeBody[specFormError](t, refused)
+				if body.Code != "SPEC_FORM" || len(body.Findings) != 1 || body.Findings[0].Document != "verification.md" ||
+					body.Findings[0].Rule != "term-second-definition" || body.Findings[0].Node != "lease" {
+					t.Fatalf("control: the person's own Approve of the request is refused with %+v, want the second definition of lease in verification.md", body)
+				}
+			}
 
-		agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."),
-			map[string]string{"op": "insert", "after": "end", "markdown": waveAsk})
-		asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
-		answerDecisionBlock(t, tree.handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-		waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 4)
+			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."),
+				map[string]string{"op": "insert", "after": "end", "markdown": waveAsk})
+			awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+			asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
+			answerDecisionBlock(t, tree.handler, asks["wave"], "alice", []string{"Two"}, "", nil)
+			awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+			waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 4)
 
-		state := readBlockAsk(t, tree.handler, request.ID).State
-		if !test.breaks {
-			requireCarriedReview(t, tree.handler, issue.PrimaryArtifactID, 4, 1, &request.ID)
-			if state != "answered" {
-				t.Fatalf("%s: the request after the carry is %q, want answered", test.term, state)
+			state := readBlockAsk(t, tree.handler, request.ID).State
+			if !test.breaks {
+				requireCarriedReview(t, tree.handler, issue.PrimaryArtifactID, 4, 1, &request.ID)
+				if state != "answered" {
+					t.Fatalf("%s: the request after the carry is %q, want answered", test.term, state)
+				}
+				return
 			}
-			continue
-		}
-		if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
-			t.Errorf("%s: the approved versions of the spec are %v; want only version 1, which the person approved", test.term, got)
-		}
-		if state != "open" {
-			t.Errorf("%s: the carry answered the request that names verification.md, which defines lease again: the request is %q, want open", test.term, state)
-		}
+			if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
+				t.Errorf("%s: the approved versions of the spec are %v; want only version 1, which the person approved", test.term, got)
+			}
+			if state != "open" {
+				t.Errorf("%s: the carry answered the request that names verification.md, which defines lease again: the request is %q, want open", test.term, state)
+			}
+		})
 	}
 }

@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // The read route writes the lines that `dispatch spec-form` prints of a document's findings
@@ -15,7 +18,7 @@ import (
 // its findings and no head, since nothing refuses its approval.
 func TestTheReadRouteWritesEachFindingInTheLineOfTheRefusal(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	spec := "# Spec\n\n" +
 		formRequirement("store-comment", "Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.") +
 		formRequirement("keep-record", "Dispatch keeps each record. Dispatch reads each record. Dispatch shows each record.")
