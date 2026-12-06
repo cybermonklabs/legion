@@ -1,0 +1,33 @@
+{
+"status_line": "HTTP/2.0 200 OK",
+"headers": {
+"Access-Control-Allow-Origin": "*",
+"Access-Control-Expose-Headers": "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning",
+"Cache-Control": "private, max-age=60, s-maxage=60",
+"Content-Security-Policy": "default-src 'none'",
+"Content-Type": "application/json; charset=utf-8",
+"Date": "Fri, 04 Dec 2026 14:29:36 GMT",
+"Etag": "W/\"5f8172ca26326feb432318529fc60a42dc72e74739906c4ffe97b0112f864071\"",
+"Referrer-Policy": "origin-when-cross-origin, strict-origin-when-cross-origin",
+"Server": "github.com",
+"Strict-Transport-Security": "max-age=31536000; includeSubdomains; preload",
+"Vary": "Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With",
+"X-Accepted-Github-Permissions": "checks=read",
+"X-Content-Type-Options": "nosniff",
+"X-Frame-Options": "deny",
+"X-Github-Api-Version-Selected": "2022-11-28",
+"X-Github-Edge-Region": "westus2",
+"X-Github-Media-Type": "github.v3; format=json",
+"X-Github-Request-Id": "C203:1DDE85:7C55D:C7257:6B12CE50",
+"X-Ratelimit-Limit": "15000",
+"X-Ratelimit-Remaining": "11903",
+"X-Ratelimit-Reset": "1796397055",
+"X-Ratelimit-Resource": "core",
+"X-Ratelimit-Used": "3097",
+"X-Xss-Protection": "0"
+},
+"body": {
+"total_count": 0,
+"check_runs": []
+}
+}

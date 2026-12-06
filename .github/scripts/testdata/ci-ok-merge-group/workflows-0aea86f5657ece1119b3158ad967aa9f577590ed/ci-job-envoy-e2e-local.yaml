@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-e2e-local:
+    name: null
+    if: inputs.job == 'envoy-e2e-local'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  envoy-refill:
+    name: null
+    if: inputs.job == 'envoy-refill'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

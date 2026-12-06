@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-infra-go:
+    name: null
+    if: inputs.job == 'envoy-infra-go'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  envoy-infra-build:
+    name: null
+    if: inputs.job == 'envoy-infra-build'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

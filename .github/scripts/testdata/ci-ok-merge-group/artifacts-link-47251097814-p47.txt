@@ -1,0 +1,28 @@
+HTTP/2.0 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Fri, 04 Dec 2026 22:39:11 GMT
+Etag: W/"f4fd056722f9cee6a5ba85e1b10f355ad75943054486df24fcfd0d436d37ebf6"
+Link: <https://api.github.com/repositories/1146927990/actions/runs/47251097814/artifacts?per_page=1&page=46>; rel="prev", <https://api.github.com/repositories/1146927990/actions/runs/47251097814/artifacts?per_page=1&page=1>; rel="first"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: actions=read
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: 2C07:236EFD:1A66CB:29A97E:6B13410F
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12239
+X-Ratelimit-Reset: 1796425867
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2761
+X-Xss-Protection: 0
+
+{"total_count":47,"artifacts":[{"id":15801589907,"node_id":"MDg6QXJ0aWZhY3QxNTgwMTU4OTkwNw==","name":"bun-test-reports-144773561355","size_in_bytes":147468,"url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15801589907","archive_download_url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15801589907/zip","expired":false,"digest":"sha256:4acad74110d7cd4e9b0412c72a2b9aa87048a7bb0dfbffc328cc692ce4542213","created_at":"2026-12-04T03:00:03Z","updated_at":"2026-12-04T03:00:03Z","expires_at":"2027-03-04T02:22:39Z","workflow_run":{"id":47251097814,"repository_id":1146927990,"head_repository_id":1146927990,"head_branch":"gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1","head_sha":"6e0db2eea80679b38125c53b1e5b428a8f0ea3d9"}}]}

@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  test:
+    name: null
+    if: inputs.job == 'test'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  tooling-checks:
+    name: null
+    if: inputs.job == 'tooling-checks'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

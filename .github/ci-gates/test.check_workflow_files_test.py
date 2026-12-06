@@ -16,4 +16,6 @@ GATE = harness("check_workflow_files_test", "Test the workflow file check", f"{S
                                                 "check-workflow-files.sh for rule 7, and the harness runs it for "
                                                 "the command line its fixtures carry"),
     (".github/ci-notes/README.md", "the file both size refusals name, which the over-cap case holds to exist"),
+    (".github/workflows/ci.yaml", "the V12 case cuts the two verdict jobs out of it and holds their limit names to "
+                                  "their limits"),
 ])

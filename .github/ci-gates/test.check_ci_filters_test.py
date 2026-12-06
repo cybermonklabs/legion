@@ -12,6 +12,11 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (f"{SCRIPTS}/ci_ok_classes.py", "the reader of ci-ok's classes the fixtures link in beside the engine"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "the program the fixtures link in, which rule 7's cases run over each fixture's "
                                     "ci.yaml"),
+    (f"{SCRIPTS}/ci_router_outputs.py", "the reader of an expression the fixtures link in beside the engine, whose "
+                                        "Evaluator rule 7 reads which job can carry ci-ok on each event with"),
+    (".github/workflows/*.yaml", "check-ci-filters.test.sh's I3 case reads the repository's own ci.yaml, every "
+                                 "workflow it calls, and every workflow of the directory, as check() does, to "
+                                 "find each that calls it (large-pr-lanes.yaml)"),
     (f"{SCRIPTS}/go_legs.py", "ci_job_reads.py imports it, and its import reads .github/go-legs.yaml"),
     (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
     (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),

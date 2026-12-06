@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  dispatch-two-builds:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  dispatch-two-builds-same:
+    name: null
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && inputs.dispatch_two_builds_go == 'true'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

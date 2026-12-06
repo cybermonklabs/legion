@@ -18,14 +18,18 @@
 # ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
 # two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
 # those CI_OK_EXEMPT names must end with the ci-ok
-# report step, the ci-ok job must need every job but itself and the exempt ones, each check
+# report step, the ci-ok job must need every job but itself and the exempt ones, on each event the
+# repository's own ci.yaml runs on one job alone carries ci-ok (ci-ok-merge-group on a merge group,
+# ci-ok on any other run, none on a dispatch not read as one of main), each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
-# dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
+# dispatch of any ref but exactly refs/heads/main apart, no other job may carry one but
+# ci-ok-merge-group, which may carry ci-ok, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
 # the shell's case-sensitive `=`, and a PUSH_WORKFLOWS workflow's
 # on.push.paths must equal its filter, no if: condition of ci.yaml may test for a push event or compare
-# github.ref with a branch ref, every job's if: but those two jobs' must hold the term that skips
-# it on a re-run attempt of a merge-group run and theirs must not, a fill workflow's
+# github.ref with a branch ref, every job's if: but those of the jobs that can carry a required
+# check's name (ci-ok, pr-title and ci-ok-merge-group) must hold the term that skips it on a re-run
+# attempt of a merge-group run and theirs must not, a fill workflow's
 # (ci-caches.yaml's or ci-caches-changes.yaml's) save of a cache family must carry
 # the key and the paths every restore of that family names, ci.yaml's and any other workflow's,
 # or that key followed by the commit, its own restores being lookups but those of a family it
@@ -224,7 +228,11 @@ ask() {
 # carries the report step and neither may carry the term that skips a job on a re-run attempt of
 # a merge-group run. The third, private-names, is posted on a merge group alone, and under a name
 # of its own on a scheduled run: exempt too, with the name and `if:` of a merge-group check, the
-# attempt term among them. Every job of the fixture is thus in exactly one of ci-ok's three classes.
+# attempt term among them. ci-ok runs on every event but a merge group, whose ci-ok is
+# ci-ok-merge-group's, the verdict that needs no job, exempt too, with ci-ok's checkout and its
+# reconcile step's env written out again where ci.yaml writes an alias of each (the loader reads
+# both as the same).
+# Every job of the fixture is thus in exactly one of ci-ok's three classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
@@ -241,7 +249,7 @@ fixture() {
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
   for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
     workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py \
-    ci_ok_classes.py ci-ok-classes.jq; do
+    ci_ok_classes.py ci-ok-classes.jq ci_router_outputs.py; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -303,7 +311,7 @@ PY
 name: CI
 on: [pull_request]
 env:
-  CI_OK_EXEMPT: '["ci-ok", "pr-title", "private-names"]'
+  CI_OK_EXEMPT: '["ci-ok", "ci-ok-merge-group", "pr-title", "private-names"]'
 jobs:
   changes:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -383,14 +391,59 @@ jobs:
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs: [changes, app, image, lint]
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
       - name: Judge every job of this run
         run: echo verdict
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: echo reconcile
+  ci-ok-merge-group:
+    name: ${{ github.event_name == 'merge_group' && 'ci-ok' || 'ci-ok (not run)' }}
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    permissions:
+      actions: write
+      checks: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
+      - name: Refuse a re-run attempt of a merge-group run
+        if: ${{ github.run_attempt != '1' }}
+        run: .github/scripts/ci-ok-merge-group.sh refuse
+      - name: Wait in place for every job this verdict judges
+        id: wait
+        run: .github/scripts/ci-ok-merge-group.sh wait
+      - id: upload_work
+        if: steps.wait.outputs.upload_dir
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: merge-group-work
+          path: ${{ steps.wait.outputs.upload_dir }}
+      - name: Judge every job of this run
+        id: verdict
+        if: ${{ !cancelled() }}
+        env:
+          MERGE_GROUP_WORK_UPLOAD: ${{ steps.upload_work.outcome }}
+        run: .github/scripts/ci-ok-merge-group.sh verdict
+      - name: Hold a failing verdict until this group is the front of the queue
+        if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.run_attempt == '1' }}
+        run: .github/scripts/ci-ok-merge-group.sh hold
+      - name: Set every other ci-ok on this head to this job's conclusion
+        if: ${{ always() && !(steps.verdict.outcome == 'failure' && github.run_attempt == '1') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-ok-merge-group.sh reconcile
 YAML
   cat > "$root/.github/workflows/site.yaml" <<'YAML'
 name: Site
@@ -1450,7 +1503,7 @@ check "  and a plain commit is refused" "$(is "$committed" 128)"
 echo "case: the converter stops when the write of the push paths is refused"
 root=$(fixture convert-write-refused)
 commit_all "$root" branch >/dev/null
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'"
 out=$(convert "$root" "
 report = []
 cv.settle_merge(report, [])
@@ -1465,7 +1518,7 @@ old_filters "$root" $'app:\n  - mod/**\n' $'# the branch\napp:\n  - mod/**\n'
 set +e
 (cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters) >/dev/null 2>&1
 passed=$?
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'"
 out=$(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters 2>&1)
 refused=$?
 set -e
@@ -1678,7 +1731,7 @@ for stop in stopped refused; do
   git -C "$root" show :3:.github/workflows/site.yaml | sed -e 's/^name: Site$/name: Site build/' -e "s|'main/\*\*'|'hand/**'|" \
     > "$root/.github/workflows/site.yaml"
   cp "$root/.github/workflows/site.yaml" "$root.hand"
-  [ "$stop" = refused ] && replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
+  [ "$stop" = refused ] && replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'"
   out=$(convert "$root" "
 report = []
 merged = cv.merge_push_workflows(report)
@@ -2657,8 +2710,8 @@ YAML
 echo "case: a job CI_OK_EXEMPT names passes without the ci-ok report step"
 root=$(fixture ci-ok-exempt)
 cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\", \"cancel\"]'"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it checked" "$(contains "$out" 'every ci.yaml filter is computed from what its job reads (1 gates)')"
@@ -2714,7 +2767,7 @@ check "names the job and the check" \
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
-reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
 # which contains would read as a regex.
@@ -2787,15 +2840,15 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
 run_check "$root"
 check "a name expression that names no required check passes" "$(is "$status" 0)"
 
-echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or after the hold"
+echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or keeps the hold's term"
 # On a dispatch of another ref every other ci-ok of the head is a pull request's or the queue's,
 # and the step would set each posted one to that run's verdict; `if: always()` alone was the shape
 # before, and the expression's comparison of github.ref read refs/heads/Main as main. The third
-# shape runs the step on a merge group's first attempt whose verdict failed too, after the hold
-# step, which must end the job so its check run concludes the moment the group is the front.
+# shape is the one before the merge group had a verdict of its own: it kept the step from running
+# after the hold, a step ci-ok no longer holds, since it runs on no merge group.
 n=0
 for given in "always()" "\${{ always() && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}" \
-  "\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}"; do
+  "\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"; do
   n=$((n + 1))
   root=$(fixture "ci-ok-reconcile-if-$n")
   replace "$root/.github/workflows/ci.yaml" "        if: $reconcile_if" "        if: $given"
@@ -2872,8 +2925,8 @@ check "names the if: it must carry and why" \
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" "    if: \${{ always() }}" \
-  "    if: \${{ always() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
+replace "$root/.github/workflows/ci.yaml" "    if: \${{ always() && github.event_name != 'merge_group' }}" \
+  "    if: \${{ always() && github.event_name != 'merge_group' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the verdict and what a skip would hand the group" \
@@ -2881,7 +2934,7 @@ check "names the verdict and what a skip would hand the group" \
 
 echo "case: a job CI_OK_EXEMPT does not name the pr-title job"
 root=$(fixture pr-title-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "asks it for the report step no exempt job carries" \
@@ -2892,13 +2945,13 @@ check "and asks the verdict to need it" \
 echo "case: the file has no pr-title job"
 root=$(fixture pr-title-absent)
 replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
   "$(contains "$out" "this file has no pr-title job, a check main's ruleset requires")"
 
-echo "case: the ci-ok job does not need a job of the file"
+echo "case: V6, the ci-ok job does not need a job of the file, though the merge group's verdict needs none"
 root=$(fixture ci-ok-needs-missing)
 replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, lint]"
 run_check "$root"
@@ -2909,8 +2962,8 @@ check "names the job it would judge nothing of" \
 echo "case: the ci-ok job needs a job CI_OK_EXEMPT names"
 root=$(fixture ci-ok-needs-exempt)
 cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\", \"cancel\"]'"
 replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, image, lint, cancel]"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -2919,7 +2972,7 @@ check "names the exempt job and why the verdict cannot read it" \
 
 echo "case: CI_OK_EXEMPT does not name the ci-ok job"
 root=$(fixture ci-ok-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
+replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says the verdict reports nothing to itself" \
@@ -2961,20 +3014,233 @@ for drift in widened merge-group-only; do
 done
 root=$(fixture merge-group-check-absent)
 replace "$root/.github/workflows/ci.yaml" $'  private-names:\n'"$names_name"$'\n'"$names_if"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the tree\'s names\n        run: echo names\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\"]'"
 run_check "$root"
 check "no private-names job: fails" "$(is "$status" 1)"
 check "names the check nothing would carry on a merge group" "$(contains "$out" "this file has no private-names job")"
 
 echo "case: the file has no ci-ok job"
-# The job is the last of the fixture, and `replace` reads the file without its trailing newline,
-# so the block to cut starts at the newline before it and ends at its last line.
+# ci-ok's block stands before ci-ok-merge-group's, so the block to cut starts at the newline before
+# it and ends at its last line, the next job's first line left where the block began.
 root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: ${{ github.event_name == \'workflow_dispatch\' && needs.changes.outputs.ref_is_main != \'true\' && \'ci-ok (dispatch)\' || \'ci-ok\' }}\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: ${{ always() && (github.event_name != \'workflow_dispatch\' || needs.changes.outputs.ref_is_main == \'true\') && !(steps.verdict.outcome == \'failure\' && github.event_name == \'merge_group\' && github.run_attempt == \'1\') }}\n        run: echo reconcile' ""
+replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: ${{ github.event_name == \'workflow_dispatch\' && needs.changes.outputs.ref_is_main != \'true\' && \'ci-ok (dispatch)\' || \'ci-ok\' }}\n    needs: [changes, app, image, lint]\n    if: ${{ always() && github.event_name != \'merge_group\' }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          sparse-checkout: .github\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: ${{ always() && (github.event_name != \'workflow_dispatch\' || needs.changes.outputs.ref_is_main == \'true\') }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: echo reconcile' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
   "$(contains "$out" "this file has no ci-ok job, the check main's ruleset requires")"
+
+# The merge group's verdict, ci-ok-merge-group, beside ci-ok (rows V1 to V10 and V13 of the plan
+# of its pull request). mg_name and mg_if are the name and the if: check_ci_ok holds it to.
+mg_name="\${{ github.event_name == 'merge_group' && 'ci-ok' || 'ci-ok (not run)' }}"
+mg_if="github.event_name == 'merge_group'"
+# ci-ok's checkout and the env of its reconcile step, which ci-ok-merge-group repeats; the fixture
+# writes each twice, once in each job, so each `replace` of one reaches ci-ok's first.
+ciok_checkout=$'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          sparse-checkout: .github\n'
+reconcile_env=$'        env:\n          GH_TOKEN: ${{ github.token }}\n'
+
+echo "case: V1, the merge group's verdict needs no job and writes ci-ok's checkout and reconcile env as aliases"
+# ci.yaml's own shape: the two steps are YAML aliases of ci-ok's, which the loader reads as the
+# same mapping as the step it names.
+root=$(fixture mg-aliases)
+replace "$root/.github/workflows/ci.yaml" "$ciok_checkout" $'      - &ci_ok_checkout\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          sparse-checkout: .github\n'
+replace "$root/.github/workflows/ci.yaml" "$ciok_checkout" $'      - *ci_ok_checkout\n'
+replace "$root/.github/workflows/ci.yaml" "$reconcile_env" $'        env: &ci_ok_reconcile_env\n          GH_TOKEN: ${{ github.token }}\n'
+replace "$root/.github/workflows/ci.yaml" "$reconcile_env" $'        env: *ci_ok_reconcile_env\n'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "with the two aliases in place of the steps they name" \
+  "$(is "$(grep -c -e '^      - \*ci_ok_checkout$' -e '^        env: \*ci_ok_reconcile_env$' "$root/.github/workflows/ci.yaml")" 2)"
+root=$(fixture mg-alias-drift)
+replace "$root/.github/workflows/ci.yaml" "$ciok_checkout" $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          sparse-checkout: .github\n          persist-credentials: false\n'
+run_check "$root"
+check "a checkout of its own that is not ci-ok's: fails" "$(is "$status" 1)"
+check "naming the step and the alias it must be" \
+  "$(has "$out" "job ci-ok-merge-group's step 1 (the checkout) is not the same as ci-ok's checkout, its first step (\`- *ci_ok_checkout\`): write it as that alias")"
+
+echo "case: V2, the merge group's verdict that needs a job"
+root=$(fixture mg-needs)
+replace "$root/.github/workflows/ci.yaml" "    if: $mg_if"$'\n' "    needs: [changes]"$'\n'"    if: $mg_if"$'\n'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says it must need no job, so GitHub creates it with the run" \
+  "$(has "$out" "job ci-ok-merge-group needs ['changes']: it must need no job, so GitHub creates it with the run, beside changes")"
+
+echo "case: V3, the merge group's verdict holding a re-run term"
+# Named for ci-ok on the one event it runs on, it is held as ci-ok is: a skip of it on a re-run
+# attempt would post a passing check, so it refuses that attempt in a step and carries neither term.
+n=0
+for term in "$mg_if && github.run_attempt == '1'" "$mg_if && (github.event_name != 'merge_group' || github.run_attempt == '1')"; do
+  n=$((n + 1))
+  root=$(fixture "mg-rerun-guard-$n")
+  replace "$root/.github/workflows/ci.yaml" "    if: $mg_if"$'\n' "    if: $term"$'\n'
+  run_check "$root"
+  check "if: $term: fails" "$(is "$status" 1)"
+  check "if: $term: names it as a job named for ci-ok whose skip would pass" \
+    "$(has "$out" "job ci-ok-merge-group is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run: a skipped job's check run is a passing required check, so that attempt would merge on ci-ok concluded by nothing")"
+done
+
+echo "case: V5, the merge group's verdict with actions: read"
+root=$(fixture mg-actions-read)
+replace "$root/.github/workflows/ci.yaml" $'      actions: write\n      checks: write\n' $'      actions: read\n      checks: write\n'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "asks for actions: write, for the replacement script's dispatch" \
+  "$(has "$out" "job ci-ok-merge-group holds \`permissions: {\"actions\": \"read\", \"checks\": \"write\"}\`: give it \`actions: write\` and \`checks: write\` and nothing else")"
+
+echo "case: V7, ci-ok without the merge_group term beside the merge group's verdict"
+root=$(fixture mg-ci-ok-on-merge-group)
+replace "$root/.github/workflows/ci.yaml" "    if: \${{ always() && github.event_name != 'merge_group' }}" "    if: \${{ always() }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names both jobs that carry ci-ok on a merge group" \
+  "$(has "$out" "on merge_group (attempt 1), 2 jobs can carry ci-ok, a check main's ruleset requires: ci-ok, ci-ok-merge-group; one job at most may")"
+check "and the if: ci-ok must carry" \
+  "$(has "$out" "job ci-ok carries \`if: \${{ always() }}\`: give it \`if: \${{ always() && github.event_name != 'merge_group' }}\`")"
+
+echo "case: V8, the merge group's verdict named so it gives ci-ok on every event"
+# A plain name is posted by a skipped job too, so it carries ci-ok beside ci-ok on every other
+# event; an expression whose every arm is ci-ok carries it only where the job runs, which its if:
+# holds to a merge group, and its name alone is refused.
+root=$(fixture mg-plain-name)
+replace "$root/.github/workflows/ci.yaml" "    name: $mg_name" "    name: ci-ok"
+run_check "$root"
+check "a plain ci-ok: fails" "$(is "$status" 1)"
+check "naming both jobs that carry ci-ok on a pull request" \
+  "$(has "$out" "on pull_request, 2 jobs can carry ci-ok, a check main's ruleset requires: ci-ok, ci-ok-merge-group")"
+check "and the name it must carry" "$(has "$out" "job ci-ok-merge-group carries \`name: ci-ok\`: give it \`name: $mg_name\`")"
+root=$(fixture mg-every-arm)
+replace "$root/.github/workflows/ci.yaml" "    name: $mg_name" "    name: \${{ $mg_if && 'ci-ok' || 'ci-ok' }}"
+run_check "$root"
+check "an expression that is ci-ok on every run: fails" "$(is "$status" 1)"
+check "naming the name it must carry" \
+  "$(has "$out" "job ci-ok-merge-group carries \`name: \${{ $mg_if && 'ci-ok' || 'ci-ok' }}\`: give it \`name: $mg_name\`")"
+root=$(fixture mg-other-check)
+replace "$root/.github/workflows/ci.yaml" "    name: $mg_name" "    name: \${{ $mg_if && 'ci-ok' || 'pr-title' }}"
+run_check "$root"
+check "the one other job that may carry ci-ok may carry no other check: fails" "$(is "$status" 1)"
+check "naming it as not the pr-title job" \
+  "$(has "$out" "job ci-ok-merge-group carries \`name: \${{ $mg_if && 'ci-ok' || 'pr-title' }}\`, which evaluates to pr-title on some run, a check main's ruleset requires, and is not the pr-title job")"
+
+echo "case: V9, a third job named ci-ok as a plain word, with an if:"
+root=$(fixture mg-third-verdict)
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+  verdict:
+    name: ci-ok
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Judge
+        run: echo verdict
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says it is not the ci-ok job" "$(has "$out" "job verdict is named ci-ok, a check main's ruleset requires, and is not the ci-ok job")"
+check "and names the two jobs that carry ci-ok on a merge group, where its if: skips it" \
+  "$(has "$out" "on merge_group (attempt 1), 2 jobs can carry ci-ok, a check main's ruleset requires: ci-ok-merge-group, verdict")"
+
+echo "case: V10, no job carries ci-ok on a merge group"
+root=$(fixture mg-no-carrier)
+replace "$root/.github/workflows/ci.yaml" "    name: $mg_name" "    name: \${{ $mg_if && 'ci-ok (queue)' || 'ci-ok (not run)' }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says nothing reports ci-ok on either attempt" \
+  "$(is "$(grep -c "on merge_group (attempt [12]), no job can carry ci-ok, a check main's ruleset requires: nothing reports it there" <<<"$out")" 2)"
+
+echo "case: V13, the merge group's verdict reads GitHub with its own GITHUB_TOKEN, and with no other"
+# The replacement script dispatches with the token its step is given: the job's own GITHUB_TOKEN,
+# under the scopes the job grants. The green fixture binds it in the job's env, and no step binds
+# it to another value (control).
+root=$(fixture mg-token-absent)
+replace "$root/.github/workflows/ci.yaml" $'    env:\n      GH_TOKEN: ${{ github.token }}\n    permissions:' $'    permissions:'
+run_check "$root"
+check "no GH_TOKEN in the job's env: fails" "$(is "$status" 1)"
+check "naming the place" "$(has "$out" "job ci-ok-merge-group's env binds no GH_TOKEN: give it \`GH_TOKEN: \${{ github.token }}\`")"
+root=$(fixture mg-token-secret)
+replace "$root/.github/workflows/ci.yaml" $'    env:\n      GH_TOKEN: ${{ github.token }}\n    permissions:' $'    env:\n      GH_TOKEN: ${{ secrets.OTHER_TOKEN }}\n    permissions:'
+run_check "$root"
+check "the job's env binding another token: fails" "$(is "$status" 1)"
+check "naming the place" \
+  "$(has "$out" "job ci-ok-merge-group's env binds \`GH_TOKEN: \${{ secrets.OTHER_TOKEN }}\`: give it \`GH_TOKEN: \${{ github.token }}\`")"
+root=$(fixture mg-token-step)
+replace "$root/.github/workflows/ci.yaml" $'        id: wait\n' $'        id: wait\n        env:\n          GH_TOKEN: ${{ secrets.OTHER_TOKEN }}\n'
+run_check "$root"
+check "a step binding another token: fails" "$(is "$status" 1)"
+check "naming the step" \
+  "$(has "$out" "job ci-ok-merge-group's step 3 (the wait) binds \`GH_TOKEN: \${{ secrets.OTHER_TOKEN }}\`: bind none, or \`GH_TOKEN: \${{ github.token }}\`")"
+
+echo "case: the merge group's verdict's steps, each with the if: its end of the wait needs"
+# Its seven steps in their order, the hold and the reconcile step keyed on the verdict step's own
+# outcome on a first attempt, and no hold or refusal of a re-run attempt left in ci-ok, which runs
+# on no merge group.
+root=$(fixture mg-upload-if)
+replace "$root/.github/workflows/ci.yaml" "        if: steps.wait.outputs.upload_dir" "        if: always()"
+run_check "$root"
+check "an upload that runs whatever the wait asked: fails" "$(is "$status" 1)"
+check "naming the step, the if: it carries and the one it must carry" \
+  "$(has "$out" "job ci-ok-merge-group's step 4 (the upload of merge-group-work) carries \`if: always()\`: give it \`if: steps.wait.outputs.upload_dir\`")"
+root=$(fixture mg-hold-dropped)
+replace "$root/.github/workflows/ci.yaml" $'      - name: Hold a failing verdict until this group is the front of the queue\n        if: ${{ !cancelled() && steps.verdict.outcome == \'failure\' && github.run_attempt == \'1\' }}\n        run: .github/scripts/ci-ok-merge-group.sh hold\n' ""
+run_check "$root"
+check "no hold: fails" "$(is "$status" 1)"
+check "naming the seven steps it must hold" \
+  "$(has "$out" "job ci-ok-merge-group holds 6 step(s): give it the 7 of the merge group's verdict, in this order: the checkout, the refusal of a re-run attempt, the wait, the upload of merge-group-work, the verdict, the hold, the reconcile step")"
+root=$(fixture mg-hold-in-ci-ok)
+replace "$root/.github/workflows/ci.yaml" $'        run: echo verdict\n' $'        run: echo verdict\n      - name: Hold a failing verdict until this group is the front of the queue\n        if: ${{ !cancelled() && steps.verdict.outcome == \'failure\' }}\n        run: .github/scripts/ci-ok-hold.sh\n'
+run_check "$root"
+check "a hold left in ci-ok: fails" "$(is "$status" 1)"
+check "saying ci-ok runs on no merge group" \
+  "$(has "$out" "job ci-ok holds the step \"Hold a failing verdict until this group is the front of the queue\", which runs on a merge group alone: drop it")"
+
+# I3, over the repository's own ci.yaml and large-pr-lanes.yaml rather than this file's fixture:
+# the one job that carries ci-ok on each event check_ci_ok reads. ci_filter_coverage.py's
+# ci_ok_carriers(documents) takes the documents check_ci_ok takes, each workflow file loaded by its
+# repository-relative path, ci.yaml's and every workflow that calls ci.yaml, as check() builds them
+# (.github/workflows/large-pr-lanes.yaml among them), and returns, for each event by its label, the
+# sorted names of the jobs that can carry ci-ok there: a job of ci.yaml by its id, and under the
+# call of ci.yaml that large-pr-lanes.yaml makes, the caller's id, a slash and the job's id
+# (`<caller> / <job id>`). The labels, exactly:
+# pull_request, pull_request (draft), merge_group
+# (attempt 1), merge_group (attempt 2), workflow_dispatch (main), workflow_dispatch (other ref),
+# workflow_dispatch (changes failed), schedule and pull_request_review (large-pr-lanes.yaml). A
+# merge group's carrier, on both attempts, is ci-ok-merge-group, the verdict that needs no job;
+# every other run's is ci-ok, as approval / ci-ok under large-pr-lanes.yaml's call; and a dispatch
+# of another ref, or one whose changes job failed and so wrote no ref_is_main, has none, since
+# ci-ok is `ci-ok (dispatch)` there.
+echo "case: I3, the one job of the repository's ci.yaml that carries ci-ok on each event"
+set +e
+carriers=$(cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - 2>&1 <<'PY'
+import json
+
+import ci_filter_coverage as engine
+import ci_workflow_rules as rules
+
+documents = engine.workflow_documents([])
+documents |= {path: doc for path, doc in rules.directory_workflows().items()
+              if isinstance(doc, dict) and engine.WORKFLOW in engine.workflow_callers(doc)}
+print(json.dumps(engine.ci_ok_carriers(documents)))
+PY
+)
+carriers_status=$?
+set -e
+check "ci_ok_carriers reads the repository's ci.yaml and large-pr-lanes.yaml" "$(is "$carriers_status" 0)"
+[ "$carriers_status" = 0 ] || printf '      %s\n' "${carriers##*$'\n'}"
+events=(
+  'pull_request|["ci-ok"]'
+  'pull_request (draft)|["ci-ok"]'
+  'merge_group (attempt 1)|["ci-ok-merge-group"]'
+  'merge_group (attempt 2)|["ci-ok-merge-group"]'
+  'workflow_dispatch (main)|["ci-ok"]'
+  'workflow_dispatch (other ref)|[]'
+  'workflow_dispatch (changes failed)|[]'
+  'schedule|["ci-ok"]'
+  'pull_request_review (large-pr-lanes.yaml)|["approval / ci-ok"]'
+)
+check "it reads these nine events and no other" "$(is \
+  "$(jq -r 'keys[]' <<<"$carriers" 2>/dev/null | sort)" "$(printf '%s\n' "${events[@]}" | cut -d'|' -f1 | sort)")"
+for event in "${events[@]}"; do
+  check "${event%%|*}: carried by ${event#*|}" \
+    "$(is "$(jq -c --arg event "${event%%|*}" '.[$event]' <<<"$carriers" 2>/dev/null)" "${event#*|}")"
+done
 
 echo "case: a push workflow's paths miss a pattern of its filter"
 root=$(fixture push-paths-missing)
@@ -3403,8 +3669,8 @@ echo "case: a called workflow a job with an EXCLUDED filter calls too is read un
 root=$(fixture called-workflow-excluded-caller)
 calls_workflow "$root"
 replace "$root/.github/workflows/suite.yaml" "        if: always()" "        if: always() && inputs.ci-ok-changes != ''"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"preview\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\", \"preview\"]'"
 cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   preview:
     needs: changes
@@ -3435,8 +3701,8 @@ preview_not_true() {
   root=$(fixture "$1")
   calls_workflow "$root"
   replace "$root/.github/workflows/suite.yaml" "        if: always()" "        if: always() && inputs.ci-ok-changes != ''"
-  replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
-    "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"preview\"]'"
+  replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" \
+    "CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\", \"preview\"]'"
   cat >> "$root/.github/workflows/ci.yaml" <<YAML
   preview:
     needs: changes
@@ -4989,7 +5255,7 @@ go_cpu_reader() {
 # ci.yaml (<file>), of its app job, or of that job's step "Test the app".
 goflags_at() {
   case $2 in
-    workflow) replace "$1" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'"$'\n'"  GOFLAGS: $3" ;;
+    workflow) replace "$1" "  CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"ci-ok\", \"ci-ok-merge-group\", \"pr-title\", \"private-names\"]'"$'\n'"  GOFLAGS: $3" ;;
     job) replace "$1" $'    runs-on: ubuntu-24.04\n    steps:\n      - name: Test the app' \
       $'    runs-on: ubuntu-24.04\n    env:\n      GOFLAGS: '"$3"$'\n    steps:\n      - name: Test the app' ;;
     step) replace "$1" "        working-directory: mod" $'        working-directory: mod\n        env:\n          GOFLAGS: '"$3" ;;

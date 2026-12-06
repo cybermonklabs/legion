@@ -346,6 +346,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_reconcile_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-reconcile.test.sh .github/scripts/ci-ok-reconcile.test.sh
 
+      # The real gh against a stand-in GitHub on a fake clock, whose stand-in timeout cuts a command
+      # after 1/15 of the fake time it is given: each request a row needs answered gets a second or
+      # more of real time before that cut.
+      - name: Test the merge-group verdict's wait (a stand-in GitHub on a fake clock)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_merge_group_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-merge-group.test.sh .github/scripts/ci-ok-merge-group.test.sh
+
       - name: Test the large pull request's label and its approval-time ci-ok (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"large_pr_lanes_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh

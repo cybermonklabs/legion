@@ -1,0 +1,10 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-client:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

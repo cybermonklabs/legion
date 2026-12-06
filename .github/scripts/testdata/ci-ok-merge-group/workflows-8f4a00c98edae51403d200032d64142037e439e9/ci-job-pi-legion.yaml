@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  pi-legion:
+    name: null
+    if: inputs.job == 'pi-legion'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  pi-legion-build:
+    name: null
+    if: inputs.job == 'pi-legion-build'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

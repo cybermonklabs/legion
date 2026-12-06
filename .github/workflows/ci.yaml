@@ -64,6 +64,7 @@ env:
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
+      "ci-ok-merge-group",
       "dispatch-references",
       "pr-title",
       "private-names"
@@ -1149,20 +1150,19 @@ jobs:
       - worker-image
       - browser-image
       - merge-window-image
-    if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    if: ${{ always() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04-arm
-    # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
-    # hold does not), with four over for the checkout, the two refusals and the classes' read.
+    # why: .github/ci-notes/ci-job-ci-ok.md#its-limits-and-its-runner
     timeout-minutes: 189
     env:
-      JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 189
     permissions:
       actions: read
       checks: write
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &ci_ok_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -1172,15 +1172,6 @@ jobs:
         if: ${{ github.event.pull_request.draft }}
         run: |
           echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
-          exit 1
-
-      # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
           exit 1
 
       # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
@@ -1194,7 +1185,7 @@ jobs:
         id: verdict
         timeout-minutes: 10
         env:
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 10
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
@@ -1204,29 +1195,68 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh
 
-      # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
-      - name: Hold a failing verdict until this group is the front of the queue
-        if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        timeout-minutes: 175
-        env:
-          STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          BASE_REF: ${{ github.event.merge_group.base_ref }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          CI_OK_HOLD_AGE_SECONDS: 10200
-          CI_OK_HOLD_RUN_SECONDS: 3330
-        run: .github/scripts/ci-ok-hold.sh
-
       # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}
         timeout-minutes: 10
-        env:
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
+        env: &ci_ok_reconcile_env
+          STEP_TIMEOUT_MINUTES: 10
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
           CONCLUSION: ${{ job.status }}
         run: .github/scripts/ci-ok-reconcile.sh
+
+  # why: .github/ci-notes/ci-job-ci-ok-merge-group.md#its-limits-its-runner-and-its-steps
+  ci-ok-merge-group:
+    name: ${{ github.event_name == 'merge_group' && 'ci-ok' || 'ci-ok (not run)' }}
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 359
+    env:
+      JOB_TIMEOUT_MINUTES: 359
+      GH_TOKEN: ${{ github.token }}
+    permissions:
+      actions: write
+      checks: write
+    steps:
+      - *ci_ok_checkout
+      # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
+      - name: Refuse a re-run attempt of a merge-group run
+        if: ${{ github.run_attempt != '1' }}
+        run: .github/scripts/ci-ok-merge-group.sh refuse
+      - name: Wait in place for every job this verdict judges
+        id: wait
+        timeout-minutes: 170
+        env:
+          STEP_TIMEOUT_MINUTES: 170
+        run: .github/scripts/ci-ok-merge-group.sh wait
+      - id: upload_work
+        if: steps.wait.outputs.upload_dir
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: merge-group-work
+          path: ${{ steps.wait.outputs.upload_dir }}
+          retention-days: 7
+      - name: Judge every job of this run
+        id: verdict
+        if: ${{ !cancelled() }}
+        timeout-minutes: 180
+        env:
+          STEP_TIMEOUT_MINUTES: 180
+          MERGE_GROUP_WORK_UPLOAD: ${{ steps.upload_work.outcome }}
+        run: .github/scripts/ci-ok-merge-group.sh verdict
+      # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
+      - name: Hold a failing verdict until this group is the front of the queue
+        if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.run_attempt == '1' }}
+        timeout-minutes: 175
+        env:
+          STEP_TIMEOUT_MINUTES: 175
+        run: .github/scripts/ci-ok-merge-group.sh hold
+      - name: Set every other ci-ok on this head to this job's conclusion
+        if: ${{ always() && !(steps.verdict.outcome == 'failure' && github.run_attempt == '1') }}
+        timeout-minutes: 10
+        env: *ci_ok_reconcile_env
+        run: .github/scripts/ci-ok-merge-group.sh reconcile

@@ -1,0 +1,485 @@
+env:
+  CI_OK_EXEMPT: |
+    [
+      "cancel-started",
+      "changelog-fragments",
+      "ci-ok",
+      "dispatch-references",
+      "pr-title",
+      "private-names"
+    ]
+jobs:
+  changes:
+    name: null
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  lint:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: ./.github/workflows/ci-job-lint.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  test-reach:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: null
+    needs: changes
+    strategy:
+      matrix: null
+  priority-conflicts:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: null
+    needs: changes
+    strategy:
+      matrix: null
+  ci-images:
+    name: null
+    if: needs.changes.outputs.ci_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-ci-images.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  tool-fallback:
+    name: null
+    if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: ./.github/workflows/ci-job-tool-fallback.yaml
+    needs: [changes, ci-images]
+    strategy:
+      matrix: null
+  tool-fallback-arm:
+    name: null
+    if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: ./.github/workflows/ci-job-tool-fallback-arm.yaml
+    needs: [changes, ci-images]
+    strategy:
+      matrix: null
+  typecheck:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    uses: ./.github/workflows/ci-job-typecheck.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  test:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    uses: ./.github/workflows/ci-job-test.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  tooling-checks:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
+    uses: ./.github/workflows/ci-job-test.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  daemon-go:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  plugin-pack:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  step-models-chain:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  private-names-port:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
+    uses: ./.github/workflows/ci-job-private-names-port.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  docs:
+    name: null
+    if: needs.changes.outputs.docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/docs-site.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  contracts:
+    name: null
+    if: needs.changes.outputs.contracts == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-contracts.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  test-fixtures:
+    name: null
+    if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-test-fixtures.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  conflicts-script:
+    name: null
+    if: needs.changes.outputs.conflicts_script == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-conflicts-script.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  sessions-script:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
+    uses: ./.github/workflows/ci-job-sessions-script.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  broker-client:
+    name: null
+    if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-broker-client.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-client:
+    name: null
+    if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-client.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  pi-shared:
+    name: null
+    if: needs.changes.outputs.pi_shared == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-pi-shared.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  pi-envoy:
+    name: null
+    if: needs.changes.outputs.pi_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-pi-envoy.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  pi-legion:
+    name: null
+    if: needs.changes.outputs.pi_legion == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-pi-legion.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  pi-legion-build:
+    name: null
+    if: needs.changes.outputs.pi_legion_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-pi-legion.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-ui:
+    name: null
+    if: needs.changes.outputs.dispatch_ui == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-dispatch-ui.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-browser:
+    name: null
+    if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/dispatch-browser.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-browser-pr:
+    name: null
+    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/dispatch-browser.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-references:
+    name: null
+    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_references == 'true' && needs.changes.outputs.dispatch_browser != 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/dispatch-browser.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  claude-envoy:
+    name: null
+    if: needs.changes.outputs.claude_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-claude-envoy.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go-build:
+    name: null
+    if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-build.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go-checks:
+    name: null
+    if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go:
+    name: null
+    if: needs.changes.outputs.envoy_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-infra-go:
+    name: null
+    if: needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-infra-build:
+    name: null
+    if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  text-checks:
+    name: null
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
+    uses: ./.github/workflows/ci-job-text-checks.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go-race:
+    name: null
+    if: needs.changes.outputs.envoy_go_race == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-race.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go-race-api:
+    name: null
+    if: needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go-claim-model:
+    name: null
+    if: needs.changes.outputs.envoy_go_claim_model == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-claim-model.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-go-race-docs:
+    name: null
+    if: needs.changes.outputs.envoy_go_race_docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-memory:
+    name: null
+    if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-multiprocess:
+    name: null
+    if: needs.changes.outputs.dispatch_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  dispatch-two-builds:
+    name: null
+    if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  listener-server-change:
+    name: null
+    if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-listener-server-change.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  broker-multiprocess:
+    name: null
+    if: needs.changes.outputs.broker_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  airlock-lean:
+    name: null
+    if: needs.changes.outputs.airlock_lean == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-airlock-lean.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-smoke:
+    name: null
+    if: needs.changes.outputs.envoy_smoke == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-smoke.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-e2e-local:
+    name: null
+    if: needs.changes.outputs.envoy_e2e_local == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-session-stall:
+    name: null
+    if: needs.changes.outputs.envoy_session_stall == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  envoy-refill:
+    name: null
+    if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  ci-filters:
+    name: null
+    if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-ci-filters.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  proof-sdk-offline:
+    name: null
+    if: needs.changes.outputs.proof_sdk_offline == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-proof-sdk-offline.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  worker-image:
+    name: null
+    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/worker-image.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  browser-image:
+    name: null
+    if: needs.changes.outputs.browser_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/browser-image.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  merge-window-image:
+    name: null
+    if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    needs: changes
+    strategy:
+      matrix: null
+  pr-title:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
+    if: ${{ !github.event.pull_request.draft }}
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  private-names:
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  changelog-fragments:
+    name: null
+    if: github.event_name == 'pull_request'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  cancel-started:
+    name: null
+    if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  ci-ok:
+    name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
+    if: ${{ always() }}
+    uses: null
+    needs:
+      - changes
+      - lint
+      - test-reach
+      - priority-conflicts
+      - ci-images
+      - tool-fallback
+      - tool-fallback-arm
+      - typecheck
+      - test
+      - tooling-checks
+      - daemon-go
+      - plugin-pack
+      - step-models-chain
+      - private-names-port
+      - docs
+      - contracts
+      - test-fixtures
+      - conflicts-script
+      - sessions-script
+      - broker-client
+      - envoy-client
+      - pi-shared
+      - pi-envoy
+      - pi-legion
+      - pi-legion-build
+      - dispatch-ui
+      - dispatch-browser
+      - dispatch-browser-pr
+      - claude-envoy
+      - envoy-go-build
+      - envoy-go-checks
+      - envoy-go
+      - envoy-infra-go
+      - envoy-infra-build
+      - text-checks
+      - envoy-go-race
+      - envoy-go-race-api
+      - envoy-go-claim-model
+      - envoy-go-race-docs
+      - dispatch-memory
+      - dispatch-multiprocess
+      - dispatch-two-builds
+      - listener-server-change
+      - broker-multiprocess
+      - airlock-lean
+      - envoy-smoke
+      - envoy-e2e-local
+      - envoy-session-stall
+      - envoy-refill
+      - ci-filters
+      - proof-sdk-offline
+      - worker-image
+      - browser-image
+      - merge-window-image
+    strategy:
+      matrix: null

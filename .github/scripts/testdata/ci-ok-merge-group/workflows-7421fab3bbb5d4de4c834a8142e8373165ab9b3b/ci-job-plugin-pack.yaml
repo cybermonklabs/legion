@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  plugin-pack:
+    name: null
+    if: inputs.job == 'plugin-pack'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  step-models-chain:
+    name: null
+    if: inputs.job == 'step-models-chain'
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

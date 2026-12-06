@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  claude-envoy:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  private-names:
+    name: null
+    if: null
+    uses: null
+    needs: claude-envoy
+    strategy:
+      matrix: null

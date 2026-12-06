@@ -1,0 +1,24 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  lint:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  go-notices:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  private-names:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

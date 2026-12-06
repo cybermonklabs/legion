@@ -81,11 +81,13 @@
 #      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
 #      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
-#      condition, `.github/workflows/ci.yaml#private-names`) is held to its `if:` as any other is
-#      but sets no condition for the other jobs of its
-#      file, since such a check holds no pull request out of the queue. A job that can carry such a
-#      check's name, plainly or as a literal of its name expression, is refused unless it is that
+#      check only on a merge group, whose name's first condition admits a merge group alone
+#      (`github.event_name == 'merge_group'`, as `.github/workflows/ci.yaml#ci-ok-merge-group`'s
+#      does, or workflow_paths.MERGE_GROUP_CHECK_IF, which adds `github.run_attempt == '1'`, as
+#      `.github/workflows/ci.yaml#private-names`'s does), is held to its `if:` as any other is but
+#      sets no condition for the other jobs of its file, since such a check holds no pull request
+#      out of the queue. A job that can carry the name of a check workflow_paths.MERGE_GROUP_CHECKS
+#      names, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
 #      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
 #      it, whose check runs carry the caller job's name in front: any other job a pull request runs,
@@ -380,6 +382,14 @@ def condition_text(value: object) -> str:
     return one_line(text)
 
 
+# The first conditions of a name that admit a merge group alone, as rule 9 compares them (their
+# words): a check posted under such a name holds no pull request out of the queue, so its job sets
+# no condition for the other jobs of its file. The merge group's verdict of ci.yaml runs on every
+# attempt of a group, and refuses an attempt above the first in a step; private-names runs on the
+# first attempt alone (MERGE_GROUP_CHECK_IF).
+MERGE_GROUP_ALONE = {condition_text("github.event_name == 'merge_group'"), condition_text(MERGE_GROUP_CHECK_IF)}
+
+
 def unquote(literal: str) -> str:
     return literal.replace("''", "'")
 
@@ -480,10 +490,10 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                           f"GitHub evaluates the name only where the job runs, so its `if:` must be "
                           f"`{runs}`, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
-        # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
-        # request out of the queue, so it sets no condition for the other jobs of its file: the
-        # merge group is held by every required check.
-        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF):
+        # A check posted on a merge group alone (MERGE_GROUP_ALONE) holds no pull request out of
+        # the queue, so it sets no condition for the other jobs of its file: the merge group is
+        # held by every required check.
+        if holder is None and wanted not in MERGE_GROUP_ALONE:
             held, holder = own, str(job_id)
     calls_ci = any(isinstance(job, dict) and str(job.get("uses", "")).strip() == CI_WORKFLOW for job in jobs.values())
     if calls_ci and not verdict_named:

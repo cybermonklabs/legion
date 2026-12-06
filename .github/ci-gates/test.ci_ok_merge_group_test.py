@@ -1,0 +1,38 @@
+# The ci_ok_merge_group_test filter's gate: what job test reads. The merge-group verdict's declared
+# set, its rule and its wait run over job listings captured from real runs, the wait and the job's
+# later steps against a stand-in GitHub on a fake clock; it reaches no network.
+GATE = harness("ci_ok_merge_group_test", "Test the merge-group verdict's wait (a stand-in GitHub on a fake clock)",
+        f"{SCRIPTS}/ci-ok-merge-group.test.sh", [
+    (f"{SCRIPTS}/ci-ok-merge-group.sh", "the script under test"),
+    (f"{SCRIPTS}/ci-ok-judged.jq", "`.github/scripts/ci-ok-merge-group.sh#cmd_judged` runs it: the declared set"),
+    (f"{SCRIPTS}/ci-ok-ended.jq", "`.github/scripts/ci-ok-merge-group.sh#cmd_ended` runs it: the rule"),
+    (f"{SCRIPTS}/ci-ok-merge-group-stand-in.py",
+     "the stand-in GitHub the harness starts, the as-of transform `.github/scripts/ci-ok-merge-group.test.sh#as_of` runs, "
+     "and the stand-in of the replacement script that the harness's own ci-ok-replace.sh runs (`replace`)"),
+    (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/ci-ok-merge-group.sh#$script_dir/gh-read.sh` sources it for every read of the wait, "
+                              "and the harness's NC rows run mutants of a copy of it"),
+    (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-merge-group.sh#wait_inputs` reads ci-ok's classes through it, and "
+                                    "`.github/scripts/ci-ok-merge-group.test.sh#run_ci_ok` too"),
+    (f"{SCRIPTS}/ci-ok-classes.jq", "`.github/scripts/ci-ok-classes.sh#ci-ok-classes.jq` is the program it runs"),
+    (f"{SCRIPTS}/ci-ok.sh", "`.github/scripts/ci-ok-merge-group.sh#cmd_verdict` runs it in the verdict step, and "
+                            "`.github/scripts/ci-ok-merge-group.test.sh#run_ci_ok` over the NEEDS the script builds"),
+    (f"{SCRIPTS}/ci-ok.jq", "ci-ok.sh's program includes it"),
+    (f"{SCRIPTS}/runner-shutdown.sh", "`.github/scripts/ci-ok.sh#$script_dir/runner-shutdown.sh` sources it: its read of the "
+                                      "check runs is the verdict step's one read, which rows R47 and R47b bound"),
+    (f"{SCRIPTS}/ci-ok-hold.sh", "`.github/scripts/ci-ok-merge-group.sh#cmd_hold` runs it in the hold step, and rows R16b, "
+                                 "R28, R28c, R44 and R49 run it against the stand-in GitHub and a stand-in git"),
+    (f"{SCRIPTS}/ci-ok-reconcile.sh", "`.github/scripts/ci-ok-merge-group.sh#cmd_reconcile` runs it in the reconcile step, "
+                                      "and an NC row runs a mutant of a copy of it"),
+    (f"{SCRIPTS}/ci_router_outputs.py",
+     "`.github/scripts/ci-ok-merge-group.test.sh#starts_py` imports its Evaluator, with which R40 and the queue's table read "
+     "the if: of each step of ci.yaml's ci-ok-merge-group"),
+    (f"{SCRIPTS}/ci_ok_classes.py", "ci_router_outputs.py imports it"),
+    (f"{SCRIPTS}/main-bypass-check.sh",
+     "the step of main-bypass-check.yaml that R50 runs (`.github/scripts/ci-ok-merge-group.test.sh#bypass_text`) runs it"),
+    (f"{SCRIPTS}/testdata/ci-ok-merge-group/**",
+     "the harness's fixtures: the job listings, runs, check-run pages, artifacts and workflow files captured from real runs"),
+    (".github/workflows/*.yaml",
+     "`.github/scripts/ci-ok-merge-group.test.sh#real` is the directory I1 reads ci.yaml and each file a judged caller calls from; "
+     "R40 and the queue's table read ci.yaml's ci-ok-merge-group (`.github/scripts/ci-ok-merge-group.test.sh#real_ci`), and R50 "
+     "the step of main-bypass-check.yaml it runs"),
+])

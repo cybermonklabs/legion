@@ -1,0 +1,9 @@
+{
+"action": "checks_requested",
+"merge_group": {
+"base_sha": "8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e",
+"base_ref": "refs/heads/main",
+"head_sha": "79db2b6d3e7d85379d067c633e805f5844d48734",
+"head_ref": "refs/heads/gh-readonly-queue/main/pr-6961-8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e"
+}
+}

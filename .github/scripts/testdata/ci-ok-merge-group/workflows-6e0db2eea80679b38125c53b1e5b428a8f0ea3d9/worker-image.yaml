@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  build:
+    name: null
+    if: ${{ inputs.attest_digest == '' }}
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  attest:
+    name: null
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    uses: null
+    needs: build
+    strategy:
+      matrix: null
