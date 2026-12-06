@@ -120,7 +120,7 @@ func ReviewRootOf(dir string) (string, error) {
 // clone that another role's git writes at that moment as git reads any repository it shares. Log,
 // when set, is told each stale lock a refresh removes, each review clone made again because it
 // named another object store or because its head is only at origin, and each bound past which a
-// provision fetches no tree that jj's reads of the review would read (fetchReviewTrees).
+// provision fetches no tree that jj's reads of the review would read (reviewTreeCommits).
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -208,21 +208,18 @@ const oldReviewStagingPrefix = ".review-"
 // clone shares no object file with a clone another role writes to, and no objects/info/alternates
 // the shared clone holds names a store it reads; a new clone that holds one all the same is refused
 // (refuseAlternates). The review clone holds every commit of the shared clone, the trees of the
-// commits jj's reads of the review read (fetchReviewTrees: the head's merge bases with the default
-// branch, the commits from them to the head, the head, the default branch and each local branch
-// with their parents, and the common ancestors jj merges for each merge among them), and only the
-// blobs the review reads; git fetches any other tree or blob from the shared clone, its promisor
-// remote, when it is first read, and jj fetches none. A clone of every commit and tree
-// (--filter=blob:none) of a repository of 15 million objects peaked above 3.9 GB and the pod's
-// memory guard ended it, while its commits alone are a fraction of that. Then origin's branches as
-// the shared clone records them (its refs/remotes/origin, which the clone alone does not copy),
-// and the head (reviewHead): a head the shared clone does not hold is fetched from request.Origin
-// straight into the new clone, whose configuration only this provision has written so far,
-// reading nothing of the shared clone (fetchFromOrigin). Then GitHub's remote beside origin
-// (ReviewGitHubRemote), the trees jj's reads of the review need, in one transfer
-// (fetchReviewTrees), a checkout of the head, detached, which fetches the head's blobs in one
-// transfer, and jj colocated with it, since the shim's adoption of the working copy and every
-// role's prompt run jj in the workspace. It is made under a temporary
+// commits jj's reads of the review read (reviewTreeCommits), and only the blobs the review reads;
+// git fetches any other tree or blob from the shared clone, its promisor remote, when it is first
+// read, and jj fetches none. A clone of every commit and tree (--filter=blob:none) of a repository
+// of 15 million objects peaked above 3.9 GB and the pod's memory guard ended it, while its commits
+// alone are a fraction of that. Then origin's branches as the shared clone records them (its
+// refs/remotes/origin, which the clone alone does not copy), and the head (reviewHead): a head the
+// shared clone does not hold is fetched from request.Origin straight into the new clone, whose
+// configuration only this provision has written so far, reading nothing of the shared clone
+// (fetchFromOrigin). Then GitHub's remote beside origin (ReviewGitHubRemote), the trees jj's reads
+// of the review need, in one transfer (fetchReviewTrees), a checkout of the head, detached, which
+// fetches the head's blobs in one transfer, and jj colocated with it, since the shim's adoption of
+// the working copy and every role's prompt run jj in the workspace. It is made under a temporary
 // sibling and renamed into place only once whole, so a clone that stands at Dir is a finished one,
 // and one that stands there without its .jj is no clone of this function's, and is removed and made
 // again; a temporary sibling an earlier attempt left when it was killed is removed before the next
@@ -236,8 +233,8 @@ const oldReviewStagingPrefix = ".review-"
 // trees jj's reads of the review need (fetchReviewTrees) and the blobs of the head's tree that the
 // clone lacks are fetched, each in one transfer, since jj reads no object a partial clone lacks
 // and fetches none; and `jj new <head>` puts the working copy on the head, leaving what the
-// reviewer wrote there before in a change of its own. Two such clones are
-// made again instead, each with a line to request.Log. One whose object store names another
+// reviewer wrote there before in a change of its own. Two such clones are made again instead, each
+// with a line to request.Log. One whose object store names another
 // (objects/info/alternates, which on the tmux runtime any pane can write, every pane running as
 // one user; remakeNamingAnotherStore) is removed first, so it neither reaches the reviewer nor
 // stops every start of it after. One whose head the shared clone does not hold, where
@@ -327,9 +324,10 @@ func sharedCloneURL(clone string) string { return "file://" + clone }
 
 // makeReviewClone makes a new review clone (ProvisionReviewClone) under a temporary sibling of
 // request.Dir and renames it into place once whole: under the shared clone's store lock, a clone
-// of its commits alone (--filter=tree:0), origin's branches and the head; GitHub's remote and
-// origin's HEAD; then, in a checkout place, the trees jj's reads of the review need
-// (fetchReviewTrees), the head's checkout, which fetches the head's blobs, and jj colocated with
+// of its commits alone (--filter=tree:0), origin's branches and the head; GitHub's remote,
+// origin's HEAD and the commits whose trees jj's reads of the review need (reviewTreeCommits);
+// then, in a checkout place, those trees (fetchReviewTrees), the head's checkout, which fetches
+// the head's blobs, and jj colocated with
 // it. With replace, the clone already at Dir is removed (RemoveReviewClone) only then, once the
 // new one stands on the head, so a new clone that cannot be made leaves the one there as it was.
 func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, replace bool) error {
@@ -390,10 +388,14 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err := pointOriginHeadAtDefault(ctx, run, temporary, request.DefaultBranch); err != nil {
 		return err
 	}
+	trees, err := reviewTreeCommits(ctx, run, temporary, head, request.DefaultBranch, reviewTreeCommitLimit, request.Log)
+	if err != nil {
+		return err
+	}
 	err = inCheckoutPlace(ctx, request, func(bound time.Duration) error {
 		// jj reads no object a partial clone lacks and fetches none, so the trees its reads of the
 		// review need are fetched before its colocation below; the head's are the checkout's too.
-		if err := fetchReviewTrees(ctx, run, temporary, head, request.DefaultBranch, reviewTreeCommitLimit, bound, request.Log); err != nil {
+		if err := fetchReviewTrees(ctx, run, temporary, trees, bound); err != nil {
 			return err
 		}
 		for _, step := range []struct {
@@ -437,8 +439,9 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory removed, origin set again to the shared clone and its
 // upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the shared
-// clone, under its store lock, then, in a checkout place, the trees jj's reads of the review need
-// (fetchReviewTrees) and the head's blobs the clone lacks, each fetched in one transfer, and
+// clone, under its store lock, then the commits whose trees jj's reads of the review need
+// (reviewTreeCommits), and, in a checkout place, those trees (fetchReviewTrees) and the head's
+// blobs the clone lacks, each fetched in one transfer, and
 // `jj new <head>` in the clone.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	log := request.Log
@@ -464,8 +467,12 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 	if err != nil {
 		return err
 	}
+	trees, err := reviewTreeCommits(ctx, run, request.Dir, head, request.DefaultBranch, reviewTreeCommitLimit, request.Log)
+	if err != nil {
+		return err
+	}
 	err = inCheckoutPlace(ctx, request, func(bound time.Duration) error {
-		if err := fetchReviewTrees(ctx, run, request.Dir, head, request.DefaultBranch, reviewTreeCommitLimit, bound, request.Log); err != nil {
+		if err := fetchReviewTrees(ctx, run, request.Dir, trees, bound); err != nil {
 			return err
 		}
 		if err := fetchHeadBlobs(ctx, run, request.Dir, head, bound); err != nil {
@@ -518,45 +525,35 @@ func addGitHubRemote(ctx context.Context, run Runner, dir string, repository ghr
 }
 
 // reviewTreeCommitLimit is how many of the commits from the merge base to the head, nearest the
-// head, a provision fetches the trees of (fetchReviewTrees): a head far from the default branch,
+// head, a provision fetches the trees of (reviewTreeCommits): a head far from the default branch,
 // or one that shares no history with it, would otherwise have the trees of its whole history
 // fetched, which is the clone that taking the commits alone keeps the provision from.
 const reviewTreeCommitLimit = 1000
 
-// reviewMergeDepth is how deep fetchReviewTrees follows jj's merge of the common ancestors of a
+// reviewMergeDepth is how deep reviewTreeCommits follows jj's merge of the common ancestors of a
 // merge's parents where they are more than one commit, as criss-cross merges leave them, and jj
 // merges their trees over their own common ancestors in turn (mergeAncestors).
 const reviewMergeDepth = 8
 
-// fetchReviewTrees fetches from origin, the shared clone, in one transfer within bound, each tree
-// that the review clone at dir lacks of the commits jj's reads of the review read. The clone holds
-// the shared clone's commits alone (--filter=tree:0), and jj reads no object a partial clone lacks
-// and fetches none: without those trees `jj diff -r` and `jj show` of a commit fail with `Object
-// … of type tree not found`, and `jj log` prints that error in place of a merge's `(empty)`. The
-// commits are the trunk, the commit the clone records for defaultBranch at origin (originBranch),
-// if any; head's merge bases with it, from which the review reads the change; the commits from
-// them to head, only the limit nearest head where there are more, with a line to log naming the
-// head and the limit (not the clone, whose directory a new clone's provision has not yet named);
-// head, the trunk and each local branch, which jj log's default
-// revset, `present(@) | ancestors(immutable_heads().., 2) | present(trunk())`, shows with each
-// one's parent; the parents of every commit before, which a diff of it reads; and, for each merge
-// among the commits before the parents, the common ancestors jj merges its parents' trees over
-// (mergeAncestors). git lists the trees of those commits the clone lacks (`rev-list --objects
-// --no-walk --missing=print --filter=blob:none`, which walks no parent and lists no blob), and
-// fetches them by id with the blob filter, so each comes with its whole subtree and no blob
-// (fetchLacking). Every read here fetches nothing (reviewInspectEnv). log may be nil.
-func fetchReviewTrees(ctx context.Context, run Runner, dir, head, defaultBranch string, limit int, bound time.Duration, log func(string)) error {
+// reviewTreeCommits is each commit of the review clone at dir whose tree jj's reads of the review
+// read. The clone holds the shared clone's commits alone (--filter=tree:0), and jj reads no object
+// a partial clone lacks and fetches none: without those trees `jj diff -r` and `jj show` of a
+// commit fail with `Object … of type tree not found`, and `jj log` prints that error in place of a
+// merge's `(empty)`. The commits are the trunk, the commit the clone records for defaultBranch at
+// origin (originBranch), if any; head's merge bases with it, from which the review reads the
+// change; the commits head reaches and the trunk does not, only the limit nearest head where there
+// are more, with a line to log naming the head and the limit (not the clone, whose directory a new
+// clone's provision has not yet named); head, the trunk and each local branch, which jj log's
+// default revset, `present(@) | ancestors(immutable_heads().., 2) | present(trunk())`, shows with
+// each one's parent; the parents of every commit before, which a diff of it reads; and, for each
+// merge among the commits before the parents, the common ancestors jj merges its parents' trees
+// over (mergeAncestors). It reads commits alone and fetches nothing (inspectLines), and takes no
+// checkout place: fetchReviewTrees fetches those commits' trees in one. log may be nil.
+func reviewTreeCommits(ctx context.Context, run Runner, dir, head, defaultBranch string, limit int, log func(string)) ([]string, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
-	read := func(stdin string, argv ...string) ([]string, error) {
-		result, err := run.Run(ctx, Command{Argv: argv, Env: reviewInspectEnv, Dir: dir, Stdin: stdin, Timeout: bound})
-		if result, err = checkedResult(argv, result, err); err != nil {
-			return nil, err
-		}
-		return OutputLines(result.Stdout), nil
-	}
 	var commits []string
 	seen := map[string]bool{}
 	add := func(ids ...string) {
@@ -570,37 +567,35 @@ func fetchReviewTrees(ctx context.Context, run Runner, dir, head, defaultBranch 
 	add(head)
 	trunk, err := originBranch(ctx, run, dir, defaultBranch)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	between := []string{"git", gitDir, "rev-list", "--max-count=" + strconv.Itoa(limit+1), head}
 	if trunk != "" {
-		bases, err := mergeBases(ctx, run, dir, bound, head, trunk)
+		bases, err := mergeBases(ctx, run, dir, head, trunk)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		add(trunk)
 		add(bases...)
-		if len(bases) > 0 {
-			between = append(append(between, "--not"), bases...)
-		}
+		between = append(between, "--not", trunk)
 	}
-	listed, err := read("", between...)
+	listed, err := inspectLines(ctx, run, dir, "", run.Timeout(), between...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(listed) > limit {
 		listed = listed[:limit]
-		log(fmt.Sprintf("the head under review %s is more than the limit of %d commits past its merge base with the default branch, so the trees of only the %d nearest it are fetched, and jj, which fetches none, cannot read the commits past them", head, limit, limit))
+		log(fmt.Sprintf("the head under review %s reaches more than the limit of %d commits that the default branch does not, so the trees of only the %d nearest it are fetched, and jj, which fetches none, cannot read the commits past them", head, limit, limit))
 	}
 	add(listed...)
-	branches, err := read("", "git", gitDir, "for-each-ref", "--format=%(objectname)", "refs/heads")
+	branches, err := inspectLines(ctx, run, dir, "", run.Timeout(), "git", gitDir, "for-each-ref", "--format=%(objectname)", "refs/heads")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	add(branches...)
-	lines, err := read(strings.Join(commits, "\n")+"\n", "git", gitDir, "rev-list", "--no-walk", "--parents", "--stdin")
+	lines, err := inspectLines(ctx, run, dir, strings.Join(commits, "\n")+"\n", run.Timeout(), "git", gitDir, "rev-list", "--no-walk", "--parents", "--stdin")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var merges [][]string
 	for _, line := range lines {
@@ -611,14 +606,22 @@ func fetchReviewTrees(ctx context.Context, run Runner, dir, head, defaultBranch 
 		}
 	}
 	for _, parents := range merges {
-		ancestors, err := mergeAncestors(ctx, run, dir, bound, parents, 1, log)
+		ancestors, err := mergeAncestors(ctx, run, dir, parents, 1, log)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		add(ancestors...)
 	}
-	list := []string{"git", gitDir, "rev-list", "--objects", "--no-walk", "--missing=print", "--filter=blob:none", "--stdin"}
-	return fetchLacking(ctx, run, dir, list, strings.Join(commits, "\n")+"\n", bound)
+	return commits, nil
+}
+
+// fetchReviewTrees fetches from origin, the shared clone, in one transfer within bound, each tree
+// that the review clone at dir lacks of commits (reviewTreeCommits): git lists them (`rev-list
+// --objects --no-walk --missing=print --filter=blob:none`, which walks no parent and lists no
+// blob), and fetches them by id with the blob filter, so each comes with its whole subtree and no
+// blob (fetchLacking).
+func fetchReviewTrees(ctx context.Context, run Runner, dir string, commits []string, bound time.Duration) error {
+	return fetchLacking(ctx, run, dir, strings.Join(commits, "\n")+"\n", bound, "--filter=blob:none", "--stdin")
 }
 
 // mergeAncestors is each commit beyond parents whose tree jj reads to merge the trees of parents,
@@ -629,10 +632,10 @@ func fetchReviewTrees(ctx context.Context, run Runner, dir, head, defaultBranch 
 // reviewMergeDepth, past which it tells log that it follows them no deeper. git lists common
 // ancestors in an order of its own, so where three or more are merged the deeper ones it takes can
 // differ from those jj reads.
-func mergeAncestors(ctx context.Context, run Runner, dir string, bound time.Duration, parents []string, depth int, log func(string)) ([]string, error) {
+func mergeAncestors(ctx context.Context, run Runner, dir string, parents []string, depth int, log func(string)) ([]string, error) {
 	var ancestors []string
 	for i := 1; i < len(parents); i++ {
-		bases, err := mergeBases(ctx, run, dir, bound, slices.Concat(parents[i:i+1], parents[:i])...)
+		bases, err := mergeBases(ctx, run, dir, slices.Concat(parents[i:i+1], parents[:i])...)
 		if err != nil {
 			return nil, err
 		}
@@ -644,7 +647,7 @@ func mergeAncestors(ctx context.Context, run Runner, dir string, bound time.Dura
 			log(fmt.Sprintf("the common ancestors %s of %s are merged by jj past the depth of %d criss-cross merges that a provision follows, so the trees of their own common ancestors are not fetched", strings.Join(bases, ", "), strings.Join(parents, ", "), reviewMergeDepth))
 			continue
 		}
-		deeper, err := mergeAncestors(ctx, run, dir, bound, bases, depth+1, log)
+		deeper, err := mergeAncestors(ctx, run, dir, bases, depth+1, log)
 		if err != nil {
 			return nil, err
 		}
@@ -653,13 +656,12 @@ func mergeAncestors(ctx context.Context, run Runner, dir string, bound time.Dura
 	return ancestors, nil
 }
 
-// mergeBases is `git merge-base --all` of commits in the review clone at dir, within bound: the
-// best common ancestors of the first commit and the others, none where they share no history
-// (git's exit 1 with nothing printed). It reads commits alone and fetches nothing
-// (reviewInspectEnv).
-func mergeBases(ctx context.Context, run Runner, dir string, bound time.Duration, commits ...string) ([]string, error) {
+// mergeBases is `git merge-base --all` of commits in the review clone at dir: the best common
+// ancestors of the first commit and the others, none where they share no history (git's exit 1
+// with nothing printed). It reads commits alone and fetches nothing (reviewInspectEnv).
+func mergeBases(ctx context.Context, run Runner, dir string, commits ...string) ([]string, error) {
 	argv := append([]string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "merge-base", "--all"}, commits...)
-	result, err := runCommandTimeout(ctx, run, argv, reviewInspectEnv, dir, bound)
+	result, err := runCommand(ctx, run, argv, reviewInspectEnv, dir)
 	if err := answered(argv, result, err); err != nil {
 		return nil, err
 	}
@@ -673,6 +675,17 @@ func mergeBases(ctx context.Context, run Runner, dir string, bound time.Duration
 	return nil, commandFailure(argv, result)
 }
 
+// inspectLines runs argv, a git that only reads the review clone at dir and fetches nothing
+// (reviewInspectEnv), with stdin ("" for none) and within bound, and answers its output's lines,
+// refusing an exit that is not 0.
+func inspectLines(ctx context.Context, run Runner, dir, stdin string, bound time.Duration, argv ...string) ([]string, error) {
+	result, err := run.Run(ctx, Command{Argv: argv, Env: reviewInspectEnv, Dir: dir, Stdin: stdin, Timeout: bound})
+	if result, err = checkedResult(argv, result, err); err != nil {
+		return nil, err
+	}
+	return OutputLines(result.Stdout), nil
+}
+
 // fetchHeadBlobs fetches from origin, the shared clone, in one transfer, each blob of head's tree
 // that the review clone at dir lacks, within bound. jj reads no object a partial clone lacks and
 // fetches none, so `jj new <head>` would fail on the first file the head changed; git lists the
@@ -680,22 +693,22 @@ func mergeBases(ctx context.Context, run Runner, dir string, bound time.Duration
 // walks no parent), whose trees fetchReviewTrees has fetched, and fetches them by id
 // (fetchLacking).
 func fetchHeadBlobs(ctx context.Context, run Runner, dir, head string, bound time.Duration) error {
-	list := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "rev-list", "--objects", "--no-walk", "--missing=print", head}
-	return fetchLacking(ctx, run, dir, list, "", bound)
+	return fetchLacking(ctx, run, dir, "", bound, head)
 }
 
-// fetchLacking runs list, a `git rev-list --missing=print` of the review clone at dir that reads
-// stdin ("" for none) and fetches nothing (reviewInspectEnv), and fetches from origin, the shared
-// clone, in one transfer, each object it prints as lacking (its `?` lines), all within bound. It
-// fetches them by id as git's own lazy fetch does: with no negotiation, and with the blob filter,
-// so a tree comes with its whole subtree and no blob.
-func fetchLacking(ctx context.Context, run Runner, dir string, list []string, stdin string, bound time.Duration) error {
-	listed, err := run.Run(ctx, Command{Argv: list, Env: reviewInspectEnv, Dir: dir, Stdin: stdin, Timeout: bound})
-	if listed, err = checkedResult(list, listed, err); err != nil {
+// fetchLacking lists each object the review clone at dir lacks of what `git rev-list --objects
+// --no-walk --missing=print` with args lists, reading stdin ("" for none) and fetching nothing
+// (inspectLines), and fetches those, its `?` lines, from origin, the shared clone, in one
+// transfer, all within bound. It fetches them by id as git's own lazy fetch does: with no
+// negotiation, and with the blob filter, so a tree comes with its whole subtree and no blob.
+func fetchLacking(ctx context.Context, run Runner, dir, stdin string, bound time.Duration, args ...string) error {
+	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
+	listed, err := inspectLines(ctx, run, dir, stdin, bound, slices.Concat([]string{"git", gitDir, "rev-list", "--objects", "--no-walk", "--missing=print"}, args)...)
+	if err != nil {
 		return err
 	}
 	var lacking strings.Builder
-	for _, line := range OutputLines(listed.Stdout) {
+	for _, line := range listed {
 		if id, missing := strings.CutPrefix(line, "?"); missing {
 			lacking.WriteString(id + "\n")
 		}
@@ -703,7 +716,7 @@ func fetchLacking(ctx context.Context, run Runner, dir string, list []string, st
 	if lacking.Len() == 0 {
 		return nil
 	}
-	fetch := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags",
+	fetch := []string{"git", gitDir, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags",
 		"--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--upload-pack=" + reviewUploadPack, "--stdin", "origin"}
 	result, err := run.Run(ctx, Command{Argv: fetch, Env: reviewProvisionEnv, Dir: dir, Stdin: lacking.String(), Timeout: bound})
 	_, err = checkedResult(fetch, result, err)

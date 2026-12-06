@@ -64,9 +64,15 @@ func newReviewFixture(t *testing.T) reviewFixture {
 // commit commits body as notes.txt on origin's current branch and answers the commit.
 func (f reviewFixture) commit(t *testing.T, body string) string {
 	t.Helper()
-	writeFiles(t, f.origin, map[string]string{"notes.txt": body})
+	return f.commitFiles(t, map[string]string{"notes.txt": body}, body)
+}
+
+// commitFiles commits files on origin's current branch with message and answers the commit.
+func (f reviewFixture) commitFiles(t *testing.T, files map[string]string, message string) string {
+	t.Helper()
+	writeFiles(t, f.origin, files)
 	f.setup.Run(f.origin, f.git, "add", "--all")
-	f.setup.Run(f.origin, f.git, "commit", "--quiet", "--message", body)
+	f.setup.Run(f.origin, f.git, "commit", "--quiet", "--message", message)
 	return f.setup.Run(f.origin, f.git, "rev-parse", "HEAD")
 }
 
@@ -96,10 +102,7 @@ func (f reviewFixture) lacking(t *testing.T, dir string) []string {
 // where its head holds the file, its checkout having fetched the head's blobs.
 func (f reviewFixture) commitFile(t *testing.T, name string) string {
 	t.Helper()
-	writeFiles(t, f.origin, map[string]string{name: name + "\n"})
-	f.setup.Run(f.origin, f.git, "add", "--all")
-	f.setup.Run(f.origin, f.git, "commit", "--quiet", "--message", name)
-	return f.setup.Run(f.origin, f.git, "rev-parse", "HEAD")
+	return f.commitFiles(t, map[string]string{name: name + "\n"}, name)
 }
 
 // mergeInto merges commit into origin's current branch, a merge commit whose parents are the
@@ -110,12 +113,11 @@ func (f reviewFixture) mergeInto(t *testing.T, commit string) string {
 	return f.setup.Run(f.origin, f.git, "rev-parse", "HEAD")
 }
 
-// holdsTree is whether the review clone at dir holds the tree of commit, read without fetching it;
-// the tree's id is read from origin, which holds every object.
+// holdsTree is whether the review clone at dir holds the tree of commit, a commit it holds, read
+// without fetching it: git reads the tree to resolve `^{tree}`.
 func (f reviewFixture) holdsTree(t *testing.T, dir, commit string) bool {
 	t.Helper()
-	tree := f.setup.Run(f.origin, f.git, "rev-parse", commit+"^{tree}")
-	_, err := f.setup.With("GIT_NO_LAZY_FETCH=1").Try(dir, f.git, "cat-file", "-e", tree)
+	_, err := f.setup.With("GIT_NO_LAZY_FETCH=1").Try(dir, f.git, "cat-file", "-e", commit+"^{tree}")
 	return err == nil
 }
 
@@ -410,9 +412,9 @@ func TestAReviewCloneHoldsNoBlobTheReviewDidNotRead(t *testing.T) {
 }
 
 // A review clone holds every commit of the shared clone and, of the trees, only those of the commits
-// jj's reads of the review read: a clone of every tree of a repository of 15 million objects peaked
-// above 3.9 GB. jj fetches no object a clone lacks, and a merge's diff, and the log's `(empty)` mark
-// of it, read the trees of its parents and of their common ancestor, which jj merges. Here main is
+// jj's reads of the review read. jj fetches no object a clone lacks, and a merge's diff, and the
+// log's `(empty)` mark of it, read the trees of its parents and of their common ancestor, which jj
+// merges. Here main is
 // base, m1, m2 and m3, and the issue's branch is first, a child of base, then merge, m3 merged into
 // it, the head given. The clone holds every commit, m1 included; the trees of merge, first, m3 (the
 // merge base), m2 (m3's parent) and base (the common ancestor of merge's parents); and not m1's
@@ -496,11 +498,15 @@ func TestAReviewClonesTreesStopAtTheLimitOfCommitsPastTheMergeBase(t *testing.T)
 		t.Fatal("the review clone holds a tree of the commits past the merge base before any is fetched, so this test reads nothing")
 	}
 	var logged []string
-	if err := fetchReviewTrees(ctx, f.run, dir, fourth, "main", 1, testTimeout, func(line string) { logged = append(logged, line) }); err != nil {
+	trees, err := reviewTreeCommits(ctx, f.run, dir, fourth, "main", 1, func(line string) { logged = append(logged, line) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fetchReviewTrees(ctx, f.run, dir, trees, testTimeout); err != nil {
 		t.Fatal(err)
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0], fourth) || !strings.Contains(logged[0], "limit of 1 ") {
-		t.Errorf("fetchReviewTrees logged %q, want one line naming the head %s and the limit of 1", logged, fourth)
+		t.Errorf("reviewTreeCommits logged %q, want one line naming the head %s and the limit of 1", logged, fourth)
 	}
 	if !f.holdsTree(t, dir, fourth) {
 		t.Errorf("the review clone lacks the tree of the head %s", fourth)
