@@ -151,6 +151,7 @@ const tables = [
   "refs_decisions_forms_seed_owed",
   // The queue of the reference forms only this build reads carries no foreign key either, and the
   // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
+  // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",

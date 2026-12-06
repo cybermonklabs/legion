@@ -33,6 +33,7 @@
 -- until it commits, for milliseconds. Both builds' writes of a text insert into that table
 -- (20261117025901-20261117025904), so the wait is bounded by the runner's lock timeout and tried
 -- again, as every trigger migration's is. It touches no row.
+-- kept for one release: store-forms-ref-repair
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin
   insert into refs_store_forms_owed (kind, id)

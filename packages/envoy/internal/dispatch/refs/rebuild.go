@@ -234,6 +234,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	`); err != nil {
 		return 0, fmt.Errorf("settle the index owed by the sources the orphan sweep found gone: %w", err)
 	}
+	// kept for one release: store-forms-ref-repair
 	if _, err := tx.Exec(ctx, `
 		delete from refs_store_forms_owed o
 		where not exists (
@@ -497,6 +498,7 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed"}
 // that deletes the row it relays, so a delete beside it, in one statement, would run before the
 // relay and leave the row for good. It is drained by the duty that drains RefsFormsOwed
 // (docs.Service.RunRefsFormsReconciliation).
+// kept for one release: store-forms-ref-repair
 var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
 
 // RefsDecisionsFormsOwed is the queue of sources a build that reads an issue's Decisions page as
@@ -543,7 +545,7 @@ var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owe
 // deletes ride in it as common table expressions, so the write clears every such queue in the one
 // statement.
 const settleRelayedFormsStatement = settleDecisionsFormsExpressions + `
-	delete from refs_store_forms_owed where kind = $1 and id = $2::uuid`
+	delete from refs_store_forms_owed where kind = $1 and id = $2::uuid` // kept for one release: store-forms-ref-repair
 
 // settleDecisionsFormsExpressions is the part of settleRelayedFormsStatement that clears one
 // source's row of both halves of the Decisions page's queue, the live one (RefsDecisionsFormsOwed)

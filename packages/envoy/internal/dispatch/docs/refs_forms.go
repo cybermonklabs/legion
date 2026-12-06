@@ -124,6 +124,7 @@ func newFormsDrains() []*formsDrain {
 		newFormsDrain(refs.RefsFormsOwed),
 		// kept for one release: decisions-ref-repair
 		newFormsDrain(refs.RefsDecisionsFormsOwed),
+		// kept for one release: store-forms-ref-repair
 		newFormsDrain(refs.RefsStoreFormsOwed),
 		// kept for one release: decisions-ref-repair
 		seed,

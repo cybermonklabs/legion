@@ -23,6 +23,7 @@
 --
 -- Its own migration: it creates a table and its index and takes no existing table's lock, and the
 -- migration after it holds one table's own (20261117025900's precedent).
+-- kept for one release: store-forms-ref-repair
 create table refs_store_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),
   id uuid not null,
