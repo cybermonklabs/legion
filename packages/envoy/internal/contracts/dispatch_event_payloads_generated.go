@@ -13143,6 +13143,13 @@ const DispatchEventPayloadsSchemaJSON = `{
         },
         "proven_sessions": {
           "type": "boolean"
+        },
+        "rank_order": {
+          "enum": [
+            "priority_first",
+            "board_rank_alone"
+          ],
+          "type": "string"
         }
       },
       "required": [
