@@ -258,14 +258,18 @@ func (r *seedRun) initialFills(ctx context.Context, documents *docs.Service) (in
 			}
 			return before, nil
 		}},
-		{"textversions.FillToHorizon", func(ctx context.Context) (int64, error) {
+		{"textversions.FillToHorizon (unpaced)", func(ctx context.Context) (int64, error) {
 			// The events the keyword fill read: its cursor before and after.
 			const cursor = `select coalesce((select event_id from search_text_versions_fill where id = 1), 0)`
 			var from, to int64
 			if err := pool.QueryRow(ctx, cursor).Scan(&from); err != nil {
 				return 0, fmt.Errorf("read the keyword fill's cursor: %w", err)
 			}
-			if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(pool)); err != nil {
+			// The seed owns the database and serves no reader from it, so the fill runs with no
+			// rest after a batch: the same batches and rows as FillToHorizon, whose rest after each
+			// batch, as long as the batch, keeps a serving process's fill to half of one backend's
+			// time.
+			if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(pool)); err != nil {
 				return 0, err
 			}
 			if err := pool.QueryRow(ctx, cursor).Scan(&to); err != nil {

@@ -802,7 +802,7 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	})
 
 	t.Run("the keyword fill starts every issue's first version at its issue.created", func(t *testing.T) {
-		// The seed runs the fill (textversions.FillToHorizon, initialFills), which reads the
+		// The seed runs the fill (textversions.FillToHorizonUnpaced, initialFills), which reads the
 		// seeded log to its newest event, as a server started on the database would. An issue
 		// whose log holds its create starts its first version there, from the event (body_from
 		// 'event'), naming version 1 of its primary document; one whose first event is another
@@ -1055,11 +1055,11 @@ var leftOut = []leftOutValue{
 	{table: "search_term_totals", column: "snapshot_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot", writer: "the related-terms build, the transaction snapshot (txids) it read"},
 	{table: "search_text_versions", column: "started_at", rows: startedByAServiceTimedEvent,
-		writer: "the keyword fill, which starts a version at the time of its event (textversions.FillToHorizon): an event whose created_at the events entries above leave out, which the document service's append or a live subject issue's create dated at its transaction's now()"},
+		writer: "the keyword fill, which starts a version at the time of its event (textversions.FillToHorizonUnpaced): an event whose created_at the events entries above leave out, which the document service's append or a live subject issue's create dated at its transaction's now()"},
 	{table: "search_text_versions_fill", column: "reach",
-		writer: "the keyword fill's reach, the moment through which it has read the event log whole, which each batch takes from the database's clock (textversions.FillToHorizon, advanceCursorQuery)"},
+		writer: "the keyword fill's reach, the moment through which it has read the event log whole, which each batch takes from the database's clock (textversions.FillToHorizonUnpaced, advanceCursorQuery)"},
 	{table: "search_text_versions_fill", column: "updated_at",
-		writer: "the keyword fill's batch, which writes the cursor row at its transaction's now() (textversions.FillToHorizon, advanceCursorQuery)"},
+		writer: "the keyword fill's batch, which writes the cursor row at its transaction's now() (textversions.FillToHorizonUnpaced, advanceCursorQuery)"},
 	{table: "text_trees", column: "created_at", writer: "the column's default, now()"},
 	{table: "user_threads", column: "read_through", rows: ofBlockAsk("thread_id"),
 		writer: "the Replies trigger on a block ask the settlement opens, at its transaction's now()"},

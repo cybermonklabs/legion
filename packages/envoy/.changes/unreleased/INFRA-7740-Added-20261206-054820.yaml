@@ -44,6 +44,7 @@ body: |-
   each pass and fill of its start, states its seconds, rows and milliseconds per row.
   A `--counts` seed runs the `document_search`, `session_titles` and `project_key` fills on the empty clone before its first write, so a server's start finds them done.
   Its comments and messages settle both reference re-index queues in their writes, so the forms drain and the block index tick find no text owed.
+  Its keyword fill runs through the new `textversions.FillToHorizonUnpaced`, which writes the rows of `textversions.FillToHorizon` with no rest after a batch, because the seed owns its database.
 time: 2026-12-06T05:48:20Z
 custom:
   Issue: INFRA-7740

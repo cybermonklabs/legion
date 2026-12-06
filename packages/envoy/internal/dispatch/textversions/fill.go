@@ -82,8 +82,22 @@ func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon
 	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
 }
 
+// FillToHorizonUnpaced is FillToHorizon with no rest after a batch, for a process that owns the
+// database it fills: the seed of a shape (cmd/dispatch-seed), which settles every finite fill a
+// server starts on stored data. It writes the same batches, reads the horizon as FillToHorizon
+// does, and writes the same rows, each batch as soon as the batch before it commits.
+//
+// FillToHorizon rests after each batch for as long as the batch ran (filler.rest), so that the
+// fill of a process that serves readers takes at most half of one backend's time. A seed serves no
+// reader from the database while it fills it, so the rest only delays it: the keyword fill of a
+// production-10x seed took 1,679 s, and each of its rests was as long as the batch before it.
+func FillToHorizonUnpaced(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
+	return newUnpacedFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
+}
+
 // txBeginner is what the fill needs of a pool: transactions. *store.Pool, the shared pool
-// FillToHorizon writes through, and *pgxpool.Pool, a lease pool's reservation, both satisfy it.
+// FillToHorizon and FillToHorizonUnpaced write through, and *pgxpool.Pool, a lease pool's
+// reservation, both satisfy it.
 type txBeginner interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
@@ -106,7 +120,8 @@ type filler struct {
 	// the pass with it.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
-	// takes at most half of one backend's time: clock.Sleep, which a test replaces.
+	// takes at most half of one backend's time: clock.Sleep, which newUnpacedFiller and a test
+	// replace.
 	rest func(ctx context.Context, d time.Duration) error
 	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
 	maxEvents int
@@ -147,6 +162,15 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		reachMargin: reachMargin,
 		rules:       &currentRules,
 	}
+}
+
+// newUnpacedFiller is newFiller with no rest after a batch (FillToHorizonUnpaced): its rest waits
+// for nothing on c, and answers ctx's error once ctx has ended, so a fill whose ctx ended stops
+// before its next batch, as a fill whose rest ctx ended does.
+func newUnpacedFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration) *filler {
+	fill := newFiller(pool, horizon, c, reachMargin)
+	fill.rest = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	return fill
 }
 
 // toHorizon runs passes until one leaves no id an observation saw above the horizon it read: a
