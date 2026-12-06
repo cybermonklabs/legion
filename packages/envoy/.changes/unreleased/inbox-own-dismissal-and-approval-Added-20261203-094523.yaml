@@ -4,6 +4,7 @@ body: |-
   A later reply from somebody else brings it back unread.
   The Inbox and Dismissed reads show the approval state of each issue's documents.
   A list row can disappear sooner when its form stays held in the reading pane or reading view.
+  After an own Answer from the reading view and Back to the Inbox list, the focus moves to the next row and no longer falls to the page.
   Browser checks move the pointer away from links before the next unrelated input.
 time: 2026-12-03T09:45:23Z
 custom:

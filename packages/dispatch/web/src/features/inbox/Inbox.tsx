@@ -166,7 +166,12 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
+import {
+  InboxOwnSendContext,
+  landWhereRowStood,
+  placeAmongRows,
+  useInboxOwnSend,
+} from "./own-send-landing";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
@@ -1765,6 +1770,8 @@ function InboxBody({
     retained: paneSelection.retained,
     shownId: pane ? paneSelection.id : undefined,
     threads: threads.rows,
+    // Below 1280 px the reading view's scroller, as the page draws it when a form asks for it.
+    viewStop: () => (columns ? null : paneScroller()),
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
@@ -1947,6 +1954,10 @@ function InboxBody({
    *  `focusin` either, so the ref still names that row until the row hand-off notes the focus
    *  again. */
   const rowFocus = useRef<HTMLElement | null>(null);
+  /** Where the row `rowFocus` names stood among the list's rows when the document's `focusin`
+   *  below or the row hand-off last noted it (`placeAmongRows`), -1 where it names none: the
+   *  place the row hand-off lands by below 1280 px once a commit has taken that row away. */
+  const rowFocusPlace = useRef(-1);
   // The column shows another question, so the record is spent: the row it names belongs to a
   // question the reader has been carried off, whichever route carried them. Read after every
   // commit, as the selection's own settling is (`pane-selection.ts`), and dropped here rather
@@ -1988,9 +1999,11 @@ function InboxBody({
   // card's form hands the focus to the column's stop from its own (`useAnswerFormFocus`'s
   // `handOffFocus`), a stop that goes with the column. That focus is no reader leaving the
   // column, so the note stands for the column drawn next to hand the focus to its own stop. A
-  // form whose own Send from the reader has landed hands off nothing (`useSendFormRef`): the
-  // focus falls to the body, which raises no `focusin`, so the note stands the same way, and the
-  // column's hand-off below places the focus.
+  // form whose own Send from the reader has landed hands off nothing as it goes
+  // (`useSendFormRef`): the focus falls to the body, which raises no `focusin`, so the note
+  // stands the same way, and the column's hand-off below places the focus. Below 1280 px, where
+  // the commit that takes the open row off the list draws no view, the form hands the focus to
+  // the stop of the view drawn after that commit (`viewStop`).
   //
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
@@ -2003,6 +2016,7 @@ function InboxBody({
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
       rowFocus.current = rowAround(focused);
+      rowFocusPlace.current = placeAmongRows(listScroller.current, rowFocus.current);
       phoneBarFocus.current = null;
       if (focused instanceof HTMLElement && regionRef.current?.contains(focused)) {
         const matchingControl = PHONE_ITEM_CONTROLS.find((selector) => focused.matches(selector));
@@ -2193,19 +2207,23 @@ function InboxBody({
       stop.focus({ preventScroll: true });
     }
   });
-  // The hand-off of a list row beside the column that holds the reader's focus (`rowFocus`) and
-  // leaves because its own Send lets it follow the read (`ownSend.leaving`): at the read itself
+  // The hand-off of a list row that holds the reader's focus (`rowFocus`) and leaves because its
+  // own Send lets it follow the read (`ownSend.leaving`). Beside the column: at the read itself
   // while the column shows that row and the Send is out, and at the read the write's answer
   // brings once it has answered, a row the list kept past a read included. The row takes the
   // focus with it to the body, and the column's own hand-off above reads no focus in the column,
   // the focus having been in the list. So the focus goes to the column's own focus stop, with no
   // scroll (`lostFocusStop`), as the focus an own Send from the column took does, and the
-  // column's hand-off carries it from there to the next question's stop. It decides once, at the
-  // commit that takes the row away, from what the row's own Send says in that commit. Where that
-  // commit draws no column, it keeps the decision (`rowGone`) for the commit that draws one and
-  // reads no own-Send mark there: the mark can go in between (`afterSelection`), as it does when
-  // the motion hold adopts a read after its read-back settled. A focus the reader has placed
-  // somewhere else by then is left there.
+  // column's hand-off carries it from there to the next question's stop. Below 1280 px, in the
+  // list the reader came back to from the row's reading view, the row goes once its write has
+  // answered and a read has left it out, and the focus goes where the row stood among the rows
+  // before that commit (`rowFocusPlace`): the next row's own stop, else the row before it, else
+  // the list's own stop (`landWhereRowStood`). Either decides once, at the commit that takes the
+  // row away, from what the row's own Send says in that commit. Where that commit draws no
+  // column, it keeps the decision (`rowGone`) for the commit that draws one and reads no own-Send
+  // mark there: the mark can go in between (`afterSelection`), as it does when the motion hold
+  // adopts a read after its read-back settled. A focus the reader has placed somewhere else by
+  // then is left there.
   /** The row the hand-off below found gone at a commit that drew no column yet, its own Send
    *  letting it leave: the decision that hand-off keeps for the commit that draws the column's
    *  focus stop. Null at every other commit. */
@@ -2215,19 +2233,22 @@ function InboxBody({
     const id = noted?.dataset.inboxRow;
     const leaves =
       noted?.isConnected === false &&
-      mode === "columns" &&
       id !== undefined &&
       (rowGone.current === noted || ownSend.leaving(id));
     rowGone.current = null;
-    if (leaves) {
+    const list = listScroller.current;
+    if (leaves && mode === "columns") {
       const stop = lostFocusStop();
       if (stop === undefined) {
         rowGone.current = noted;
         return;
       }
       stop?.focus({ preventScroll: true });
+    } else if (leaves && mode === "list" && list !== null && focusLost()) {
+      landWhereRowStood(list, rowFocusPlace.current, "rows");
     }
     rowFocus.current = rowAround(document.activeElement);
+    if (mode === "list") rowFocusPlace.current = placeAmongRows(list, rowFocus.current);
   });
   // A bar replacement can remove or hide its focused control without a focus event. Remember
   // the origin before the commit, then land only if no other control took focus in the meantime.

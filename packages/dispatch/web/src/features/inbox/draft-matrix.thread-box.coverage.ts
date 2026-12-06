@@ -451,7 +451,17 @@ export const coverage: readonly CoverageEntry[] = [
     "InboxBody | - | form | if (stop !== null && (paneSelection.id !== question || (question !== undefined && ownSend.leaving(question))))",
     { reason: REASONS[13] }
   ),
-  ...answers("InboxBody | - | form | if (leaves) return …", { reason: REASONS[13] }),
+  // The row hand-off reads the layout to choose where a focused row its own Send took away hands
+  // the focus: the column's stop beside the list, the row's place in the list below it. It draws
+  // nothing, so no box moves with it.
+  ...answers('InboxBody | - | form | if (leaves && mode === "columns") return …', {
+    reason: REASONS[13],
+  }),
+  ...answers(
+    'InboxBody | - | form | if (leaves && mode === "list" && list !== null && focusLost())',
+    { reason: REASONS[13] }
+  ),
+  ...answers('InboxBody | - | form | if (mode === "list")', { reason: REASONS[13] }),
   ...answers(
     "InboxBody | - | form | if (keysOnShownRow && paneSelection.selectedNow.current === id)",
     {

@@ -47,6 +47,11 @@ interface InboxOwnSend {
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
+  /** Below 1280 px, the reading view's own focus stop as the page draws it now, where a form that
+   *  the reader's own Send took away with no row around it hands its focus (`landAfterOwnSend`);
+   *  null beside the list, whose column's own hand-off (`Inbox.tsx`) places that focus, and
+   *  wherever no view is drawn. Absent for a host that draws no reading view. */
+  readonly viewStop?: () => HTMLElement | null;
 }
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
@@ -149,6 +154,7 @@ export function useInboxOwnSend({
   retained,
   shownId,
   threads,
+  viewStop,
 }: {
   inInbox: (id: string) => boolean;
   presented: RefObject<readonly PlacedRow[]>;
@@ -158,6 +164,8 @@ export function useInboxOwnSend({
   retained: () => InboxListRow | undefined;
   shownId: string | undefined;
   threads: readonly InboxListRow[];
+  /** The host's `InboxOwnSend.viewStop`. */
+  viewStop?: () => HTMLElement | null;
 }) {
   const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
   const sentHere = useRef(new Map<string, SendMark>());
@@ -347,6 +355,7 @@ export function useInboxOwnSend({
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
+        viewStop,
       };
     },
     // Give the selection one commit to attribute the departed row to the write before dropping
@@ -367,16 +376,59 @@ export function useInboxOwnSend({
   };
 }
 
-/** Use the list's old ordinal to find the row after the commit. A form in the reading column is
- * the column's own hand-off's (`Inbox.tsx`). A focus already placed elsewhere is never taken
- * back. */
-function landAfterOwnSend(form: HTMLElement, oldOrdinal: number | undefined): void {
+/** Where `row` stands among the rows of `list`, the place `landWhereRowStood` lands by: -1 where
+ *  either is missing or `list` holds no such row. */
+export function placeAmongRows(list: Element | null, row: Element | null): number {
+  return list === null || row === null ? -1 : [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
+}
+
+/** Lands the focus that a row of `list` took away with it, with no scroll, by the row's place
+ *  among the list's rows before the commit that took it (`ordinal`): on the row now at that place,
+ *  else on each row before it, walking back, the first the reader can see taking it, else on the
+ *  list's own stop. A focus on a row itself lands on such a row's own stop (`rows`): the Inbox's
+ *  hand-off of a focused short row its own Send took away below 1280 px (`Inbox.tsx`). A focus
+ *  in a row's form lands on such a row's controls that take no typed text (`controls`): the first
+ *  of the row at the place, else the last of each row before it (`landAfterOwnSend`). */
+export function landWhereRowStood(
+  list: HTMLElement,
+  ordinal: number,
+  stops: "controls" | "rows"
+): void {
+  const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+  const next = remaining[ordinal];
+  const earlier = remaining.slice(0, ordinal).reverse();
+  const candidates = (next === undefined ? earlier : [next, ...earlier]).flatMap((candidate) => {
+    if (stops === "rows") return [candidate];
+    const controls = focusableIn(candidate).filter((control) => !takesText(control));
+    return candidate === next ? controls : controls.reverse();
+  });
+  if (!landFirstInSight(candidates)) focusOwnStop(list);
+}
+
+/** Lands, once the commit is in, the focus the reader's own Send took away with its form. A form
+ *  in a list's row hands it to its own row while that row stays, else where the row stood
+ *  (`landWhereRowStood`), by the list's old ordinal. A form with no row around it hands it to the
+ *  reading view's own stop as the page draws it then (`viewStop`): the commit that takes the open
+ *  row off the list below 1280 px draws no view, and the view of the row the selection is handed
+ *  on to is drawn in the same task. Beside the list the column's own hand-off (`Inbox.tsx`)
+ *  places it, and `viewStop` answers null. A focus already placed elsewhere is never taken back. */
+function landAfterOwnSend(
+  form: HTMLElement,
+  oldOrdinal: number | undefined,
+  viewStop: (() => HTMLElement | null) | undefined
+): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
-  const list = row?.closest<HTMLElement>(`[${LIST_ATTRIBUTE}]`);
-  if (row === null || list == null) return;
-  const ordinal = oldOrdinal ?? [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
+  if (row === null) {
+    queueMicrotask(() => {
+      if (focusLost()) viewStop?.()?.focus({ preventScroll: true });
+    });
+    return;
+  }
+  const list = row.closest<HTMLElement>(`[${LIST_ATTRIBUTE}]`);
+  if (list === null) return;
+  const ordinal = oldOrdinal ?? placeAmongRows(list, row);
   const own = form.parentElement?.closest<HTMLElement>("[tabindex]");
   queueMicrotask(() => {
     if (!focusLost()) return;
@@ -384,17 +436,7 @@ function landAfterOwnSend(form: HTMLElement, oldOrdinal: number | undefined): vo
       own?.focus({ preventScroll: true });
       return;
     }
-    if (!list.isConnected) return;
-    const remaining = [...list.querySelectorAll(ROW_SELECTOR)];
-    const next = remaining[ordinal];
-    const earlier = remaining.slice(0, ordinal).reverse();
-    const candidates = [...(next === undefined ? earlier : [next, ...earlier])].flatMap(
-      (candidate) => {
-        const controls = focusableIn(candidate).filter((control) => !takesText(control));
-        return candidate === next ? controls : controls.reverse();
-      }
-    );
-    if (!landFirstInSight(candidates)) focusOwnStop(list);
+    if (list.isConnected) landWhereRowStood(list, ordinal, "controls");
   });
 }
 
@@ -416,7 +458,7 @@ export function useSendFormRef({
     const row = form.closest(ROW_SELECTOR);
     if (row === null) return;
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);
-    if (list !== null) ordinal.current = [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
+    if (list !== null) ordinal.current = placeAmongRows(list, row);
   });
   const latest = useRef({ host, onAttach, onOtherRemoval });
   latest.current = { host, onAttach, onOtherRemoval };
@@ -427,7 +469,7 @@ export function useSendFormRef({
     return () => {
       const { host, onOtherRemoval } = latest.current;
       if (host?.canLand(form)) {
-        landAfterOwnSend(form, ordinal.current);
+        landAfterOwnSend(form, ordinal.current, host.viewStop);
       } else {
         onOtherRemoval?.(form);
       }

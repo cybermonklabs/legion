@@ -38,8 +38,9 @@ interface AnswerFormFocusOptions {
  * Where the focus goes as the answer form of the ask body changes under it: the form, and the
  * form's callback ref, which the body puts on its `<form>`. A form that leaves after the reader's
  * own Inbox Send landed hands nothing to its ancestor (`useSendFormRef`): one in a list's row
- * lands the focus where its row stood, and one in the reading column places no focus itself,
- * since the column's own hand-off (`Inbox.tsx`) places it. The focus leaves any other
+ * lands the focus where its row stood, one in the reading view below 1280 px hands it to the
+ * view's own focus stop, and one in the reading column places no focus itself, since the
+ * column's own hand-off (`Inbox.tsx`) places it. The focus leaves any other
  * vanishing form for the nearest focusable ancestor, leaves a control that disables itself under
  * it the same way, and comes back to the pressed control after a refusal of the form.
  */
@@ -52,8 +53,9 @@ export function useAnswerFormFocus({
   // The form's callback ref (`useSendFormRef`). When the form leaves while a control inside it
   // has focus - the body swapping to its record once the ask is answered, or resolved elsewhere -
   // its cleanup runs without any event: after the reader's own Inbox send landed, a form in a
-  // list's row lands the focus where its row stood (`own-send-landing.ts`), and a form in the
-  // reading column leaves the focus to the column's own hand-off (`Inbox.tsx`); any other
+  // list's row lands the focus where its row stood, a form in the reading view below 1280 px
+  // hands it to the view's own focus stop (`own-send-landing.ts`), and a form in the reading
+  // column leaves the focus to the column's own hand-off (`Inbox.tsx`); any other
   // removal runs the hand-off, which moves the focus to the form's nearest focusable ancestor,
   // the list layout's row or the reading column's focus stop, with no scroll (`handOffFocus`).
   // React detaches a ref before removing its node, so the form is still in the document when this
