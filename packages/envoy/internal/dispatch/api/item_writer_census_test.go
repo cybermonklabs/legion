@@ -260,19 +260,23 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
 	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
-// cursorFillException is why a boot fill's batch (store's cursorFill.batch) is on the census with
+// cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
-// the fill names at run time (cursorFill.table), which is the shape this scan cannot read
-// (unspelledTableWrites), and that table is priority_members_fill or issue_resolved_fill, no item
-// row. The batch's other write is the recompute (priority_members_recompute,
-// issue_resolved_recompute), which writes priority_members or issue_resolved, no item row either,
-// so there is no owner lock for the batch to take. The locks it takes are priority_members_lock,
-// the advisory lock both projections' triggers take, and its progress row's, for the length of
-// the batch.
+// the fill names at run time (CursorFill.table), which is the shape this scan cannot read
+// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill or
+// issue_resolved_fill, no item row. The batch's other writes are the fill's own statements over its
+// issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
+// fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
+// issue is gone, which write priority_members or issue_resolved, no item row either, so there is
+// no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
+// progress row's, for the length of the batch.
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
-	"(priority_members_fill or issue_resolved_fill), no item row, and the batch's other write is " +
-	"the recompute (priority_members_recompute, issue_resolved_recompute), which writes " +
-	"priority_members or issue_resolved, no item row either"
+	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
+	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
+	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
+	"batch's delete of the rows whose issue is gone), which write priority_members or " +
+	"issue_resolved, no item row either"
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
