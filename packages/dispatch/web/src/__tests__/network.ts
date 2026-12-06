@@ -97,6 +97,17 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
+  // The shell's Inbox number reads the count of the asks waiting on the reader wherever a person is
+  // signed in (`useInboxCount`, drawn by the sidebar and the compact header), the project page
+  // reads one project's count for its Blocked on you pill (`ProjectPage.tsx`), and the Agents page
+  // and a machine page read each session's counts (`sessionAskCountsQuery`), so every test that
+  // renders the shell or one of those pages for a person makes these reads without being about
+  // counts. The answers are the server's own for a reader nothing waits on and no session that
+  // wrote an open ask, which draw no number. A test that asserts a count answers the route itself,
+  // or spies the `api` method that reads it.
+  http.get("/api/v1/me/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   // The base an upload names: before it posts a markdown file, the Upload control reads the
   // token of the document the owner already holds under that name

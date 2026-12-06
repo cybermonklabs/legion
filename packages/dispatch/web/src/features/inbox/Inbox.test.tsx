@@ -6827,6 +6827,8 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
+  // The reader's ask counts, which the Inbox number reads (`useInboxCount`).
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
     served = [second];
     return {
@@ -6839,6 +6841,8 @@ test("the reader's own answer takes its row off the list and selects the next on
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
+    const countReads = getAsksWaitingCount.mock.calls.length;
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
@@ -6848,10 +6852,14 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
+    // The answer, once it settles, reads the counts again: they hold no row it could take out,
+    // so the Inbox number moves on its answer as well as on its event (dispatch://INFRA-8052).
+    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
   } finally {
     unmount();
     narrow();
     answerAsk.mockRestore();
+    getAsksWaitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -6876,10 +6884,13 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const { unmount } = renderInbox();
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
+    const countReads = getAsksWaitingCount.mock.calls.length;
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
@@ -6911,6 +6922,8 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
+    // A refused answer has settled too, and reads the reader's ask counts again.
+    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
 
     // The server records the same answer on the card's own Retry: that is when the row leaves
     // and the next visible row in list order is selected.
@@ -6935,6 +6948,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     unmount();
     narrow();
     answerAsk.mockRestore();
+    getAsksWaitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

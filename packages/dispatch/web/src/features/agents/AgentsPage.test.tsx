@@ -40,12 +40,12 @@ import type {
   Agent,
   BroadcastCreated,
   CreateBroadcastInput,
-  InboxRow,
   IssueSummary,
   Message,
   MessageDelivery,
   MessageDeliveryMode,
   MessageRead,
+  SessionAskCount,
   UserAgentState,
   UserAgentStates,
 } from "../../api/types";
@@ -113,14 +113,14 @@ async function refuseBroadcast(): Promise<never> {
 const recentAttemptAt = new Date(Date.now() - 60_000).toISOString();
 
 /**
- * When the row running now began, which the sessions and asks below count back from. The page
+ * When the row running now began, which the sessions below count back from. The page
  * groups a session by its own clock as it draws (`agentGroup`: Active is Dispatch activity inside
  * two minutes), so a fixture dated once, as this file loads, ages while the file runs: a loaded
  * run reaches some rows more than a minute in, where the Planner's activity "a minute ago" is
- * past two minutes and the Planner reads as Idle. So each row dates them again: `agents` here,
- * and `inbox` in a hook of its own beside it, which runs after this one. A time whose reading a
- * row asserts to the minute - a `seen` label, or the two minutes that keep a session Active - is
- * dated with `ago` as the row builds it instead, as `staleAgent` and `deployerAgent` are.
+ * past two minutes and the Planner reads as Idle. So each row dates them again (`agents` here). A
+ * time whose reading a row asserts to the minute - a `seen` label, or the two minutes that keep a
+ * session Active - is dated with `ago` as the row builds it instead, as `staleAgent` and
+ * `deployerAgent` are.
  */
 let now: number;
 let agents: ReturnType<typeof datedAgents>;
@@ -170,52 +170,19 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
   return { agents: listed, current: true, refilling: false };
 }
 
-// The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
-// on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
-// on whose issue is theirs.
-let inbox: InboxRow[];
-beforeEach(() => {
-  inbox = [1, 2].map((number) => ({
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "planner-session", kind: "session" },
-    block_id: null,
-    created_at: new Date(now - 60_000).toISOString(),
-    edited_at: null,
-    id: `ask-${number}`,
-    issue: { assignee: "alice", key: "CORE-1", title: "Core work" },
-    issue_key: "CORE-1",
-    waiting_on_person: "alice",
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: number,
-    options: [],
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
-    snoozed_until: null,
-    question: "What should happen next?",
-    state: "open",
-    waiting_on: "human",
-    urgency: "med",
-  }));
-});
+// The signed-in reader is `alice`, and a card's first number is their own work: the by-session
+// count read answers that both of the Planner's open asks, on CORE-1, wait on her.
+const PLANNER_COUNTS: SessionAskCount = {
+  issue_keys: ["CORE-1"],
+  session_id: "planner-session",
+  waiting_on_agent: 0,
+  waiting_on_you: 2,
+};
+
+/** A session's counts with one open ask waiting on the reader, on CORE-1. */
+function oneAskFor(sessionId: string): SessionAskCount {
+  return { issue_keys: ["CORE-1"], session_id: sessionId, waiting_on_agent: 0, waiting_on_you: 1 };
+}
 
 function message(body: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -251,7 +218,7 @@ function storedState(queryClient: QueryClient, session: string): UserAgentState 
 
 function renderAgents({
   agentState = {},
-  inboxRows = inbox,
+  sessions = [PLANNER_COUNTS],
   initialEntry = "/agents",
   listedAgents = agents,
   issues = [],
@@ -259,8 +226,10 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
-  /** The inbox read's answer, or a promise a test resolves itself to hold that read out. */
-  inboxRows?: InboxRow[] | Promise<InboxRow[]>;
+  /** What the by-session count read answers for each session, or a promise a test resolves
+   *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
+   *  which fails the row. */
+  sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }>;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
@@ -273,7 +242,9 @@ function renderAgents({
     kind: "user",
     login: "alice",
   });
-  const getInbox = spyOn(api, "getInbox").mockReturnValue(Promise.resolve(inboxRows));
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
+    Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
+  );
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listedAgents);
   // The states of the sessions a page draws, as the same listener answers them: the rows of what
   // the full list answers now (`page.listAgents`), so a case that changes or fails that answer
@@ -390,7 +361,7 @@ function renderAgents({
     createMessageDelivery,
     createMessage,
     getBroadcast,
-    getInbox,
+    getSessionAskCounts,
     getMyAgentState,
     /** Holds every agent-state read from here on, and answers the function that lets them go:
      *  it answers each with the state as it stands then, inside an awaited `act`, since each
@@ -430,7 +401,7 @@ function renderAgents({
       listAgentMessages.mockRestore();
       listAgents.mockRestore();
       listAgentStates.mockRestore();
-      getInbox.mockRestore();
+      getSessionAskCounts.mockRestore();
       whoAmI.mockRestore();
     },
     view,
@@ -515,8 +486,8 @@ test("Agents lists live session activity and capability-aware actions", async ()
     await screen.findByRole("heading", { name: "Agents" });
     const pageRegion = screen.getByRole("region", { name: "Agents" });
     expect(within(pageRegion).getByText("Planner", { exact: true })).toBeTruthy();
-    // The pill counts the inbox, which is a read of its own: the heading is on the page as soon
-    // as the session list lands, a render or more before the questions the pill counts.
+    // The pill counts the by-session read, which is a read of its own: the heading is on the page
+    // as soon as the session list lands, a render or more before the counts the pill draws.
     expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
     // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
@@ -690,43 +661,28 @@ test("Agents collapses every card by default and expands each one independently"
 });
 
 test("Agents counts a card's two numbers in their own right: the reader's own, and the session's", async () => {
-  // Planner: both of its open asks wait on the reader, on their own issue. Builder: six open
-  // asks - two the reader's, one on Bob's issue, one of the reader's they snoozed, and two whose
-  // next move is Builder's, one of them snoozed too. Reviewer: nothing open.
+  // The by-session count read answers each session's two numbers, by the rules the shared table
+  // holds the server to (`inbox-counts.test.ts`). Planner: both of its open asks wait on the
+  // reader. Builder: six open asks - two waiting on the reader, and two whose next move is
+  // Builder's, one of them one the reader snoozed (a question on Bob's issue and one the reader
+  // snoozed are in neither of its numbers). Reviewer: in no entry, since it wrote no open ask.
   const builder: Agent = {
     ...agents[0],
     open_asks: 6,
     session_id: "builder-session",
     title: "Builder",
   };
-  const builderAsk = (overrides: Partial<InboxRow>): InboxRow => ({
-    ...inbox[0],
-    author: { id: "builder-session", kind: "session" },
-    ...overrides,
-  });
   const page = renderAgents({
-    inboxRows: [
-      ...inbox,
-      builderAsk({ id: "builder-mine-1" }),
-      builderAsk({ id: "builder-mine-2" }),
-      builderAsk({
-        id: "builder-bobs",
-        issue: { assignee: "bob", key: "CORE-2", title: "Bob's work" },
-        issue_key: "CORE-2",
-        waiting_on_person: "bob",
-      }),
-      builderAsk({
-        id: "builder-snoozed",
-        snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
-      }),
-      builderAsk({ id: "builder-agents", waiting_on: "agent" }),
-      builderAsk({
-        id: "builder-agents-snoozed",
-        snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
-        waiting_on: "agent",
-      }),
-    ],
     listedAgents: [...agents, builder],
+    sessions: [
+      {
+        issue_keys: ["CORE-1", "CORE-2"],
+        session_id: "builder-session",
+        waiting_on_agent: 2,
+        waiting_on_you: 2,
+      },
+      PLANNER_COUNTS,
+    ],
   });
 
   try {
@@ -738,10 +694,10 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
-    // Bob's question is in neither number, and neither is the reader's own that they snoozed -
-    // which is what subtracting from `open_asks` used to charge to the agent. A snooze is the
-    // reader deferring a question, not a change of whose move it is, so the snoozed agent-turn
-    // question IS this session's second number, reached by opening `Later` in the list it links.
+    // Builder's two numbers are the read's two fields, each counted in its own right rather than
+    // as what is left of `open_asks`, which is what subtracting used to charge to the agent. The
+    // second number links to the list with the filter cleared, which holds every question it
+    // counted, the snoozed one under `Later`.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
@@ -760,6 +716,8 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(
       within(reviewer).queryByText(/^(Needs you|Waiting on agent|Open asks)/)
     ).not.toBeInTheDocument();
+    // The page asked the one read for these, and no Inbox.
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1305,10 +1263,7 @@ test("Agents lists a session with an open ask under Needs you alone, however lon
     last_seen: now - 2 * 60 * 60_000,
   };
   const page = renderAgents({
-    inboxRows: [
-      ...inbox,
-      { ...inbox[0], author: { id: "stale-session", kind: "session" }, id: "ask-stale" },
-    ],
+    sessions: [PLANNER_COUNTS, oneAskFor("stale-session")],
     listedAgents: [...agents, silentForHours],
   });
 
@@ -4586,7 +4541,7 @@ test("the header checkbox selects a row a collapsed group hides, and the group s
     session_id: "silent-session",
     title: "Silent",
   };
-  const page = renderAgents({ inboxRows: [], listedAgents: [planner, silent] });
+  const page = renderAgents({ listedAgents: [planner, silent], sessions: [] });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4667,7 +4622,7 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
   // The session's own question waits on the reader, so it is under Needs you before the reply
   // arrives and after it: the group holding it does not change under the hidden row.
   const page = renderAgents({
-    inboxRows: [{ ...inbox[0], author: { id: "stale-session", kind: "session" }, id: "ask-stale" }],
+    sessions: [oneAskFor("stale-session")],
     listedAgents: [staleAgent(), ...agents],
     messages: [asked],
   });
@@ -6336,17 +6291,17 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
-// F2 item 3: the grouping, the group headings' counts and the row pills read `inbox.data ?? []`
-// and the agent state `?? {}`, so a page whose agents had answered counted every session as
-// needing nothing. A heading says how many rows it holds only once the reads that place a row
+// F2 item 3: the grouping, the group headings' counts and the row pills read the session counts
+// `?? []` and the agent state `?? {}`, so a page whose agents had answered counted every session
+// as needing nothing. A heading says how many rows it holds only once the reads that place a row
 // in its group have answered.
 test("a group heading draws no count until the reads that place a row in its group answer", async () => {
-  const held = Promise.withResolvers<InboxRow[]>();
-  const page = renderAgents({ inboxRows: held.promise });
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ sessions: held.promise });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
-    // The rows are listed: the agents read answered, and it is the inbox that is out.
+    // The rows are listed: the agents read answered, and it is the session counts that are out.
     await within(region).findByRole("heading", { level: 2, name: "Planner" });
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();
@@ -6356,7 +6311,7 @@ test("a group heading draws no count until the reads that place a row in its gro
       ).toBeNull();
     }
 
-    held.resolve(inbox);
+    held.resolve({ sessions: [PLANNER_COUNTS] });
     await waitFor(() => expect(screen.getByTestId("agents-group-count-needs-you")).toBeDefined());
     expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
   } finally {
@@ -6374,7 +6329,7 @@ test("an agent's session ending under the focus hands it to no other agent's row
   const [alpha, bravo, charlie] = ["Alpha", "Bravo", "Charlie"].map((title) =>
     session({ last_seen: Date.now(), session_id: `${title.toLowerCase()}-session`, title })
   ) as [Agent, Agent, Agent];
-  const page = renderAgents({ inboxRows: [], listedAgents: [alpha, bravo, charlie] });
+  const page = renderAgents({ listedAgents: [alpha, bravo, charlie], sessions: [] });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });

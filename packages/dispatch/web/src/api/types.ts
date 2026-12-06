@@ -272,6 +272,7 @@ export type {
   SearchResult,
   SearchResultKind,
   SearchResultsPage,
+  SessionAskCount,
   StateResponse,
   StatusChangeAnswer,
   StatusChangeEntry,

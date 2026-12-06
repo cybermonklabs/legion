@@ -2,10 +2,12 @@ import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/agent-states";
+import { answerRequests } from "../../__tests__/network";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -89,7 +91,6 @@ function renderRail({
 } = {}): { putAgentState: Mock<typeof api.putAgentState>; queryClient: QueryClient } {
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
     // The rail reads the two fault counts on every page; this deployment has written no
     // priority, so its entry carries no number and these rows are about the agents alone.
@@ -278,4 +279,24 @@ test("a move between pinned agents from the rail replaces the address, and one f
   expect(screen.getByTestId("address").textContent).toBe(`/agents/${TESTER}/live`);
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(screen.getByTestId("address").textContent).toBe("/");
+});
+
+// R2 of dispatch://INFRA-8052: the rail's Inbox number comes from the count read, beside the
+// credential requests and the unread threads, and the rail reads no Inbox on any page. The
+// Inbox's route is answered here only to count a read, which fails the row.
+test("the rail draws the Inbox number from the count read and reads no Inbox", async () => {
+  const inboxReads: string[] = [];
+  answerRequests(
+    http.get("/api/v1/me/asks/waiting-count", () => Response.json({ count: 3 })),
+    http.get("/api/v1/inbox", ({ request }) => {
+      inboxReads.push(request.url);
+      return Response.json([]);
+    })
+  );
+  renderRail();
+
+  await waitFor(() =>
+    expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox3")
+  );
+  expect(inboxReads).toEqual([]);
 });

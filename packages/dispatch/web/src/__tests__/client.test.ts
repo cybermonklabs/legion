@@ -1179,7 +1179,10 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.search("astrolabe");
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
-  await api.getInbox("CORE");
+  await api.getInbox();
+  await api.getAsksWaitingCount();
+  await api.getProjectAsksWaitingCount("CORE");
+  await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
@@ -1253,7 +1256,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/search?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
-    ["GET", "/api/v1/inbox?project=CORE"],
+    ["GET", "/api/v1/inbox"],
+    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
+    ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],

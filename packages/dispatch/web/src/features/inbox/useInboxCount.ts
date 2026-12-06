@@ -1,8 +1,10 @@
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 
-import { myRepliesCountQuery } from "../../api/queries";
+import { asksWaitingCountQuery, myRepliesCountQuery } from "../../api/queries";
+import type { CredentialPendingRow } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { useNeedsYouCount } from "./BlockedOnYou";
+import { useCredentialRequests } from "../credentials/pending";
 
 /** How many of the Inbox's thread rows are unread: the `total` of
  *  `GET /api/v1/me/replies?kind=reply,agent&limit=1`, which the sidebar's and the compact
@@ -14,15 +16,37 @@ export function useUnreadThreadCount(): number | undefined {
   return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman() }).data;
 }
 
+/** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the
+ *  count read's answer, by `waitingOnYou`'s rule), the credential requests they may still decide
+ *  (`awaitsDecision`: an expired one is listed until somebody dismisses it, but waits on nobody),
+ *  and the threads they have not read (`unread`). It is `needsYou(…).count` over the same Inbox
+ *  plus the unread threads, which `inbox-counts.test.ts` holds over the table of cases the
+ *  server's count read is held to. */
+export function inboxNumber(
+  waiting: number,
+  credentialRequests: readonly Pick<CredentialPendingRow, "state">[],
+  unread: number
+): number {
+  return waiting + credentialRequests.filter(awaitsDecision).length + unread;
+}
+
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
- *  compact header's link: the work waiting on the reader (open asks whose turn is theirs and
- *  every pending credential request) plus the threads they have not read, both kinds of row
- *  being in the one list now. Each site draws its own badge; the number is this one. It is
- *  undefined while any read it adds up has not answered or has failed (`useNeedsYouCount`,
- *  `useUnreadThreadCount`), and a site then draws the entry without a number: a sum that
- *  counted an unread list as empty would be a number that is not the reader's. */
+ *  compact header's link (`inboxNumber`). Its three parts come from three reads, none of them the
+ *  Inbox's own: the count of asks waiting on the reader (`asksWaitingCountQuery`, asked only for a
+ *  person, whose sign-in holds the scope it needs), the credential list the shell already polls
+ *  (`useCredentialRequests`), and the unread threads (`useUnreadThreadCount`). Each site draws its
+ *  own badge; the number is this one. It is undefined while any of the three has not answered or
+ *  its first read failed, and a site then draws the entry without a number: a sum that counted an
+ *  unread list as empty would be a number that is not the reader's. A read that answered once
+ *  keeps its answer through a later refresh that fails. A snooze that ends moves the number at
+ *  the next count read, not at its moment: the server applies its own clock when it is read. */
 export function useInboxCount(): number | undefined {
-  const waiting = useNeedsYouCount();
+  const human = useIsHuman();
+  const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human }).data;
+  const credentials = useCredentialRequests();
   const unread = useUnreadThreadCount();
-  return waiting === undefined || unread === undefined ? undefined : waiting + unread;
+  if (waiting === undefined || credentials.status !== "listed" || unread === undefined) {
+    return undefined;
+  }
+  return inboxNumber(waiting, credentials.requests, unread);
 }

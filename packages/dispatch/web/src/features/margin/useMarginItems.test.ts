@@ -15,11 +15,13 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
+  AskWithTrees,
   Comment,
   CommentWithTrees,
   Decision,
   DecisionLink,
   DispatchEvent,
+  IssueAskRow,
   IssueDecisions,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -27,6 +29,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
+  type MarginOwner,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
@@ -443,7 +446,6 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([
     documentComment,
   ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -467,11 +469,197 @@ test("a document owner loads asks and comments from the artifact routes, hides p
     expect(getMyState).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getInbox.mockRestore();
     getMyState.mockRestore();
     listArtifactAsks.mockRestore();
     listArtifactComments.mockRestore();
   }
+});
+
+/** An open ask of a project document, as its own list answers it: no newest reply rides it. */
+function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTrees {
+  return {
+    anchor: null,
+    answer: null,
+    artifact_id: "artifact-1",
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: "2026-09-09T09:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: null,
+    kind: "question",
+    multiple: false,
+    opened_event_id: 1,
+    options: [],
+    question: `Question ${id}?`,
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+    ...fields,
+  };
+}
+
+/** An open ask of CORE-1, as the issue's own list answers it, with its thread's newest reply. */
+function issueAskRow(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
+  return {
+    ...documentAsk(id),
+    artifact_id: null,
+    issue_key: "CORE-1",
+    last_reply: null,
+    ...fields,
+  };
+}
+
+const ISSUE_OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
+const DOCUMENT_OWNER: MarginOwner = {
+  artifactId: "artifact-1",
+  kind: "document",
+  project: "CORE",
+  slug: "design-notes",
+};
+
+function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): ReactNode {
+  const { asksPending, needsYou } = useMarginItems(
+    owner,
+    "comments",
+    owner.kind === "issue" ? artifact : { ...artifact, issue_key: null, slug: "design-notes" },
+    new Map(),
+    new Map(),
+    undefined,
+    { issueClosed: closed }
+  );
+  return createElement(
+    "output",
+    { "aria-label": "Open asks" },
+    asksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
+  );
+}
+
+/**
+ * The margin's open asks, by id in the order its "Needs you" cards are drawn, for `owner` whose own
+ * ask list answers `asks` and whose comment list answers `comments`. The Inbox read is spied
+ * through, so a call to it reaches the network, which fails the row, and is counted besides.
+ */
+async function openAsksOf(
+  owner: MarginOwner,
+  asks: readonly (AskWithTrees | IssueAskRow)[],
+  { closed, comments = [] }: { closed?: boolean; comments?: Comment[] } = {}
+): Promise<string> {
+  const getInbox = spyOn(api, "getInbox");
+  const spies = [
+    getInbox,
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    owner.kind === "issue"
+      ? spyOn(api, "listIssueAsks").mockResolvedValue(asks as IssueAskRow[])
+      : spyOn(api, "listArtifactAsks").mockResolvedValue([...asks]),
+    owner.kind === "issue"
+      ? spyOn(api, "listComments").mockResolvedValue(comments)
+      : spyOn(api, "listArtifactComments").mockResolvedValue(comments),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(OpenAsks, { closed, owner })
+      )
+    )
+  );
+  try {
+    const output = () => screen.getByLabelText("Open asks").textContent ?? "";
+    await waitFor(() => expect(output()).not.toBe("pending"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(getInbox).not.toHaveBeenCalled();
+    return output();
+  } finally {
+    view.unmount();
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+// R2 of dispatch://INFRA-8052: the margin shows today's open asks from its owner's own list, which
+// it reads already, and reads no Inbox. The Inbox listed every open ask of an open issue, wherever
+// it is anchored.
+test("an open issue's margin lists its unanchored open ask and one anchored to another document, from its own list", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored", { created_at: "2026-09-09T09:00:00Z" }),
+    issueAskRow("ask-elsewhere", {
+      anchor: anchorOn("artifact-2"),
+      created_at: "2026-09-09T08:00:00Z",
+    }),
+    issueAskRow("ask-answered", { anchor: anchorOn(artifact.id), state: "answered" }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-unanchored ask-elsewhere"
+  );
+});
+
+// The Inbox lists no ask of a closed issue, so a closed issue's margin showed only the open asks
+// anchored to the document it shows, which is what it still shows.
+test("a closed issue's margin lists only the open ask anchored to the visible document", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored"),
+    issueAskRow("ask-elsewhere", { anchor: anchorOn("artifact-2") }),
+    issueAskRow("ask-here", { anchor: anchorOn(artifact.id) }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: true })).toBe("ask-here");
+});
+
+test("a document's margin lists its open asks from the document's own list", async () => {
+  const asks = [
+    documentAsk("ask-open", { anchor: anchorOn("artifact-1"), created_at: "2026-09-09T10:00:00Z" }),
+    documentAsk("ask-whole-document", { created_at: "2026-09-09T09:00:00Z" }),
+    documentAsk("ask-answered", { state: "answered" }),
+  ];
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-open ask-whole-document");
+});
+
+// The Inbox's order within one issue, whose resolved priority all three share: the person's turn
+// first, then the newest activity, the thread's newest reply or else the asking. The issue's own
+// list is in the order they were asked, which is not it.
+test("three open asks of one issue keep the Inbox's order, not the order they were asked in", async () => {
+  const asks = [
+    issueAskRow("ask-oldest", { created_at: "2026-09-09T07:00:00Z" }),
+    issueAskRow("ask-replied", {
+      created_at: "2026-09-09T08:00:00Z",
+      last_reply: {
+        author: { id: "session-1", kind: "session" },
+        created_at: "2026-09-09T10:30:00Z",
+      },
+    }),
+    issueAskRow("ask-agent-turn", {
+      created_at: "2026-09-09T10:00:00Z",
+      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-09T11:00:00Z" },
+      waiting_on: "agent",
+    }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-replied ask-oldest ask-agent-turn"
+  );
+});
+
+// A document's own ask list carries no newest reply, but its comment list holds the replies to its
+// asks, from which the margin takes each ask's newest reply, as the Inbox's order reads it.
+test("a document's older open ask with a reply newer than a later ask's asking stays first", async () => {
+  const asks = [
+    documentAsk("ask-older", { created_at: "2026-09-09T08:00:00Z" }),
+    documentAsk("ask-later", { created_at: "2026-09-09T09:00:00Z" }),
+  ];
+  const reply = {
+    ...comment("reply-1", null, "2026-09-09T10:00:00Z"),
+    ask_id: "ask-older",
+    issue_key: null,
+  };
+  expect(await openAsksOf(DOCUMENT_OWNER, asks, { comments: [reply] })).toBe("ask-older ask-later");
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-later ask-older");
 });
 
 function ActionButtons() {

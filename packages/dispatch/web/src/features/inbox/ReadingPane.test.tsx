@@ -1152,7 +1152,9 @@ test("an approval of two documents answers the ask at the revision shown", async
     // The refresh's reads land before the stubs go, so none reaches the network.
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    // The reader's ask counts too: a settled answer reads them again (dispatch://INFRA-8052).
     const expected = [
+      ["me", "asks"],
       ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
@@ -1224,6 +1226,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     }).toEqual({ projectList: true, referenceCard: true });
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
+      ["me", "asks"],
       ["inbox"],
       ["projects"],
       projectList,
