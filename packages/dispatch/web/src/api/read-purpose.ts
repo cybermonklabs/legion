@@ -60,6 +60,10 @@
  *   Suspense fallback, the shell's skeleton - holds every scope open as it was mounted
  *   (`useReadScopeHold`), since a chunk can take longer than any wait: the commit that unmounts the
  *   placeholder mounts what it stood for, whose reads then join the scope the placeholder held.
+ *   A document's editor holds them the same way from its mount until it has opened and its
+ *   text's first references have subscribed (`DocumentReferences`), since its socket, its code
+ *   and its build can take longer than any wait too; it lets them go there, where those reads
+ *   keep the scope open as any read does, and holds nothing through the rest of its life.
  * - The page-load scope starts its quiet wait only from its first read: no fetch can start before
  *   the page's first render, which reads who is signed in, however long the page's script takes
  *   to load after `main.tsx` opened the scope. A person's scope starts it as it opens, so a press
@@ -523,8 +527,10 @@ export function useNavigationReadScope(): void {
 
 /** Holds every scope open as the calling component mounts until it unmounts: for what the page
  *  shows while it waits for code or a read it needs first (a lazy route's Suspense fallback, the
- *  shell's skeleton), which can wait longer than the quiet wait. */
-export function useReadScopeHold(): void {
+ *  shell's skeleton), which can wait longer than the quiet wait. `held` false lets them go with
+ *  the component still drawn, for a wait that ends before it unmounts - an editor's opening
+ *  (`DocumentReferences`) - and true again holds the scopes open at that moment, if any. */
+export function useReadScopeHold(held = true): void {
   const client = useQueryClient();
-  useLayoutEffect(() => readPurposes.get(client)?.hold(), [client]);
+  useLayoutEffect(() => (held ? readPurposes.get(client)?.hold() : undefined), [client, held]);
 }

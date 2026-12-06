@@ -376,6 +376,9 @@ export function ProofDocument({
   // the document it is about.
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  /** Whether the server refused this admission's socket as outside the Proof schema: what the page
+   *  admits after it is its own read again, on its own timer, rather than the editor it opened. */
+  const [socketRefused, setSocketRefused] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
@@ -466,6 +469,15 @@ export function ProofDocument({
   const admissionHidesEditor =
     repairError !== undefined || rebuildError !== undefined || newerContent;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  // Whether the live editor is on its way for what the page shows (`DocumentReferences`): not
+  // once its load has failed (`failed`) or the server refused its socket, not while an admission
+  // holds it closed or its socket is down, and not while a past version is shown in its place,
+  // behind which its article stays mounted, hidden.
+  const liveEditorOpening =
+    version === undefined &&
+    admission === undefined &&
+    !socketRefused &&
+    (connection === "connecting" || connection === "connected");
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
@@ -812,6 +824,7 @@ export function ProofDocument({
     setConnection("connecting");
     setPending(undefined);
     setLoadError(undefined);
+    setSocketRefused(false);
     setAdmission(undefined);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
@@ -1032,6 +1045,7 @@ export function ProofDocument({
                 return;
               }
               teardown();
+              setSocketRefused(true);
               const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
               refusals += 1;
               if (delay === undefined) {
@@ -1439,7 +1453,7 @@ export function ProofDocument({
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
+        <DocumentReferences editor={editorHandle} opening={liveEditorOpening} source={textSource} />
         <DocumentRefPicker
           editor={editorHandle}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}

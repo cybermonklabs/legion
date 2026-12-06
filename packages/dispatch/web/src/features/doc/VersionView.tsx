@@ -269,8 +269,13 @@ export function VersionView({
         <div ref={root} />
         {/* The read-only editor paints the version itself and draws its references as
             decorations: why the renderer has no mount here is the reading list's
-            `document-version-body` (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
+            `document-version-body` (`DISPATCH_READING_SURFACES`). Its editor is on its way
+            unless its build has failed (`renderError`). */}
+        <DocumentReferences
+          editor={editorHandle}
+          opening={renderError === undefined}
+          source={textSource}
+        />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
           return (

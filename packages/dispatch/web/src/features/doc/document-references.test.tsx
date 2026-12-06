@@ -1,6 +1,6 @@
-import { beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -8,8 +8,8 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -18,10 +18,14 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { openPageLoadScope, READ_SCOPE_QUIET_MS, readerOf } from "../../api/read-purpose";
+import type { Agent, ArtifactText, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { shortForm } from "../refs/routes";
+import type { CreateEditor, EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
 
@@ -683,5 +687,292 @@ test("a click on a person in a document opens nothing and keeps the reader's pla
     expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
   } finally {
     view.unmount();
+  }
+});
+
+// The reads of the references an editor's text holds as it opens are the reads of the page that
+// mounted it, however long the editor takes to open (`DocumentReferences`): the scope open at the
+// mount stays open until the editor has read its text and the first reads of what it found have
+// subscribed, or it found nothing, and no longer, and an opening that ends any other way lets it
+// go. Each row opens the page-load scope, keeps the editor's opening going past the scope's quiet
+// wait on the fake clock, and reads what each read named itself on its request.
+
+/** The page's load: the page-load scope open on a fresh client, the reads the references below
+ *  make answered with what each request named itself kept by its path, and `probe`, which reads
+ *  an issue's summary as any mount does at that moment and answers what that read named. */
+function pageLoad() {
+  const named = new Map<string, string | null>();
+  const keep = (request: Request) => {
+    named.set(new URL(request.url).pathname, request.headers.get("Dispatch-Web-Read"));
+  };
+  answerRequests(
+    http.get("/api/v1/issues/:key/summary", ({ params, request }) => {
+      keep(request);
+      const key = String(params.key);
+      return Response.json(key === "CORE-1" ? summary : { ...referenced, key });
+    }),
+    http.get("/api/v1/references/questions", ({ request }) => {
+      keep(request);
+      return Response.json({
+        document: artifact.id,
+        questions: [{ ask: ask.id, block_id: "q2", reference: `dispatch://CORE-1/ask/${ask.id}` }],
+      });
+    }),
+    http.get("/api/v1/asks/:id", ({ request }) => {
+      keep(request);
+      return Response.json(askRead);
+    })
+  );
+  const queryClient = createQueryClient();
+  openPageLoadScope(queryClient);
+  const probe = async (key: string): Promise<string | null | undefined> => {
+    const path = `/api/v1/issues/${key}/summary`;
+    const stop = new QueryObserver(queryClient, {
+      queryFn: (context) => readerOf(context).getIssueSummary(key),
+      queryKey: ["scope probe", key],
+    }).subscribe(() => {});
+    try {
+      await waitFor(() => expect(named.has(path)).toBe(true));
+    } finally {
+      stop();
+    }
+    return named.get(path);
+  };
+  return { named, probe, queryClient };
+}
+
+/** `fake`, whose editors read `text` as the editor's own plugin reads what an editor holds: the
+ *  first `setReferences` reads the whole text and offers the distinct keys it found before it
+ *  returns, offering nothing for a text that cites nothing, and a later one offers again only a
+ *  set of keys that changed (`@legion/proof-editor`'s `reference-decorations.ts`). The first
+ *  reading takes `firstReadingMs` of the fake clock, as a long text's does: every timer of the
+ *  page due by then runs before it offers what it found. */
+function readingText(
+  fake: FakeDocumentRuntime,
+  text: string,
+  firstReadingMs = 0
+): FakeDocumentRuntime {
+  const createEditor: CreateEditor = async (root, options) => {
+    const handle = await fake.runtime.createEditor(root, options);
+    const draw = handle.setReferences.bind(handle);
+    let offered: string | undefined;
+    handle.setReferences = (references) => {
+      draw(references);
+      if (references === null) return;
+      const keys = [...new Set(references.scan(text).map(({ key }) => key))].sort();
+      if (offered === undefined) jest.advanceTimersByTime(firstReadingMs);
+      const changed = keys.join("\n") !== (offered ?? "");
+      offered = keys.join("\n");
+      if (changed) references.onKeys(plain(keys));
+    };
+    return handle;
+  };
+  return { ...fake, runtime: { ...fake.runtime, createEditor } };
+}
+
+test("an editor whose build and first reading outlast the quiet wait reads its first references and what they lead to as the page's load, and a later one in the background", async () => {
+  await warmMarkdownRenderer();
+  jest.useFakeTimers();
+  const { named, queryClient } = pageLoad();
+  const fake = fakeDocumentRuntime({ text: TEXT });
+  const letGo = fake.holdBuilds();
+  const { editors, sync, view } = renderProofDocument({
+    fake: readingText(fake, TEXT, READ_SCOPE_QUIET_MS * 2),
+    queryClient,
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    // The build holds its handle back past the quiet wait, long after the page's own reads have
+    // settled, and nothing the text cites has been read yet.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect([...named.keys()]).toEqual([]);
+    await act(async () => {
+      letGo();
+      await settle();
+    });
+
+    await waitFor(() =>
+      expect(drawnTitles(editors[0]?.references)).toEqual({
+        "#q2": "Which way round?",
+        "CORE-2": "CORE-2",
+        "dispatch://CORE-1/artifact/design": "design.md",
+      })
+    );
+    // The key's issue, the document's question map and the ask it names for `#q2`, and the issue
+    // holding the document the bare reference names.
+    expect(Object.fromEntries(named)).toEqual({
+      "/api/v1/asks/ask-1": "initial",
+      "/api/v1/issues/CORE-1/summary": "initial",
+      "/api/v1/issues/CORE-2/summary": "initial",
+      "/api/v1/references/questions": "initial",
+    });
+
+    // The editor has opened: the scope closes a quiet wait after those reads, and a reference the
+    // author writes now is read as any mount outside a scope is.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    act(() => {
+      editors[0]?.references?.onKeys(
+        plain(["#q2", "CORE-2", "CORE-3", "dispatch://CORE-1/artifact/design"])
+      );
+    });
+    await waitFor(() => expect(named.get("/api/v1/issues/CORE-3/summary")).toBe("background"));
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+test("an editor whose text cites nothing lets the page's scope go as it opens", async () => {
+  jest.useFakeTimers();
+  const { probe, queryClient } = pageLoad();
+  const fake = fakeDocumentRuntime();
+  const letGo = fake.holdBuilds();
+  const { editors, sync, view } = renderProofDocument({ fake: readingText(fake, ""), queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-10")).toBe("initial");
+    await act(async () => {
+      letGo();
+      await settle();
+    });
+    // It offered nothing, and has opened all the same.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-11")).toBe("background");
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+test("an editor that fails to load lets the page's scope go", async () => {
+  jest.useFakeTimers();
+  const { probe, queryClient } = pageLoad();
+  const fake = fakeDocumentRuntime({ text: TEXT });
+  const failing = Promise.withResolvers<EditorHandle>();
+  const { sync, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: () => failing.promise } },
+    queryClient,
+  });
+
+  try {
+    await sync();
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-10")).toBe("initial");
+    await act(async () => {
+      failing.reject(new Error("the editor's code did not load"));
+      await settle();
+    });
+    expect(within(view.container).getByRole("alert").textContent).toContain(
+      "the editor's code did not load"
+    );
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-11")).toBe("background");
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+test("an admission refused as outside the Proof schema lets the page's scope go", async () => {
+  jest.useFakeTimers();
+  const refusal = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(() => refusal.promise);
+  const { probe, queryClient } = pageLoad();
+  const { connections, view } = renderProofDocument({ queryClient });
+
+  try {
+    await act(async () => {
+      refusal.reject(new ApiError(409, { code: "DOC_SCHEMA", error: "outside the Proof schema" }));
+      await settle();
+    });
+    expect(within(view.container).getByText("outside the Proof schema")).toBeInTheDocument();
+    expect(connections).toHaveLength(0);
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-11")).toBe("background");
+  } finally {
+    realClock();
+    view.unmount();
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a socket refused as outside the Proof schema lets the page's scope go, and what the page admits again holds none", async () => {
+  jest.useFakeTimers();
+  const { probe, queryClient } = pageLoad();
+  const { connections, refuse, view } = renderProofDocument({ queryClient });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-10")).toBe("initial");
+    act(() => refuse());
+    // The page reads the text again on its own and opens another connection.
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-11")).toBe("background");
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+test("a live editor opening behind a past version holds no scope", async () => {
+  await warmMarkdownRenderer();
+  jest.useFakeTimers();
+  const { probe, queryClient } = pageLoad();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: TEXT,
+    markdown_tree: displayTree(TEXT),
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const fake = fakeDocumentRuntime({ text: TEXT });
+  const { editors, sync, view } = renderProofDocument({ fake, queryClient, version: 1 });
+  let letGo = () => {};
+
+  try {
+    // The past version's editor opens; the live one keeps building behind it, hidden.
+    await waitFor(() => expect(editors).toHaveLength(1));
+    letGo = fake.holdBuilds();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(2));
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-10")).toBe("background");
+  } finally {
+    realClock();
+    view.unmount();
+    letGo();
+  }
+});
+
+test("an editor unmounted while it opens lets the page's scope go", async () => {
+  jest.useFakeTimers();
+  const { probe, queryClient } = pageLoad();
+  const fake = fakeDocumentRuntime({ text: TEXT });
+  const letGo = fake.holdBuilds();
+  const { sync, view } = renderProofDocument({ fake, queryClient });
+  let mounted = true;
+
+  try {
+    await sync();
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-10")).toBe("initial");
+    view.unmount();
+    mounted = false;
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    expect(await probe("CORE-11")).toBe("background");
+  } finally {
+    realClock();
+    if (mounted) view.unmount();
+    letGo();
   }
 });
