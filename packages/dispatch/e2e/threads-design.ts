@@ -2221,7 +2221,7 @@ export async function seedKind(kind: KindCase): Promise<KindSeed> {
         })
       );
       await reply(approval.ask.id, "I will name it.");
-      return seed(approval.ask.id, KIND_WORDS.approval, STATE_WORDS.answered);
+      return seed(approval.ask.id, KIND_WORDS.approval, CHANGES_REQUESTED);
     }
     case "decision": {
       await requests.send(() =>
@@ -3906,6 +3906,10 @@ export const URGENCY_WORDS = ["Blocking", "High", "Medium", "Low"] as const;
 /** An answered approval request's row state, the card's word for where its documents stand
  *  (`ROW-2`). */
 export const APPROVAL_STATE_WORDS = ["Approved", "Changes requested"] as const;
+
+/** The state an approval request answered "Request changes" draws on its row and its head
+ *  (`ROW-2`, `ASK-12`). */
+const CHANGES_REQUESTED = APPROVAL_STATE_WORDS[1];
 
 /** A settled ask's row state other than Answered (`ROW-2`). */
 export const CLOSED_STATE_WORDS = [
