@@ -162,13 +162,22 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	separate("document compaction", s.Pool.Compaction)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)
-	separate("loop leases", func() (*pgxpool.Pool, error) {
-		leases, err := s.Pool.Leases()
+	func() {
+		callers, err := s.Pool.Leases()
 		if err != nil {
-			return nil, err
+			t.Fatalf("open the loop leases pool: %v", err)
 		}
-		return leases.For("session settings test")
-	})
+		leases, err := callers.For("session settings test")
+		if err != nil {
+			t.Fatalf("reserve a connection of the loop leases pool: %v", err)
+		}
+		leaseConn, err := leases.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection of the loop leases pool: %v", err)
+		}
+		defer leaseConn.Release()
+		read("the loop leases pool", leaseConn.QueryRow)
+	}()
 	outbox, err := s.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the events outbox pool: %v", err)

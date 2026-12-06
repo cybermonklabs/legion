@@ -99,7 +99,7 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 	if err != nil {
 		t.Fatalf("connect without Dispatch's settings: %v", err)
 	}
-	t.Cleanup(func() { plain.Close(context.Background()) })
+	t.Cleanup(func() { _ = plain.Close(context.Background()) })
 	requireStatementTimeout(t, "a plain connection to the database", want, plain.QueryRow)
 
 	second, err := Open(ctx, url)
@@ -328,7 +328,7 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 		if err != nil {
 			t.Fatalf("connect as the role for %s: %v", what, err)
 		}
-		t.Cleanup(func() { conn.Close(context.Background()) })
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
 		return conn
 	}
 

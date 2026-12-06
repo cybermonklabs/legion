@@ -165,7 +165,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		var aMS int64
 		var aCount int64
 		driveCtx := testwait.Context(t)
-		for !(aCount >= 3 && aMS > 0 && aMS > 10*bMS) {
+		for aCount < 3 || aMS <= 0 || aMS <= 10*bMS {
 			if err := driveCtx.Err(); err != nil {
 				t.Fatalf("%s caller A did not reach >90%% of the minute's db_ms (a=%d ms in %d reqs, b=%d ms): %v",
 					rig.kind, aMS, aCount, bMS, err)

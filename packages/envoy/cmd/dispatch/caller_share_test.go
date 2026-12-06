@@ -105,7 +105,7 @@ func scrapeMetrics(t *testing.T, process *dispatchProcess) string {
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != http.StatusOK {
 		t.Fatalf("GET /metrics answered %s (%v):\n%s", response.Status, err, body)

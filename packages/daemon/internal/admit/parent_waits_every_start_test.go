@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,8 +84,15 @@ func pwRefused(t *testing.T, result intake.Result, code, what string) {
 // GitHub's last answer for that head mergeable and clean, so an approval of it ends its round.
 func pwPullRequest(t *testing.T, pool *pgxpool.Pool, key string, state record.PullRequestState) {
 	t.Helper()
+	pwPullRequestNumbered(t, pool, key, 42, state)
+}
+
+// pwPullRequestNumbered records the same reviewable head as pwPullRequest at a distinct pull
+// request number, so several issues can have pull requests in the same repository.
+func pwPullRequestNumbered(t *testing.T, pool *pgxpool.Pool, key string, number int, state record.PullRequestState) {
+	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: "head-42",
+		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: "head-42",
 			Generation: 1, State: state, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
 			t.Fatalf("record the pull request of %s: %v", key, err)
@@ -786,7 +794,9 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pool := migratedPool(t)
 	admission := path.seed(t, pool)
 	asked := path.at
-	if !classify.MergeForwardStands(record.Issue{Phase: asked}, phase.Order) {
+	// The parent's place on today's line, which no plan rows change: the step of path.at.
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, asked) + 1}
+	if !classify.MergeForwardStands(phase.Order, place) {
 		asked = phase.Implementing
 	}
 	pwSeedForward(t, pool, forward.asked(asked))
@@ -912,7 +922,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, spParent, queued[0].PullRequest, queued[0].Role, queued[0].Step, queued[0].Head)
+			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, admission.engine.Deployment(), spParent, queued[0].PullRequest, queued[0].Role, queued[0].Step, queued[0].Head)
 			if err != nil || left != "the record holds no merge forward" {
 				t.Fatalf("the queued ask to the implementer is left %q (%v), want it undelivered: the record holds no merge forward", left, err)
 			}
@@ -989,7 +999,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children.
+	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
+	// the architect adds that a child of another project is not theirs to release or end.
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1005,14 +1016,16 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		want := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
 			pwRoundCap, pwRoundCap, spParent, spChild)
-		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != want {
-			t.Fatalf("messages = %+v, want the cap's %q", posts, want)
+		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
+			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
 		}
+		toArchitect := posted + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Reason != want {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, want)
+		if len(capped) != 1 || capped[0].Reason != toArchitect {
+			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, toArchitect)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {

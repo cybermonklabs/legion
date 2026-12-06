@@ -46,7 +46,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/api/inbox_read.go":                  {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
 	"internal/dispatch/api/issue_rank.go":                  {"lockProjectRankAllocation"},
-	"internal/dispatch/api/message_delivery.go":            {"lockDeliveredMessage"},
+	"internal/dispatch/api/message_delivery.go":            {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/reply_blocks.go":                {"queueReplyParentMessageLock"},
 	"internal/dispatch/api/spec_terms.go":                  {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                       {"lockPersonMarks"},
@@ -72,15 +72,16 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/mergewindow/evaluator_state.go":     {"lockPostBudget"},
 	"internal/dispatch/prioritystore/rank.go":              {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":             {"lockRegistry"},
+	"internal/dispatch/refs/excerpts.go":                   {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                {"queueStateLock"},
 	"internal/dispatch/store/access_rule.go":               {"lockSessionOwnersSQL"},
+	"internal/dispatch/store/cursor_fill.go":               {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/machine_login_revocations.go": {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/priority_members_fill.go": {"lockPriorityMembers", "lockPriorityMembersQuery"},
-	"internal/dispatch/store/repo_rename_pass.go":      {"lockRepoRenamePass", "repoRenameLines.lockRows"},
-	"internal/dispatch/store/search_items.go":          {"lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/store/repo_rename_pass.go": {"lockRepoRenamePass", "repoRenameLines.lockRows"},
+	"internal/dispatch/store/search_items.go":     {"lockSearchItems", "lockSearchItemsQuery"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text
@@ -174,6 +175,8 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/cursor_fill.go": {
+		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {
 		"fillDocumentSearchBatch":      {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}},
 		"fillDocumentSearchBatchQuery": {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}}},
@@ -183,9 +186,6 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/store/people.go": {
 		"EndSubject":    {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"SignInSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/priority_members_fill.go": {
-		"fillPriorityMembersBatch":       {{"select cursor, done from priority_members_fill for update", rowLockReadsItsAnswer}},
-		"fillPriorityMembersCursorQuery": {{"select cursor, done from priority_members_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"repoRenameLines.hold": {
 			{"from delivery_pull_requests where order by repo, number for update", rowLockReadsItsAnswer},

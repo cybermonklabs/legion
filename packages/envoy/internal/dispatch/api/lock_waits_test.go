@@ -46,6 +46,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	rankAllocation := func(ctx context.Context, tx pgx.Tx) error { return lockProjectRankAllocation(ctx, tx, "WAIT") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return lockSpecTerms(ctx, tx, "WAIT-1") }
 	delivered := func(ctx context.Context, tx pgx.Tx) error { return lockDeliveredMessage(ctx, tx, message) }
+	withdrawn := func(ctx context.Context, tx pgx.Tx) error { return lockWithdrawnMessages(ctx, tx, []string{message}) }
 	replyParent := func(ctx context.Context, tx pgx.Tx) error { return lockReplyParentMessage(ctx, tx, message) }
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error { return lockInboxAgentRoots(ctx, tx, []string{message}) }
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
@@ -61,6 +62,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},
 		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
+		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},

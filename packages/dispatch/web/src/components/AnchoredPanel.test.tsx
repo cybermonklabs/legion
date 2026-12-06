@@ -1,14 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 // biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, which user-event has no form for.
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymap, useKeymapScope } from "../features/shell/keymap";
+import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
+import { useDialog } from "../features/shell/useDialog";
 import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { DisplayMenu } from "./DisplayMenu";
 import { MultiSelect } from "./MultiSelect";
@@ -360,9 +361,18 @@ test("a press outside on a control that stops it from propagating still closes t
   }
 });
 
-/** A panel a host opens from its own anchor, both named `label`. */
-function OpenPanel({ children, label }: { children: ReactNode; label: string }) {
-  const [open, setOpen] = useState(false);
+/** A panel a host opens from its own anchor, both named `label`, or open from its first render
+ *  where `opened`. */
+function OpenPanel({
+  children,
+  label,
+  opened = false,
+}: {
+  children: ReactNode;
+  label: string;
+  opened?: boolean;
+}) {
+  const [open, setOpen] = useState(opened);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
     <>
@@ -392,6 +402,302 @@ function buttons(names: string[]): ReactNode {
     </button>
   ));
 }
+
+/** A dialog named `label` with an element of its own and a text box first, open while its host
+ *  draws it, as the search bar is. */
+function Dialog({
+  children,
+  label,
+  onClose,
+}: {
+  children?: ReactNode;
+  label: string;
+  onClose: () => void;
+}) {
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  return (
+    <div aria-label={label} ref={dialog.containerRef} role="dialog">
+      <input aria-label={`${label} words`} />
+      {children}
+    </div>
+  );
+}
+
+/** A Filters panel its host opens from its trigger, noting each dismissal it is told of, on a page
+ *  whose search bar `$mod+k` opens: a key that fires in a text field and in a panel, as the app's
+ *  does (`app.tsx`). */
+function PanelUnderTheSearchKey({ dismissals }: { dismissals: PanelDismissal[] }) {
+  const [open, setOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search",
+      run: () => setSearching(true),
+    },
+  ]);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={anchor} type="button">
+        Filters
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Filters"
+          onDismiss={(how) => {
+            dismissals.push(how);
+            setOpen(false);
+          }}
+          role="dialog"
+        >
+          {buttons(["Assignee", "Status"])}
+        </AnchoredPanel>
+      ) : null}
+      {searching ? <Dialog label="Search" onClose={() => setSearching(false)} /> : null}
+    </>
+  );
+}
+
+// `$mod+k` pressed on a choice of an open panel opened the search bar under the panel, whose layer
+// stands over every dialog's, and Escape then closed the bar and left the panel standing over the
+// page.
+test("a dialog a key opens with the focus in an open panel closes the panel first, and Escape then closes the dialog alone and puts the focus on the panel's trigger", async () => {
+  const user = userEvent.setup();
+  const dismissals: PanelDismissal[] = [];
+  const view = render(
+    <KeymapProvider>
+      <PanelUnderTheSearchKey dismissals={dismissals} />
+    </KeymapProvider>
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Filters" });
+    await user.click(trigger);
+    expect(screen.getByRole("button", { name: "Assignee" })).toHaveFocus();
+    const mod = MOD_KEY_LABEL === "⌘" ? "Meta" : "Control";
+    await user.keyboard(`{${mod}>}k{/${mod}}`);
+    expect(screen.queryByRole("dialog", { name: "Filters" }), "the panel stayed open").toBeNull();
+    expect(dismissals).toEqual(["dialog"]);
+    const search = screen.getByRole("dialog", { name: "Search" });
+    await waitFor(() => expect(within(search).getByRole("textbox")).toHaveFocus());
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Search" }),
+      "Escape left the dialog open"
+    ).toBeNull();
+    expect(
+      trigger,
+      `the dialog gave the focus to ${document.activeElement?.tagName}`
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A sheet a press opens, with its own Status list open from the commit that opens it and a
+ *  Labels list its own trigger opens. */
+function SheetWithItsLists() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Edit
+      </button>
+      {open ? (
+        <Dialog label="Sheet" onClose={() => setOpen(false)}>
+          <OpenPanel label="Status" opened>
+            {buttons(["Open", "Done"])}
+          </OpenPanel>
+          <OpenPanel label="Labels">{buttons(["bug", "chore"])}</OpenPanel>
+        </Dialog>
+      ) : null}
+    </>
+  );
+}
+
+// A panel opened inside a dialog stands over it as the dialog's own, and the dialog's opening
+// closes it no more than it closes the dialog: neither the list that opens with the dialog, whose
+// panel already hears dialogs open as the dialog's own layout effect runs, nor one opened later.
+test("a panel opened inside a dialog, as the dialog opens or once it is open, stays open while the dialog stays open", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <SheetWithItsLists />
+    </KeymapProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const sheet = screen.getByRole("dialog", { name: "Sheet" });
+    // The sheet's frame gives its text box the focus: it has opened whole.
+    await waitFor(() => expect(within(sheet).getByRole("textbox")).toHaveFocus());
+    expect(
+      screen.queryByRole("dialog", { name: "Status" }),
+      "the list that opened with the sheet closed"
+    ).not.toBeNull();
+
+    await user.click(within(sheet).getByRole("button", { name: "Labels" }));
+    expect(screen.getByRole("button", { name: "bug" })).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Sheet" })).toBe(sheet);
+    expect(
+      screen.queryByRole("dialog", { name: "Labels" }),
+      "the list opened in the open sheet closed"
+    ).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The Due panel's content: a Time panel, opened from inside the Due panel, whose Pick a date
+ *  opens a date picker drawn here, inside the Due panel's own element. */
+function DueChoices() {
+  const [picking, setPicking] = useState(false);
+  return (
+    <>
+      <OpenPanel label="Time">
+        <button onClick={() => setPicking(true)} type="button">
+          Pick a date
+        </button>
+      </OpenPanel>
+      {picking ? <Dialog label="Calendar" onClose={() => setPicking(false)} /> : null}
+    </>
+  );
+}
+
+// A dialog drawn inside a panel was opened from it, and the panel's close would take the dialog
+// away with it: so would the close of the panel it was opened from inside. A panel opened from
+// inside it is still the reader's, as a press there is no press outside it.
+test("a dialog drawn inside a panel's own element closes neither that panel, nor a panel opened from inside it, nor the panel it was opened from", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <OpenPanel label="Filters">
+        <OpenPanel label="Due">
+          <DueChoices />
+        </OpenPanel>
+      </OpenPanel>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Due" }));
+    await user.click(screen.getByRole("button", { name: "Time" }));
+    await user.click(screen.getByRole("button", { name: "Pick a date" }));
+    const due = screen.getByRole("dialog", { name: "Due" });
+    expect(due.contains(screen.getByRole("dialog", { name: "Calendar" }))).toBe(true);
+    const open = ["Filters", "Due", "Time"].filter(
+      (name) => screen.queryByRole("dialog", { name }) !== null
+    );
+    expect(open, "the panels left open as the date picker opened").toEqual([
+      "Filters",
+      "Due",
+      "Time",
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The panel took every Escape pressed inside its element, the field of a dialog drawn there among
+// them, and closed, taking the dialog with it. While a dialog drawn inside the panel stands open it
+// is the layer in front, and Escape is its own: it closes the dialog alone, and the focus goes back
+// to the control that opened it, in the panels still open.
+test("Escape in a dialog drawn inside a panel's own element closes the dialog alone, and every panel stays open", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <OpenPanel label="Filters">
+        <OpenPanel label="Due">
+          <DueChoices />
+        </OpenPanel>
+      </OpenPanel>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Due" }));
+    await user.click(screen.getByRole("button", { name: "Time" }));
+    const pick = screen.getByRole("button", { name: "Pick a date" });
+    await user.click(pick);
+    const calendar = screen.getByRole("dialog", { name: "Calendar" });
+    await waitFor(() => expect(within(calendar).getByRole("textbox")).toHaveFocus());
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Calendar" }),
+      "Escape left the date picker open"
+    ).toBeNull();
+    const open = ["Filters", "Due", "Time"].filter(
+      (name) => screen.queryByRole("dialog", { name }) !== null
+    );
+    expect(open, "the panels left open by the date picker's Escape").toEqual([
+      "Filters",
+      "Due",
+      "Time",
+    ]);
+    expect(
+      pick,
+      `the date picker gave the focus to ${document.activeElement?.tagName}`
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The Due panel's content where one press opens two things in one commit: a Time panel, from a
+ *  control inside the Due panel, and, drawn after it, a date picker inside the Due panel's own
+ *  element. */
+function DueAtOnce() {
+  const [both, setBoth] = useState(false);
+  return (
+    <>
+      <button onClick={() => setBoth(true)} type="button">
+        Pick a time and a date
+      </button>
+      {both ? (
+        <>
+          <OpenPanel label="Time" opened>
+            {buttons(["Morning"])}
+          </OpenPanel>
+          <Dialog label="Calendar" onClose={() => setBoth(false)} />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+// A panel was counted by the panel it was opened from inside only once the browser had drawn it,
+// after the layout phase in which a dialog opening in the same commit was heard: the dialog, drawn
+// inside the outer panel, then closed the inner panel as a stranger's. A panel is counted in the
+// layout phase of the commit that opens it, so it stays open with the panel it was opened from.
+test("a panel opened in the commit that opens a dialog drawn inside the panel it was opened from stays open", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <OpenPanel label="Due">
+        <DueAtOnce />
+      </OpenPanel>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Due" }));
+    await user.click(screen.getByRole("button", { name: "Pick a time and a date" }));
+    expect(screen.getByRole("dialog", { name: "Due" })).toContainElement(
+      screen.getByRole("dialog", { name: "Calendar" })
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Time" }),
+      "the date picker closed the panel opened with it"
+    ).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 // INFRA-3135, round 26: Firefox left a control the Tab key reached partly outside a scrolled
 // panel's box - Remove Assignee: everyone filter in the Inbox's Filter panel, 19 px below it -

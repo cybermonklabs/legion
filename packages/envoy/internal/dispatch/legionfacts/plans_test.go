@@ -625,28 +625,54 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 // pass sends that computed every issue but one.
 func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	ctx := t.Context()
+	opened := time.Now()
 	pool := factsDatabase(t)
+	t.Logf("the database opened in %s", time.Since(opened).Round(time.Millisecond))
 	const issues, build = 80000, "legion-envoy-running"
-	// Loads 80,000 issues, facts and filings with statement_timeout off; the deletions under test keep the role's default.
-	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+	// The database's open, the seed's parts and each deletion log their elapsed time, so a CI run
+	// shows what the test's time goes to. Each table is written with its own triggers off, inside
+	// the one transaction of its statement, so no other session sees them off. The issues' triggers
+	// fill each issue's search vector and title lexemes, queue its search terms, search item and
+	// embedding, and recount its search coverage, and in a new database, whose tables no analyze has
+	// read, each firing's work grew with the issues written before it, so 80,000 of them took most
+	// of the test's time. The rows' and the filings' triggers log each write in the change log's
+	// outbox. No statement here reads what any of them writes, and the deletions below run with every
+	// trigger on, as a pass's write does.
+	seeded := time.Now()
+	var parts []string
+	for _, part := range []struct{ name, statement string }{
+		{"the project and its issues", `
+			alter table issues disable trigger user;
 			insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
 			insert into issues (key, project_key, number, title, status, rank, created_by)
 			select 'PL-' || n, 'PL', n, 'An issue', 'triage', lpad(n::text, 8, '0'), '{"kind":"user","id":"alice"}'
 			from generate_series(1, 80000) as n;
+			alter table issues enable trigger user`},
+		{"the rows", `
+			alter table issue_facts disable trigger user;
 			insert into issue_facts (project_key, issue_key, opened_at, written_build)
 			select 'PL', 'PL-' || n, now() - make_interval(hours => n), 'legion-envoy-running' from generate_series(1, 80000) as n;
+			alter table issue_facts enable trigger user`},
+		{"the filings", `
+			alter table issue_filings disable trigger user;
 			insert into issue_filings (issue_key, project_key, filed_at, filer_role, class, written_build)
 			select 'PL-' || n, 'PL', now() - make_interval(hours => n), 'architect', 'out_of_tree', 'legion-envoy-running'
 			from generate_series(1, 80000) as n;
-			analyze issues;
-			analyze issue_facts;
-			analyze issue_filings;
-		`)
-		return err
-	}); err != nil {
-		t.Fatalf("seed the project's issues, rows and filings: %v", err)
+			alter table issue_filings enable trigger user`},
+		{"the analyze", `analyze issues; analyze issue_facts; analyze issue_filings`},
+	} {
+		started := time.Now()
+		// Each part runs with statement_timeout off; the deletions under test keep the
+		// role's default.
+		if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, part.statement)
+			return err
+		}); err != nil {
+			t.Fatalf("seed the project's issues, rows and filings (%s): %v", part.name, err)
+		}
+		parts = append(parts, fmt.Sprintf("%s %s", part.name, time.Since(started).Round(time.Millisecond)))
 	}
+	t.Logf("the seed took %s: %s", time.Since(seeded).Round(time.Millisecond), strings.Join(parts, ", "))
 	keys := make([]string, issues)
 	for n := range keys {
 		keys[n] = fmt.Sprintf("PL-%d", n+1)
@@ -662,17 +688,23 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 		t.Fatalf("begin the deletions: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	started := time.Now()
 	stated, err := deleteStaleRows(ctx, tx, ProjectWrite{Project: "PL", Stated: keys}, computed)
 	if err != nil {
 		t.Fatalf("deleteStaleRows: %v", err)
 	}
+	t.Logf("deleteStaleRows took %s", time.Since(started).Round(time.Millisecond))
+	started = time.Now()
 	whole, err := deleteStaleProjectRows(ctx, tx, ProjectWrite{Project: "PL", Whole: true}, computed)
 	if err != nil {
 		t.Fatalf("deleteStaleProjectRows: %v", err)
 	}
+	t.Logf("deleteStaleProjectRows took %s", time.Since(started).Round(time.Millisecond))
+	started = time.Now()
 	if err := deleteStaleFilings(ctx, tx, FilingsWrite{Project: "PL", Filings: filings, Whole: true}); err != nil {
 		t.Fatalf("deleteStaleFilings: %v", err)
 	}
+	t.Logf("deleteStaleFilings took %s", time.Since(started).Round(time.Millisecond))
 	var left int
 	if err := tx.QueryRow(ctx, `select count(*) from issue_filings where project_key = 'PL'`).Scan(&left); err != nil {
 		t.Fatalf("count the filings left: %v", err)

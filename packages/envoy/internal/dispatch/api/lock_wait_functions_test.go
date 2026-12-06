@@ -145,7 +145,7 @@ func lockOnlyBody(body string, known map[string]bool) bool {
 			continue
 		}
 		name, call := callOnly(statement)
-		if !(call && advisoryLockFunction.MatchString(name)) && !lockFunctionCall(statement, known) && !tableLockStatement.MatchString(statement) {
+		if (!call || !advisoryLockFunction.MatchString(name)) && !lockFunctionCall(statement, known) && !tableLockStatement.MatchString(statement) {
 			return false
 		}
 		locks++
