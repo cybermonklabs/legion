@@ -170,8 +170,8 @@ func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
-// expression for the function's parameter of that name. A statement that logs a change as a write
-// of its row would embeds it.
+// expression for the function's parameter of that name. A statement embeds the call to log a change
+// as a write of the changed row would log it.
 func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
