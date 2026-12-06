@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -599,6 +600,12 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 		}
 		bound := 0
 		for _, statement := range read.statements {
+			// The read of what the caller may see (access.Resolve, which search makes to bind its
+			// caller's projects) states each project's visibility, never a node's, and reads no
+			// table of the store: it is the project rule's read, not a read of the graph.
+			if strings.HasPrefix(strings.TrimSpace(statement.SQL), access.Marker+"VisibleProjectsSQL") {
+				continue
+			}
 			markers := strings.Count(statement.SQL, refs.VisibilityMarker)
 			if markers > 0 {
 				bound++

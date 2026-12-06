@@ -5,26 +5,41 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // relatedOtherProjectsSQL reads the answered questions of the other projects for a related-item
 // check whose own write is a question (relatedInput.question). It is one statement of its own,
-// not an arm of the check's fused statement, and it searches by meaning alone. The keyword leg
-// weighs each word against the document counts of one project, which search_term_stats holds per
-// project, so a word weighed against no corpus ranks nothing; a cosine needs no such counts.
+// not an arm of the check's fused statement, and it searches by meaning alone. The keyword legs
+// weigh each word against the document counts of one project, which the search table's term
+// statistics hold per project (weighRelatedTerms), so a word weighed against no corpus ranks
+// nothing; a cosine needs no such counts. So it reads no keyword index: the windows of
+// embeddings, and the asks and their owners live.
 //
 // It reads the windows of embeddings of kind ask_part and joins asks as the same-project ask arm
 // joins them (meaning_ask_candidates in search.go), then issues and artifacts for the owner. A
-// row qualifies when the ask is a question, somebody answered it, the answer carries text, and
-// the ask belongs to another project than the one that asks. Whether somebody answered it and
-// what the answer says are the ask's node's (askNodeStateOf, askNodeAnswerTextOf).
+// row qualifies when the ask is a question, somebody answered it, the answer carries text, the
+// ask belongs to another project than the one that asks, and the ask's node is one a reader who
+// proves no author may see. Whether somebody answered it and what the answer says are the ask's
+// node's (askNodeStateOf, askNodeAnswerTextOf), as every read of an answer reads them (R3).
 // The result does not include answer content.
 // The project test has two parts, and the `is not null` part is necessary: `null <> $2` is unknown,
 // so an ask that belongs to no project would drop out of the answer and nothing would say so.
+//
+// The visibility test is the registry's predicate over the ask's node (refs.VisibleKind), the
+// one the same-project ask arm binds inside its candidates, over $6, the acting credential. The
+// check binds a credential that proves no author there, as its other statements do
+// (relatedSearch says why), so an answered question reserved for its author is offered to
+// nobody, in this leg as in the check's own project. The project test is the caller's: the ask's
+// project, its issue's or its document's, must be one the check's caller may read
+// (access.ProjectClause over $7, the caller's projects, access.VisibilityArgument), so a private
+// project's answered question is offered only to a caller on that project, as the check's own
+// statements bind the caller's projects over every row they rank (searchKindsCTE).
 //
 // Those tests sit inside the candidate CTE, before its LIMIT. The transaction that runs the
 // statement sets hnsw.iterative_scan = relaxed_order (searchMeaningScan), which keeps the index
@@ -40,7 +55,8 @@ import (
 //
 // Parameters: $1 the question's embedding (a vector literal), $2 the project that asks, $3 the
 // embedder's identity (embed.Embedder.Identity), $4 searchMeaningFloor, $5
-// contracts.SearchKindDepth.
+// contracts.SearchKindDepth, $6 the acting credential (refs.VisibilityArg), $7 the caller's
+// projects (access.VisibilityArgument).
 //
 // Columns: the owner (an issue's key, title and status, or an owning project document's id, slug
 // and name), the project of the row, the document the ask stands on (its slug, its name and
@@ -65,6 +81,8 @@ var relatedOtherProjectsSQL = `with candidates as (
      and btrim(coalesce(` + askNodeAnswerTextOf("k") + `, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
+     and ` + refs.VisibleKind("ask", "k.id::text", "$6") + `
+     and ` + access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7") + `
    order by e.embedding <=> $1::vector
    ` + searchWindowLimit + `
 ),
@@ -97,9 +115,10 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // Each row becomes one model.SearchResult of kind "ask". Owner.Project carries the project of the
 // row for every row, an issue's as well as a project document's, so that a reader of the item
 // knows which project answered the question; the shared scan (scanSearchRows) fills it for a
-// document owner alone, and the items of the asking project keep that shape.
+// document owner alone, and the items of the asking project keep that shape. viewer is what the
+// check's caller may see, whose projects bound the projects the leg answers from.
 func (s *server) relatedOtherProjects(
-	ctx context.Context, vector []float32, project, identity string,
+	ctx context.Context, vector []float32, project, identity string, viewer model.Viewer,
 ) ([]model.SearchResult, error) {
 	// The cross-project read takes its own related slot within ctx, which ends at the grace.
 	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
@@ -119,8 +138,11 @@ func (s *server) relatedOtherProjects(
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The acting credential is one that proves no author, as relatedSearch binds it: the check
+	// reads as nobody on this leg too, from the projects its caller may read.
 	rows, err := tx.Query(ctx, relatedOtherProjectsSQL,
-		embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth)
+		embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth,
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)
 	}

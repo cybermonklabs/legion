@@ -66,6 +66,7 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 	}
 	target := createSearchIssue(t, handler, "RGET", "Dashboard ledger for zymurgy batches", "")
 	refreshTermStats(t, database, "RGET")
+	indexRelatedItems(t, database)
 	before := relatedWrites(t, database)
 
 	suggestions := getRelated(t, handler, "RGET", url.Values{"title": {"Zymurgy ledger totals are wrong on the dashboard"}})
@@ -87,6 +88,7 @@ func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	target := createSearchIssue(t, handler, "RPOST", "Brewing records", "Our zymurgy fermentation log.")
 	createSearchIssue(t, handler, "RPOST", "Harbour crane schedule", "")
 	refreshTermStats(t, database, "RPOST")
+	indexRelatedItems(t, database)
 	before := relatedWrites(t, database)
 
 	spec := strings.Repeat("Notes about the weather today. ", 300) + "The zymurgy fermentation totals drift."
@@ -123,6 +125,7 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	other := createSearchIssue(t, handler, "REXCL", "Zymurgy ledger totals", "")
 	elsewhere := createSearchIssue(t, handler, "ROTHER", "Unrelated", "")
 	refreshTermStats(t, database, "REXCL")
+	indexRelatedItems(t, database)
 	before := relatedWrites(t, database)
 
 	params := url.Values{"title": {"Zymurgy ledger"}}
@@ -165,6 +168,7 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	key := createSearchIssue(t, handler, "RKEY", title, "")
 	processAllPending(t, database, embedder)
 	refreshTermStats(t, database, "RKEY")
+	indexRelatedItems(t, database)
 	before := relatedWrites(t, database)
 
 	if meaning := getRelated(t, handler, "RKEY", url.Values{"title": {text}}); meaning.Search != "meaning_and_keywords" {
@@ -431,6 +435,7 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 		t.Fatalf("open the document ask: status=%d body=%s", ask.Code, ask.Body.String())
 	}
 	refreshTermStats(t, database, "RORDER")
+	indexRelatedItems(t, database)
 
 	suggestions := getRelated(t, handler, "RORDER", url.Values{"title": {"The " + subject}})
 	owners := relatedOwners(suggestions)
@@ -463,6 +468,7 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	child := createSearchIssue(t, handler, "REXCLS", "The "+subject+" nightly", "")
 	keeper := createSearchIssue(t, handler, "REXCLS", "The "+subject+" at the quarter", "")
 	refreshTermStats(t, database, "REXCLS")
+	indexRelatedItems(t, database)
 	before := relatedWrites(t, database)
 
 	params := url.Values{"title": {"The " + subject}}
@@ -533,6 +539,7 @@ func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *test
 			fmt.Sprintf("Ledger totals in %s and %s", first, second), ""))
 	}
 	refreshTermStats(t, database, "RWIN")
+	indexRelatedItems(t, database)
 	before := relatedWrites(t, database)
 
 	params := url.Values{"title": {"Ledger totals in " + strings.Join(words, " ")}}

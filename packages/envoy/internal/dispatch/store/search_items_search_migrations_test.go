@@ -150,6 +150,9 @@ func TestTheSearchIndexesWaitForTheFill(t *testing.T) {
 
 	t.Run("the census answers for the guard and keeps the index build's exception", func(t *testing.T) {
 		t.Parallel()
+		// Every migration below the guard applied, the search table's columns and statistics
+		// (20261202123347 to 20261202123350) among them, so the census's pending set is the guard
+		// and the index alone, and the drain writes the columns this build's upsert names.
 		store := openMigratedTestStore(t, migrationBefore(t, searchItemsFillGuardVersion))
 		seedSearchItemsProject(t, store)
 		seedSearchItemsIssue(t, store, 1, "Stored after the search table")

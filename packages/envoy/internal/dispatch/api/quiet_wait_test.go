@@ -42,7 +42,6 @@ func TestTheQuietWaitWaitsForEachBackgroundWriter(t *testing.T) {
 		{"a keyed run held", quietWaitKeyedRun},
 		{"a read worker held", quietWaitReadWorker},
 		{"a mention send held", quietWaitMentionSend},
-		{"a statistics refresh held", quietWaitStatisticsRefresh},
 		{"a room's update held", quietWaitRoomUpdate},
 		{"a settlement owed", quietWaitSettlementOwed},
 		{"a settlement owed, not asked", quietWaitSettlementNotAsked},
@@ -191,28 +190,6 @@ func quietWaitMentionSend(t *testing.T) {
 	run.hears(t, "the mention sender busy", readBusy("the mention sender holds a send"))
 	run.stillWaiting(t, "the mention's send")
 	releaseOnce()
-	run.returned(t)
-}
-
-// quietWaitStatisticsRefresh: a refresh of a project's statistics runs on the server's
-// singleflight (termStats), which the wait joins for each project; a refresh in flight is joined
-// and waited for. The row's own call stands for the refresh a related-item check starts
-// (ensureSearchTermStats).
-func quietWaitStatisticsRefresh(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	createTestProject(t, handler, "QWS")
-	writer := newHeldPerson(t, database, "statistics@quiet.example")
-	started := make(chan struct{})
-	served.termStats.DoChan("QWS", func() (any, error) {
-		close(started)
-		writer.run()
-		return nil, nil
-	})
-	testwait.Receive(t, "the held refresh to start", started)
-	run := startQuietWait(t, database, false, writer.committed)
-	run.hears(t, "the join of the held refresh", readJoining("the refresh of project QWS's statistics"))
-	run.stillWaiting(t, "the refresh")
-	writer.releaseOnce()
 	run.returned(t)
 }
 

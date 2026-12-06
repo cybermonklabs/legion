@@ -109,6 +109,7 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "DBLK", "Quarterly planning", &spec)
 	refreshTermStats(t, database, "DBLK")
+	indexRelatedItems(t, database)
 
 	const question = "Should zymurgy ledger totals round down?"
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, issue.PrimaryArtifactID,
@@ -206,20 +207,19 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 // behind a lock on the term statistics every check reads.
 func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createSuggestionProject(t, handler, "GATE")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "GATE", "Gated edits", &spec)
-	awaitTermStatsRefresh(t, served, "GATE")
-	refreshTermStats(t, database, "GATE")
+	indexRelatedItems(t, database)
 
 	lockTx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items_terms in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items_terms: %v", err)
 	}
 
 	const question = "Which zymurgy deployment window?"
@@ -292,6 +292,7 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 		} `json:"artifact"`
 	}](t, upload).Artifact.ID
 	refreshTermStats(t, database, "PDBL")
+	indexRelatedItems(t, database)
 
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, document,
 		insertAtEnd(":::ask{#rounding}\nShould zymurgy ledger totals round down?\n:::")))
@@ -352,6 +353,7 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "RACE", "Fleet decisions", &spec)
 	refreshTermStats(t, database, "RACE")
+	indexRelatedItems(t, database)
 
 	var markdown []string
 	for _, block := range blocks {

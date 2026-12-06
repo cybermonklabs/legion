@@ -69,10 +69,15 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // broker token in every state, and for a broker token while some project is private or its person
 // is a restricted member: a broker token's list existed before projects could be private, when its
 // caller was answered no list (R9), and a personal token's list is new with private projects.
+//
+// It names projects by its schema, so a caller resolved for a read at a past time (the search
+// routes', with no cut on their context) is read as the projects stand now: a bare name read under
+// a cut is the table's shadow at the cut (asof.Bind), and a project made private since would read
+// as public there. The tables it reads that hold no shadow keep their bare names.
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
-			select exists (select 1 from projects where visibility = 'private') as private
+			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
@@ -99,7 +104,7 @@ func VisibleProjectsSQL() string {
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
-		left join projects p on true
+		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
 }
 

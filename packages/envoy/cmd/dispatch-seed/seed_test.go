@@ -113,6 +113,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
 		assertSearchTableHoldsEveryItem(t, first)
 	})
+	t.Run("the search table's statistics equal their rebuild and its worker's cursor stands at the newest event", func(t *testing.T) {
+		assertSearchTableStatisticsSettled(t, first)
+	})
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
@@ -926,6 +929,59 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 	}
 }
 
+// assertSearchTableStatisticsSettled holds the search table's term statistics the seed built
+// (settleSearchItemsStatistics) to what store.RebuildSearchItemsTerms makes of the table for
+// every project, table by table, and the worker's cursor to the newest event, so a server
+// started on the seeded database builds no project's statistics and takes no seeded event again.
+//
+// Negative control: with settleSearchItemsStatistics returning before its work, no project has a
+// totals row and the cursor stands at the migration's horizon, and both checks fail; seen
+// failing so.
+func assertSearchTableStatisticsSettled(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	statistics := func() string {
+		var read string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select md5(string_agg(project_key || ' ' || lexeme || ' ' || ndoc, '|' order by project_key, lexeme)) from search_items_terms), 'none')
+			       || ' ' || coalesce((select string_agg(project_key || ' ' || items || ' ' || lexemes, '|' order by project_key) from search_items_term_totals), 'none')
+			       || ' ' || coalesce((select md5(string_agg(kind || ' ' || id || ' ' || project_key || ' ' || lexemes::text, '|' order by kind, id)) from search_items_counted), 'none')`).
+			Scan(&read); err != nil {
+			t.Fatalf("read the search table's statistics: %v", err)
+		}
+		return read
+	}
+	var projects, totals int
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from projects), (select count(*) from search_items_term_totals)`).
+		Scan(&projects, &totals); err != nil {
+		t.Fatalf("count the projects and their totals rows: %v", err)
+	}
+	if totals != projects {
+		t.Errorf("the seed built the search table's statistics of %d of its %d projects", totals, projects)
+	}
+	built := statistics()
+	keys, err := searchTermStatsProjects(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("list the projects: %v", err)
+	}
+	for _, project := range keys {
+		if err := database.RebuildSearchItemsTerms(ctx, project); err != nil {
+			t.Fatalf("rebuild project %s's statistics: %v", project, err)
+		}
+	}
+	if rebuilt := statistics(); rebuilt != built {
+		t.Errorf("the seed's search table statistics read %s; their rebuild reads %s", built, rebuilt)
+	}
+	var cursor, newest int64
+	if err := database.Pool.QueryRow(ctx, `select (select event_id from search_items_cursor), coalesce((select max(id) from events), 0)`).
+		Scan(&cursor, &newest); err != nil {
+		t.Fatalf("read the worker's cursor and the newest event: %v", err)
+	}
+	if newest == 0 || cursor != newest {
+		t.Errorf("the search table's worker's cursor stands at event %d; want the newest event %d", cursor, newest)
+	}
+}
+
 // assertKeywordFillReadsTheLog runs the keyword fill (textversions) over the seeded log once, to
 // its horizon, as a server started on the seeded database runs it, and holds it to reading every
 // event: the fill returns no error, which it would at the first event whose payload its rules
@@ -1485,10 +1541,13 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261120122700_graph_edges_tuple_arm_filter, the last migration to restate graph_edges, keeps
-// that list and moves one filter of the tuple arm. Each of the four arms over a kind the store
-// now writes answers only the rows of its table that name no node, and the seed names the node of
-// every row it writes, so those four answer nothing here (armGatedPerRow).
+// 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate graph_edges,
+// keeps that list, with 20261120122700's filter of the tuple arm and 20261125163553's test of the
+// asks arms. Seven arms answer only the rows of their table that name no node: the four over
+// comments, document blocks and block references (armEmptyHere), which answer nothing here, since
+// the seed names the node of every such row it writes, and the asks arms of anchored_to and
+// owned_by and the ask_followers arm of followed_by, which answer the seed's rows, since the seed
+// leaves those rows for a server's first boot to mark (the decisions step's first phase).
 const graphArmCount = 28
 
 var (
@@ -1496,17 +1555,24 @@ var (
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-// armGatedPerRow matches one of the four arms over a kind the node and tuple store writes: the
-// test that keeps it to the rows of its own table that name no node.
-var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
+// armEmptyHere matches an arm of graph_edges over comments, document_blocks or block_refs that
+// answers only the rows of its table that name no node. The seed names the node of every row it
+// writes to those tables, so such an arm answers nothing here. It leaves out, by their tables, the
+// asks and ask_followers arms, which test node_kind the same way: the seed writes their rows
+// naming no node, so each of them must answer a row.
+var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
 // count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
 // list in this test and not from the seed's fixture: an arm a later migration adds is covered the
-// day it lands. One of the four arms the store answers for may hold no row of its own, since
-// every row the seed writes names its node; its pair is still held to a count in the view,
-// which is where the store's arm answers those rows.
+// day it lands. Each of the four arms over comments, document blocks and block references
+// (armEmptyHere) holds no row of its own, since every row the seed writes to those tables names
+// its node; where its literals state a pair, that pair is still held to a count in the view,
+// which is where the store's arm answers those rows. The asks arms of anchored_to and owned_by and
+// the ask_followers arm of followed_by test node_kind the same way, but the seed writes their rows
+// naming no node, so each is held to a row of its own like any other arm: the store's arm answers
+// their pairs too, so a count of a pair could pass with such an arm empty.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1520,8 +1586,8 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		rows := armRows(t, database, index, arm)
 		switch {
 		case rows > 0:
-		case armGatedPerRow.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes names one, so the store's own arm answers them:\n%s",
+		case armEmptyHere.MatchString(arm):
+			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)

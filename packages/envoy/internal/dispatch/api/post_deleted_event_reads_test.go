@@ -50,6 +50,9 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 
 	rows := []struct {
 		kind string
+		// title gives each row's issue distinct words so subtests sharing the spec below do not
+		// collide in the create-time near-copy gate.
+		title string
 		// carried is each key beside the body that the post's events carried while it stood and
 		// that gives part of it: a suggestion's replacement text.
 		carried []string
@@ -61,14 +64,14 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 		write func(t *testing.T, issue, phrase string) (id, by string, withdraw func())
 	}{
 		// 3.2: the edit's event carries the new body (editComment).
-		{kind: "comment.edited", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "comment.edited", title: "Harbor crane inspection schedule", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{"body": "The comment as first written."})
 			editThreadComment(t, handler, created.ID, phrase+" as corrected.", "alice")
 			return created.ID, "alice", withdraw
 		}},
 		// 3.3: a session's answer to the comment that mentioned it is its own comment, whose
 		// one event is comment.answered (replyComment); the session deletes it.
-		{kind: "comment.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "comment.answered", title: "Orchard irrigation pump calibration", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
 				"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}},
 			}))
@@ -88,7 +91,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			}
 		}},
 		// 3.4: a reopen's event carries the comment as it stands, body and all.
-		{kind: "comment.reopened", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "comment.reopened", title: "Bakery sourdough fermentation log", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{"body": phrase + " to reopen."})
 			act(t, created.ID, "resolve")
 			act(t, created.ID, "reopen")
@@ -96,7 +99,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 		}},
 		// 3.5: an anchor refresh rewrites the comment's event payload from the stored row
 		// (docs/anchor_refresh.go).
-		{kind: "comment.anchor_refreshed", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "comment.anchor_refreshed", title: "Observatory telescope mirror alignment", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{
 				"body": phrase + " on the fox.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
 			})
@@ -111,7 +114,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 		}},
 		// 3.6: the accept's event carries the body and the suggestion; the version the accept
 		// named after the body keeps its artifact.version event as written (R3).
-		{kind: "suggestion.accepted", carried: []string{"suggestion"}, keeps: 1, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "suggestion.accepted", title: "Lighthouse foghorn battery maintenance", carried: []string{"suggestion"}, keeps: 1, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 				"suggestion": map[string]string{"replace_with": "slow"},
@@ -120,7 +123,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			return created.ID, "alice", withdraw
 		}},
 		// 3.6: the reject's event carries the body and the suggestion.
-		{kind: "suggestion.rejected", carried: []string{"suggestion"}, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "suggestion.rejected", title: "Botanical conservatory glass ventilation", carried: []string{"suggestion"}, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 				"suggestion": map[string]string{"replace_with": "slow"},
@@ -130,7 +133,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 		}},
 		// 3.11: a reply's message.answered carries its own body, which its own delete takes;
 		// the preview it froze of the message it answers is not the deleted post's.
-		{kind: "message.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "message.answered", title: "Shipyard drydock timber scaffolding", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			root := createIssueMessage(t, handler, issue, map[string]any{"body": "Is the build green?"}, "bob")
 			reply := createIssueMessage(t, handler, issue, map[string]any{"body": phrase + ", it is green.", "in_reply_to": root.ID}, "alice")
 			return reply.ID, "alice", func() { deleteIssueMessage(t, handler, reply.ID, "alice") }
@@ -138,7 +141,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 	}
 	for index, row := range rows {
 		t.Run(row.kind, func(t *testing.T) {
-			issue := createProjectIssue(t, handler, "TEST", "The events of "+row.kind, "The quick brown fox")
+			issue := createProjectIssue(t, handler, "TEST", row.title, "The quick brown fox")
 			phrase := "zarquonkind" + string(rune('a'+index))
 			id, by, withdraw := row.write(t, issue, phrase)
 			written := 0

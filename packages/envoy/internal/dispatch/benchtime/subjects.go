@@ -53,9 +53,9 @@ type Subjects struct {
 	// the picker hands the probe the words of an item's own text that its statistics do not
 	// hold, after dropping the noise and the words in more than a tenth of the project
 	// (pickRelatedTerms), so a probed word is one a few hundred items hold, never one of the
-	// project's commonest. On the commonest the measurement says nothing: every arm matches
-	// its first row at once, the probe reads tens of milliseconds whatever its plan is, and a
-	// document arm that reads the whole table once per lexeme is invisible.
+	// project's commonest. On the commonest the measurement says nothing: the probe matches its
+	// first row at once and reads tens of milliseconds whatever its plan is, and a plan that reads
+	// the whole table once per lexeme is invisible.
 	ProbeLexemes []string
 	// AnswersSince is the start of the seed's answers window by its one rule
 	// (answerswindow.StartQuery): the since that every measurement of the agents' answers read
@@ -155,16 +155,16 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		t.Fatalf("read %s's embedding: %v", subjects.Issue, err)
 	}
 	subjects.RareWord = word(t, conn, subjects.Project, "the rarest", `
-		select s.lexeme from search_term_stats s
+		select s.lexeme from search_items_terms s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit 1`, rareWordFloor)
 	subjects.MediumWord = word(t, conn, subjects.Project, "a middling", `
-		select s.lexeme from search_term_stats s
+		select s.lexeme from search_items_terms s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit 1`, mediumWordFloor)
 	subjects.CommonWord = word(t, conn, subjects.Project, "the commonest", `
-		select s.lexeme from search_term_stats s
+		select s.lexeme from search_items_terms s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc desc, s.lexeme limit 1`, 0)
 	probeRows, err := conn.Query(ctx, `
-		select s.lexeme from search_term_stats s
+		select s.lexeme from search_items_terms s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit $3`,
 		subjects.Project, rareWordFloor, probeLexemeCount)
 	if err != nil {
@@ -211,9 +211,11 @@ func answerSubjects(t *testing.T, conn *pgx.Conn) (time.Time, []AnswerSession) {
 	return answers.Since, sessions
 }
 
-// word reads one of the three frequencies. A project whose term statistics are not built has no
-// row at any floor, which is a seeded database the refresh never ran on: the measurement would
-// then search a word of its own choosing, so the run fails instead.
+// word reads one of the three frequencies from the search table's term statistics
+// (search_items_terms), the ones the related-item check and the near-copy gate weigh words by. A
+// project whose statistics are not built has no row at any floor, which is a seeded database no
+// build of them ran on (cmd/dispatch-seed's RebuildSearchItemsTerms, or the search table's worker):
+// the measurement would then search a word of its own choosing, so the run fails instead.
 func word(t *testing.T, conn *pgx.Conn, project, which, statement string, floor int) string {
 	t.Helper()
 	return one[string](t, conn,

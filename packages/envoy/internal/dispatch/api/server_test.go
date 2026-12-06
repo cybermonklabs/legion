@@ -616,12 +616,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	return mux, database, deps, served
 }
 
-// drainSearchItems drains search_items_queue through the worker's own batch
-// (store.DrainSearchItemsQueue) until the queue is empty, bringing search_items up to date with
-// every write made so far on database. Production runs RunSearchItemsWorker in the background; a
-// test server runs no background worker (which would race with statement counters and
-// databaseFingerprint), so a test whose reads depend on search_items calls this once its writes
-// are done, as meaning tests call processAllPending.
+// drainSearchItems drains search_items_queue, which the triggers of 20261201082432 still fill
+// inside each write, through the release before's batch (store.DrainSearchItemsQueue) until the
+// queue is empty, bringing search_items up to date with every write made so far on database. It
+// writes the table and no term statistics: a test that needs the statistics or the `keyword` marks
+// runs the worker's batches instead (store.Store.IndexToHorizon). Production runs
+// RunSearchItemsIndex in the background; a test server runs no background worker (which would race
+// with statement counters and databaseFingerprint), so a test whose reads depend on search_items
+// calls this once its writes are done, as meaning tests call processAllPending.
 func drainSearchItems(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -660,8 +662,8 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // directServer is a server a test calls a handler or a delivery step on directly, without the
 // mux: it runs on the dependencies of the server under test - the same store, listener, broker
 // and document service - so what it writes and what it reads are the rows that handler left. Its
-// lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
-// may retry its record on that lifetime, which nothing here cancels.
+// lifetime is context.Background(): a related-item check it runs may retry its record on that
+// lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
 	return &server{deps: deps, lifetime: context.Background()}
 }
@@ -857,23 +859,10 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 }
 
 // awaitBackgroundWrites waits for every write srv's earlier requests left running past their
-// answers: the term-statistics refresh a related-item check starts for a project with no statistics
-// yet (ensureSearchTermStats), which commits search_term_stats and search_term_totals rows when it
-// finishes, and every detached run (srv.detached), such as a related_checks record's retry. Its one
+// answers: every detached run (srv.detached), such as a related_checks record's retry. Its one
 // bound is the test binary's deadline less testwait's margin.
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
-	if err != nil {
-		t.Fatalf("list projects: %v", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read project keys: %v", err)
-	}
-	for _, project := range projects {
-		awaitTermStatsRefresh(t, srv, project)
-	}
 	idle := make(chan struct{})
 	go func() {
 		srv.detached.wait()
@@ -2692,14 +2681,13 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // It waits on that work itself, not on a spell of quiet. Each read (quietBusy) asks every server
 // registered on database (registerQuietServer), in this order: whether its boot mark is still
 // being taken; whether it counts detached work or a read worker running (backgroundWork); whether
-// its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
-// project's statistics runs (termStats) and whether its document service has work
-// (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
-// settled, a pending settlement. A read that finds work says which, and the wait reads again at
-// testwait's pace, so a writer that starts while it waits is waited for too. Its one bound is the
-// test binary's deadline (testwait.Until), whose failure names what the last read found busy. A
-// database no server is registered on fails at once, naming it: the wait would know nothing of
-// the work that runs on it.
+// its mention sender holds a send (mentionSender.idle); then, joining it, whether its document
+// service has work (docs.Service.IdleForTest). It then reads the database once: another backend's
+// xid and, where settled, a pending settlement. A read that finds work says which, and the wait
+// reads again at testwait's pace, so a writer that starts while it waits is waited for too. Its
+// one bound is the test binary's deadline (testwait.Until), whose failure names what the last read
+// found busy. A database no server is registered on fails at once, naming it: the wait would know
+// nothing of the work that runs on it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
 	awaitQuiet(t, database, settled, nil)
@@ -2738,9 +2726,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 }
 
 // quietBusy is one read of the quiet wait (awaitQuietDatabase) on database, whose name is name:
-// what it found busy, the first in the wait's order, or "" when it found nothing. A join of a
-// statistics refresh that found one running reads busy too, once that refresh has ended, so the
-// next read asks every server again.
+// what it found busy, the first in the wait's order, or "" when it found nothing.
 func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool, heard func(quietRead)) string {
 	t.Helper()
 	servers := quietServersOn(name)
@@ -2763,22 +2749,9 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			return at + ": the mention sender holds a send"
 		}
 	}
-	projects := quietProjects(t, database)
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
-		for _, project := range projects {
-			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			heard(quietRead{joining: refresh})
-			select {
-			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-				if result.Shared {
-					return refresh + " was running"
-				}
-			case <-ctx.Done():
-				return refresh + " is running: " + ctx.Err().Error()
-			}
-		}
+		at := fmt.Sprintf("server %d", index+1)
 		if quiet.documents == nil || joined[quiet.documents] {
 			continue
 		}
@@ -2803,18 +2776,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		return "a document owes its settlement"
 	}
 	return ""
-}
-
-// quietProjects reads every project key of database: the keys a statistics refresh runs under
-// (ensureSearchTermStats), which the quiet wait joins, read as the statistics pass reads them
-// (searchTermStatsProjects).
-func quietProjects(t testing.TB, database *store.Store) []string {
-	t.Helper()
-	projects, err := searchTermStatsProjects(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
-	}
-	return projects
 }
 
 // workRunning reports whether work counts work running now, without waiting for it; a nil counter,

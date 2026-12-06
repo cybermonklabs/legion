@@ -9,10 +9,12 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue)
-// and the document_search fill's record (store.FillDocumentSearch, the server's own pass). A
-// Dispatch server started on the seeded database rewrites none of those; a server that rewrote
-// them would make the two sides of a before-and-after measurement two different data sets. A
+// the search table's queue (drained with the release before's batch, store.DrainSearchItemsQueue),
+// its term statistics and its worker's cursor (store.RebuildSearchItemsTerms for every project,
+// store.MoveSearchItemsCursorToHorizon) and the document_search fill's record
+// (store.FillDocumentSearch, the server's own pass). A Dispatch server started on the seeded
+// database rewrites none of those; a server that rewrote them would make the two sides of a
+// before-and-after measurement two different data sets. A
 // server's first boot still runs, from their start, the boot passes the seed does not settle -
 // among them the session_titles fill, the decisions step's first phase, the embeddings
 // project_key fill, the keyword fill, the text tree fill, the refs forms index and the coverage

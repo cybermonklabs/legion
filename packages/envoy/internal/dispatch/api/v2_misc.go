@@ -315,8 +315,9 @@ type searchResultsV2 struct {
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
-// (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
+// (searchAnswer), over the projects the request names, read as the acting person (actingReader)
+// and from the projects its caller may read (callerViewer), as /api/v1's is, and recorded as
+// /api/v1's is (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
@@ -334,7 +335,12 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, problem)
 		return
 	}
-	parameters.who = who
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	parameters.who, parameters.viewer = who, viewer
 	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {

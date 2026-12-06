@@ -72,7 +72,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 		t.Fatalf("suggest the insert on the project document: status=%d body=%s", created.Code, created.Body.String())
 	}
 	notesInsert := decodeBody[model.Comment](t, created)
-	refreshTermStats(t, database, "TEST")
+	indexRelatedItems(t, database)
 
 	specRef := "dispatch://" + issue.Key + "/spec"
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))

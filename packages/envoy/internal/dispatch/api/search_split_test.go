@@ -92,7 +92,7 @@ type searchSplitSubjects struct {
 	Issue       string `json:"issue"`
 	Model       string `json:"model"`
 	QueryVector string `json:"query_vector"`
-	// Rare, Medium and Common are the three words, from Project's search_term_stats.
+	// Rare, Medium and Common are the three words, from Project's search_items_terms.
 	Rare   string `json:"rare"`
 	Medium string `json:"medium"`
 	Common string `json:"common"`
@@ -105,9 +105,12 @@ type searchSplitSubjects struct {
 // benchtime.Subjects' rules (benchtime/subjects.go) for the subjects the split reads, printing one
 // JSON object: the project holding the most issues; its issue with the most children and blockers
 // together; that issue's stored vector and model; the rarest word of the project in at least 100
-// of its items, the rarest in at least 1,000 and the commonest; and whether the embeddings
-// project_key fill is done. Every tie is broken as benchtime breaks it. Each name of the database
-// is written with its schema, as the production read login's rules ask.
+// of its items, the rarest in at least 1,000 and the commonest, by the search table's term
+// statistics (search_items_terms, 20261202123349), which benchtime reads them from; and whether
+// the embeddings project_key fill is done. Every tie is broken as benchtime breaks it. Each name
+// of the database is written with its schema, as the production read login's rules ask. It reads
+// tables of this release, so it runs only against a database that holds them: one migrated to
+// this release or a later one.
 //
 // A word the rules choose that a public repository may not name (the plan's D8, "Production
 // words in a public repository") is passed over for the next word by the same rule: passOver is
@@ -126,7 +129,7 @@ func searchSplitSubjectsQuery(passOver string) string {
   select e.embedding::text as query_vector, e.model from public.embeddings e, issue
    where e.kind = 'issue' and e.id = issue.key and e.embedding is not null and e.model is not null
 ), words as (
-  select s.lexeme, s.ndoc from public.search_term_stats s, project p
+  select s.lexeme, s.ndoc from public.search_items_terms s, project p
    where s.project_key = p.key and s.lexeme <> all (` + passOver + `)
 )
 select json_build_object(
@@ -144,7 +147,9 @@ select json_build_object(
 // searchSplitSubjectsSQL is subjects.sql, the seeded form: searchSplitSubjectsQuery as one psql
 // script whose pass_over variable is psql's, empty when unset.
 var searchSplitSubjectsSQL = `-- The subjects of search's split (TestSearchReadSplitScript, search_split_test.go), by the
--- rules of benchtime.Subjects. Run as:
+-- rules of benchtime.Subjects. Its words come from the search table's term statistics
+-- (search_items_terms), tables of this release: run it against a database that holds them, one
+-- migrated to this release or a later one. Run as:
 --   psql "$URL" -X -q -At -v ON_ERROR_STOP=1 [-v pass_over='{word,...}'] -f subjects.sql -o subjects.json
 \if :{?pass_over}
 \else
@@ -349,11 +354,13 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 // searchSplitBound is what a statement of a word and form binds: its literals as split.sql writes
 // them into an EXECUTE, and its values as the production form writes them in (searchSplitValues).
 // The meaning statement binds the query vector, the floor and the model beside the keyword
-// statement's arguments.
+// statement's arguments. The head's statements bind the reader's projects last, here every
+// project's (everyProject), so they answer the rows main's do; main's take every literal but that
+// last one (searchSplitRuns).
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement string) (literals, values []string) {
 	t.Helper()
-	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
+	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit, viewer: everyProject})
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
 	}
@@ -381,6 +388,11 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 				literals, values := searchSplitBound(t, subjects, word, form, statement.name)
 				for run := 1; run <= runs; run++ {
 					for _, side := range searchSplitSides {
+						// Main's statements bind no reader's projects, the head's last literal.
+						sideLiterals, sideValues := literals, values
+						if side == searchSplitMain {
+							sideLiterals, sideValues = literals[:len(literals)-1], values[:len(values)-1]
+						}
 						for _, rankFree := range []bool{false, true} {
 							sql, fileSuffix := statements[side][statement.shape].ranked, ""
 							if rankFree {
@@ -392,7 +404,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 								word: word, side: side, run: run, form: form.name, statement: statement.name,
 								shape: statement.shape, rankFree: rankFree,
 								name: searchSplitPrepared(side, statement.shape, rankFree), sql: sql,
-								settings: settings, literals: literals, values: values})
+								settings: settings, literals: sideLiterals, values: sideValues})
 						}
 					}
 				}
@@ -638,6 +650,9 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 			return "null"
 		}
 		return store.QuoteLiteral(v.Format(time.RFC3339Nano))
+	case []byte:
+		// The reader's projects, a visibility argument's jsonb (access.VisibilityArgument).
+		return store.QuoteLiteral(string(v))
 	}
 	t.Fatalf("split.sql has no literal for a %T (%v)", value, value)
 	return ""
