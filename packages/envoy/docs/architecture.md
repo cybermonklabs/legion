@@ -716,7 +716,12 @@ for the role's holder as it resolves it each time, until the lane is empty, a wa
 holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
 that failed is waited out on a widening cadence while the holder is live. The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
-so two listeners walking one lane do not forward a copy twice. A handover this process lost - a
+so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
+write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
+before its publish - carries an `end_id` of the walk's own in that write (`bus.KeptRoleCursor`).
+When the stream stores the write and its answer is lost, the walk reads back the one write stored
+after the cursor it wrote against, and reports the copy only when that write carries its own
+`end_id`; another walk's write there means that walk reports it. A handover this process lost - a
 restart, a rolling deploy - is picked up by a sweep every five minutes, which hands over every lane
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
