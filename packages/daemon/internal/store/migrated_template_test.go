@@ -36,7 +36,7 @@ var emptyStores sync.Map
 
 // migratedTemplates are the databases this test binary migrated through one version each, by
 // version: migrateThrough clones one where each migration test used to apply migrations 1 to N to
-// its own empty database, the same work in every test. Each template is built once, as a file copy
+// its own empty database, the same work in every test. Each template is built once, as a copy
 // of the nearest template below it moved forward by the migrations between (migratedTemplate).
 // Descending requests can apply the same migration while building more than one template.
 // made records every template created, failed builds included, for TestMain to drop (dropMigratedTemplates).
@@ -97,7 +97,7 @@ func versionThrough(all []migrations.Migration, version int) int {
 }
 
 // migratedTemplate is the name of the template migrated through version, a version of all, which
-// it builds when this binary has none yet: a file copy of the nearest template below it (of
+// it builds when this binary has none yet: a copy of the nearest template below it (of
 // template1 where there is none) with JIT off, moved forward by the migrations between, each
 // through the store's apply, and then closed to connections. It holds migratedTemplates' lock while
 // it builds, so two tests never build one twice and each build starts from every template built
@@ -125,8 +125,8 @@ func migratedTemplate(t *testing.T, empty emptyDatabase, all []migrations.Migrat
 		from, source = " template "+base, "template"
 	}
 	create := testdbcost.Start(t, "create", "store.migratedTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", source), testdbcost.DB(name))
-	if _, err := empty.admin.Exec(ctx, "create database "+name+from+" strategy file_copy"); err != nil {
+		testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
+	if _, err := empty.admin.Exec(ctx, "create database "+name+from+" strategy wal_log"); err != nil {
 		create.End(err)
 		t.Fatalf("create the template %s: %v", name, err)
 	}
@@ -190,7 +190,7 @@ func applyMigrationsAbove(ctx context.Context, store *Store, all []migrations.Mi
 }
 
 // cloneInto replaces the database empty names, which store is open on and which holds nothing,
-// with a file copy of template under the same name, with JIT off, so the store and every cleanup
+// with a copy of template under the same name, with JIT off, so the store and every cleanup
 // emptyStore registered (its drop, the store's close) hold for the copy as they held for the empty
 // database. The pool's idle connections are on the database the drop removes: Reset takes them out
 // of the pool before the drop, so the next acquire dials the copy, on the pool the test already
@@ -207,8 +207,8 @@ func cloneInto(t *testing.T, store *Store, empty emptyDatabase, template string)
 	}
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "daemon.store.migrateThrough", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(empty.name))
-	if _, err := empty.admin.Exec(ctx, "create database "+empty.name+" template "+template+" strategy file_copy"); err != nil {
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(empty.name))
+	if _, err := empty.admin.Exec(ctx, "create database "+empty.name+" template "+template+" strategy wal_log"); err != nil {
 		create.End(err)
 		return fmt.Errorf("create it from %s: %w", template, err)
 	}

@@ -1235,16 +1235,22 @@ starts for itself; no test reads it through `LEGION_TEST_PG_DSN`.
 
 ## A database a Go test creates
 
-A Go test that creates a Postgres database writes `create database … strategy file_copy`, as
-`packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do.
-Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every
-page of it:
-4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's
-migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log. A file
-copy writes a few hundred bytes. `storetest`'s own test fails when a clone writes more than a
-hundredth of its template's size, and each module's `internal/textcheck` test
-`TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a
-database's creation in a string without `strategy file_copy` on the same line.
+On this branch, the measured `WAL_LOG` trial of INFRA-7830, which is never merged, a Go test that
+creates a Postgres database writes `create database … strategy wal_log`, as
+`packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do;
+main writes `strategy file_copy`, and the trial measures that choice again on today's CI. A copy
+through the write-ahead log forces no checkpoint as it is made, where a file copy forces one before
+and one after the copy; a drop forces one either way. Its cost is the log, every page of the
+source: 4.4 MB for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's
+migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log before
+file copies were chosen. A file copy writes a few hundred bytes. Each create span names the
+strategy (`strategy` `wal_log`). `storetest`'s own test
+`TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate` and each module's `internal/textcheck` test
+`TestEveryCreatedDatabaseIsAFileCopy` keep their names from main, so that both sides of the trial
+run the same tests, and assert the trial's strategy: the first fails when a clone writes no more
+than a hundredth of its template's size into the log, as a file copy does, and the second fails on
+any line of the module's Go files that opens a database's creation in a string without
+`strategy wal_log`, or with `strategy file_copy`, on the same line.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off,
@@ -1298,7 +1304,7 @@ applies the files that leaves them as they are reuses the template the earlier c
 apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated
 clone would not let them do.
 `internal/store` cannot import `internal/testpg`, which imports it. Both use
-`packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy
+`packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate
 clones and waits for every drop: `testpg.Main` supplies the daemon's migration for the packages
 that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's
 tests.
@@ -1309,7 +1315,7 @@ Tests of `Migrate` itself remain named as subjects in that inventory.
 Most of those tests then call `migrateThrough(t, store, N)` to bring the database to migration N.
 At the first call on a store `emptyStore` made, while its database holds no relation outside the
 server's schemas, `migrateThrough` applies no migration. It drops the empty database and creates
-one under the same name as a file copy of a template migrated through N, with JIT off, and the
+one under the same name as a copy of a template migrated through N, with JIT off, and the
 store's pool, reset before the drop, opens its next connections on the copy. Every other call, on a
 database that holds a relation, or at a second call on one store, applies the migrations as before.
 A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from
@@ -1356,7 +1362,7 @@ database.
 `go test -list` makes no template, and a template that cannot be made fails each test that asks
 for it, with the error, as under `Main`.
 A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its
-template is a file copy of Open's, as the store package's per-version templates are copies of the
+template is a copy of Open's, as the store package's per-version templates are copies of the
 nearest one below them, into which `Fill` writes the rows once before the template is closed to
 connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
 `MainEager(m, filled...)` makes each filled template its `TestMain` names before the tests too;
@@ -1432,7 +1438,7 @@ So a row's two readings give what the server did during the binary's window, and
 Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
 A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
 The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
-A create span with no `strategy` attribute is a file copy, since every helper's create names `strategy file_copy` (the rule above).
+A create span with no `strategy` attribute is read as a file copy, main's rule; on this branch every helper's create span names `strategy` `wal_log`, as its statement does (the rule above).
 
 `database_cost.py` has four commands.
 `collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.

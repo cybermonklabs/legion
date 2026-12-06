@@ -953,13 +953,13 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	name := "loopseed_test_" + hex.EncodeToString(suffix[:])
 	create := testdbcost.Start(t, "create", "loadtest.loopTestDBAt", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	admin, err := testpool.NewPool(ctx, loopTestPG(t))
 	if err != nil {
 		t.Fatalf("open the test server: %v", err)
 	}
 	defer admin.Close()
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if _, err := admin.Exec(ctx, "create database "+name+" strategy wal_log"); err != nil {
 		t.Fatalf("create the test database: %v", err)
 	}
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {

@@ -354,9 +354,9 @@ func (r *pgDiskRig) makeDatabases(t *testing.T, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		span := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
-			testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()))
+			testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name), testdbcost.Server(r.server()))
 		var err error
-		for _, sql := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
+		for _, sql := range []string{"create database " + name + " strategy wal_log", testdb.WithoutJIT(name)} {
 			if _, err = r.psql(sql, r.dsn); err != nil {
 				break
 			}
@@ -385,9 +385,9 @@ func (r *pgDiskRig) answers(t *testing.T) {
 	t.Helper()
 	const name = "tpg_after"
 	create := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name), testdbcost.Server(r.server()))
 	var err error
-	for _, sql := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
+	for _, sql := range []string{"create database " + name + " strategy wal_log", testdb.WithoutJIT(name)} {
 		if _, err = r.psql(sql, r.dsn); err != nil {
 			break
 		}

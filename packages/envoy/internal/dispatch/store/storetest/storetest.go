@@ -17,10 +17,15 @@
 // test runs, so no test pays for them; any other template is still made by the first test that
 // asks.
 //
-// A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
-// wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
-// 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
-// a few hundred bytes of log; Postgres forces a checkpoint before and after the copy.
+// On this branch, the measured WAL_LOG trial of INFRA-7830, which is never merged, a clone copies
+// the template through the write-ahead log (strategy wal_log, Postgres's default from 15), where
+// main copies its files (strategy file_copy). The trial measures that choice again on today's CI.
+// A clone through the log forces no checkpoint as it is made, where a file copy forces one before
+// and one after the copy; the drop forces one either way. Its cost is the log: every page of the
+// template, 6.4 MB of the 12.7 MB template per clone and 16 GiB over one run of the api and docs
+// packages by the record of #2665, which chose file copies, where a file copy writes a few hundred
+// bytes of log. Each create span names its strategy (strategy=wal_log), so the reader counts no
+// checkpoint for it.
 //
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
@@ -470,9 +475,10 @@ func Empty(t testing.TB) string {
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
-// createTestDatabase creates name, a test's database, as a file copy of template, and turns JIT off
-// on it, both timed in the clone summary (timing) and as one create span of t's: storetest.clone's
-// from a template, or storetest.Empty's where template is emptyTemplate.
+// createTestDatabase creates name, a test's database, as a copy of template through the
+// write-ahead log (cloneStatement), and turns JIT off on it, both timed in the clone summary
+// (timing) and as one create span of t's: storetest.clone's from a template, or storetest.Empty's
+// where template is emptyTemplate.
 func createTestDatabase(t testing.TB, name, template string, timing *cloneTiming) {
 	t.Helper()
 	key, from := "storetest.clone", "template"
@@ -480,7 +486,7 @@ func createTestDatabase(t testing.TB, name, template string, timing *cloneTiming
 		key, from = "storetest.Empty", "empty"
 	}
 	span := testdbcost.Start(t, "create", key, testdbcost.String("database", "test"),
-		testdbcost.String("from", from), testdbcost.DB(name))
+		testdbcost.String("from", from), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	if err := adminExec(t, cloneStatement(name, template), timing); err != nil {
 		span.End(err)
 		if template == emptyTemplate {
@@ -551,7 +557,7 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 // whoever makes it: RunEager, where the package's TestMain names the Filled, otherwise the first
 // test that asks, as OpenFrom's templates are.
 //
-// The template is a file copy of Open's (cloneStatement), so it holds every migration and runs
+// The template is a copy of Open's (cloneStatement), so it holds every migration and runs
 // none again, and it runs with JIT off (testdb.WithoutJIT). Fill writes through database, a store
 // opened on the template whose connects end by the maker's connect end (testdb.WithConnectEnd);
 // ctx has no deadline, as a migrate's context has none. Fill gives back each connection it takes
@@ -730,7 +736,7 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 
 // makeTemplate answers the template of key, which it makes once per key in the test binary, through
 // the one entry Open, OpenFrom, OpenFilled and RunEager share (templates), where no caller has made
-// it yet: a new database that copies from's files (cloneStatement), runs with JIT off, is brought
+// it yet: a new database copied from from (cloneStatement), runs with JIT off, is brought
 // to what the template holds by fill, given its name and its connection string, and is then closed
 // to connections. end and bounded are its maker's connect end, a test's (testdb.ConnectEnd) or
 // RunEager's (testwait.MainGiveUpAt): they bound each of its admin statements' wait
@@ -765,11 +771,11 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 			source = "empty"
 		}
 		span := testdbcost.Start(nil, "create", "storetest.makeTemplate", testdbcost.String("database", "template"),
-			testdbcost.String("from", source), testdbcost.DB(name))
+			testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 		// Deferred, so the span ends with what the making ended with, a fill that ended its test
 		// included.
 		defer func() { span.End(entry.err) }()
-		// The template is a file copy of from, for the reason each clone of it is one.
+		// The template is copied from from as each clone of it is (cloneStatement).
 		if err := adminExecUntil(end, bounded, cloneStatement(name, from), nil); err != nil {
 			entry.err = fmt.Errorf("create template database: %w", err)
 			return
@@ -821,10 +827,11 @@ func templateBytes(end time.Time, bounded bool, name string) (int64, error) {
 	return bytes, err
 }
 
-// cloneStatement returns the create database that makes name a copy of template's files rather
-// than a copy through the write-ahead log (the package comment says why).
+// cloneStatement returns the create database that makes name a copy of template through the
+// write-ahead log, the strategy this WAL_LOG trial branch measures in place of main's file copy
+// (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + name + " template " + template + " strategy file_copy"
+	return "create database " + name + " template " + template + " strategy wal_log"
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of

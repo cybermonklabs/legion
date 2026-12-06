@@ -31,10 +31,11 @@ import (
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
 // test ends, and returns a URL of that database with each of set added (DatabaseURL: adminURL with
 // its path replaced by it, and its query's pairs kept byte for byte but for any dbname or database
-// and those set replaces). The database is a copy of template's files, or of template1's where
-// template is "", Postgres's own default. The name is prefix, an underscore and eight random bytes
-// in hex (NewDatabaseName): it is random because every test of every package sharing one server
-// takes a name there.
+// and those set replaces). The database is a copy of template through the write-ahead log, as this
+// WAL_LOG trial branch of INFRA-7830 asks, or of template1 where template is "", Postgres's own
+// default (docs/testing.md, "A database a Go test creates"). The name is prefix, an underscore and
+// eight random bytes in hex (NewDatabaseName): it is random because every test of every package
+// sharing one server takes a name there.
 //
 // The create and alter use one direct connection; the drop in cleanup opens another.
 // Both close after use, so neither can keep a temporary admin database or login open.
@@ -76,13 +77,13 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 		from, source = " template "+pgx.Identifier{template}.Sanitize(), "template"
 	}
 	create := testdbcost.Start(t, "create", "testdb.DatabaseOn", testdbcost.String("database", "test"),
-		testdbcost.String("from", source), testdbcost.DB(name))
+		testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
 	if err == nil {
 		defer conn.release()
-		// A copy of the source's files: created the default way, through the write-ahead log, an
-		// empty database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-		err = adminExec(conn.Conn, server.Host, "create database "+name+from+" strategy file_copy")
+		// A copy of the source through the write-ahead log, the strategy this WAL_LOG trial branch
+		// measures in place of main's file copy (docs/testing.md, "A database a Go test creates").
+		err = adminExec(conn.Conn, server.Host, "create database "+name+from+" strategy wal_log")
 	}
 	if err == nil {
 		// `with (force)` ends every backend attached to the database, which the drop needs because

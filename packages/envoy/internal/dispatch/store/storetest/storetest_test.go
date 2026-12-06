@@ -12,9 +12,17 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(Main(m)) }
 
-// Open clones the template by copying its files (the package comment says why). The test reads
-// the write-ahead log of the one backend that runs a clone (pg_stat_get_backend_wal, Postgres 18),
-// so what other sessions on the server write does not count.
+// On this branch, the measured WAL_LOG trial of INFRA-7830, which is never merged, Open clones the
+// template through the write-ahead log (cloneStatement; the package comment says why). The test
+// keeps the name it has on main, where it fails a clone that writes more than a hundredth of the
+// template's size into the log, so that both sides of the trial's measured pair run the same tests;
+// here it asserts the trial's strategy instead, and fails a clone that writes no more than that
+// hundredth: such a clone copied the template's files, as a file copy does, which writes a few
+// hundred bytes of log. It holds the clone to no upper bound, since none has been measured for
+// WAL_LOG on today's CI; it logs the bytes, the trial's figure for one clone. The test reads the
+// write-ahead log of the one backend that runs a clone (pg_stat_get_backend_wal, Postgres 18), so
+// what other sessions on the server write does not count, and the clone's create span names its
+// strategy.
 func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	Open(t) // makes Open's template, or skips the test
 	templates.Lock()
@@ -34,7 +42,7 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	name := randomName(t, "dispatch_test_")
 	before := backendWALBytes(t, conn)
 	span := testdbcost.Start(t, "create", "storetest_test.clone", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	_, err = conn.Exec(ctx, cloneStatement(name, template))
 	span.End(err)
 	if err != nil {
@@ -43,8 +51,8 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	dropDatabase(name)
 	written := backendWALBytes(t, conn) - before
 
-	if written > templateBytes/100 {
-		t.Fatalf("one clone wrote %d bytes of write-ahead log, more than a hundredth of the %d-byte template: it went through the log", written, templateBytes)
+	if written <= templateBytes/100 {
+		t.Fatalf("one clone wrote %d bytes of write-ahead log, no more than a hundredth of the %d-byte template: it copied the template's files rather than writing them through the log", written, templateBytes)
 	}
 	t.Logf("one clone wrote %d bytes of write-ahead log; the template holds %d bytes", written, templateBytes)
 }

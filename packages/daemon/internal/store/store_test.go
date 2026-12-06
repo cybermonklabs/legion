@@ -73,7 +73,7 @@ func emptyStore(t *testing.T) *Store {
 	}
 	name := "legion_store_test_" + randomSuffix(t)
 	span := testdbcost.Start(t, "create", "store.emptyStore", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	adminURL := *base
 	adminURL.Path = "/postgres"
 	admin, err := pgxpool.New(ctx, adminURL.String())
@@ -83,8 +83,9 @@ func emptyStore(t *testing.T) *Store {
 	}
 	t.Cleanup(admin.Close)
 
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	// A copy of template1 through the write-ahead log, as this WAL_LOG trial branch asks
+	// (docs/testing.md, "A database a Go test creates").
+	if _, err := admin.Exec(ctx, "create database "+name+" strategy wal_log"); err != nil {
 		span.End(err)
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -808,7 +809,7 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 // on the store's database.
 //
 // At its first call on a store emptyStore made, while the database holds no relation
-// (cloneSource), it applies no migration: it replaces the database with a file copy of a template
+// (cloneSource), it applies no migration: it replaces the database with a copy of a template
 // migrated through version, under the same name (cloneInto), and the store's pool reconnects to
 // it. The copy's drop and create are spans of their own inside the migrate span, so the migrate
 // span counts only the migrations applied, none here. The template is built before the span

@@ -4,7 +4,7 @@
 // that shared tables would act on each other's rows; with a database per test no test can see
 // another's rows, in its own package, a sibling package, or a concurrent run of either.
 //
-// Each test's database is a file copy of a template migrated once per login and migration set on
+// Each test's database is a copy of a template migrated once per login and migration set on
 // the server (template), so a test pays one create database, not the broker's whole migration set.
 // A database of its own also gives each test its own copy of the broker's database-wide advisory
 // locks: Migrate's lock (store.go's lockAndPin) and the serving beat's (enroll's servingLock). In
@@ -278,9 +278,9 @@ func makeTemplate(raw string) (string, error) {
 // copies.
 func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build string) (err error) {
 	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"), testdbcost.DB(build))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(build))
 	defer func() { create.End(err) }()
-	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
+	if _, err := conn.Exec(ctx, "create database "+build+" strategy wal_log"); err != nil {
 		return fmt.Errorf("create the template build: %w", err)
 	}
 	// The migrations run as production's do, with JIT off. Each copy of the template takes the
@@ -405,7 +405,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) (err er
 	return nil
 }
 
-// URL creates a database of the test's own on the DatabaseURLEnv server, a file copy of the
+// URL creates a database of the test's own on the DatabaseURLEnv server, a copy of the
 // migrated template (template), drops it when t ends, and returns a connection string whose
 // connections use its migrated schema (testdb.AdminPool.DatabaseOn). params are extra connection
 // parameters as raw query pairs, key=value (e.g. "pool_max_conns=2"), replacing pairs of that key

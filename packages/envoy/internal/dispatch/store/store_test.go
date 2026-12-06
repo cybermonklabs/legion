@@ -1168,8 +1168,8 @@ func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 		from, source = " template "+base, "template"
 	}
 	create := testdbcost.Start(t, "create", "store.migratedTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", source), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+from+" strategy file_copy")
+		testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
+	adminExec(t, admin, "create database "+name+from+" strategy wal_log")
 	migratedTemplates.made = append(migratedTemplates.made, name)
 	adminExec(t, admin, testdb.WithoutJIT(name))
 	ctx := context.Background()
@@ -1198,14 +1198,14 @@ func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 	return name
 }
 
-// openDatabaseCopy creates name as a copy of template's files (strategy file_copy, as
-// testdb.DatabaseOn's empty databases are), drops it when the test ends, and returns a store on it.
-// The create and the drop are timed as spans of t's.
+// openDatabaseCopy creates name as a copy of template through the write-ahead log (strategy
+// wal_log, as testdb.DatabaseOn's databases are on this WAL_LOG trial branch), drops it when the
+// test ends, and returns a store on it. The create and the drop are timed as spans of t's.
 func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store {
 	t.Helper()
 	create := testdbcost.Start(t, "create", "store.openDatabaseCopy", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
+	adminExec(t, admin, "create database "+name+" template "+template+" strategy wal_log")
 	// `with (force)` ends any backend still attached, as testdb.DatabaseOn's drop does.
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.openDatabaseCopy", testdbcost.String("database", "test"), testdbcost.DB(name))
