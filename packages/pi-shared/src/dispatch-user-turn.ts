@@ -1,5 +1,4 @@
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
-import { type CarryRuleDeclaration, entryPayload, withPayload } from "./carry-rules";
 
 /**
  * A person's direct message from Dispatch's Agents page, delivered as the session's own user turn
@@ -49,67 +48,38 @@ export const MOVED_COMMAND_REFUSAL =
  */
 export const HANDLED_ATTEMPT_ENTRY = "envoy-dispatch-handled-attempt";
 
-/**
- * `newest`, every valid record folded into one entry: `{ handled: { <message_id>: [attempt, …] } }`,
- * since both readers build a set from every record of every branch (`handledAttempts` for the
- * accept check, `handledMessages` for the agent stream's restore), and a turn the compaction keeps
- * can be tagged by a record written just before the cut. A record is ~40 bytes folded, one per
- * delivered attempt of a person's message.
- */
-export const HANDLED_ATTEMPT_CARRY: CarryRuleDeclaration = {
-  name: HANDLED_ATTEMPT_ENTRY,
-  spec: {
-    rule: "newest",
-    accepts: (entry) => {
-      const { type } = entry;
-      return type === "custom" && handledOf(entry).length > 0;
-    },
-    fold: (kept, entry) => {
-      const handled: Record<string, number[]> = {};
-      for (const { messageId, attempt } of [...handledOf(kept), ...handledOf(entry)]) {
-        const attempts = handled[messageId] ?? [];
-        if (!attempts.includes(attempt)) handled[messageId] = [...attempts, attempt];
-      }
-      return withPayload(entry, { handled });
-    },
-  },
-};
-
 /** One attempt's key in the set of handled attempts: a message id and an attempt number. */
 export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
-/** The `{ message_id, attempt }` records `entry` holds: one, for a record, or each one a resume
- *  record's fold of them holds (`HANDLED_ATTEMPT_CARRY`); none for any other entry. */
-function handledOf(entry: unknown): { readonly messageId: string; readonly attempt: number }[] {
-  const data = entryPayload(entry);
-  if (data === undefined) return [];
-  const { message_id: recordId, attempt, handled: folded } = data;
-  if (typeof recordId === "string" && typeof attempt === "number") {
-    return [{ attempt, messageId: recordId }];
+/** The `{ message_id, attempt }` record `entry` holds when it is a `HANDLED_ATTEMPT_ENTRY` whose
+ *  data reads as one, else undefined: the one reading of a record, which the readers of every
+ *  record (`handledAttempts`, `handledMessages`) and pi-envoy's reducer of them share. */
+export function handledAttemptRecord(
+  entry: unknown
+): { readonly messageId: string; readonly attempt: number } | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (!("type" in entry) || entry.type !== "custom") return undefined;
+  if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) return undefined;
+  if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) {
+    return undefined;
   }
-  if (typeof folded !== "object" || folded === null || Array.isArray(folded)) return [];
-  return Object.entries(folded).flatMap(([messageId, attempts]) =>
-    Array.isArray(attempts)
-      ? attempts.flatMap((attempt) => (typeof attempt === "number" ? [{ messageId, attempt }] : []))
-      : []
-  );
+  const { data } = entry;
+  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
+  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
+  return { attempt: data.attempt, messageId: data.message_id };
 }
 
 /** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written, a resume record's fold of them included. */
+ *  holds, in the order written. */
 function handledRecords(
   entries: readonly unknown[]
 ): { readonly messageId: string; readonly attempt: number }[] {
-  const records: { readonly messageId: string; readonly attempt: number }[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) continue;
-    records.push(...handledOf(entry));
-  }
-  return records;
+  return entries.flatMap((entry) => {
+    const record = handledAttemptRecord(entry);
+    return record === undefined ? [] : [record];
+  });
 }
 
 /** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */

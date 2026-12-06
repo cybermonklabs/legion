@@ -4,9 +4,11 @@ import {
   type SessionAnswersRead,
   sessionAnswersChanged,
 } from "@legion/envoy-client/session-answers";
-import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
+import type { HistoryFence, HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
 import { leadingText, userTextMessage } from "./context-message";
-import { customEntries } from "./custom-entries";
+import { customEntries, customEntryData } from "./custom-entries";
+import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
+import { pushRow, rowAt } from "./keyed-rows";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
@@ -154,6 +156,32 @@ function failedCalls(message: {
   );
 }
 
+/** The two historical answers a request needs: its position on the branch, and every valid
+ *  answers record of the branch whose anchor (`after`) is the `messageKey` of one of the request's
+ *  messages, in branch order: the only records `rebuilt` places. No transcript is reconstructed
+ *  from reducer state. */
+export interface AnswersOnBranch {
+  readonly position: BranchPosition;
+  readonly records: readonly AnswersSent[];
+}
+
+/** The records of `records` whose anchor one of `messages` holds, in their order. */
+function anchoredIn(messages: readonly unknown[], records: readonly AnswersSent[]): AnswersSent[] {
+  const keys = new Set(messages.map(messageKey));
+  return records.filter((record) => keys.has(record.after));
+}
+
+/** Independent full-history reference for the answers reducer. */
+export function onWholeBranch(
+  branch: readonly unknown[],
+  messages: readonly unknown[]
+): AnswersOnBranch {
+  return {
+    position: branchPosition(messages, branch),
+    records: anchoredIn(messages, customEntries(branch, ANSWERS_SENT_ENTRY).filter(isAnswersSent)),
+  };
+}
+
 /**
  * Where the request's last message sits on the session's branch, matched by role and timestamp.
  * Oh My Pi's Anthropic remote compaction (`buildLiveProviderContext`) converts the conversation up
@@ -276,19 +304,6 @@ export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undef
  * read, and the message it recorded then leaves the request.
  */
 export const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
-
-/** `all-on-path`, the newest 4 that read as one: a request rebuilds only an entry whose anchor it
- * holds (`rebuilt`), a message from the newest compaction's kept entries on, and Oh My Pi appends
- * the entry as it prepares a request while it writes the anchor through its message_end queue, so
- * the newest entries can stand just before the cut with their anchor after it. */
-export const ANSWERS_SENT_CARRY: CarryRuleDeclaration = {
-  name: ANSWERS_SENT_ENTRY,
-  spec: {
-    rule: "all-on-path",
-    accepts: (entry) => entry.type === "custom" && isAnswersSent(entry.data),
-    limit: 4,
-  },
-};
 
 /** One answers message a request sent, as the session records it (`ANSWERS_SENT_ENTRY`'s data):
  *  `after`, the `messageKey` of the request's last message before the answers message was added,
@@ -442,9 +457,8 @@ function isAnswersSent(data: unknown): data is AnswersSent {
  */
 function rebuilt(
   messages: readonly unknown[],
-  entries: readonly unknown[]
+  recorded: readonly AnswersSent[]
 ): { readonly messages: unknown[]; readonly present: readonly AnswersSent[] } | undefined {
-  const recorded = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
   if (recorded.length === 0) return undefined;
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
@@ -567,11 +581,11 @@ function addedBlocks(
  */
 function withAnswersSent(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  records: readonly AnswersSent[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest
 ): unknown[] | undefined {
-  const sent = rebuilt(messages, entries);
+  const sent = rebuilt(messages, records);
   const added = addedBlocks(sent?.present ?? [], carried);
   tellFailure(carried, request, added !== undefined);
   if (added === undefined) return sent?.messages;
@@ -585,34 +599,43 @@ function withAnswersSent(
 }
 
 /** `messages` decided with `carried`: through the compaction path (`whileCompacting`) when
- *  `compacting`, else through the rule over the answers messages the branch `entries` record
- *  (`withAnswersSent`), the only path that calls `entries`. `withSessionAnswers` hands it the
+ *  `compacting`, else through the rule over the answers messages the branch `branch` records
+ *  (`withAnswersSent`), the only path that calls `branch`. `withSessionAnswers` hands it the
  *  branch read again after the read, once every earlier request of the session has decided
  *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. A result is added
  *  to `decided`, so no other copy of this extension decides the request again. */
 function decide(
   messages: readonly unknown[],
-  entries: () => readonly unknown[],
+  branch: () => AnswersOnBranch,
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   compacting: boolean
 ): unknown[] | undefined {
   const result = compacting
     ? whileCompacting(messages, carried, request)
-    : withAnswersSent(messages, entries(), carried, request);
+    : withAnswersSent(messages, branch().records, carried, request);
   if (result !== undefined) decided.add(result);
   return result;
 }
 
 export interface SessionAnswersRequest {
-  /** The session's branch entries (`sessionManager.getBranch`), or undefined once the host is on
-   *  another session than the one the request was built from (`id`), whose branch holds none of
-   *  this request's answers messages. `withSessionAnswers` reads it before the read, for where the
-   *  request ends (`branchPosition`), and again after it, once every earlier request of the
-   *  session has decided, for every answers message an earlier request of the session sent
+  /** What the request reads of the session's branch for `messages` (`AnswersOnBranch`), or
+   *  undefined once the host is on another session than the one the request was built from
+   *  (`id`), whose branch holds none of this request's answers messages. `withSessionAnswers`
+   *  reads it before anything is recorded, with `position` true, for where the request ends
+   *  (`branchPosition`; false for a request an older copy already gave its list), and again after
+   *  the read (`again`), with `position` false, once every earlier request of the session has
+   *  decided, for every answers message an earlier request of the session sent
    *  (`ANSWERS_SENT_ENTRY`); when the second read gives undefined, the request decides from the
-   *  first. */
-  readonly branch: () => readonly unknown[] | undefined;
+   *  first. A first read that needs entries the session has not loaded throws Oh My Pi's
+   *  `SessionHistoryNotLoadedError` before the request records anything, so `withSessionAnswers`
+   *  throws it at once and its caller can load them and hand the request in again; a second read
+   *  that would need them gives undefined. */
+  readonly branch: (
+    messages: readonly unknown[],
+    position: boolean,
+    again: boolean
+  ) => AnswersOnBranch | undefined;
   /** The session the request is for (its `sessionManager`): the key of its last conversion, and
    *  with `id` the key of its failure episode. */
   readonly session: object;
@@ -719,21 +742,41 @@ export interface SessionAnswersRequest {
  * per-call message, so every byte before the message a change appends, the messages sent before
  * it included, is the cached prefix of the request before it.
  */
-export async function withSessionAnswers(
+export function withSessionAnswers(
   messages: readonly unknown[],
   request: SessionAnswersRequest
 ): Promise<unknown[] | undefined> {
-  if (decided.has(messages)) return undefined;
+  if (decided.has(messages)) return Promise.resolve(undefined);
+  const legacy = endsWithSessionAnswers(messages);
+  const skipped =
+    !legacy &&
+    (isSideTurn(messages) ||
+      hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true);
+  // The branch is read before anything of this request is recorded, so a read that needs entries
+  // the session has not loaded throws here, synchronously, with nothing done: the caller hands the
+  // request in again once they are loaded.
+  const branch = skipped
+    ? NO_BRANCH
+    : (request.branch(legacy ? messages.slice(0, -1) : messages, !legacy, false) ?? NO_BRANCH);
+  return decideRequest(messages, request, legacy, skipped, branch);
+}
+
+/** What a request reads of a branch that gives none: the host on another session. */
+const NO_BRANCH: AnswersOnBranch = { position: { at: "absent" }, records: [] };
+
+/** `withSessionAnswers` once the branch is read: `legacy`, whether an older copy already gave the
+ *  request its list; `skipped`, whether it carries none (a side turn, the handoff prompt). */
+async function decideRequest(
+  messages: readonly unknown[],
+  request: SessionAnswersRequest,
+  legacy: boolean,
+  skipped: boolean,
+  branch: AnswersOnBranch
+): Promise<unknown[] | undefined> {
   decided.add(messages);
-  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request);
-  if (
-    isSideTurn(messages) ||
-    hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
-  ) {
-    return undefined;
-  }
-  const entries = request.branch() ?? [];
-  const position = branchPosition(messages, entries);
+  if (legacy) return placedLegacy(messages, request, branch);
+  if (skipped) return undefined;
+  const position = branch.position;
   const previous = conversions.get(request.session);
   if (position.at === "before") {
     conversions.set(request.session, "cut");
@@ -754,7 +797,7 @@ export async function withSessionAnswers(
     return undefined;
   }
   const earlier = deciding.get(request.session);
-  const decision = decidedInTurn(messages, entries, earlier, previous, request);
+  const decision = decidedInTurn(messages, branch, earlier, previous, request);
   deciding.set(
     request.session,
     decision.then(
@@ -769,7 +812,7 @@ export async function withSessionAnswers(
  * `messages` for a request that read, decided in its turn among the session's requests: it starts
  * `request.read` at once, and decides once both that read and `earlier`, the decision of the
  * session's request before it (`deciding`), have settled, whichever settles first, with the branch
- * read again then; with `entries`, the branch as the request began, when the second read gives
+ * read again then; with `branch`, the branch as the request began, when the second read gives
  * undefined because the host is on another session. A read that throws still waits on `earlier`
  * before this decision fails with its error, so the request after it never decides ahead of the
  * one before it. `previous` is the session's conversion before this request (`conversions`):
@@ -777,7 +820,7 @@ export async function withSessionAnswers(
  */
 async function decidedInTurn(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  branch: AnswersOnBranch,
   earlier: Promise<void> | undefined,
   previous: Conversion | undefined,
   request: SessionAnswersRequest
@@ -785,7 +828,13 @@ async function decidedInTurn(
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
   const compacting = previous === "cut" || request.compacting();
-  return decide(messages, () => request.branch() ?? entries, read.value, request, compacting);
+  return decide(
+    messages,
+    () => request.branch(messages, false, true) ?? branch,
+    read.value,
+    request,
+    compacting
+  );
 }
 
 /**
@@ -803,14 +852,15 @@ async function decidedInTurn(
  * does, and the next failure an older copy's list names is told again. An older copy's failure
  * line names no reason here and ends no episode.
  *
- * It decides at once, with no await: nothing can come between its read of the branch and its
- * record, so it takes no place in the order in which the session's requests that read decide
- * (`deciding`), and reads the branch as it is (a branch that gives undefined, the host on
- * another session, reads as empty).
+ * It decides at once, with no await: nothing can come between its read of the branch (`branch`,
+ * read for the request without the older copy's list) and its record, so it takes no place in the
+ * order in which the session's requests that read decide (`deciding`) (a branch that gave
+ * undefined, the host on another session, reads as empty).
  */
 function placedLegacy(
   messages: readonly unknown[],
-  request: SessionAnswersRequest
+  request: SessionAnswersRequest,
+  branch: AnswersOnBranch
 ): unknown[] | undefined {
   const last = messages.at(-1);
   const text = leadingText(last, "user");
@@ -827,5 +877,219 @@ function placedLegacy(
     reason,
     answered: reason === undefined && isList(text),
   };
-  return decide(messages.slice(0, -1), () => request.branch() ?? [], carried, request, compacting);
+  return decide(messages.slice(0, -1), () => branch, carried, request, compacting);
+}
+
+interface AnswerMessagePosition {
+  id: string;
+  role: unknown;
+  timestamp: unknown;
+  failed: boolean;
+  call: string;
+}
+
+interface AnswersState {
+  messages: AnswerMessagePosition[];
+  records: AnswersSent[];
+  /** The failed calls a retained `toolResult` position names, and those met since the cut. */
+  failedCalls: string[];
+  /** The positions a bound dropped (`positionKey`). */
+  droppedPositions: string;
+  /** The anchors of the answers records (`anchorKey`) and the failed calls (`callKey`) a bound
+   *  dropped: both few, and kept apart from the many positions so a request's anchors rarely
+   *  meet a false positive. */
+  droppedRecords: string;
+  uncertainPositions: boolean;
+}
+
+/** What a request reads of the answers reducer: its `messages`, and whether it needs where the
+ *  last of them sits on the branch (`position`); an answer read without it holds `absent` there,
+ *  which no caller reads. */
+export interface AnswersQuery {
+  readonly messages: readonly unknown[];
+  readonly position: boolean;
+}
+
+/** The position keys kept in a record. This is a storage bound, not a reader limit: a query
+ *  naming a dropped key loads full history. */
+const POSITION_KEYS_KEPT = 128;
+const ANSWER_RECORDS_KEPT = 32;
+
+/** Whether JSON preserves the strict-equality value the position reader compares. */
+function stablePositionValue(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+/** The dropped-key filters' keys: a position, an answers record's anchor, a failed call. */
+const positionKey = (role: unknown, timestamp: unknown) => `${String(role)}@${String(timestamp)}`;
+const anchorKey = (after: string) => `anchor:${after}`;
+const callKey = (call: string) => `call:${call}`;
+const callIdOf = (call: string) => call;
+
+/**
+ * Whether a message after `found` in `state` counts as later than the request's end
+ * (`branchPosition`): one that is not a failed reply, nor the result of a failed call. A result
+ * whose call the state does not hold as failed, and whose failure a bound may have dropped, decides
+ * nothing alone: when no other message is later, the read throws the fence.
+ */
+function laterThan(state: AnswersState, found: number, fence: HistoryFence): boolean {
+  let uncertain = false;
+  for (let index = found + 1; index < state.messages.length; index++) {
+    const message = state.messages[index];
+    if (message === undefined || message.failed) continue;
+    if (message.role !== "toolResult") return true;
+    if (rowAt(state.failedCalls, callIdOf, message.call) !== undefined) continue;
+    if (!mayHaveDropped(state.droppedRecords, callKey(message.call))) return true;
+    uncertain = true;
+  }
+  if (uncertain) throw fence("read pi-envoy.answers (whether a call before the cut failed)");
+  return false;
+}
+
+/**
+ * Folds the two historical answers a request needs, without retaining message bodies. The newest
+ * 128 message positions and 32 answer records are stored at a cut, with the failed calls those
+ * positions name. Filters remember every dropped position, anchor and failed call; a request
+ * whose answer could depend on one throws the canonical fence. Thus every answers record a
+ * request's messages anchor, however many, remains readable through a full-history load.
+ */
+export function answersReducer(
+  fence: HistoryFence
+): SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery> {
+  return {
+    id: "pi-envoy.answers",
+    version: 1,
+    scope: "path",
+    retains: `the newest 128 JSON-stable message positions, a fence for other position values, the newest 32 answers records, the failed calls those positions name, and two of ${DROPPED_KEYS_FORMAT}: older positions; older anchors and failed calls`,
+    init: () => ({
+      messages: [],
+      records: [],
+      failedCalls: [],
+      droppedPositions: "",
+      droppedRecords: "",
+      uncertainPositions: false,
+    }),
+    step(state, entry: HostEntry) {
+      const message = entryMessage(entry);
+      if (message !== undefined) {
+        for (const call of failedCalls(message)) {
+          if (rowAt(state.failedCalls, callIdOf, call) === undefined)
+            pushRow(state.failedCalls, call);
+        }
+        state.messages.push({
+          id: "id" in entry ? String(entry.id) : "",
+          role: message.role,
+          timestamp: message.timestamp,
+          failed:
+            message.role === "assistant" &&
+            (message.stopReason === "error" || message.stopReason === "aborted"),
+          call: String(message.toolCallId),
+        });
+      }
+      const record = customEntryData(entry, ANSWERS_SENT_ENTRY);
+      if (isAnswersSent(record)) state.records.push(record);
+    },
+    bound(state) {
+      let uncertainPositions = state.uncertainPositions;
+      const messages = state.messages.slice(-POSITION_KEYS_KEPT).map((message) => {
+        if (stablePositionValue(message.role) && stablePositionValue(message.timestamp))
+          return message;
+        // Object identity and non-finite numbers do not survive JSON. Do not turn their match
+        // into an absent position after resume; a position query loads the original entries.
+        uncertainPositions = true;
+        return { ...message, role: undefined, timestamp: undefined };
+      });
+      // A failed call matters only to a result position a later read walks: a retained one, or
+      // one written after the cut, which may name a call that failed before it.
+      const named = new Set<string>();
+      for (const message of messages) {
+        if (message.role === "toolResult") named.add(message.call);
+      }
+      const failedCalls: string[] = [];
+      const dropped = state.records
+        .slice(0, -ANSWER_RECORDS_KEPT)
+        .map((record) => anchorKey(record.after));
+      for (const call of state.failedCalls) {
+        if (named.has(call)) failedCalls.push(call);
+        else dropped.push(callKey(call));
+      }
+      return {
+        messages,
+        uncertainPositions,
+        records: state.records.slice(-ANSWER_RECORDS_KEPT),
+        failedCalls,
+        droppedPositions: withDropped(
+          state.droppedPositions,
+          state.messages
+            .slice(0, -POSITION_KEYS_KEPT)
+            .map((message) => positionKey(message.role, message.timestamp))
+        ),
+        droppedRecords: withDropped(state.droppedRecords, dropped),
+      };
+    },
+    read(state, _now, query) {
+      for (const message of query.messages) {
+        if (mayHaveDropped(state.droppedRecords, anchorKey(messageKey(message)))) {
+          throw fence("read pi-envoy.answers (an answer anchor before its retained records)");
+        }
+      }
+      let position: BranchPosition = { at: "absent" };
+      const last = query.messages.at(-1);
+      if (
+        query.position &&
+        typeof last === "object" &&
+        last !== null &&
+        "role" in last &&
+        "timestamp" in last
+      ) {
+        if (state.uncertainPositions) {
+          throw fence("read pi-envoy.answers (a position value not preserved by JSON)");
+        }
+        const found = state.messages.findLastIndex(
+          (message) => message.role === last.role && message.timestamp === last.timestamp
+        );
+        if (found !== -1) {
+          position = laterThan(state, found, fence)
+            ? { at: "before" }
+            : { at: "last", tip: state.messages.at(-1)?.id ?? "" };
+        } else if (mayHaveDropped(state.droppedPositions, positionKey(last.role, last.timestamp))) {
+          throw fence("read pi-envoy.answers (a request position before its retained positions)");
+        }
+      }
+      return { position, records: anchoredIn(query.messages, state.records) };
+    },
+    validate: (state): state is AnswersState =>
+      typeof state === "object" &&
+      state !== null &&
+      "uncertainPositions" in state &&
+      typeof state.uncertainPositions === "boolean" &&
+      "messages" in state &&
+      Array.isArray(state.messages) &&
+      state.messages.every(
+        (message: unknown) =>
+          typeof message === "object" &&
+          message !== null &&
+          "id" in message &&
+          typeof message.id === "string" &&
+          "failed" in message &&
+          typeof message.failed === "boolean" &&
+          "call" in message &&
+          typeof message.call === "string"
+      ) &&
+      "records" in state &&
+      Array.isArray(state.records) &&
+      state.records.every(isAnswersSent) &&
+      "failedCalls" in state &&
+      isTexts(state.failedCalls) &&
+      "droppedPositions" in state &&
+      isDroppedKeys(state.droppedPositions) &&
+      "droppedRecords" in state &&
+      isDroppedKeys(state.droppedRecords),
+  };
 }

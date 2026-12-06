@@ -340,6 +340,19 @@ before the restart still showed the output. The ring keys a card that names no i
 the plugin's own notices, by what it says, since Oh My Pi hands `message_end` a copy of the
 message `message_start` was handed.
 
+On a host with `registerSessionReducer`, the extension declares its historical readers synchronously at factory load.
+Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
+Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
+Handled attempts, command receipts, held notices, replay topics and sparse consumer follows have no new expiry.
+Handled-attempt keys, command receipts, card times and replay identities keep a 72-hour storage window; answer records keep the newest 32 records and 128 message positions; card-wake status keeps the newest 256 card ids.
+These are storage bounds, not reader limits: a query that might need dropped state throws the host's `SessionHistoryNotLoadedError`, loads full history and retries only that pure read before effects.
+For example, an older anchored answers message remains readable rather than being silently omitted.
+Failed-call ids that no retained result names are represented by a dropped-key filter, so a later result cannot make an old failed call count as a successful step.
+Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
+The stream and picture readers use the live context without reading pre-cut message bodies.
+The host package remains external to the bundle so the fence has one constructor.
+Older hosts run the same reducers over full history and keep their existing carry behavior.
+
 ## A `task` subagent
 
 A `task` subagent runs its own instance of this extension inside its parent's process and shares

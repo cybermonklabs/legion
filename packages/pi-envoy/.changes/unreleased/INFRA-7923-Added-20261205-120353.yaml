@@ -1,18 +1,16 @@
 kind: Added
 body: |-
-    The plugin declares, on an Oh My Pi build that has `registerCarryRule`, what a compaction's
-    resume record carries of each custom entry and message type it writes, so a resumed session
-    reads from its newest compaction on and its record stays under its size cap. Each rule takes
-    only the entries its reader takes: the role claim and the Legion-managed mark carry the
-    branch's newest valid record; the replay state the newest that parses; the consumer state the
-    session's own newest entry, its newest resume point and its newest follows map; the command
-    receipts the session's newest receipt of each attempt for 72 hours. The handled attempts are
-    folded into one entry holding every attempt; the replay ledger's records, the cards that name
-    a frame and the cards' delivery times into one entry each holding the 72 hours before the
-    compaction; the held replay notices into one entry holding those not yet handed. The
-    plugin's readers read each folded entry as the entries it folded. The newest four answers
-    messages on the branch are carried; the ask nudge and AskGate's records carry nothing. On an
-    older build nothing changes.
+    On Oh My Pi builds with session reducers, restore plugin state from each reader's reducer
+    state plus the loaded tail, without rebuilding a transcript from selected older entries.
+    Branch readers exclude abandoned branches; file readers retain handled attempts, command
+    receipts, replay notices, topics and sparse consumer follows across every branch. Attempt keys,
+    command receipts, card times, replay identities and anchored answers have explicit storage bounds:
+    a query beyond one loads full history before effects instead of returning an incomplete answer.
+    Failed-call ids are also bounded without forgetting failures a later tool result can name.
+    The agent stream
+    and shown pictures restore from live context without reading pre-cut bodies. Older hosts use
+    the same reducers over full history. Plugin bundles keep the host's history-fence constructor
+    external, and no plugin custom entry is copied into a reducer-enabled resume record.
 time: 2026-12-05T12:03:53Z
 custom:
     Issue: INFRA-7923

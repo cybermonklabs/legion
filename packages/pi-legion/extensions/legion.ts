@@ -12,7 +12,6 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
-import { type CarryRuleDeclaration, declareCarryRules } from "@legion/pi-shared/carry-rules";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -32,14 +31,11 @@ import {
   type EnvoyPublish,
   OWED_READ_BOUND_MS,
   ompReminderSender,
-  PHASE_REMINDER_CARRY,
 } from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
-  PHASE_STALL_CARRY,
   PHASE_STALL_ENTRY,
-  restorePhaseStallEntry,
   turnEndOf,
 } from "@legion/pi-shared/phase-stall";
 import type {
@@ -59,6 +55,8 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
+import { readHistory } from "@legion/pi-shared/session-history";
+import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
@@ -85,38 +83,26 @@ import { classifySession, type LegionSessionKind, requiredEnvironment } from "..
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
+import {
+  LEGION_SESSION_REDUCERS,
+  LEGION_UNCARRIED,
+  PHASE_STALL,
+  WORKSPACE_NOTICES,
+} from "../src/session-reducers";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
-import { createStallAborter, STALL_RESTART_CARRY } from "../src/stall-abort";
-import { createStallTeller, STALL_WATCH_CARRY } from "../src/stall-evidence";
+import { createStallAborter } from "../src/stall-abort";
+import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
-import { WATCHED_WORKFLOWS_CARRY } from "../src/watched-workflows";
 import {
-  branchHoldsWorkspaceRecreatedNotice,
-  WORKSPACE_RECREATED_CARRY,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
-
-/**
- * The carry rule of every custom type this extension writes (`pi.appendEntry`, `pi.sendMessage`'s
- * `customType`, and the message `before_agent_start` hands back), each declared beside its type's
- * name, which the factory declares at load. A writer of a new type declares its rule beside the
- * name and adds it here; `carry-rules.test.ts` holds this list to the types the extension writes.
- */
-const LEGION_CARRY_RULES: readonly CarryRuleDeclaration[] = [
-  PHASE_STALL_CARRY,
-  PHASE_REMINDER_CARRY,
-  STALL_WATCH_CARRY,
-  STALL_RESTART_CARRY,
-  WATCHED_WORKFLOWS_CARRY,
-  WORKSPACE_RECREATED_CARRY,
-];
 
 /** What Dispatch requests this plugin makes name it as: the program and the release it
  *  ships in. */
@@ -214,10 +200,7 @@ function envoyPluginRefusal(): string | undefined {
 }
 
 export default function legionExtension(pi: PiApi): void {
-  // What a compaction's resume record carries of each type this extension writes, so a resumed
-  // session reads from its newest compaction on with its record under the cap. A host without
-  // the method is left as it is.
-  declareCarryRules(pi, LEGION_CARRY_RULES);
+  declareSessionReducers(pi, LEGION_UNCARRIED, LEGION_SESSION_REDUCERS);
   // One instance per session (a `task` subagent gets its own); the id tells them apart in the log.
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
@@ -759,16 +742,21 @@ export default function legionExtension(pi: PiApi): void {
     // before classification, or the inherited LEGION_* environment would look like a fresh
     // root/worker boot and its failure would exit the parent process. See isSubagentSession.
     if (await checkSubagentSession(context)) return;
+    const restoring = readHistory(
+      context.sessionManager,
+      () => readReducer(context.sessionManager, PHASE_STALL, undefined),
+      "pi-legion phase-stall restore"
+    );
+    const restored = restoring instanceof Promise ? await restoring : restoring;
     await titleSession(context);
     // The session this pane's claim is on: the reminder's timers, which fire outside every hook,
     // are armed on it, and the owed check they run reads its claim.
     paneContext = context;
-    const branch = context.sessionManager.getBranch?.() ?? [];
     // A worker the daemon relaunched with --resume keeps its reminder's rhythm and count, and the
     // notice its run of reminders owes: the transcript is this host's store for that record, and
     // the runner is handed the record alone. What the worker owes is the daemon's answer, asked
     // afresh at every reminder, so nothing of the phase is restored.
-    phaseReminder.restore(restorePhaseStallEntry(branch));
+    phaseReminder.restore(restored);
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     // Every Legion session (a root architect, a phase worker, the controller) claims through the
@@ -890,11 +878,17 @@ export default function legionExtension(pi: PiApi): void {
   // its branch keeps the saved copy.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
-    if (recreatedNotice === undefined) return undefined;
-    const branch = context.sessionManager.getBranch?.() ?? [];
-    if (branchHoldsWorkspaceRecreatedNotice(branch, recreatedNotice.id)) return undefined;
-    resentNoticeId = recreatedNotice.id;
-    return { message: workspaceRecreatedMessage(recreatedNotice) };
+    const notice = recreatedNotice;
+    if (notice === undefined) return undefined;
+    const checking = readHistory(
+      context.sessionManager,
+      () => readReducer(context.sessionManager, WORKSPACE_NOTICES, notice.id),
+      "pi-legion workspace notice"
+    );
+    if (checking instanceof Promise ? await checking : checking) return undefined;
+    if (recreatedNotice !== notice) return undefined;
+    resentNoticeId = notice.id;
+    return { message: workspaceRecreatedMessage(notice) };
   });
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;

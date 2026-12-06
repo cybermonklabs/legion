@@ -5,7 +5,7 @@
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 
-import { type CardDelivery, CardWake, type CardWakeContext } from "../src/card-wake";
+import { type CardDelivery, CardWake, type CardWakeContext, unreadCards } from "../src/card-wake";
 
 type HostMessage = { readonly role: string } & Record<string, unknown>;
 
@@ -45,7 +45,9 @@ export type CardWakeHarness = ReturnType<typeof cardWakeHarness>;
  * `message_end`, persisted first unless told not to; `fold` marks the host idle and hands it cards'
  * records, persisted in order; `reply` is an assistant message ending a step. `reportsIdle: false`
  * is a host context without `isIdle`; `mode` is the context's `mode` (RPC unless named, `null` for
- * a context without one). The wake starts in its startup phase, and `endStartup` ends it with a
+ * a context without one); `partial: true` is a session resumed from its newest compaction, whose
+ * reads of the branch wait for its older entries until the test loads them (`loadHistory`). The
+ * wake starts in its startup phase, and `endStartup` ends it with a
  * startup card a run read. The cards go into `OWN_SESSION`; `markUnsent` and `markSent` set the
  * start-turn mark the wake reads (empty until a test sets it) to name a session, `OWN_SESSION`
  * unless told, with its start unsent or sent at a time, and `startTurn` runs the start turn;
@@ -56,6 +58,7 @@ export function cardWakeHarness(
   options: {
     readonly reportsIdle?: boolean;
     readonly mode?: NonNullable<SessionContext["mode"]> | null;
+    readonly partial?: boolean;
   } = {}
 ) {
   let clock = 1_000;
@@ -63,7 +66,18 @@ export function cardWakeHarness(
   const sent: Sent[] = [];
   let mark: EnvoyPluginInterface["startupTurn"];
   let taskMark: EnvoyPluginInterface["taskTurnPending"];
+  const load = Promise.withResolvers<void>();
+  let historyLoaded = options.partial !== true;
+  const loadHistory = (): void => {
+    historyLoaded = true;
+    load.resolve();
+  };
   const wake = new CardWake({
+    // The stand-in host's branch holds every entry once loaded, so the full-history reader answers.
+    unreadCards: (host, cards, owed) => {
+      const read = () => unreadCards(host.sessionManager.getBranch?.() ?? [], cards, owed);
+      return historyLoaded ? read() : load.promise.then(read);
+    },
     now: () => clock,
     sendMessage: (message, sendOptions) => {
       sent.push({ message, options: sendOptions });
@@ -83,7 +97,7 @@ export function cardWakeHarness(
       timers.push(callback);
       delays.push(delayMs);
     },
-    sessionManager: { getBranch: () => branch },
+    sessionManager: { getBranch: () => branch, getEntries: () => branch },
   };
   let step = 0;
   const card = (label: string, targeted = false): SentCard => {
@@ -136,6 +150,8 @@ export function cardWakeHarness(
     reply,
     sent,
     wake,
+    /** The test loads a `partial` session's older entries, which the reads waiting on them get. */
+    loadHistory,
     setIdle: (value: boolean) => {
       idle = value;
     },

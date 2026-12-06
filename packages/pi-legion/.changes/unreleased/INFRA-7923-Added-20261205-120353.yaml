@@ -1,12 +1,12 @@
 kind: Added
 body: |-
-    The plugin declares, on an Oh My Pi build that has `registerCarryRule`, what a compaction's
-    resume record carries of each custom entry and message type it writes, so a resumed session
-    reads from its newest compaction on and its record stays under its size cap. The phase
-    reminder's record carries the branch's newest one this build can read, which a relaunch
-    restores; the stall watch's records, the reminder, the stall restart message, the
-    watched-workflows notice and the recreated-workspace notice carry nothing, since no reader
-    takes one from before the compaction's kept entries. On an older build nothing changes.
+    Register session reducers at factory load for phase-stall restoration and recreated-workspace
+    notice checks. A resumed role reads the branch's newest readable stall state, including legacy
+    normalization and report fields, without walking pre-cut history. Notice ids retain their
+    branch semantics when failed-turn recovery moves the branch. On reducer-enabled hosts no
+    Legion custom entries are copied into the resume record; older hosts use the same reducers
+    over full history. A history-fence load retries only a pure read, never a claim or other hook
+    effect.
 time: 2026-12-05T12:03:53Z
 custom:
     Issue: INFRA-7923

@@ -77,6 +77,16 @@ the daemon API contract the plugin was built against into the manifest's `legion
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
 
+## Session history on resume
+
+The extension registers its phase-stall and workspace-notice reducers synchronously at factory load on hosts with `registerSessionReducer`.
+The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
+The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.
+Neither reader walks pre-cut entries on a partial resume.
+A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
+Older hosts use the same reducers over full history.
+All Legion custom types declare the carry rule `none` only when the host supports reducers.
+
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside

@@ -281,6 +281,42 @@ describe("a card the host folds into the context with no turn", () => {
     expect(host.sent).toEqual([]);
   });
 
+  // A session resumed from its newest compaction answers a read that needs its older entries only
+  // once they are loaded. The load lets the host move on, so the check acts on nothing it read
+  // before: it arms a check that reads everything again.
+  test("wakes once, from a check after the load, for a card a partial session's read waited on", async () => {
+    const host = cardWakeHarness({ partial: true });
+    host.run();
+    const card = host.card("folded-partial");
+    host.message(host.reply());
+    host.end();
+    host.fold(card);
+    const checking = host.fire();
+    host.loadHistory();
+    await checking;
+
+    expect(host.sent).toEqual([]);
+    await host.fire();
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
+  test("sends no wake when a run starts while a partial session's older entries load", async () => {
+    const host = cardWakeHarness({ partial: true });
+    host.run();
+    const card = host.card("run-during-load");
+    host.message(host.reply());
+    host.end();
+    host.fold(card);
+    const checking = host.fire();
+    host.run();
+    host.setIdle(false);
+    host.loadHistory();
+    await checking;
+    await host.fire();
+
+    expect(host.sent).toEqual([]);
+  });
+
   // An Esc while the host sets up a prompt shows to no extension and leaves the host busy at the
   // check with no run: the cards that check found are that interrupt's to keep folded, and a later
   // idle check counts only the cards seen since.

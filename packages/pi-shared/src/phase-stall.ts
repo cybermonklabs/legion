@@ -1,4 +1,3 @@
-import { type CarryRuleDeclaration, entryPayload } from "./carry-rules";
 import { lastCustomEntry } from "./custom-entry";
 import { ENVOY_MESSAGE, LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 
@@ -99,20 +98,6 @@ export interface PhaseStallStep {
 /** The custom transcript entry (`pi.appendEntry`) holding the state after each change, so a worker
  * the daemon relaunches with `--resume` restores it from its branch. */
 export const PHASE_STALL_ENTRY = "legion-phase-stall";
-
-/** `newest-on-path` of the records this build can read: the restore reads the branch's newest such
- * record (`restorePhaseStallEntry`), and each holds the whole state after its change. */
-export const PHASE_STALL_CARRY: CarryRuleDeclaration = {
-  name: PHASE_STALL_ENTRY,
-  spec: {
-    rule: "newest-on-path",
-    accepts: (entry) => {
-      const data = entryPayload(entry);
-      const { type } = entry;
-      return type === "custom" && data !== undefined && phaseStallFrom(data) !== undefined;
-    },
-  },
-};
 
 /** A line of the final message that starts with WAITING (after any markdown emphasis or quoting). */
 const WAITING_REPLY = /^\W*WAITING\b/m;

@@ -24,6 +24,7 @@ import {
 } from "@legion/envoy-client/dispatch-session-directory";
 import type { SessionConfigFile } from "@legion/envoy-client/session-settings";
 import type { PiApi, PiEventContract } from "@legion/pi-shared/pi-types";
+import { type HistoryManager, readHistory } from "@legion/pi-shared/session-history";
 import type { ApiKeyResolver, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ModelLookupRegistry } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import type { RetryFallbackResolutionContext } from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
@@ -97,7 +98,11 @@ type Registry = ModelLookupRegistry & {
 };
 type Ctx = {
   modelRegistry: Registry;
-  sessionManager: { getEntries(): readonly SessionEntry[]; getLeafId(): string | null };
+  sessionManager: HistoryManager & {
+    getEntries(): readonly SessionEntry[];
+    getLeafId(): string | null;
+    buildSessionContext?(): { readonly messages: readonly unknown[] };
+  };
 };
 
 /** Appends to the dump, owner-only on every open (not only on creation), and never through a symlink. */
@@ -409,8 +414,18 @@ async function loadAskGate(
     },
     contextMessages: (ctx) => {
       const { sessionManager } = ctx as unknown as Ctx;
-      return buildSessionContext([...sessionManager.getEntries()], sessionManager.getLeafId())
-        .messages as unknown as readonly Message[];
+      // The host's own builder reads its model-context reducer state; a host without it builds the
+      // context from every entry. Either throws the fence where it needs entries the session has
+      // not loaded, and the read runs again once they are.
+      return readHistory(
+        sessionManager,
+        () =>
+          (
+            sessionManager.buildSessionContext?.() ??
+            buildSessionContext([...sessionManager.getEntries()], sessionManager.getLeafId())
+          ).messages as unknown as readonly Message[],
+        "pi-envoy AskGate review context"
+      );
     },
   })(wrapped);
   if (handler === undefined) throw new Error("AskGate's core registered no tool_call handler");

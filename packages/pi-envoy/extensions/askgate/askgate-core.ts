@@ -269,8 +269,9 @@ import {
   uploadIsDocument,
 } from "@legion/envoy-client/askgate-marker";
 import { spawnWatched } from "@legion/envoy-client/process-group";
-import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
+import type { SessionContext, SessionReducer } from "@legion/pi-shared/pi-types";
+import { readReducer } from "@legion/pi-shared/session-reducers";
 import type { DispatchSession } from "../../src/dispatch-session";
 import requestTemplate from "./askgate-request.md" with { type: "text" };
 import systemTemplate from "./askgate-system.md" with { type: "text" };
@@ -412,12 +413,6 @@ const GATE_HALT_AFTER_FAILURES = 3;
 /** Rules calls in a row without a rules verdict that bring the session's one notice and log line. */
 const RULE_NOTICE_AFTER_FAILURES = 3;
 export const ADVISOR_GATE_ENTRY_TYPE = "advisor-gate";
-/** `none`: nothing in the session reads these back; `scripts/askgate-report.ts` reads the session
- * file itself, not a resume's entries. */
-export const ADVISOR_GATE_CARRY: CarryRuleDeclaration = {
-  name: ADVISOR_GATE_ENTRY_TYPE,
-  spec: { rule: "none" },
-};
 /**
  * The follow-up entry of a decision whose Dispatch record was never written: the `advisor-gate`
  * entry of the call is in the session already, and the record runs after the handler returned, so
@@ -425,11 +420,6 @@ export const ADVISOR_GATE_CARRY: CarryRuleDeclaration = {
  * entries alone and passes over these.
  */
 export const ADVISOR_GATE_RECORD_ENTRY_TYPE = "advisor-gate-record";
-/** `none`, as `ADVISOR_GATE_CARRY`. */
-export const ADVISOR_GATE_RECORD_CARRY: CarryRuleDeclaration = {
-  name: ADVISOR_GATE_RECORD_ENTRY_TYPE,
-  spec: { rule: "none" },
-};
 /**
  * The model roles the gate asks, in order: `askgate` when it is configured, else `default`, so a
  * session with no askgate role runs the gate on its own default model. The role used keys its
@@ -669,8 +659,9 @@ interface Deps {
    * gate made before the setting existed.
    */
   sharedAccountProviders: () => readonly string[];
-  /** The primary's context as its model sees it: the fork's buildSessionContext over this session's branch. */
-  contextMessages: (ctx: GateCtx) => readonly Message[];
+  /** The primary's context as its model sees it: the fork's buildSessionContext over this
+   *  session's branch, or a promise of it where the session's older entries must be loaded first. */
+  contextMessages: (ctx: GateCtx) => readonly Message[] | Promise<readonly Message[]>;
   /** The runner's ceiling for a tool_call handler: extensionHandlers.toolCallTimeoutMs, read when asked. */
   handlerCeilingMs: () => number;
   /** Runs a `dispatch` command's --dry-run script under bash; `spawnDryRun` in the entry. */
@@ -737,7 +728,10 @@ export type GateCtx = {
   models: { resolve(spec: string): GateModel | undefined };
   /** The session's primary model. */
   model?: GateModel;
-  sessionManager: { getSessionId(): string; getEntries(): readonly unknown[] };
+  sessionManager: Pick<
+    SessionContext["sessionManager"],
+    "getSessionId" | "getEntries" | "getBranch" | "readReducer"
+  >;
   /** The session's working directory, against which a `bash` call's `cwd` resolves. */
   cwd: string;
 };
@@ -766,13 +760,24 @@ function blockArm(entries: readonly unknown[]): boolean | undefined {
   return isRecord(arm) && typeof arm.on === "boolean" ? arm.on : undefined;
 }
 
+/** The verdict mode an `askgate_block` arm sets (`sessionMode`). */
+function verdictModeOf(arm: boolean | undefined): Mode {
+  return arm === false ? "warn" : "block";
+}
+
+/** The marker checks' mode an `askgate_block` arm sets (`checkMode`). */
+function checkModeOf(arm: boolean | undefined): Mode {
+  return arm === true ? "block" : "warn";
+}
+
 /**
  * The mode of a model's revise verdict that the session's latest `experiments` entry sets: `warn`
  * when its `askgate_block` arm is off, else `block` (no such entry, or one that carries no arm,
  * included). This is the verdict's default; the CLI's marker checks have their own (`checkMode`).
+ * The full-history reader that `EXPERIMENT_ARM`'s answer is compared against.
  */
 export function sessionMode(entries: readonly unknown[]): Mode {
-  return blockArm(entries) === false ? "warn" : "block";
+  return verdictModeOf(blockArm(entries));
 }
 
 /**
@@ -784,8 +789,26 @@ export function sessionMode(entries: readonly unknown[]): Mode {
  */
 export function checkMode(envMode: Mode | undefined, entries: readonly unknown[]): Mode {
   if (envMode !== undefined) return envMode;
-  return blockArm(entries) === true ? "block" : "warn";
+  return checkModeOf(blockArm(entries));
 }
+
+/** The newest experiments entry wins even when its arm is malformed; do not fall back to an
+ *  older experiment. File scope matches the full-history mode readers. */
+export const EXPERIMENT_ARM: SessionReducer<{ arm: boolean | null }, boolean | undefined> = {
+  id: "pi-envoy.askgate-experiment",
+  version: 1,
+  scope: "file",
+  retains: "the AskGate arm of the newest experiments entry, including an absent or malformed arm",
+  init: () => ({ arm: null }),
+  step(state, entry) {
+    if (entry.type === "custom" && entry.customType === EXPERIMENTS_ENTRY_TYPE) {
+      state.arm = blockArm([entry]) ?? null;
+    }
+  },
+  read: (state) => state.arm ?? undefined,
+  validate: (state): state is { arm: boolean | null } =>
+    isRecord(state) && (state.arm === null || typeof state.arm === "boolean"),
+};
 
 function parseTimeout(raw: string | undefined): number {
   if (raw === undefined) return GATE_TIMEOUT_MS;
@@ -2421,7 +2444,8 @@ export function loadFailureGate(
         toolCallId: event.toolCallId,
         decision: "revise",
         outcome: "load-failed",
-        verdictMode: envMode ?? sessionMode(ctx.sessionManager.getEntries()),
+        verdictMode:
+          envMode ?? verdictModeOf(readReducer(ctx.sessionManager, EXPERIMENT_ARM, undefined)),
         reason: message,
         latencyMs: 0,
         revisesForKey: 0,
@@ -3105,6 +3129,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       const shared = deps.sharedAccountProviders();
       if (!sameAccount(ctx.model?.provider, model.provider, shared))
         return pass("skipped", { reason: `primary on ${ctx.model?.provider ?? "no model"}` });
+      // The context under review, read before the deadline is armed and any model is asked: a
+      // session whose older entries it needs loads them here, ahead of every request.
+      const messages = await deps.contextMessages(ctx);
+      if (closing) return givenUp(base.verdictMode, "shutdown");
       // Raced from handler entry, so each render of this call counts against the runner's ceiling too.
       const deadlineMs = callDeadlineMs();
       const armedMs = Math.max(0, deadlineMs - (deps.now() - started));
@@ -3123,7 +3151,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       const agentContext = () =>
         (rendered ??= {
           primarySystemPrompt: ctx.getSystemPrompt().join("\n\n"),
-          transcript: renderTranscript(deps.contextMessages(ctx), GATE_CONTEXT_MAX_BYTES),
+          transcript: renderTranscript(messages, GATE_CONTEXT_MAX_BYTES),
         });
       // The arguments as the model sees them, cut at GATE_ARGS_MAX_BYTES, also go in the entry, so a
       // later read of the review has the text the model judged, not the command or a mutable file.
@@ -3608,9 +3636,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
             : undefined;
         if (event.toolName === "write") return stripRebuttal(event);
         if (envMode === undefined) {
-          const entries = ctx.sessionManager.getEntries();
-          mode = sessionMode(entries);
-          checks = checkMode(envMode, entries);
+          const arm = readReducer(ctx.sessionManager, EXPERIMENT_ARM, undefined);
+          mode = verdictModeOf(arm);
+          checks = checkModeOf(arm);
         }
         // The CLI reads the check mode from the store: every shell or cell could run it.
         if (event.toolName === "bash" || event.toolName === "eval") {

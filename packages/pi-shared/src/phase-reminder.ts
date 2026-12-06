@@ -8,7 +8,6 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import type { CarryRuleDeclaration } from "./carry-rules";
 import { createFailureLogGate, type OwedInput, withBound } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
@@ -276,13 +275,6 @@ const UNREAD_CHECK: OwedCheck = { reminds: false };
  * (`ompReminderSender`): its own, so the phase check never reads it as a message from outside
  * the session (`isInbound`). */
 export const PHASE_REMINDER_MESSAGE = "legion-phase-reminder";
-
-/** `none`: no reader takes a reminder from the session's entries; the model reads one only while
- * it lies in its context, from the newest compaction's kept entries on. */
-export const PHASE_REMINDER_CARRY: CarryRuleDeclaration = {
-  name: PHASE_REMINDER_MESSAGE,
-  spec: { rule: "none" },
-};
 
 /**
  * `PhaseReminderDeps.sendReminder` on Oh My Pi: one `PHASE_REMINDER_MESSAGE` custom message,

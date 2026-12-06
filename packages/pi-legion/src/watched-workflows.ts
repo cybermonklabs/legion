@@ -1,7 +1,6 @@
 import { githubDefaultBranchWorkflowSubject } from "@legion/contracts";
 import type { LegionControllerRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
 import { claimRoleAgainOnBusy } from "@legion/pi-shared/legion-claim-core";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { refusedForRoleNotHeld, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
@@ -11,13 +10,6 @@ import { logger } from "@oh-my-pi/pi-utils";
 /** The `customType` of what this process tells its session of its watched workflows: shown in
  * the transcript, and no turn of its own, as Envoy's own notices are (`tellWatched`). */
 export const WATCHED_WORKFLOWS_NOTICE = "legion-watched-workflows";
-
-/** `none`: no reader takes a notice from the session's entries; the model reads one only while it
- * lies in its context, from the newest compaction's kept entries on. */
-export const WATCHED_WORKFLOWS_CARRY: CarryRuleDeclaration = {
-  name: WATCHED_WORKFLOWS_NOTICE,
-  spec: { rule: "none" },
-};
 
 /** One topic of the project's watched workflows: the entry, as `legion.yaml` names it
  * (`<owner>/<repo>/<file>`), one of its events, and the default-branch topic of that workflow's

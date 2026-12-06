@@ -28,7 +28,11 @@ import {
   requestOf,
   skill,
 } from "../test/session-answers-requests";
-import { type CarriedAnswers, withSessionAnswers } from "./session-answers-context";
+import {
+  type CarriedAnswers,
+  type SessionAnswersRequest,
+  withSessionAnswers,
+} from "./session-answers-context";
 
 /** The sentence every list this copy appends carries as its second block
  *  (`SESSION_ANSWERS_REPLACES`), and the first block of the "no item" list
@@ -1051,7 +1055,11 @@ test("a request whose host moved to another session while its read waited decide
   await withSessionAnswers([skill, ask], requestOf(readingEach(LIST), noBranch, session));
   const request = requestOf(readingEach(LIST), noBranch, session);
   let reads = 0;
-  const moved = { ...request, branch: () => (reads++ === 0 ? request.branch() : undefined) };
+  const moved = {
+    ...request,
+    branch: (...args: Parameters<typeof request.branch>) =>
+      reads++ === 0 ? request.branch(...args) : undefined,
+  };
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], moved)).toEqual([
     skill,
@@ -1407,6 +1415,51 @@ test("a request another copy of the extension read no text for is not read again
   // Another request is read again.
   expect(await withSessionAnswers([skill, ask], requestOf(read, noBranch))).toBeUndefined();
   expect(calls()).toBe(2);
+});
+
+// A session resumed from its newest compaction may need its older entries for a request's first
+// read of the branch, which then throws before anything of the request is done: no read, no
+// record, and the request is not taken as decided, so the same request handed in again once the
+// entries are loaded decides as one that never threw. That holds for a request an older copy
+// already gave its list too, whose first read asks for no position.
+test("a first branch read that throws does nothing, and the request handed in again decides", async () => {
+  class NotLoaded extends Error {}
+  for (const messages of [
+    [skill, ask],
+    [skill, ask, olderList],
+  ]) {
+    const session = {};
+    const { read, calls } = reading(LIST);
+    const loaded = requestOf(read, noBranch, session);
+    let partial = true;
+    const reads: [position: boolean, again: boolean][] = [];
+    const request = {
+      ...loaded,
+      branch: (...args: Parameters<SessionAnswersRequest["branch"]>) => {
+        reads.push([args[1], args[2]]);
+        if (partial) throw new NotLoaded("older entries");
+        return loaded.branch(...args);
+      },
+    };
+    expect(() => withSessionAnswers(messages, request)).toThrow(NotLoaded);
+    expect(calls()).toBe(0);
+    expect(recordedFor(session)).toEqual([]);
+    partial = false;
+
+    const expected = await withSessionAnswers(
+      [...messages],
+      requestOf(reading(LIST).read, noBranch)
+    );
+    expect(await withSessionAnswers(messages, request)).toEqual(expected);
+    expect(expected).not.toBeUndefined();
+    const legacy = messages.length === 3;
+    expect(reads.slice(0, 2)).toEqual([
+      [!legacy, false],
+      [!legacy, false],
+    ]);
+    if (!legacy) expect(reads.slice(2)).toEqual([[false, true]]);
+    expect(calls()).toBe(legacy ? 0 : 1);
+  }
 });
 
 // The empty-list case with the shared read: two copies, a Dispatch that answers 600 ms in, one

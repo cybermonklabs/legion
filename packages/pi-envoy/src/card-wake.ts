@@ -5,9 +5,15 @@ import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared
 import type {
   AutoCompactionEndEvent,
   AutoRetryEndEvent,
+  HistoryFence,
   PiApi,
   SessionContext,
+  SessionReducer,
 } from "@legion/pi-shared/pi-types";
+import type { HistoryManager } from "@legion/pi-shared/session-history";
+import type { ReducerManager } from "@legion/pi-shared/session-reducers";
+import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
+import { findRow, pushRow, rowAt } from "./keyed-rows";
 
 /**
  * How an Envoy card is delivered, and the wake for a card the host folds into the context with no
@@ -310,9 +316,7 @@ export interface CardWakeContext {
   readonly isIdle?: SessionContext["isIdle"];
   readonly mode?: SessionContext["mode"];
   readonly setTimeout: SessionContext["setTimeout"];
-  readonly sessionManager: {
-    readonly getBranch?: SessionContext["sessionManager"]["getBranch"];
-  };
+  readonly sessionManager: ReducerManager & HistoryManager;
 }
 
 /** How one card goes to the host: `pi.sendMessage`'s options, and the marker for its `details`. */
@@ -338,6 +342,13 @@ export interface CardWakeDeps {
   /** The tests' record of the startup phase's hold and wake (`cardWakeRecord`); unset in
    *  production. */
   readonly record?: ((step: CardWakeStep) => void) | undefined;
+  /** How many of `cards` the session's branch holds unread (`unreadCards`'s answer), or a promise
+   *  settled once the session's older entries that answer needs are loaded. */
+  readonly unreadCards: (
+    context: CardWakeContext,
+    cards: ReadonlySet<string>,
+    owed: ReadonlySet<string>
+  ) => number | Promise<number>;
 }
 
 /** One step of the startup phase, for `CardWakeDeps.record`, in this process's `Date.now()`: a
@@ -420,6 +431,101 @@ export function unreadCards(
     }
   }
   return unread + unplaced.size;
+}
+
+interface CardReadsState {
+  order: number;
+  assistant: number;
+  ending: number;
+  afterTurn: number;
+  cards: [string, number][];
+  dropped: string;
+}
+
+const cardIdOf = (row: CardReadsState["cards"][number]) => row[0];
+
+/** Branch-order card reading status. The newest 256 card ids are stored; an older queried id
+ *  raises the fence, rather than being counted as absent and unread. */
+export function cardReadsReducer(
+  fence: HistoryFence
+): SessionReducer<
+  CardReadsState,
+  number,
+  { readonly cards: ReadonlySet<string>; readonly owed: ReadonlySet<string> }
+> {
+  return {
+    id: "pi-envoy.card-reads",
+    version: 1,
+    scope: "path",
+    retains: `the branch's reading status and the newest 256 card ids, and ${DROPPED_KEYS_FORMAT} of the older card ids`,
+    init: () => ({ order: 0, assistant: -1, ending: -1, afterTurn: -1, cards: [], dropped: "" }),
+    step(state, entry) {
+      const order = state.order++;
+      if (
+        entry.type === "message" &&
+        typeof entry.message === "object" &&
+        entry.message !== null &&
+        "role" in entry.message &&
+        entry.message.role === "assistant"
+      ) {
+        state.afterTurn = state.ending;
+        state.assistant = order;
+        if (endsModelTurn(entry.message)) state.ending = order;
+      } else if (entry.type === "custom_message") {
+        const marker = envoyCardMarker(entry.details);
+        if (marker === undefined) return;
+        const index = rowAt(state.cards, cardIdOf, marker.envoyCard);
+        const row: CardReadsState["cards"][number] = [marker.envoyCard, order];
+        if (index === undefined) pushRow(state.cards, row);
+        else state.cards[index] = row;
+      }
+    },
+    bound(state) {
+      const cards = state.cards.toSorted((left, right) => left[1] - right[1]);
+      return {
+        ...state,
+        cards: cards.slice(-256),
+        dropped: withDropped(
+          state.dropped,
+          cards.slice(0, -256).map(([id]) => id)
+        ),
+      };
+    },
+    read(state, _now, query) {
+      let unread = 0;
+      for (const id of query.cards) {
+        const position = findRow(state.cards, cardIdOf, id)?.[1];
+        if (position === undefined && mayHaveDropped(state.dropped, id)) {
+          throw fence(`read pi-envoy.card-reads (card ${id} before its retained ids)`);
+        }
+        if (
+          position === undefined ||
+          position >= (query.owed.has(id) ? state.afterTurn : state.assistant)
+        )
+          unread++;
+      }
+      return unread;
+    },
+    validate: (state): state is CardReadsState =>
+      typeof state === "object" &&
+      state !== null &&
+      "order" in state &&
+      typeof state.order === "number" &&
+      "assistant" in state &&
+      typeof state.assistant === "number" &&
+      "ending" in state &&
+      typeof state.ending === "number" &&
+      "afterTurn" in state &&
+      typeof state.afterTurn === "number" &&
+      "cards" in state &&
+      Array.isArray(state.cards) &&
+      state.cards.every(
+        (pair: unknown) =>
+          Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number"
+      ) &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped),
+  };
 }
 
 export class CardWake {
@@ -621,14 +727,14 @@ export class CardWake {
     this.#checkGeneration += 1;
     this.#checkDue = due;
     const generation = this.#checkGeneration;
-    context.setTimeout(() => {
+    context.setTimeout(async () => {
       if (generation !== this.#checkGeneration) return;
       this.#checkDue = undefined;
-      this.#check(context);
+      await this.#check(context);
     }, delayMs);
   }
 
-  #check(context: CardWakeContext): void {
+  async #check(context: CardWakeContext): Promise<void> {
     // The soonest an unseen startup card stops holding the check back, if one still does.
     let wait: { readonly ms: number; readonly sentAt: number } | undefined;
     const now = this.#deps.now();
@@ -679,10 +785,16 @@ export class CardWake {
         )
         .map((card) => card.id)
     );
-    const unread =
-      pending.size === 0
-        ? 0
-        : unreadCards(context.sessionManager.getBranch?.() ?? [], pending, this.#owed);
+    const unread = pending.size === 0 ? 0 : this.#deps.unreadCards(context, pending, this.#owed);
+    if (unread instanceof Promise) {
+      // The answer needed the session's older entries. Their load let the host start a run or
+      // hand over more cards, so nothing here acts on what this check read before it: a check
+      // armed now reads everything again with the entries loaded, unless one is armed already.
+      const generation = this.#checkGeneration;
+      await unread;
+      if (generation === this.#checkGeneration) this.#arm(context);
+      return;
+    }
     this.#seen = [];
     this.#owed.clear();
     this.#startupPhase = false;

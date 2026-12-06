@@ -66,14 +66,38 @@ export interface SessionContext {
      * (for later resume/liveness probing) must call this first.
      */
     readonly ensureOnDisk: () => Promise<void>;
-    /** Entries of the active branch; non-empty at session_start on resume. */
+    /**
+     * Entries of the active branch; non-empty at session_start on resume. On a host that read a
+     * resumed session from its newest compaction on (`isHistoryLoaded`), a call that needs an
+     * entry before that compaction's cut throws Oh My Pi's `SessionHistoryNotLoadedError`, as
+     * every walk of the branch to its root does, until the older entries are loaded.
+     */
     readonly getBranch?: () => readonly unknown[];
     /**
      * Every entry the session holds, on every branch of its tree, in the order they were written
      * (the header excluded; `ReadonlySessionManager.getEntries`). An entry `pi.appendEntry` wrote
-     * is in it at once, before the transcript reaches disk.
+     * is in it at once, before the transcript reaches disk. It throws as `getBranch` does while
+     * the session's older entries are not loaded.
      */
     readonly getEntries: () => readonly unknown[];
+    /**
+     * `reducer`'s answer for `query` (`SessionManager.readReducer`): from the newest resume record
+     * on the branch that stores its state, plus the entries from that record's cut on, else from
+     * every entry; synchronous. It throws `SessionHistoryNotLoadedError` when the answer needs
+     * entries this manager has not loaded (`loadHistory`). Only a host with session reducers has
+     * it (`./session-reducers` reads an older one's entries instead).
+     */
+    readonly readReducer?: <State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      query: Query,
+      now?: number
+    ) => Answer;
+    /** Whether this manager holds every entry of the session, or only those from the newest
+     *  compaction it was resumed from on. Only a host with session reducers has it. */
+    readonly isHistoryLoaded?: () => boolean;
+    /** Reads the session's older entries, after which every reader gets a full read's answer.
+     *  Only a host with session reducers has it. */
+    readonly loadHistory?: (reason?: string) => Promise<void>;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   /** The host's managed one-shot timer: a throw or rejection is contained, cleared on shutdown. */
@@ -768,64 +792,87 @@ export interface HostSlashCommand {
 }
 
 /**
- * What a compaction's resume record carries of the entries of one name that lie before its cut, so
- * a resume that reads only the entries from the newest compaction on gives that name's readers what
- * a full read gives them: the newest on the branch the compaction is on, the newest on any branch,
- * every one on that branch, every one, or none (`CarryRule`,
- * `packages/coding-agent/src/session/cold-entry-policy.ts` of Oh My Pi's resume-record member of
- * INFRA-7923, at 66b7ad50). A `custom` type with no rule is carried wherever it lies.
+ * A session entry as Oh My Pi hands one to a session reducer's `step` and to a carry rule's
+ * functions (`SessionEntry`), read field by field as every reader of the session's entries here
+ * reads one.
+ */
+export type HostEntry = { readonly [field: string]: unknown };
+
+/**
+ * One reader of a session's older entries as a fold over them (`SessionReducer`,
+ * `packages/coding-agent/src/session/session-reducers.ts` of Oh My Pi). A compaction's
+ * resume record stores each registered reducer's state at the compaction's cut, after `bound`; a
+ * resumed read starts from that state and folds the entries from the cut on, and a full read
+ * folds every entry from `init()`, so both give one answer while a read stays inside what the
+ * stored state retains. `scope` `path` steps over the branch alone, `file` over every entry, told
+ * whether it lies on the branch. `step` mutates its own state and reads neither the clock nor
+ * settings. `bound` keeps of a state only what later reads can name inside `retains` and gives
+ * its own output back unchanged; a fold from `init()` is never bounded, so it answers every read.
+ * A `read` that needs what `bound` dropped throws Oh My Pi's `SessionHistoryNotLoadedError`
+ * (`HistoryFence`), never an answer from the shorter history. A state survives a JSON round trip.
+ */
+export interface SessionReducer<State, Answer, Query = void> {
+  readonly id: string;
+  readonly version: number;
+  readonly scope: "path" | "file";
+  readonly retains: string;
+  init(): State;
+  step(state: State, entry: HostEntry, context: { readonly onPath: boolean }): void;
+  bound?(state: State, builtAt: number): State;
+  read(state: State, now: number, query: Query): Answer;
+  validate(state: unknown): state is State;
+}
+
+/** A reducer of any state, answer and query, as a list of them holds it. */
+export type AnySessionReducer = SessionReducer<unknown, unknown, never>;
+
+/** The error a reducer's `read` throws for a read past what its stored state retains: Oh My Pi's
+ *  `SessionHistoryNotLoadedError`, whose `operation` names what the read needed. A reducer that
+ *  can throw it takes it as an argument (`@legion/pi-shared/session-history` hands the host's),
+ *  so the module that defines the reducer imports no host module. */
+export type HistoryFence = (operation: string) => Error;
+
+/**
+ * What a compaction's resume record copies of the entries of one name that lie before its cut
+ * (`CarryRule`, `packages/coding-agent/src/session/cold-entry-policy.ts` of Oh My Pi): the newest
+ * on the branch the compaction is on, the newest on any branch, every one on
+ * that branch, every one, or none. A `custom` type with no rule is copied wherever it lies. Each
+ * plugin here declares `none` for every name it writes, since its readers read their reducers.
  */
 export type CarryRule = "newest-on-path" | "newest" | "all-on-path" | "all" | "none";
 
 /** The short options of a carry rule (`CarryRuleOptions` there): `key` names a `data`/`details`
  *  field a newest rule keeps one entry for each value of; `untilField` names such a field holding
  *  the Unix ms the entry stays in force until; `maxAgeMs` keeps it in force that long from its
- *  `timestamp`. */
+ *  `timestamp`; `version` goes into the rules' digest. */
 export interface CarryRuleOptions {
   readonly key?: string;
   readonly untilField?: string;
   readonly maxAgeMs?: number;
+  readonly version?: number | string;
 }
 
-/** A session entry as a carry rule's functions are handed it and return it (`SessionEntry` in Oh
- *  My Pi), read field by field as every reader of the session's entries here reads one. */
-export type CarryEntry = { readonly [field: string]: unknown };
-
 /** What a carry rule's functions know of the record being built (`CarryContext` there): the
- *  session it is for, the compaction's time (Unix ms), whether the entry lies on the branch the
- *  compaction is on, and for such an entry the newest time of a `message` or `custom_message` on
- *  that branch up to and including it. */
+ *  session it is for, the compaction's time (Unix ms), and whether the entry lies on the branch
+ *  the compaction is on. */
 export interface CarryContext {
   readonly sessionId: string;
   readonly now: number;
   readonly onPath?: boolean;
-  readonly pathTime?: number;
 }
 
-/**
- * The full form of a carry rule (`CarryRuleSpec` there): `accepts`, the entries the readers take
- * (one they pass over is neither carried nor hides an older one); `key`, a field name or a function
- * giving the key or keys a newest rule keeps one entry for each of; `untilField` and `maxAgeMs` as
- * in `CarryRuleOptions`; `limit`, the most entries kept, the newest; `project`, the copy the record
- * keeps, which must give its own output back unchanged; `fold`, for a newest rule, the derived
- * entry kept for each key, folded over the key's entries in file order, which must take its own
- * output as `kept`. The record holds the source text of each function in its digest.
- */
+/** The full form of a carry rule (`CarryRuleSpec` there): `accepts`, the entries the readers
+ *  take; `key`, a field name or a function giving the key or keys a newest rule keeps one entry
+ *  for each of; `untilField`, `maxAgeMs` and `version` as in `CarryRuleOptions`. */
 export interface CarryRuleSpec {
   readonly rule: CarryRule;
-  readonly accepts?: (entry: CarryEntry, context: CarryContext) => boolean;
+  readonly accepts?: (entry: HostEntry, context: CarryContext) => boolean;
   readonly key?:
     | string
-    | ((entry: CarryEntry, context: CarryContext) => string | readonly string[] | undefined);
+    | ((entry: HostEntry, context: CarryContext) => string | readonly string[] | undefined);
   readonly untilField?: string;
   readonly maxAgeMs?: number;
-  readonly limit?: number;
-  readonly project?: (entry: CarryEntry) => CarryEntry;
-  readonly fold?: (
-    kept: CarryEntry | undefined,
-    entry: CarryEntry,
-    context: CarryContext
-  ) => CarryEntry | undefined;
+  readonly version?: number | string;
 }
 
 export interface PiApi {
@@ -922,6 +969,19 @@ export interface PiApi {
     name: string,
     rule: CarryRule | CarryRuleSpec,
     options?: CarryRuleOptions
+  ) => void;
+  /**
+   * Registers an open-time reader as a session reducer, whose bounded state each compaction's
+   * resume record stores (`registerSessionReducer`, `extensibility/extensions/types.ts` of Oh My
+   * Pi), at load; a later registration of the same id replaces an earlier one. An
+   * extension that registers any reducer declares its open-time hooks served by its reducers: they
+   * run on a session read from its newest compaction on, where a raw `getEntries` or `getBranch`
+   * throws. `settings` are what `bound` and `read` depend on, and go into the record's digest. A
+   * build without session reducers has no such member.
+   */
+  readonly registerSessionReducer?: <State, Answer, Query = void>(
+    reducer: SessionReducer<State, Answer, Query>,
+    settings?: unknown
   ) => void;
   /**
    * Sets the session's display title and persists it in the transcript, so a `--resume` keeps it.

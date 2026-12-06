@@ -1,6 +1,13 @@
 declare module "@oh-my-pi/pi-coding-agent" {
   export function copyToClipboard(text: string): Promise<void>;
 
+  /** The fence of a session read from its newest compaction on (`session/session-history-error.ts`,
+   *  exported from the root since session reducers): thrown by a read that needs entries before
+   *  that compaction's cut the session has not loaded. Absent on an earlier build. */
+  export class SessionHistoryNotLoadedError extends Error {
+    constructor(operation: string);
+  }
+
   /** The host's process-wide roster of agent sessions (`packages/coding-agent/src/registry/agent-registry.ts`). */
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
