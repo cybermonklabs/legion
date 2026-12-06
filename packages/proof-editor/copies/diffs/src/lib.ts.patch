@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,160 @@
+@@ -21,83 +21,181 @@
   * any app-shell singleton.
   */
  
@@ -175,6 +175,18 @@
 +  pulseHighlight,
 +  setActiveHighlights,
 +} from "./editor-highlights";
++import { menuKeyDown } from "./editor-menu";
++import {
++  type EditorInsertHost,
++  fileIntakePlugin,
++  insertPendingPicture,
++  type PendingPicture,
++  type RetryPlace,
++  removePendingPicture,
++  resolvePendingPicture,
++  setEditorInsertHost,
++} from "./file-insertion";
++import { insertMenuPlugin } from "./insert-menu";
 +import { configureListTab, listTabPlugin } from "./list-tab";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
@@ -204,7 +216,16 @@
 +  referencePickerPlugin,
 +} from "./reference-picker";
 +import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
++import {
++  createEditorUndoManager,
++  type EditorUndoManager,
++  sharedUndoBatchPlugin,
++  sharedUndoBeforeInput,
++  sharedUndoKeyDown,
++} from "./shared-undo";
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
++import { tableMenuPlugin } from "./table-menu";
++import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 +import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 +import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 +import { keepTheEditableInItsBox } from "./view-container";
@@ -223,7 +244,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +182,74 @@ export type {
+@@ -105,22 +203,80 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -251,6 +272,13 @@
 -  setBlockIdGenerator,
  } from "./editor/schema/block-ids";
 -export { createTypedBlockCommands } from "./typed-block-commands";
+ export type {
+-  TypedBlockAttributeValue,
++  EditorInsertHost,
++  FileInsertion,
++  PendingPicture,
++  RetryPlace,
++} from "./file-insertion";
 +export { createProofDoc } from "./proof-doc";
 +export type {
 +  RemarkOutcome,
@@ -270,8 +298,7 @@
 +  ReferenceInsertion,
 +  ReferencePickerCaret,
 +} from "./reference-picker";
- export type {
--  TypedBlockAttributeValue,
++export type {
    TypedBlockAttributes,
 +  TypedBlockAttributeValue,
    TypedBlockCommandContext,
@@ -302,7 +329,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +266,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +293,19 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -313,6 +340,9 @@
 +   *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
 +   *  quote - or only `'read'` it. Defaults to `'edit'`. */
 +  access?: ProofEditorAccess;
++  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes this editor's own
++   *  changes through Yjs after the live binding connects. */
++  undo?: "shared" | "local";
    /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
     *  selection bar (the editor has already applied the mark locally with a
 -   *  fresh markId over [from,to]; a rejected promise removes it), and
@@ -322,7 +352,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +291,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +321,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -415,7 +445,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +382,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +412,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -480,6 +510,14 @@
 +   *  transaction, and answers whether it did: an insertion the document has moved under is
 +   *  refused and changes nothing. See ./reference-picker.ts. */
 +  insertReference(insertion: ReferenceInsertion): boolean;
++  /** Enables the document menus with this file host. Null removes the host. */
++  setInsertHost(host: EditorInsertHost | null): void;
++  /** Replaces pending images with the stored picture address or a bare file reference. */
++  resolvePendingPicture(address: string, markdown: string): boolean;
++  /** Removes pending images and keeps the first image's place for Retry. */
++  removePendingPicture(address: string): RetryPlace | undefined;
++  /** Re-inserts a pending image at its kept place for Retry. */
++  insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
    /** The stable id of the block containing the selection head, if any. */
    blockIdAtSelection(): string | null;
 -  /** Tear down the editor and any collab bindings. */
@@ -503,7 +541,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +474,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +512,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -517,7 +555,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +505,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +543,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -534,7 +572,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +519,260 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +557,262 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -747,6 +785,8 @@
    let alive = true;
    const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
 +  const proofMarks = opts.proofMarks ?? true;
++  const sharedUndo = opts.undo === "shared";
++  let undoManager: EditorUndoManager | undefined;
  
    const builder = Editor.make()
      .config((ctx) => {
@@ -808,7 +848,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +780,13 @@ export async function createProofEditor(
+@@ -285,16 +820,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -828,7 +868,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +796,37 @@ export async function createProofEditor(
+@@ -304,24 +836,42 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -869,10 +909,15 @@
 +    .use(listTabPlugin)
      .use(placeholderPlugin)
 +    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
++    .use(tableRepairPlugin)
++    .use(tableMenuPlugin)
++    .use(insertMenuPlugin)
++    .use(fileIntakePlugin)
++    .use(sharedUndo ? sharedUndoBatchPlugin : [])
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +841,26 @@ export async function createProofEditor(
+@@ -336,17 +886,42 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -889,7 +934,23 @@
 -  const setReadOnly = (readOnly: boolean) => {
 -    currentReadOnly = readOnly;
 -    view.setProps({ editable: () => !currentReadOnly });
-+  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts)
++  // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
++  // take their keys first.
++  view.setProps({
++    ...brokenAskInputGuards,
++    handleKeyDown(view, event) {
++      if (menuKeyDown(view, event)) return true;
++      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
++      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
++    },
++    handleDOMEvents: {
++      ...brokenAskInputGuards.handleDOMEvents,
++      beforeinput(view, event) {
++        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
++        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
++      },
++    },
++  });
 +  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
 +  const applyAccess = (access: ProofEditorAccess) => {
 +    currentAccess = access;
@@ -904,7 +965,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +868,99 @@ export async function createProofEditor(
+@@ -354,53 +929,100 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -926,6 +987,7 @@
 +  // Before the shared document renders: an ask or a decision two collaborators left off its
 +  // content rule must not be deleted from it (see ./ask-content.ts).
 +  relaxAskContentCheck(editor.ctx.get(schemaCtx));
++  relaxTableContentCheck(editor.ctx.get(schemaCtx));
 +  collabService.bindDoc(opts.ydoc);
 +  collabService.mergeOptions({
 +    yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
@@ -1031,7 +1093,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +971,86 @@ export async function createProofEditor(
+@@ -411,34 +1033,98 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1126,10 +1188,22 @@
 +        (transaction) => view.dispatch(transaction),
 +        insertion
 +      );
++    },
++    setInsertHost(host: EditorInsertHost | null): void {
++      if (alive) setEditorInsertHost(view, host);
++    },
++    resolvePendingPicture(address, markdown) {
++      return alive && resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
++    },
++    removePendingPicture(address) {
++      return alive ? removePendingPicture(view, address) : undefined;
++    },
++    insertPendingPicture(place, picture) {
++      return alive && insertPendingPicture(view, place, picture);
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1060,143 @@ export async function createProofEditor(
+@@ -448,16 +1134,158 @@ export async function createProofEditor(
        }
        return null;
      },
@@ -1157,6 +1231,7 @@
          collabService.disconnect();
        });
 -      void editor.destroy();
++      undoManager?.release();
 +      // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
 +      // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
 +      // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1198,7 +1273,21 @@
 +          // CollabService passes the whole object through to the plugin (`#createPlugins`).
 +          const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
 +          collabService.mergeOptions({ ySyncOpts });
++          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
++          if (sharedUndo) {
++            undoManager = createEditorUndoManager(opts.ydoc.getXmlFragment("prosemirror"));
++            collabService.mergeOptions({ yUndoOpts: { undoManager } });
++          }
 +          collabService.connect();
++          if (beforeConnect) {
++            // Write edits to Yjs before plugin views dispatch their own non-history updates.
++            const collabPlugins = view.state.plugins.filter(
++              (plugin) => !beforeConnect.includes(plugin)
++            );
++            const plugins = [...collabPlugins, ...beforeConnect];
++            editor.ctx.set(prosePluginsCtx, plugins);
++            view.updateState(view.state.reconfigure({ plugins }));
++          }
 +        },
 +        betweenBatches: opts.betweenBatches,
 +        fragment: opts.ydoc.getXmlFragment("prosemirror"),
