@@ -27,8 +27,9 @@ import (
 // so an ask that belongs to no project would drop out of the answer and nothing would say so.
 //
 // Those tests sit inside the candidate read, before its LIMIT. A short per-kind HNSW walk
-// is replaced by an exact sort of the same qualifying rows (searchMeaningCandidates), so
-// neither the index's graph nor a narrow filter can silently reduce the candidate set.
+// is reused when it covers all qualifying rows, or replaced by an exact sort otherwise
+// (searchMeaningCandidates), so neither the index's graph nor a narrow filter can silently
+// reduce the candidate set.
 //
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
 // ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
