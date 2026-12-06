@@ -3,6 +3,8 @@ package store
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -18,13 +20,7 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
-	exec := func(sql string) {
-		t.Helper()
-		if _, err := st.Pool().Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-merger', 'legion', 'LEGION-208', 'LEGION-208', 'merger', 1,
 		'session', '/session.jsonl', 'queued', 0, 0, 0, 0)`)
@@ -42,14 +38,14 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	if !read(`select sign_off_mark_at is null from claims`) {
 		t.Fatal("the migration marked a claim it found")
 	}
-	exec(`update claims set sign_off_mark_at = now()`)
+	execAll(t, st, `update claims set sign_off_mark_at = now()`)
 	const (
 		marked = `{"op":"start","tree":"LEGION-208","role":"merger","generation":1,"phase":"merging","task":"Merge LEGION-208.","entry":3,"afterSignOff":true}`
 		plain  = `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","task":"Test LEGION-208.","entry":2}`
 	)
-	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
-		('supervise', 'LEGION-208', '` + marked + `', 0, now(), ''),
-		('supervise', 'LEGION-208', '` + plain + `', 0, now(), '')`)
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('supervise', 'LEGION-208', '`+marked+`', 0, now(), ''),
+		('supervise', 'LEGION-208', '`+plain+`', 0, now(), '')`)
 	if err := decodeWithout([]byte(marked), record.SuperviseRequest{}, []string{"AfterSignOff"}); err == nil {
 		t.Fatal("the release before decoded a start that carries afterSignOff; the way back has nothing to undo")
 	}
@@ -57,20 +53,13 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec(wayBack)
+	execAll(t, st, wayBack)
 	rows, err := st.Pool().Query(ctx, `select payload from outbox where kind = 'supervise' order by id`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var payloads [][]byte
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		payloads = append(payloads, payload)
-	}
-	if err := rows.Err(); err != nil {
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(payloads) != 2 {

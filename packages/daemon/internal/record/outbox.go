@@ -1736,7 +1736,7 @@ type SuperviseRequest struct {
 	// sign-off of the issue's head (dispatch://INFRA-8036 R1): the transition's start of the merger
 	// where that move follows the sign-off (workflow's followsSignOff, startMarks.afterSignOff), and
 	// no other start. The outbox marks the merger's claim before it runs such a row
-	// (store.MarkClaimSignOffTx) and tells the claim's machine (supervise.SignOffMarked), so the
+	// (store.MarkClaimSignOff) and tells the claim's machine (supervise.SignOffMarked), so the
 	// launch it raises waits in the wake pacing's first queue, and keeps that queue across a restart
 	// and the end of a pause, until the merger's session is ready or takes a turn
 	// (supervise.Claim.SignOffMarked). The validation refuses it on every row but a `start` of the

@@ -662,7 +662,7 @@ const messageLate = 45 * time.Minute
 // a wake that was not. let is how the pacer let the wake's place out (wakepace.Let), the zero Let
 // for a wake no let-out of the pacer's ran, and the line names the queue the place came out of
 // and the turns it waited there, and for a place the first queue let out the reason the claim had
-// to go ahead (WakeReason): "sign-off", "message" or "death". A message wake — one of a claim
+// to go ahead (wakeReason): "sign-off", "message" or "death". A message wake — one of a claim
 // whose message mark stands (Claim.MessageMarked) — that the pacer let out more than messageLate
 // after that mark says it came late for the message, at Warn and under the same message text, so
 // that one grep still finds every wake. rate and burst are the pace it was held to, so one line
@@ -674,7 +674,7 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 		level = slog.LevelWarn
 	}
 	m.log.Log(context.Background(), level, WakeRanMessage,
-		WakeRanFields(kind, paced, waitedFor, let, WakeReason(&m.claim), late, m.deps.WakePace.Rate, m.deps.WakePace.Burst)...)
+		WakeRanFields(kind, paced, waitedFor, let, wakeReason(&m.claim), late, m.deps.WakePace.Rate, m.deps.WakePace.Burst)...)
 }
 
 // WakeRanMessage and WakeRanFields are the shape of that line, for the one wake lane outside this
@@ -690,10 +690,10 @@ const WakeRanMessage = "supervise: wake ran"
 // waited nothing leaves waitedFor out, one no let-out of the pacer's ran — the zero Let, which is
 // a wake the pacing did not hold — leaves queue and turnsWaited out, and one that did not come
 // late for its message (lateForMessage) leaves that out. reason is why the claim's wake goes
-// ahead (WakeReason), and the line names it only for a place the first queue let out
+// ahead (wakeReason), and the line names it only for a place the first queue let out
 // (wakepace.First), so a line of the second queue names none, and neither does a caller that
 // passes none: the outbox's catch-up, which waits in the second queue.
-func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, reason string, lateForMessage bool, rate, burst int) []any {
+func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, reason WakeReason, lateForMessage bool, rate, burst int) []any {
 	fields := []any{"kind", kind, "waited", waitedFor > 0}
 	if waitedFor > 0 {
 		fields = append(fields, "waitedFor", waitedFor)
@@ -702,7 +702,7 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 	if !let.At.IsZero() {
 		fields = append(fields, "queue", let.Queue.String(), "turnsWaited", let.Turns)
 		if let.Queue == wakepace.First && reason != "" {
-			fields = append(fields, "reason", reason)
+			fields = append(fields, "reason", string(reason))
 		}
 	}
 	if lateForMessage {

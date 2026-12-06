@@ -4,7 +4,7 @@
 -- claims.sign_off_mark_at is the moment the merger's start that the move into merging owes after
 -- the owner's sign-off of the issue's head marked the merger's claim, and null for none
 -- (supervise.Claim.SignOffMarkAt). The outbox writes it before it runs a start row that carries
--- afterSignOff (record.SuperviseRequest.AfterSignOff, store.MarkClaimSignOffTx), at the row's own
+-- afterSignOff (record.SuperviseRequest.AfterSignOff, store.MarkClaimSignOff), at the row's own
 -- creation time. No write of the claim itself sets it (store.PutClaim), which only clears it as
 -- the claim retires. The mark stands while it is later than both last_ready and last_turn_start,
 -- so the merger's session next being ready ends it, and so does a turn of a session that was live

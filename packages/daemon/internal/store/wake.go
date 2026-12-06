@@ -152,20 +152,20 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 	return orZero(mark), nil
 }
 
-// MarkClaimSignOff is MarkClaimSignOffTx in a transaction of its own: the write the outbox makes
+// MarkClaimSignOff is markClaimSignOffTx in a transaction of its own: the write the outbox makes
 // before it runs a start row that carries the mark of the owner's sign-off
 // (record.SuperviseRequest.AfterSignOff).
 func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, at time.Time) (time.Time, error) {
 	var mark time.Time
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		mark, err = MarkClaimSignOffTx(ctx, tx, token, at)
+		mark, err = markClaimSignOffTx(ctx, tx, token, at)
 		return err
 	})
 	return mark, err
 }
 
-// MarkClaimSignOffTx marks the claim token for the merger's start that the move into merging owes
+// markClaimSignOffTx marks the claim token for the merger's start that the move into merging owes
 // after the owner's sign-off, made at at (claims.sign_off_mark_at, dispatch://INFRA-8036 R1), and
 // answers the mark that stands once it has run, the zero time for none. A mark stands while it is
 // later than both the claim's last ready and its last turn start (supervise.Claim.SignOffMarked):
@@ -183,7 +183,7 @@ func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, at tim
 // It is the only write of the column but that clear. A machine writes the whole claim it holds in
 // memory (PutClaim), so a mark written with the claim would be undone by the next write of a
 // machine that read the claim before the mark was made.
-func MarkClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
+func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
 	err := tx.QueryRow(ctx, `with marked as (
 			update claims set sign_off_mark_at = $2 where token = $1 and state <> $3

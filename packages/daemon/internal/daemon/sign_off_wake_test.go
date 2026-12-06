@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -89,19 +88,11 @@ func (r *priorityWakeRig) queuedStarts(issue string, role claim.Role) []record.O
 	if err != nil {
 		r.t.Fatalf("read the starts of %s's %s: %v", issue, role, err)
 	}
-	defer rows.Close()
-	var starts []record.OutboxRow
-	for rows.Next() {
-		var row record.OutboxRow
-		var kind string
-		var payload []byte
-		if err := rows.Scan(&row.ID, &kind, &row.Issue, &payload, &row.CreatedAt, &row.NextAt); err != nil {
-			r.t.Fatalf("read the starts of %s's %s: %v", issue, role, err)
-		}
-		row.Kind, row.Payload = record.OutboxKind(kind), json.RawMessage(payload)
-		starts = append(starts, row)
-	}
-	if err := rows.Err(); err != nil {
+	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload, &out.CreatedAt, &out.NextAt)
+	})
+	if err != nil {
 		r.t.Fatalf("read the starts of %s's %s: %v", issue, role, err)
 	}
 	return starts
@@ -295,9 +286,9 @@ func (r *priorityWakeRig) drainEveryMachine(what string) {
 // left the second), so the merger's launch takes the earliest held turn, ahead of all 22; the
 // relaunches, the tester and the reviewer then run in the order they joined. The merger's wake line
 // names the first queue with the reason "sign-off"; every other line names the second and no
-// reason. Negative control: on main nothing marks that start, so supervise.WakeQueue puts it in the
-// second queue behind the 20 relaunches and the tester: it launches 22nd, and its line names the
-// queue "other" and no reason.
+// reason. Negative control: on main at 45001f65 nothing marks that start, so supervise.WakeQueue
+// puts it in the second queue behind the 20 relaunches and the tester: it launches 22nd, and its
+// line names the queue "other" and no reason.
 func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 	t.Parallel()
 	r := newSignOffWakeRig(t)
@@ -325,8 +316,8 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 // would launch that resume first. The rig restarts as a daemon's boot does (bootOwing), and the
 // boot's pass places the merger in the first queue from the claim the store holds: it launches
 // first, and its wake line names the first queue with the reason "sign-off". Negative control: on
-// main the claim carries no mark of the sign-off, the pass places the merger in the second queue
-// behind the resume, and it launches second.
+// main at 45001f65 the claim carries no mark of the sign-off, the pass places the merger in the
+// second queue behind the resume, and it launches second.
 //
 // A pause: 20 displaced relaunches wait in the second queue, and the project is paused through the
 // daemon's pause service; the merger's start, which the workflow queued before the pause, then
@@ -334,8 +325,8 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 // with no place in the pacing. The project is resumed through the same service, whose daemon half
 // (projectPause.Resumed) posts the end of the pause to every machine, and the release of the held
 // launch (supervise's letOutHeldLaunch) joins the first queue: the merger launches at the earliest
-// held turn, ahead of the 20, with the reason "sign-off". Negative control: on main the release
-// joins the second queue behind the 20, and the merger launches last.
+// held turn, ahead of the 20, with the reason "sign-off". Negative control: on main at 45001f65
+// the release joins the second queue behind the 20, and the merger launches last.
 func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart", func(t *testing.T) {

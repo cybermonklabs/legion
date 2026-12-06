@@ -174,17 +174,22 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		// The places join in an order that mixes the queues: the queue, not the join, decides.
 		type joined struct {
 			token claim.Token
+			role  claim.Role
 			first bool
 		}
-		order := []joined{{"legion-legion-legion-210-tester", false}, {"legion-legion-legion-211-merger", true},
-			{"legion-legion-legion-212-tester", false}, {"legion-legion-legion-213-merger", true},
-			{"legion-legion-legion-214-reviewer", true}, {"legion-legion-legion-215-tester", false},
-			{"legion-legion-legion-216-merger", true}, {"legion-legion-legion-217-planner", true},
-			{"legion-legion-legion-218-merger", true}}
+		order := []joined{{"legion-legion-legion-210-tester", claim.RoleTester, false},
+			{"legion-legion-legion-211-merger", claim.RoleMerger, true},
+			{"legion-legion-legion-212-tester", claim.RoleTester, false},
+			{"legion-legion-legion-213-merger", claim.RoleMerger, true},
+			{"legion-legion-legion-214-reviewer", claim.RoleReviewer, true},
+			{"legion-legion-legion-215-tester", claim.RoleTester, false},
+			{"legion-legion-legion-216-merger", claim.RoleMerger, true},
+			{"legion-legion-legion-217-planner", claim.RolePlanner, true},
+			{"legion-legion-legion-218-merger", claim.RoleMerger, true}}
 		machines := map[claim.Token]*Machine{}
 		for _, j := range order {
 			c := wakeClaim(j.token, StateQueued)
-			c.Role = claim.Role(j.token[strings.LastIndex(string(j.token), "-")+1:])
+			c.Role = j.role
 			m := h.machineFor(c)
 			machines[j.token] = m
 			switch {
@@ -227,7 +232,10 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 			}
 		}
 		for _, j := range order {
-			queue := map[bool]string{true: "queue=message", false: "queue=other"}[j.first]
+			queue := "queue=other"
+			if j.first {
+				queue = "queue=message"
+			}
 			h.wantWakeLine(j.token, queue)
 		}
 	})

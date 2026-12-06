@@ -90,8 +90,8 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // It never writes the claim's message mark (claims.message_mark_at) or its sign-off mark
 // (claims.sign_off_mark_at): a machine writes the whole claim it holds in memory, so a mark
 // written here would undo one made since that machine read the claim, and MarkClaimMessageTx and
-// MarkClaimSignOffTx alone write them. The one thing this write does to either mark is clear it
-// as the claim retires, since a retired claim takes none (MarkClaimMessageTx, MarkClaimSignOffTx).
+// MarkClaimSignOff alone write them. The one thing this write does to either mark is clear it as
+// the claim retires, since a retired claim takes none (MarkClaimMessageTx, MarkClaimSignOff).
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

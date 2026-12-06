@@ -990,7 +990,7 @@ func (c Claim) MessageMarked() bool {
 // start the mark was for having run, and so does a turn of a session that was live when the start
 // came, which asked for no launch, so a later start of the merger in merging — a merge forward, a
 // CI settlement, a backstop — never reads it. It is the one statement of when a sign-off mark
-// stands; the queue a paced wake waits in reads it (WakeQueue, WakeReason).
+// stands; the queue a paced wake waits in reads it (WakeQueue, wakeReason).
 func (c Claim) SignOffMarked() bool {
 	return !c.SignOffMarkAt.IsZero() && c.SignOffMarkAt.After(c.LastReady) && c.SignOffMarkAt.After(c.LastTurnStart)
 }
