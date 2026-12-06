@@ -11,12 +11,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 )
 
-// The append gate: the one read, under the document's advisory lock the appending transaction
-// holds, that says which version an append's run of updates goes after and whether it is admitted
-// at all (gateAppend), and what each append is judged against - the cursor of the document it was
-// made on (documentCursor, appendingCursor) and, for a browser's update, what its room's observer
-// recorded with it (BrowserUpdate).
-
 // documentCursor is the durable version the document a write was made on holds every update
 // through: a room instance's cursor for an update made in a room, or a transaction's own view of
 // it (liveWrite.heldThrough), which adds the versions that transaction has appended itself and no
@@ -135,9 +129,6 @@ func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
 	return read
 }
 
-// historyIntact is whether any stored row at or below through, the reading room's cursor, remains:
-// the column the gate used to read as `min(version) <= $2`, computed here instead so the read
-// takes no cursor.
 func (read appendGateRead) historyIntact(through int64) bool {
 	return read.oldest != 0 && read.oldest <= through
 }
@@ -173,7 +164,6 @@ func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64)
 // its own.
 type appendGate struct {
 	room string
-	// ran is set once the read has scanned; err is its failure.
 	ran  bool
 	err  error
 	read appendGateRead
@@ -225,8 +215,6 @@ func observedBeforeClose(observed time.Time, age, closedFor, margin time.Duratio
 	return !observed.IsZero() && age+margin >= closedFor
 }
 
-// updateAge is how long ago the room's observer took an update, measured at the gate's read as the
-// database measures its issue's close. An update with no observed time has no age.
 func updateAge(observed time.Time) time.Duration {
 	if observed.IsZero() {
 		return 0
@@ -340,8 +328,6 @@ func historyReplaced(through, latest int64, intact bool) bool {
 	return latest < through || (through > 0 && !intact)
 }
 
-// roomCursorContextKey marks a context with the cursor of the room instance an append's update was
-// made in.
 type roomCursorContextKey struct{}
 
 // withRoomCursor marks ctx with cursor for the gate (appendingCursor). The appends made from a
@@ -357,7 +343,6 @@ func withRoomCursor(ctx context.Context, cursor *roomCursor) context.Context {
 	return context.WithValue(ctx, roomCursorContextKey{}, cursor)
 }
 
-// roomCursorFrom is the cursor withRoomCursor marked ctx with, nil for a context no room marked.
 func roomCursorFrom(ctx context.Context) *roomCursor {
 	cursor, _ := ctx.Value(roomCursorContextKey{}).(*roomCursor)
 	return cursor

@@ -306,7 +306,7 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 			if err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
-			client := daemonDispatchClient(cfg, transport, "")
+			client := daemonDispatchClient(cfg, transport, "", quietLogger())
 			if err := client.PostMessage(context.Background(), "OTHER-1", "The daemon's notice on an issue of another project."); err != nil {
 				t.Fatalf("post a message on OTHER-1: %v", err)
 			}
@@ -376,7 +376,7 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	if _, err := client.ListIssues(context.Background(), cfg.Project, nil); err != nil {
 		t.Fatalf("list the project's issues: %v", err)
 	}
-	if _, err := client.GetIssue(context.Background(), issue); err != nil {
+	if _, err := client.IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read an issue: %v", err)
 	}
 	if err := client.PostMessage(context.Background(), issue, "a notice"); err != nil {

@@ -23,7 +23,7 @@ var testClaude = ClaudeLaunch{Binary: "/opt/claude/bin/claude", PluginDir: "/opt
 // claim's prompt file, a path, never the prompt's text.
 func TestClaudeInnerCommand(t *testing.T) {
 	const promptFile = "/state/secrets/c-system-prompt.md"
-	got := claudeInnerCommand("/opt/legion/legion", testClaude, "/state/claude/c/mcp.json", "11111111-2222-4333-8444-555555555555", false, promptFile, "")
+	got := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{MCPConfig: "/state/claude/c/mcp.json", Session: "11111111-2222-4333-8444-555555555555", PromptFile: promptFile})
 	want := "/opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p --input-format stream-json --output-format stream-json --verbose" +
 		" --replay-user-messages" +
 		" --thinking-display summarized" +
@@ -34,7 +34,7 @@ func TestClaudeInnerCommand(t *testing.T) {
 	if got != want {
 		t.Errorf("fresh:\n%s\nwant\n%s", got, want)
 	}
-	resumed := claudeInnerCommand("/opt/legion/legion", testClaude, "/m.json", "11111111-2222-4333-8444-555555555555", true, "/state dir/p.md", "")
+	resumed := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{MCPConfig: "/m.json", Session: "11111111-2222-4333-8444-555555555555", Resume: true, PromptFile: "/state dir/p.md"})
 	if !strings.Contains(resumed, " --resume 11111111-2222-4333-8444-555555555555 ") || strings.Contains(resumed, "--session-id") ||
 		!strings.HasSuffix(resumed, " --append-system-prompt-file '/state dir/p.md'") {
 		t.Errorf("resumed: %s", resumed)

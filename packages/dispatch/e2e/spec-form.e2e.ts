@@ -12,11 +12,14 @@ import {
   listIssueAsks,
   patchIssue,
   requestApproval,
+  reviewArtifact,
   withOpenedAsk,
 } from "./api";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxRow } from "./inbox-pane";
+import { askControls, inboxPane, inboxRow } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
+import { watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 
@@ -62,6 +65,8 @@ const changesReason = [
   findingLine,
   "Fix each text, then request approval again.",
 ].join("\n");
+const approvalRefusal =
+  "Dispatch refused this approval, because 1 text breaks the form of The Spec.";
 /** A width under the Inbox's reading column, where the Inbox draws an approval as its own card
  *  with the two options and Answer (`e2e/inbox-pane.ts`). */
 const CARD_WIDTH = READING_PANE_WIDTH - 180;
@@ -384,6 +389,127 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     expect(read.stdout).toContain("- Selected: Request changes");
     expect(read.stdout).toContain(`- Text: ${changesReason}`);
   });
+});
+
+// SLOW(>=2s): three cold `bun` starts to seed requests, then an Inbox approval and change request.
+test("the person's Approve in the Inbox's reading column of a broken statement under the root shows Dispatch's refusal, and Request changes sends the findings to the author", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const askId = tree.asks.header;
+    const specId = tree.header.primary_artifact_id;
+    await expect
+      .poll(async () => (await getArtifact(specId, { login: "alice" })).approval)
+      .toMatchObject({ ask_id: askId, state: "awaiting" });
+
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(inboxAt(askId));
+    const pane = inboxPane(page);
+    await pane.getByRole("button", { exact: true, name: "Approve" }).click();
+
+    const alert = pane.getByRole("alert");
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toContainText(approvalRefusal);
+    await expect(alert).toContainText(findingLine);
+    await pane.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
+    expect(sent.map(({ input }) => input)).toEqual([
+      expect.objectContaining({ selected: ["Approve"] }),
+    ]);
+
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await expect
+      .poll(async () => (await getAsk(askId, { login: "alice" })).ask)
+      .toMatchObject({
+        answer: { selected: ["Request changes"], text: changesReason },
+        state: "answered",
+      });
+  });
+});
+
+// SLOW(>=2s): a pair of documents seeded, reviewed and revised before a refused answer in the Inbox.
+test("the person's Approve in the Inbox's reading column of a request whose approved spec stands beside a broken Verification text shows Dispatch's refusal", async ({
+  page,
+}) => {
+  const alice = { login: "alice" };
+  await createProject({ key: "STE", name: "The Spec" });
+  const root = await createIssue({ project: "STE", title: "The Spec" });
+  expect(root.key).toBe(ROOT);
+  const issue = await createIssue({
+    parent: root.key,
+    project: "STE",
+    spec: spec(oneSentence),
+    title: "A spec with Verification",
+  });
+  const specId = issue.primary_artifact_id;
+  const claim = "Dispatch shows the approval request.";
+  const verificationId = (
+    await createIssueArtifact(
+      issue.key,
+      {
+        content: `# Verification\n\n:::check{#shows-request}\n${claim}\n:::\n`,
+        name: "verification.md",
+      },
+      agent
+    )
+  ).artifact.id;
+  const priorReview = await reviewArtifact(specId, { state: "approved" }, alice);
+  const { ask } = withOpenedAsk(
+    await requestApproval(specId, { include_verification: true }, agent)
+  );
+  await editArtifact(
+    verificationId,
+    {
+      ops: [
+        { find: claim, op: "replace", with: "Dispatch shows the request; it names the author." },
+      ],
+    },
+    agent
+  );
+  await expect
+    .poll(async () => (await getAsk(ask.id, alice)).ask)
+    .toMatchObject({
+      approval: {
+        documents: [
+          { artifact_id: specId, version: 1 },
+          { artifact_id: verificationId, version: 2 },
+        ],
+      },
+      state: "open",
+    });
+  await expect
+    .poll(async () => (await getArtifact(specId, alice)).approval)
+    .toMatchObject({ state: "approved", version: 1 });
+  await expect
+    .poll(async () => (await getArtifact(verificationId, alice)).approval)
+    .toMatchObject({ ask_id: ask.id, latest_version: 2, state: "awaiting" });
+
+  const sent = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(inboxAt(ask.id));
+  const pane = inboxPane(page);
+  await pane.locator("[data-approval-request-approve]").click();
+
+  const alert = pane.getByRole("alert");
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText(approvalRefusal);
+  await expect(alert).toContainText(
+    '- claim shows-request in verification.md version 2: ASD-STE100 does not permit a semicolon: ";".'
+  );
+  expect(sent.map(({ input }) => input)).toEqual([
+    expect.objectContaining({ selected: ["Approve"] }),
+  ]);
+  expect((await getAsk(ask.id, alice)).ask.state).toBe("open");
+  const specReviews = await page.request.get(`/api/v1/artifacts/${specId}/reviews`);
+  await expect(specReviews).toBeOK();
+  expect(await specReviews.json()).toEqual([expect.objectContaining({ id: priorReview.id })]);
+  const verificationReviews = await page.request.get(`/api/v1/artifacts/${verificationId}/reviews`);
+  await expect(verificationReviews).toBeOK();
+  expect(await verificationReviews.json()).toEqual([]);
 });
 
 // SLOW(>=2s): six cold `bun` starts of the real `dispatch` command, a close and a reopen, then the Inbox.

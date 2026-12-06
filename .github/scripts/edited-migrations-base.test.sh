@@ -127,6 +127,12 @@ mirror_mark=$mark
 line 1100 'two paths, the longest one' "$newer_mark"
 commit 'Merge the short path into the longest' "$mark" "$short_mark"
 whole_mark=$mark
+# An ordinary no-fast-forward merge keeps main as its first parent. Its base is 151 first-parent
+# commits below the merge, but three side commits expose the base through the second parent first.
+line 3 'no-fast-forward side' "$early_mark"
+no_ff_side_mark=$mark
+commit 'Merge no-fast-forward side into main' "$main_tip_mark" "$no_ff_side_mark"
+no_ff_mark=$mark
 # The commit the queue builds for a group's first entry: the change, on main's tip.
 commit 'merge group entry' "$main_tip_mark"
 entry_mark=$mark
@@ -150,11 +156,13 @@ two_paths=${shas[$two_paths_mark]}
 mirror=${shas[$mirror_mark]}
 whole=${shas[$whole_mark]}
 entry=${shas[$entry_mark]}
+no_ff_side=${shas[$no_ff_side_mark]}
+no_ff=${shas[$no_ff_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
-    two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
+    no-ff "$no_ff" two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
     "$queue_ref" "$entry" unrelated "$unrelated"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
@@ -169,14 +177,14 @@ checkout() {
   echo "$dir"
 }
 
-# pick <checkout> <event> <ref> <sha> <migration-base>: runs the script in <checkout> with those
-# four inputs and no others (the runner of this test sets GITHUB_* of its own); sets out (stdout,
-# the base), err (stderr) and status. Every case runs it under `timeout`, so a fetch loop that
-# never ended would fail its case instead of hanging the job.
+# pick <checkout> <event> <ref> <sha> <migration-base> [--require-ancestor]: sets the runner's
+# inputs and captures the script's stdout, stderr and exit code. A timeout bounds a broken loop.
 pick() {
+  local dir=$1 event=$2 ref=$3 sha=$4 base=$5
+  shift 5
   set +e
-  out=$(cd "$1" && GITHUB_EVENT_NAME=$2 GITHUB_REF=$3 GITHUB_SHA=$4 MIGRATION_BASE=$5 \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" 2> "$work/err")
+  out=$(cd "$dir" && GITHUB_EVENT_NAME=$event GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" "$@" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
@@ -361,6 +369,52 @@ check "the base is the commit named" "$(is "$out" "$early")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $early, the migration-base this workflow_dispatch run on refs/heads/main names\$")"
 check "the base is in the checkout" "$(holds "$dir" "$early")"
+check "file-only migration reads do not deepen HEAD" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
+
+echo "case: a main bypass dispatch connects its shallow head to the pinned base for registry checks"
+for pinned_base in "$main_parent" "$early"; do
+  dir=$(checkout main)
+  pick "$dir" workflow_dispatch refs/heads/main "$main_tip" "$pinned_base" --require-ancestor
+  check "it returns the pinned base" "$(is "$status" 0)" "$(is "$out" "$pinned_base")"
+  check "the registry check can read the merge base" \
+    "$(is "$(git -C "$dir" merge-base HEAD "$pinned_base" || true)" "$pinned_base")"
+done
+
+echo "case: a base for the registry check must be an ancestor of the dispatched head"
+dir=$(checkout unrelated)
+pick "$dir" workflow_dispatch refs/heads/unrelated "$unrelated" "$main_tip" --require-ancestor
+check "it refuses an unrelated base" "$(is "$status" 2)"
+check "it prints no base" "$(is "$out" "")"
+
+echo "control: a no-fast-forward merge finds a first-parent base past the initial depth without unshallowing"
+check "the no-fast-forward merge keeps main as its first parent" \
+  "$(is "$(git_fixture -C "$origin" rev-parse "$no_ff^1")" "$main_tip")"
+check "the first-parent base is 151 commits below the merge, past the initial 64-commit fetch" \
+  "$(is "$(git_fixture -C "$origin" rev-list --first-parent --count "$early..$no_ff")" 151)"
+check "the base is already visible on the short side of a 64-deep checkout" \
+  "$(is "$(git_fixture -C "$origin" rev-list --count "$early..$no_ff_side")" 3)"
+dir=$(checkout no-ff)
+pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$early" --require-ancestor
+check "it returns the first-parent base" "$(is "$status" 0)" "$(is "$out" "$early")"
+check "the checkout can walk the required first-parent range" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --count "$early..HEAD")" 151)"
+check "it leaves the history shallow after it finds the first-parent base" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+echo "control: an off-line base needs only the same range the registry reads"
+check "the off-line base is the no-fast-forward merge's second parent" \
+  "$(is "$(git_fixture -C "$origin" rev-parse "$no_ff^2")" "$no_ff_side")"
+check "the off-line base is not on the merge's first-parent line" \
+  "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$no_ff")" "^$no_ff_side\$")" false)"
+dir=$(checkout no-ff)
+pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$no_ff_side" --require-ancestor
+check "it returns the off-line ancestor for the registry check to refuse by domain rule" \
+  "$(is "$status" 0)" "$(is "$out" "$no_ff_side")"
+check "every record in the required range has its expected parents" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --parents "$no_ff_side..HEAD")" \
+    "$(git_fixture -C "$origin" rev-list --first-parent --parents "$no_ff_side..$no_ff")")"
+check "it does not fetch the rest of the first-parent line to the root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
 
 # whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
 # developer's clone, and each worktree that shares it, holds the history; prints the directory.

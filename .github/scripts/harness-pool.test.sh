@@ -368,14 +368,20 @@ fresh stamper-cpu
 # subshell and reads `times` there, and a subshell starts with no children's seconds, so the
 # harness's CPU is its own whatever the recorder started beside it. The loop is the CPU case's
 # million iterations, which that case requires to cost more than 0.3 s.
+#
+# The harness waits in one blocking read of a FIFO the stamper writes when its loop ends, which
+# costs no CPU however long the loop runs. The harness opens the FIFO for reading and writing,
+# so its open never waits. The stamper's write-only open waits until the harness holds it, so
+# its line cannot be lost. The read gives up after 20 s.
+mkfifo "$m/stamper-ended"
 # shellcheck disable=SC2016 # the stamper, not this shell, expands these
-printf '#!/usr/bin/env bash\n: > "$2"\ni=0\nwhile ((i < 1000000)); do i=$((i + 1)); done\ntouch %q\n' "$m/stamper-ended" > "$m/burning-stamper"
+printf '#!/usr/bin/env bash\n: > "$2"\ni=0\nwhile ((i < 1000000)); do i=$((i + 1)); done\necho ended > %q\n' "$m/stamper-ended" > "$m/burning-stamper"
 chmod +x "$m/burning-stamper"
-HARNESS_POOL_LINE_TIMES="$m/burning-stamper" "$pool" start idle-harness bash -c "tries=0; until [[ -e '$m/stamper-ended' ]]; do ((tries++ < 200)) || exit 1; sleep 0.1; done; sleep 0.5"
+HARNESS_POOL_LINE_TIMES="$m/burning-stamper" "$pool" start idle-harness bash -c "exec 3<> '$m/stamper-ended'; read -r -t 20 -u 3 _ || exit 1; sleep 0.5"
 run_wait
 check "it passes, having waited for the stamper's end" "$(is "$status" 0)"
 stamper_cpu=$(sed -n 's/^::group::idle-harness: exit 0, [0-9.]* s, \([0-9.]*\) s of CPU, .*/\1/p' <<< "$out")
-check "the sleeping harness used next to no CPU" "$(is "$(awk -v c="${stamper_cpu:-9}" 'BEGIN { print (c < 0.3) ? "yes" : "no: " c }')" yes)"
+check "the sleeping harness used next to no CPU (${stamper_cpu:-no} s read)" "$(is "$(awk -v c="${stamper_cpu:-9}" 'BEGIN { print (c < 0.3) ? "yes" : "no: " c }')" yes)"
 
 echo "case: a CPU that cannot be read is written as unknown, never as none"
 fresh cpu-unknown

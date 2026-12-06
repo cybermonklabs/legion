@@ -1,4 +1,4 @@
-import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -10,18 +10,20 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
 import {
-  dangerText,
-  focusVisibleRing,
   pageFailedText,
-  pageInkText,
-  pageMutedText,
   pagePaneBg,
-  pageQuietText,
-  secondaryButtonBorder,
   secondaryButtonGroupDisabledText,
   secondaryButtonGroupHoverBorder,
-  secondaryButtonText,
 } from "../../theme/classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  secondaryButtonBorder,
+  secondaryButtonText,
+} from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -282,11 +284,12 @@ export function IssuePriorityLine({
       // tag's is (`badge-select.ts`). Inside `NoTooltips` it is 28 px tall from `md`, as the
       // controls beside it in Details are (the repository's box, `main`'s input in
       // `RepoControl.tsx`, with its `md:min-h-7`; the labels' and the components' triggers'
-      // `sm:min-h-7`). Below 1280 px `styles.css` gives each a 44 px floor. On a phone, after the
-      // chips' group (`CappedGroup`, `data-layout-group="advances"`) when its last entry is a
-      // chip, the square stands 8 px after that chip's edge (`PriorityChip` gives its link no room
-      // at its right there): the hit area moves 12 px back over the line's gap and starts its
-      // square 8 px in, keeping its 44 px to the square's right, above the chip's own target where
+      // `sm:min-h-7`). Below 1280 px, where a pointer of the device is coarse, `styles.css` gives
+      // each a 44 px floor. On a phone, after the chips' group (`CappedGroup`,
+      // `data-layout-group="advances"`) when its last entry is a chip, the square stands 8 px
+      // after that chip's edge (`PriorityChip` gives its link no room at its right there): the
+      // hit area moves 12 px back over the line's gap and starts its square 8 px in, keeping
+      // its 44 px to the square's right, above the chip's own target where
       // the two meet. After a "+N" control, or with no chip, it stands at the line's gap. The
       // square lights under the pointer and dims while the trigger is `disabled` or
       // `aria-disabled`: the trigger is the `group` its states are read from, since the square
@@ -373,8 +376,6 @@ export function IssuePriorityLine({
       )}
       {advances.map((entry) => (
         <span className="flex min-w-0 items-center gap-1" key={entry.id}>
-          {/* The priority's title wraps inside its line rather than widening it; its words are
-              the person's who wrote it. */}
           <Link
             className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
             to={priorityPath(entry.id)}

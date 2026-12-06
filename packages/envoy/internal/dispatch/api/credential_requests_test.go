@@ -5,6 +5,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -13,12 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -185,6 +189,21 @@ type fakeBrokerRig struct {
 	calls         int
 	statusByRoute map[string]int
 	bodyByRoute   map[string]string
+	mu            sync.Mutex
+	relays        []credentialRelay
+}
+
+// credentialRelay records one call the fake broker saw.
+type credentialRelay struct {
+	route   string
+	headers http.Header
+}
+
+// relaysSince reads the broker calls made since a snapshot of its call count.
+func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return append([]credentialRelay(nil), rig.relays[before:]...)
 }
 
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
@@ -197,6 +216,9 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		body, _ := io.ReadAll(r.Body)
 		rig.lastBody = string(body)
 		key := r.Method + " " + r.URL.Path
+		rig.mu.Lock()
+		rig.relays = append(rig.relays, credentialRelay{route: key, headers: r.Header.Clone()})
+		rig.mu.Unlock()
 		status, ok := rig.statusByRoute[key]
 		if !ok {
 			status = http.StatusOK
@@ -280,6 +302,189 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 	if rig.lastBody != `{"code":"ABCD-1234"}` {
 		t.Fatalf("broker saw body %q, want the request body byte-identical", rig.lastBody)
+	}
+}
+
+// machineCredentialRelays drives all seven broker calls that decide or look up a credential.
+// The v2 state change uses a code, so it reads the record before and after deciding it.
+func machineCredentialRelays(id, code, action string) []struct {
+	method, path string
+	body         any
+	relays       []string
+} {
+	path := "/credential-requests/" + id
+	brokerLookup := "POST /v1/machine-logins/lookup"
+	brokerDecision := "POST /v1" + path + "/"
+	state := "approved"
+	if action == "deny" {
+		state = "denied"
+	}
+	lookupBody := map[string]string{"code": code}
+	return []struct {
+		method, path string
+		body         any
+		relays       []string
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", lookupBody, []string{brokerLookup}},
+		{http.MethodPost, "/api/v1" + path + "/approve", lookupBody, []string{brokerDecision + "approve"}},
+		{http.MethodPost, "/api/v1" + path + "/deny", lookupBody, []string{brokerDecision + "deny"}},
+		{http.MethodPost, "/api/v2/machine-login-lookups", lookupBody, []string{brokerLookup}},
+		{http.MethodPut, "/api/v2" + path + "/state", map[string]string{"state": state, "code": code}, []string{brokerLookup, brokerDecision + action, brokerLookup}},
+	}
+}
+
+func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
+	t.Parallel()
+	broker, rig := newCredentialRelayRig(t)
+	id := strings.Repeat("a", 64)
+	broker.bodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
+	personal := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson, model.ScopeApprove)
+	caller := newBrokerCaller(t)
+	const proxyToken = "proxy-approve-token"
+	rig.broker.Says(proxyToken, approveOnlyAnswer(caller.jkt))
+	for _, action := range []string{"approve", "deny"} {
+		for _, row := range machineCredentialRelays(id, "ABCD-2345", action) {
+			for _, kind := range []string{"browser", "personal token", "approve-only token", "personal token with a client header", "approve-only token with a client header"} {
+				t.Run(kind+" "+row.method+" "+row.path+" ("+action+")", func(t *testing.T) {
+					var request *http.Request
+					switch {
+					case strings.HasPrefix(kind, "personal token"):
+						request = brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
+					case strings.HasPrefix(kind, "approve-only token"):
+						request = caller.presenting(t, row.method, row.path, proxyToken, row.body)
+					default:
+						request = withPerson(brokerRequest(t, row.method, row.path, row.body, "", ""), brokerTestPerson)
+					}
+					if strings.Contains(kind, "client header") {
+						request.Header.Set(strings.ToLower(wire.HeaderApproverBrowser), "true")
+					}
+					before := broker.calls
+					response := rig.serve(request)
+					if response.Code != http.StatusOK {
+						t.Fatalf("Dispatch = %d %s, want 200", response.Code, response.Body.String())
+					}
+					relays := broker.relaysSince(before)
+					if len(relays) != len(row.relays) {
+						t.Fatalf("broker saw %d relays, want %v", len(relays), row.relays)
+					}
+					for i, relay := range relays {
+						values := relay.headers.Values(wire.HeaderApproverBrowser)
+						if relay.route != row.relays[i] {
+							t.Errorf("relay %d reached %s, want %s", i, relay.route, row.relays[i])
+						}
+						if kind == "browser" && (len(values) != 1 || values[0] != "true") {
+							t.Errorf("relay %d to %s saw browser header %q, want [true]", i, relay.route, values)
+						} else if kind != "browser" && len(values) != 0 {
+							t.Errorf("relay %d to %s saw browser header %q for a token, want no header", i, relay.route, values)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
+	t.Parallel()
+	const invalidLookup, invalidDecision = "INVALID_LOOKUP", "INVALID_DECISION"
+	id := strings.Repeat("b", 64)
+	// This is the old broker's complete decision body. It has no browser flag.
+	type oldDecision struct {
+		Approver string    `json:"approver"`
+		Code     *string   `json:"code"`
+		Scopes   *[]string `json:"scopes"`
+	}
+	for _, dispatchSignIn := range []bool{false, true} {
+		name := "machine login"
+		if dispatchSignIn {
+			name = "Dispatch sign-in"
+		}
+		t.Run(name, func(t *testing.T) {
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				lookup := r.URL.Path == "/v1/machine-logins/lookup"
+				var input any = &oldDecision{}
+				code := invalidDecision
+				if lookup {
+					input, code = &wire.MachineLookupRequest{}, invalidLookup
+				}
+				decoder := json.NewDecoder(r.Body)
+				decoder.DisallowUnknownFields()
+				if err := decoder.Decode(input); err != nil {
+					WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
+					return
+				}
+				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
+					t.Error("the legacy broker saw no browser header")
+				}
+				answer := map[string]any{"record_id": id, "kind": "launcher_credential", "state": "pending"}
+				if dispatchSignIn {
+					answer["dispatch_scopes"] = []string{"person"}
+				}
+				WriteJSON(w, http.StatusOK, answer)
+			}))
+			t.Cleanup(broker.Close)
+			handler := newCredentialTestHandler(t, broker.URL)
+			for _, row := range machineCredentialRelays(id, "ABCD-2345", "deny") {
+				body := row.body
+				if dispatchSignIn && strings.HasSuffix(row.path, "/approve") {
+					body = map[string]any{"code": "ABCD-2345", "scopes": []string{"person"}}
+				}
+				response := dispatchRequest(t, handler, row.method, row.path, body, "alice")
+				if response.Code != http.StatusOK {
+					t.Errorf("%s %s = %d %s, want 200 from the strict broker", row.method, row.path, response.Code, response.Body.String())
+				}
+			}
+			for path, code := range map[string]string{
+				"/v1/machine-logins/lookup":                  invalidLookup,
+				"/v1/credential-requests/" + id + "/approve": invalidDecision,
+				"/v1/credential-requests/" + id + "/deny":    invalidDecision,
+			} {
+				body := bytes.NewBufferString(`{"code":"ABCD-2345","approver_browser":true}`)
+				resp, err := broker.Client().Post(broker.URL+path, "application/json", body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var refusal refusalAnswer
+				err = json.NewDecoder(resp.Body).Decode(&refusal)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusBadRequest || refusal.Code != code {
+					t.Errorf("%s with an extra body member = %d %+v (%v), want 400 %s", path, resp.StatusCode, refusal, err, code)
+				}
+			}
+		})
+	}
+}
+
+func TestTheSignInListsPassApproveThrough(t *testing.T) {
+	t.Parallel()
+	broker := newFakeBrokerRig(t)
+	const body = `{"signins":[{"signin_id":"confirmed","approve":true},{"signin_id":"ordinary","approve":false}]}`
+	broker.bodyByRoute["GET /v1/person-signins"] = body
+	handler := newCredentialTestHandler(t, broker.server.URL)
+	for path, list := range map[string]string{"/api/v1/signins": "signins", "/api/v2/me/signins": "items"} {
+		t.Run(path, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			type signIn struct {
+				ID      string `json:"signin_id"`
+				Approve *bool  `json:"approve"`
+			}
+			answer := decodeBody[struct {
+				SignIns []signIn `json:"signins"`
+				Items   []signIn `json:"items"`
+			}](t, response)
+			got := answer.Items
+			if list == "signins" {
+				got = answer.SignIns
+			}
+			if response.Code != http.StatusOK || len(got) != 2 ||
+				got[0].ID != "confirmed" || got[0].Approve == nil || !*got[0].Approve ||
+				got[1].ID != "ordinary" || got[1].Approve == nil || *got[1].Approve {
+				t.Fatalf("%s = %d %s, want both sign-ins with their respective approve values", path, response.Code, response.Body.String())
+			}
+			if list == "signins" && response.Body.String() != body {
+				t.Fatalf("v1 sign-ins = %s, want the broker body verbatim", response.Body.String())
+			}
+		})
 	}
 }
 

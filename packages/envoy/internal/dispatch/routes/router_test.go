@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,14 +24,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testSigningKeyValue is the one key of testSigningKey, the set the package's session cookies are
@@ -59,12 +65,20 @@ func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	origins := text.ServerOrigins(options.ServerURL, options.ServedOrigins, options.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
 	options.Docs = documents
 	return options
+}
+
+// cleanupRouterBackground waits for the router's background work after the test's lifetime ends.
+func cleanupRouterBackground(t testing.TB, background api.Background) {
+	t.Helper()
+	t.Cleanup(func() {
+		testwait.Returns(t, "the router's background work to finish after its lifetime ends", background.Wait)
+	})
 }
 
 type memorySessionStore struct {
@@ -99,8 +113,8 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 // memoryPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
 // holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
-// each sign-in and confirmation, and Membership answers a confirmation's age by it; nil is
-// time.Now.
+// each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
+// clock provided, confirmations stay at one fixed moment.
 type memoryPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]memoryPerson
@@ -124,7 +138,7 @@ func newMemoryPeople() *memoryPeopleStore {
 
 func (s *memoryPeopleStore) clock() time.Time {
 	if s.now == nil {
-		return time.Now()
+		return time.Unix(0, 0)
 	}
 	return s.now()
 }
@@ -244,8 +258,7 @@ type signInRig struct {
 	// (process) to be built from too.
 	options    AppContextOptions
 	membership *identity.Membership
-	mu         sync.Mutex
-	now        time.Time
+	clock      *clocktest.Fake
 }
 
 // newSignInRig is a router signing the members of rigGroup in through a fake Cognito sign-in pool.
@@ -272,9 +285,13 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", callback)
 	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain)
-	rig := &signInRig{issuer: issuer, people: newMemoryPeople(), sessions: &memorySessionStore{generations: map[string]int64{}}, now: time.Now()}
+	rig := &signInRig{
+		issuer: issuer, people: newMemoryPeople(),
+		sessions: &memorySessionStore{generations: map[string]int64{}},
+		clock:    clocktest.New(time.Unix(0, 0)),
+	}
 	rig.people.sessions = rig.sessions
-	rig.people.now = rig.clock
+	rig.people.now = rig.clock.Now
 	rig.membership = &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule}
 	rig.options = AppContextOptions{
 		SigningKey: testSigningKey,
@@ -293,7 +310,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	standInEventLog(rig.ctx, 0)
 	handler, background := New(rig.ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	rig.handler = handler
 	return rig
 }
@@ -311,20 +328,8 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 		t.Fatalf("build another process's context: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler
-}
-
-func (r *signInRig) clock() time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.now
-}
-
-func (r *signInRig) advance(d time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.now = r.now.Add(d)
 }
 
 // personClaims is a sign-in pool ID token's claims for a person the Google provider federated:
@@ -351,6 +356,8 @@ func (r *signInRig) start(t *testing.T, target string) (*url.URL, *http.Cookie) 
 func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.SigningKeys, target string) (*url.URL, *http.Cookie) {
 	t.Helper()
 	response := httptest.NewRecorder()
+	// Read the state as of the start request, before the router signs it.
+	started := time.Now()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
 	if response.Code != http.StatusFound {
 		t.Fatalf("start status: got %d body=%s, want %d", response.Code, response.Body.String(), http.StatusFound)
@@ -367,7 +374,7 @@ func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.Signin
 	if cookie.Name != oauthStateCookie || cookie.Path != "/" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != oauthStateMaxAge {
 		t.Fatalf("sign-in state cookie = %#v, want HttpOnly SameSite=Lax short-lived state at /", cookie)
 	}
-	signed, ok := verifyOAuthState(keys, cookie.Value, time.Now())
+	signed, ok := verifyOAuthState(keys, cookie.Value, started)
 	if !strings.HasPrefix(cookie.Value, oauthStateFormat+".") || !ok {
 		t.Fatalf("sign-in state cookie value %q is not a state signed under the process's keys", cookie.Value)
 	}
@@ -498,7 +505,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
 	undiscovered, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
 	undiscovered.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/start", nil))
@@ -595,11 +602,11 @@ func TestSessionRenewsItsMembershipHourly(t *testing.T) {
 	t.Parallel()
 	rig := newSignInRig(t, "")
 	cookie := sessionCookie(rig.signIn(t, personClaims(rigGroup)))
-	rig.advance(59 * time.Minute)
+	rig.clock.Advance(59 * time.Minute)
 	if response := rig.whoami(cookie); response.Code != http.StatusOK || rig.issuer.Refreshes() != 0 {
 		t.Fatalf("within the hour: status %d refreshes %d, want 200 and none", response.Code, rig.issuer.Refreshes())
 	}
-	rig.advance(2 * time.Minute)
+	rig.clock.Advance(2 * time.Minute)
 	if response := rig.whoami(cookie); response.Code != http.StatusOK || rig.issuer.Refreshes() != 1 {
 		t.Fatalf("after the hour: status %d refreshes %d, want 200 and one refresh", response.Code, rig.issuer.Refreshes())
 	}
@@ -610,7 +617,7 @@ func TestSessionEndsWhenTheRefreshFails(t *testing.T) {
 	rig := newSignInRig(t, "")
 	cookie := sessionCookie(rig.signIn(t, personClaims(rigGroup)))
 	rig.issuer.RevokeGrants()
-	rig.advance(2 * time.Hour)
+	rig.clock.Advance(2 * time.Hour)
 	if response := rig.whoami(cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("whoami after the pool refused the refresh: status %d body %s, want 401", response.Code, response.Body.String())
 	}
@@ -624,7 +631,7 @@ func TestSessionEndsWhenThePersonLeavesTheGroup(t *testing.T) {
 	rig := newSignInRig(t, "")
 	cookie := sessionCookie(rig.signIn(t, personClaims(rigGroup)))
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
-	rig.advance(2 * time.Hour)
+	rig.clock.Advance(2 * time.Hour)
 	if response := rig.whoami(cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("whoami after leaving the group: status %d body %s, want 401", response.Code, response.Body.String())
 	}
@@ -735,7 +742,7 @@ func TestDomainSessionRenewsHourlyAndEndsWhenTheAccountNoLongerQualifies(t *test
 	t.Parallel()
 	rig := newDomainSignInRig(t)
 	cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject-1")))
-	rig.advance(61 * time.Minute)
+	rig.clock.Advance(61 * time.Minute)
 	if response := rig.whoami(cookie); response.Code != http.StatusOK || rig.issuer.Refreshes() != 1 {
 		t.Fatalf("after the hour: status %d refreshes %d, want 200 and one refresh", response.Code, rig.issuer.Refreshes())
 	}
@@ -755,7 +762,7 @@ func TestDomainSessionRenewsHourlyAndEndsWhenTheAccountNoLongerQualifies(t *test
 			rig := newDomainSignInRig(t)
 			cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject-1")))
 			end(rig.issuer)
-			rig.advance(2 * time.Hour)
+			rig.clock.Advance(2 * time.Hour)
 			if response := rig.whoami(cookie); response.Code != http.StatusUnauthorized {
 				t.Fatalf("whoami: status %d body %s, want 401", response.Code, response.Body.String())
 			}
@@ -924,14 +931,14 @@ func TestAuthStartWithoutSignInIsUnavailable(t *testing.T) {
 }
 
 // newTestRouter injects header identity without configuring sign-in.
-func newTestRouter(t *testing.T) (http.Handler, *AppContext) {
+func newTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	t.Helper()
 	return newTestRouterWith(t, func(*AppContextOptions) {})
 }
 
 // newTestRouterWith is newTestRouter with configure applied to its options before the router is
 // built.
-func newTestRouterWith(t *testing.T, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
+func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
 	t.Helper()
 	people := newMemoryPeople()
 	options := AppContextOptions{
@@ -947,7 +954,7 @@ func newTestRouterWith(t *testing.T, configure func(*AppContextOptions)) (http.H
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
 
@@ -1131,9 +1138,10 @@ func TestOAuthCallbackRefusesAnExpiredStateCookie(t *testing.T) {
 	t.Parallel()
 	rig := newSignInRig(t, "")
 	rig.issuer.SignInAs(personClaims(rigGroup))
+	started := time.Now()
 	authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 	code, state := rig.issuer.Authorize(t, authURL.String())
-	signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, time.Now())
+	signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, started)
 	if !ok {
 		t.Fatalf("the start's state cookie %q does not verify", stateCookie.Value)
 	}
@@ -1173,7 +1181,9 @@ func TestOAuthCallbackRefusesAValueSignedForAnotherPurpose(t *testing.T) {
 			return session.Value
 		}},
 		{name: "state signed with the signing key itself", value: func(t *testing.T, state string) string {
-			body, err := json.Marshal(oauthState{State: state, Nonce: "nonce", Next: "/", Exp: time.Now().Add(time.Minute).Unix()})
+			// Expiry must not mask a verifier accepting a MAC for the wrong purpose.
+			expires := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+			body, err := json.Marshal(oauthState{State: state, Nonce: "nonce", Next: "/", Exp: expires.Unix()})
 			if err != nil {
 				t.Fatalf("encode state payload: %v", err)
 			}
@@ -1512,6 +1522,136 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 	}
 }
 
+// A hashed JavaScript, CSS or SVG file goes out in the encoding the browser takes, from the sibling
+// the build wrote beside it (packages/dispatch/web/src/precompressed-assets.ts): brotli, else gzip,
+// else the file itself, and a file too small for the build to have compressed goes as it is. Each
+// answer names Accept-Encoding in its Vary, so a cache between the browser and Dispatch keeps one
+// answer for each encoding, and each carries the file's own type and its year of caching.
+func TestStaticHandlerSendsAnAssetInTheEncodingTheCallerTakes(t *testing.T) {
+	t.Parallel()
+	asset := bytes.Repeat([]byte("console.log(1);\n"), 128)
+	// The server sends a brotli copy as the build wrote it and never decodes it, so the copy here
+	// is marker bytes, and a brotli answer is checked to be these bytes as they are.
+	brotli := []byte("index-abc.js in brotli")
+	var gzipped bytes.Buffer
+	compressor := gzip.NewWriter(&gzipped)
+	if _, err := compressor.Write(asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tiny := bytes.Repeat([]byte("x"), 100)
+	webDist := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(webDist, "assets"), 0o700); err != nil {
+		t.Fatalf("make assets dir: %v", err)
+	}
+	for name, body := range map[string][]byte{
+		"assets/index-abc.js":    asset,
+		"assets/index-abc.js.br": brotli,
+		"assets/index-abc.js.gz": gzipped.Bytes(),
+		"assets/tiny-abc.js":     tiny,
+	} {
+		if err := os.WriteFile(filepath.Join(webDist, name), body, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	handler, context := newTestRouter(t)
+	context.WebDistDir = webDist
+
+	for _, tc := range []struct {
+		name           string
+		path           string
+		acceptEncoding string // none sent when empty
+		encoding       string
+		body           []byte // the bytes the answer decodes to
+	}{
+		{name: "br and gzip", path: "/assets/index-abc.js", acceptEncoding: "br, gzip", encoding: "br", body: asset},
+		{name: "gzip", path: "/assets/index-abc.js", acceptEncoding: "gzip", encoding: "gzip", body: asset},
+		{name: "br refused", path: "/assets/index-abc.js", acceptEncoding: "br;q=0, gzip", encoding: "gzip", body: asset},
+		{name: "any", path: "/assets/index-abc.js", acceptEncoding: "*", encoding: "br", body: asset},
+		{name: "identity", path: "/assets/index-abc.js", acceptEncoding: "identity", body: asset},
+		{name: "no Accept-Encoding", path: "/assets/index-abc.js", body: asset},
+		{name: "a file under 1 KiB", path: "/assets/tiny-abc.js", acceptEncoding: "br, gzip", body: tiny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.acceptEncoding != "" {
+				request.Header.Set("Accept-Encoding", tc.acceptEncoding)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s under %q: status %d, want 200; body=%s", tc.path, tc.acceptEncoding, response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Content-Encoding"); got != tc.encoding {
+				t.Errorf("%s under %q: Content-Encoding %q, want %q", tc.path, tc.acceptEncoding, got, tc.encoding)
+			}
+			switch got := response.Body.Bytes(); tc.encoding {
+			case "br":
+				if !bytes.Equal(got, brotli) {
+					t.Errorf("%s under %q: body %x, want the brotli sibling %x", tc.path, tc.acceptEncoding, got, brotli)
+				}
+			case "gzip":
+				reader, err := gzip.NewReader(bytes.NewReader(got))
+				if err != nil {
+					t.Fatalf("%s under %q: body is no gzip stream: %v", tc.path, tc.acceptEncoding, err)
+				}
+				if decoded, err := io.ReadAll(reader); err != nil || !bytes.Equal(decoded, tc.body) {
+					t.Errorf("%s under %q: body decodes to %d bytes (%v), want the %d of the asset", tc.path, tc.acceptEncoding, len(decoded), err, len(tc.body))
+				}
+			default:
+				if !bytes.Equal(got, tc.body) {
+					t.Errorf("%s under %q: body of %d bytes, want the %d of the asset as it is", tc.path, tc.acceptEncoding, len(got), len(tc.body))
+				}
+			}
+			if !varies(response.Header(), "Accept-Encoding") {
+				t.Errorf("%s under %q: Vary %q, want it to name Accept-Encoding", tc.path, tc.acceptEncoding, response.Header().Values("Vary"))
+			}
+			if got := response.Header().Get("Content-Type"); got != "text/javascript; charset=utf-8" {
+				t.Errorf("%s under %q: Content-Type %q, want text/javascript; charset=utf-8", tc.path, tc.acceptEncoding, got)
+			}
+			if got := response.Header().Get("Cache-Control"); got != assetCacheControl {
+				t.Errorf("%s under %q: Cache-Control %q, want %q", tc.path, tc.acceptEncoding, got, assetCacheControl)
+			}
+		})
+	}
+}
+
+// varies reports whether header's Vary names name, in any of its values.
+func varies(header http.Header, name string) bool {
+	for _, value := range header.Values("Vary") {
+		for field := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(field), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A compressed copy is a brotli or gzip file beside a JavaScript, CSS or SVG asset; no other name
+// is one, so a stored file of another kind that differs is still a collision (dashboard.Publish).
+func TestCompressedCopyOfNamesTheAssetOfEachCopy(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{
+		"assets/index-abc.js.br":  "assets/index-abc.js",
+		"assets/index-abc.js.gz":  "assets/index-abc.js",
+		"assets/lib-abc.css.gz":   "assets/lib-abc.css",
+		"assets/logo-abc.svg.br":  "assets/logo-abc.svg",
+		"assets/index-abc.js":     "",
+		"assets/red-abc.png.gz":   "",
+		"assets/notes-abc.txt.br": "",
+		"assets/archive-abc.gz":   "",
+	} {
+		asset, ok := CompressedCopyOf(key)
+		if ok != (want != "") || asset != want {
+			t.Errorf("CompressedCopyOf(%q) = %q, %v; want %q, %v", key, asset, ok, want, want != "")
+		}
+	}
+}
+
 // The servers behind one load balancer can hold different builds, and a page's file time says
 // nothing about which build wrote it: a rollback serves an older file. So a page revalidates by
 // its bytes. The browser's own page is answered 304, still to be revalidated next time; any other
@@ -1549,7 +1689,11 @@ func TestStaticHandlerRevalidatesPagesByContent(t *testing.T) {
 		t.Fatalf("revalidating this build's page: status %d Cache-Control %q, want 304 and %q", same.Code, same.Header().Get("Cache-Control"), pageCacheControl)
 	}
 
-	later := time.Now().Add(24 * time.Hour).UTC().Format(http.TimeFormat)
+	page, err := os.Stat(filepath.Join(webDist, "index.html"))
+	if err != nil {
+		t.Fatalf("stat dashboard index: %v", err)
+	}
+	later := page.ModTime().Add(time.Second).UTC().Format(http.TimeFormat)
 	for name, header := range map[string]http.Header{
 		"another build's page":            {"If-None-Match": {`"another-build"`}, "If-Modified-Since": {later}},
 		"a page cached by its time alone": {"If-Modified-Since": {later}},
@@ -1680,65 +1824,6 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 		if !reflect.DeepEqual(body, want) {
 			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
 		}
-	}
-}
-
-// The repository mapping's writes are gone (dispatch://INFRA-4402): a PUT or a DELETE under
-// /api/v1/settings/repo-projects answers the JSON 404 of a route the process does not serve. The
-// read of the stored rows stays mounted, so an anonymous GET of it is refused 401, not 404.
-func TestTheRepositoryMappingWritesAreNoRoute(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestRouter(t)
-	const path = "/api/v1/settings/repo-projects/acme/widgets"
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{"project":"CORE"}`)))
-		if response.Code != http.StatusNotFound {
-			t.Fatalf("%s %s status %d: %s", method, path, response.Code, response.Body.String())
-		}
-		if got := response.Header().Get("Content-Type"); got != "application/json" {
-			t.Fatalf("%s %s content type %q", method, path, got)
-		}
-		var body map[string]string
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s %s body %q: %v", method, path, response.Body.String(), err)
-		}
-		want := map[string]string{
-			"code":  "NOT_FOUND",
-			"error": "no route for " + method + " " + path,
-			"hint":  "GET /api/v1 lists every route",
-		}
-		if !reflect.DeepEqual(body, want) {
-			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
-		}
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/settings/repo-projects", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("an anonymous GET /api/v1/settings/repo-projects: status %d body %s, want 401 from the mounted read", response.Code, response.Body.String())
-	}
-}
-
-// The repository mapping's writes are gone from /api/v2 too (#4457): a PUT or a DELETE of
-// /api/v2/repositories/{owner}/{repo} answers 404 NO_ROUTE, /api/v2's answer for a path no route
-// serves. The read of the stored rows, GET /api/v2/repositories, stays mounted, so an anonymous
-// GET of it is refused 401, not 404.
-func TestTheV2RepositoryMappingWritesAreNoRoute(t *testing.T) {
-	handler, _ := newTestRouter(t)
-	const path = "/api/v2/repositories/acme/widgets"
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, strings.NewReader(`{"project":"CORE"}`)))
-		body := requireCodedRefusal(t, method+" "+path, response, http.StatusNotFound, "NO_ROUTE")
-		if body.Error != "no route for "+method+" "+path || body.Hint != "GET /api/v2 lists every route" {
-			t.Fatalf("%s %s: body=%s, want error %q and hint %q", method, path, response.Body.String(),
-				"no route for "+method+" "+path, "GET /api/v2 lists every route")
-		}
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/repositories", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("an anonymous GET /api/v2/repositories: status %d body %s, want 401 from the mounted read", response.Code, response.Body.String())
 	}
 }
 
@@ -1895,7 +1980,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 		t.Fatalf("parse session cookie: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
 
@@ -1972,13 +2057,14 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
+	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(audience, oidc.NewKeysAt(keys.URL()+"/keys")),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},
@@ -1991,8 +2077,8 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
-	now := time.Now()
+	cleanupRouterBackground(t, background)
+	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{
 		"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "sami@d.example", "hd": "d.example", "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
@@ -2010,6 +2096,10 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	}
 	if response := logout("https://dispatch.example"); response.Code != http.StatusOK {
 		t.Errorf("a member's write from Dispatch's origin: %d %s, want 200", response.Code, response.Body.String())
+	}
+	fake.Advance(9*time.Minute + oidc.IAPClockSkew + time.Second)
+	if response := logout("https://dispatch.example"); response.Code != http.StatusUnauthorized {
+		t.Errorf("a same-origin write with an expired assertion: %d %s, want 401", response.Code, response.Body.String())
 	}
 }
 

@@ -18,10 +18,10 @@ import (
 // another owner, or with none, is someone else's and never a candidate.
 func TestReadUnknownWindows(t *testing.T) {
 	stdout := "@0\t\t1790103302\n" + // the bootstrap window: no owner marker
-		"@1\tlegion-omp\t1790103302\n" + // known
-		"@2\tlegion-omp\t1790100000\n" + // an orphan
-		"@3\tlegion-other\t1790103302\n" + // another daemon's
-		"@4\tlegion-omp\tnot-a-time\n" + // cannot be timed: never reaped
+		"@1\tlegion-omp\t1790103302\n" +
+		"@2\tlegion-omp\t1790100000\n" +
+		"@3\tlegion-other\t1790103302\n" +
+		"@4\tlegion-omp\tnot-a-time\n" +
 		"garbage\n"
 	got := readUnknownWindows(stdout, "legion-omp", map[string]bool{"@1": true})
 	want := []ownedWindow{{id: "@2", activity: time.Unix(1790100000, 0)}}
@@ -37,9 +37,9 @@ func TestReadUnknownPanes(t *testing.T) {
 	stdout := "%0\t@0\t\t\"sleep 3600\"\t1790103321\n" +
 		"%1\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp \\\"a\\n\\nb\\ttab\\\"\"\t1790103321\n" +
 		"%2\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp\"\t1790103322\n" +
-		"%3\t@1\tlegion-omp\tbash\t1790103322\n" + // not a Legion process: never reaped here
-		"%4\t@5\tlegion-other\t/bin/sh -c \"legion worker-shim\"\t1790103322\n" + // another daemon's
-		"%5\t@1\tlegion-omp\t/bin/sh -c \"legion worker-shim\"\t\n" // cannot be timed
+		"%3\t@1\tlegion-omp\tbash\t1790103322\n" +
+		"%4\t@5\tlegion-other\t/bin/sh -c \"legion worker-shim\"\t1790103322\n" +
+		"%5\t@1\tlegion-omp\t/bin/sh -c \"legion worker-shim\"\t\n"
 	got := readUnknownPanes(stdout, "legion-omp", map[string]bool{"%2": true})
 	want := []ownedPane{{id: "%1", window: "@1", activity: time.Unix(1790103321, 0)}}
 	if !reflect.DeepEqual(got, want) {

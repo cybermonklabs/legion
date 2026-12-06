@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
 // CheckLookBound bounds every look of a production check: a check_look row due this long after
@@ -228,7 +229,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Where it does, drive the changed path and observe each requirement of the issue that only the deploy can show, read from the spec version that bound the review, each as the requirement names it: observing something else is never that requirement observed. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing: " +
 		"pass only once you drove the changed path in production and observed every one of those requirements, and recorded the issue's after_merge check with dispatch result at the merge commit, its observed naming each requirement and what you saw of it and what woke this look, and put the line that command prints in the pull request body; " +
-		"fail for a defect, never an issue you file (skill://legion-worker/references/findings.md), and a requirement observed as not met, or still unobserved when no look follows this one, whether or not production carries the merge, is a defect: a defect with a clear fix goes to the controller of the project that repository maps to, or to your own project's controller, the one your Legion addressing line names, when Dispatch maps it to none: a dispatch comment on that controller's report issue with --mention role:<that controller's role token>, and that controller files it; a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask, whose reference you then publish to the controller topic so that the controller follows the ask and files what the answer asks for (skill://legion-worker/references/findings.md, Tell the controller about the ask). Either names this issue, the pull request, the merge commit, what you drove and what failed; record the after_merge check as a fail with dispatch result at the merge commit, and name the comment or the ask in its observed, in the line you put in the pull request body and in the summary.")
+		"fail for a defect, never an issue you file (skill://legion-worker/references/findings.md), and a requirement observed as not met, or still unobserved when no look follows this one, whether or not production carries the merge, is a defect: a defect with a clear fix goes to the controller of the project that repository maps to, or to your own project's controller, the one your Legion addressing line names, when Dispatch maps it to none: a dispatch comment on that controller's report issue with --mention role:<that controller's role token>, and that controller files it; a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask, whose reference you then publish to the controller topic so that the controller follows the ask and files what the answer asks for (skill://legion-worker/references/findings.md, Tell the controller about the ask). Either names this issue, the pull request, the merge commit, what you drove and what failed; record the after_merge check as a fail with dispatch result at the merge commit, and name the comment or the ask in its observed, in the line you put in the pull request body and in the summary. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending only for an issue with none of those requirements, the summary naming what you could not drive, with no result recorded. This last look's pending carries no wake_at and closes the check as not run: " +
 			"before reporting it, write on the pull request why the check did not run within the bound.")
@@ -260,16 +261,18 @@ func wokenBy(cause, detail string) string {
 	}
 }
 
-// boundText is the check's bound as the bound's look is told it: whole days or hours as such, any
-// other duration as Go prints it.
+// boundText is the check's bound as the bound's look is told it, in the words a sentence says it
+// in, since an agent reads the look's task: one day as "1 day", any other whole number of days as
+// "<n> days", and every other bound through timewords.Words ("36 hours", "60 minutes", "90
+// minutes"), since production_check_hours takes a decimal number of hours.
 func boundText(bound time.Duration) string {
 	switch {
+	case bound == 24*time.Hour:
+		return "1 day"
 	case bound > 0 && bound%(24*time.Hour) == 0:
 		return fmt.Sprintf("%d days", bound/(24*time.Hour))
-	case bound > 0 && bound%time.Hour == 0:
-		return fmt.Sprintf("%d hours", bound/time.Hour)
 	default:
-		return bound.String()
+		return timewords.Words(bound)
 	}
 }
 
@@ -298,9 +301,8 @@ func boundText(bound time.Duration) string {
 // no row to wake it. A report of any verdict ends the role's run of failed looks
 // (record.ProductionCheck.FailedLooks): the role came up, so a later failure of its claim is named
 // a look bound out again (failedLookRetry). The report ends the look's task too, as served: its
-// retirement is queued marked reported, on the claim that reported it (retireLook, the fact's
-// Claim), and a pass or a fail queues the close's own beside it (markCheckClosed), which leaves the
-// claim as the reported one does in either order.
+// retirement is queued marked reported (retireLook), and a pass or a fail queues the close's own
+// beside it (markCheckClosed), which leaves the claim as the reported one does in either order.
 //
 // How the current look ended does not matter: a report of it counts while the check is open,
 // however that look ended — its bound came due, a hold of the operator's or the controller's met
@@ -347,7 +349,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.retireLook(ctx, tx, *check, true, fact.Claim); err != nil {
+	if err := e.retireLook(ctx, tx, *check, true); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: production check look reported", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks,
@@ -374,7 +376,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 		return err
 	}
 	if !check.Last {
-		if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
+		if err := e.retireLook(ctx, tx, *check, false); err != nil {
 			return err
 		}
 	}
@@ -644,7 +646,7 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
+	if err := e.retireLook(ctx, tx, *check, false); err != nil {
 		return err
 	}
 	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
@@ -660,34 +662,18 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 // that task: a report of the look (checkReported, reported true), a look before the last that
 // ends with no report (endLook), a close of the check (markCheckClosed, the last look's end with
 // no report among them), and an issue that runs again with its check open (RetireOpenLook: a
-// child's re-entry and a root's re-admission). The outbox runs the row through the claim it names
-// (supervise.Machine.RetireLookTask), whose look fence alone decides what goes: the task of that
-// look goes once its look no longer holds, and every other task stays. reported says the look
-// ended with the role's report, so the claim counts that look served and its prompt budgets start
-// again. The row names no generation, since an issue that runs again is at a later one and its
-// look's task must still end. A check that started no look holds no task to end, and queues
-// nothing.
-//
-// The row names its claim (record.SuperviseRequest.Claim): held, the claim that reported the look
-// (checkReported), where the caller holds one, and otherwise the claim of the worker on the step of
-// the check's role, which the look's start reached, read here (record.ReadWorkerClaim). That can be
-// a key's agent that took the check's role for the look. It is read in the transaction that ends
-// the look and before anything that transaction clears: a re-entry and a re-admission clear the
-// generation right after (ClearGeneration, ClearTreeGeneration), which takes the step off the
-// role's phases row, and a read when the row runs would then name the role's own token, whose
-// claim never held the look's task. A row an earlier daemon queued names no claim, and the outbox
-// reads that worker when it runs it.
-func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, held claim.Token) error {
+// child's re-entry and a root's re-admission). The outbox runs the row through the claim of the
+// check's role (supervise.Machine.RetireLookTask), whose look fence alone decides what goes: the
+// task of that look goes once its look no longer holds, and every other task stays. reported says
+// the look ended with the role's report, so the claim counts that look served and its prompt
+// budgets start again. The row names no generation, since an issue that runs again is at a later
+// one and its look's task must still end. A check that started no look holds no task to end, and
+// queues nothing.
+func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool) error {
 	if check.Looks <= 0 {
 		return nil
 	}
-	if held == "" {
-		var err error
-		if held, err = workerClaimOf(ctx, e.store, tx, record.Issue{Key: check.Issue, Project: check.Project}, check.Role); err != nil {
-			return err
-		}
-	}
-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: held,
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
 }
 
@@ -702,7 +688,7 @@ func (e *Engine) RetireOpenLook(ctx context.Context, tx pgx.Tx, key string) erro
 	if err != nil || check == nil || !check.Open() {
 		return err
 	}
-	return e.retireLook(ctx, tx, *check, false, "")
+	return e.retireLook(ctx, tx, *check, false)
 }
 
 // checkIssue is the check's issue and its tree root as recorded.

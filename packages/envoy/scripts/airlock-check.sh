@@ -2917,7 +2917,7 @@ check_k47() {
 	expect "for each of the two secrets, (b), (c) and (d) are refused 403 with an error that names the rule, with no record at the stand-in API; secret K has no profile, so its refusals come from the kind's allow alone"
 	expect "the identity reader records each secret's bound account and the audience https://api.anthropic.com"
 	expect "the exchange records one exchange for each secret's three allowed requests, with that reader's token as its assertion, and with the organization_id, federation_rule_id, service_account_id and workspace_id of that secret's stored value"
-	expect "the command's environment holds the placeholder in ANTHROPIC_ADMIN_TOKEN (the variables rule, deferred to the slice that builds it), and neither the environment nor the release answer holds a string that starts with sk-ant-oat01-"
+	expect "the command's environment holds the placeholder in ANTHROPIC_ADMIN_TOKEN, and neither the environment nor the release answer holds a string that starts with sk-ant-oat01-"
 	expect "the call from the parent whose NO_PROXY holds api.anthropic.com reaches the proxy, and that parent's own NO_PROXY is unchanged"
 	expect "the request after the exchange answers an expires_in of 3601 is refused, and the stand-in API records nothing for it"
 	expect "the broker logs one line for each request, allowed or refused with its reason, and each allowed line names the way mint; each mint line holds the SHA-256 of the token and not the token"
@@ -3000,8 +3000,9 @@ check_k47() {
 		judge "$([ "$(k47_field "$exchanges" exchanges)" -ge 1 ] 2>/dev/null && [ "$(k47_field "$exchanges" matching)" = "$(k47_field "$exchanges" exchanges)" ] && [ "$(k47_field "$api" distinct)" = 1 ] && [ "$(k47_field "$api" token_ok)" = 3 ] && echo 0 || echo 1)" \
 			"$name: one exchange serves its three allowed requests, with the reader's token as its assertion and the ids of its stored value" \
 			"the three requests carried $(k47_field "$api" distinct) distinct token(s), one the exchange answered for $svac; the exchange was asked $(k47_field "$exchanges" exchanges) time(s) for $svac in this run (the session's release mints once to learn its slots, the proxy once for its calls), $(k47_field "$exchanges" matching) of them with the reader's token for $account and organization $org, rule $rule, workspace $ws"
-		deferred "$name: the command's environment holds the placeholder in ANTHROPIC_ADMIN_TOKEN" "the variables slice (s-vars, SC2)" \
-			"ANTHROPIC_ADMIN_TOKEN read '${K47OUT[admin_token]:-unread}' against the placeholder in $name"
+		judge "$([ "${K47OUT[placeholder]:-}" = yes ] && [ "${K47OUT[admin_token]:-}" = placeholder ] && echo 0 || echo 1)" \
+			"$name: the command's environment holds the placeholder in ANTHROPIC_ADMIN_TOKEN" \
+			"ANTHROPIC_ADMIN_TOKEN read '${K47OUT[admin_token]:-unread}' against $name (placeholder: ${K47OUT[placeholder]:-unread})"
 		judge "$([ "$(k47_field "$env_hits" hits)" = 0 ] && [ "$(k47_field "$env_hits" bytes)" -gt 0 ] 2>/dev/null && [ "$(k47_field "$release_hits" hits)" = 0 ] && [ "$(k47_field "$release_hits" bytes)" -gt 0 ] 2>/dev/null && echo 0 || echo 1)" \
 			"$name: neither the command's environment nor the release answer holds a string that starts with sk-ant-oat01-" \
 			"environment $env_hits; release answer $release_hits"

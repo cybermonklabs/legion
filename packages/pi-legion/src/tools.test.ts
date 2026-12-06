@@ -210,23 +210,6 @@ function goldenDaemon(
   return { posted, daemon: () => client };
 }
 
-/** The daemon's own refusal codes the description names after `sign_off`'s part, for the
- * architect's release and rerun of a child, the controller's fresh_session and compact, and its
- * pause and resume: values of the daemon's answers, held by their codes and by no sentence. */
-const AFTER_SIGN_OFF_CODES = [
-  "CHILD_UNDER_ACCEPTED_PARENT",
-  "INVALID_CLAIM",
-  "CLAIM_NOT_OF_ROLE",
-  "CLAIM_IN_A_TURN",
-  "CLAIM_UNSETTLED",
-  "CLAIM_NOT_RUNNING",
-  "CLAIM_NOT_ON_OMP",
-  "PROJECT_ALREADY_PAUSED",
-  "PAUSE_UNAVAILABLE",
-  "PROJECT_NOT_PAUSED",
-  "PROJECT_PAUSED",
-] as const;
-
 /** Every session kind the tool answers for: a root architect, a sub-architect, each phase worker,
  * and the controller. */
 const EVERY_SESSION: readonly LegionToolSession[] = [
@@ -249,17 +232,6 @@ const toolFor = (active: LegionToolSession) =>
     dispatch: noDispatch,
     session: () => active,
   });
-
-test("the legion tool's description names each refusal code of the daemon's answers that the architect and the controller meet after sign_off, for every session", () => {
-  for (const active of EVERY_SESSION) {
-    const { description } = toolFor(active);
-    const signOffAt = description.indexOf("sign_off is");
-    expect(signOffAt).toBeGreaterThanOrEqual(0);
-    for (const code of AFTER_SIGN_OFF_CODES) {
-      expect(description.indexOf(code)).toBeGreaterThan(signOffAt);
-    }
-  }
-});
 
 // The daemon's refusals and notices over children carry its rules for ending a child
 // (record.EndChildRule) and its sentence on a status it has not taken yet
@@ -337,7 +309,6 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "implementing",
         "testing",
         "reviewing",
-        "step",
         "accepting",
         "retro",
         "merging",
@@ -358,10 +329,13 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     round: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
+    sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
-    role: { type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" },
-    claim: { type: "string" },
+    role: {
+      type: "string",
+      enum: ["architect", "planner", "implementer", "tester", "reviewer", "merger"],
+    },
     giveUp: { type: "number" },
     consumer: { type: "string" },
     throughSeq: { type: "number" },
@@ -393,7 +367,13 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "rerun_child",
     "issue",
   ],
-  claim: ["fresh_session", "compact"],
+  sequence: [
+    "set_status",
+    "last_seq",
+    "legion",
+    "dispatch api --path /api/v1/issues/<KEY>",
+    "dispatch api --path '/api/v1/issues?project=<PROJECT>'",
+  ],
   giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
   consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
   throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
@@ -633,7 +613,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       ],
     });
     await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo" })
+      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
     ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
@@ -873,9 +853,9 @@ test("read_release_records reads the window with this session's claim, and repor
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment, are not held: the description names them in other sentences too, so a
-// check of them could not fail. The case holds no word of it.
+// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
+// held: the description names the tester in other sentences too, so a check of it could not fail.
+// The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
@@ -927,13 +907,63 @@ const ANCESTOR_VERIFICATION = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 /** The question the root's spec puts to a person in its one decision block. */
 const OPEN_QUESTION = "Which store holds the export?";
 
+/** The ask of the root's decision block b-1 as the issue's asks list answers it: in `state`, with
+ * `answer`, who answered and when, where it has one. */
+const ownAsk = (
+  state: "open" | "answered",
+  answer?: { readonly user: string; readonly at: string }
+) => ({
+  id: "ask-b-1",
+  kind: "question",
+  block_id: "b-1",
+  block_artifact: { id: ROOT_SPEC },
+  state,
+  question: OPEN_QUESTION,
+  ...(answer === undefined ? {} : { answer: { ...answer, selected: [], text: null } }),
+});
+
+/** The root's one decision block, b-1, as a Dispatch serves it: `asks`, the issue's asks list;
+ * `versionOpener`, the block's opening line in the spec's version 4; `liveAsks`, the `asks` of
+ * the spec's live text; and `liveOpener`, the block's opening line in that text, one with none of
+ * an ask's attributes where there is no `liveOpener`. A Dispatch of the release before serves no
+ * `asks` and writes them on that line instead: such a block gives no `liveAsks`. `routes` are
+ * further routes the Dispatch answers, such as a copy's source ask and its document. */
+interface DecisionBlock {
+  readonly asks: readonly unknown[];
+  readonly versionOpener: string;
+  readonly liveAsks?: readonly unknown[];
+  readonly liveOpener?: string;
+  readonly routes?: Readonly<Record<string, unknown>>;
+}
+
+/** The root's decision block with its ask open: in the asks list, in version 4 and live. */
+const OPEN_BLOCK: DecisionBlock = {
+  asks: [ownAsk("open")],
+  versionOpener: ':::ask{#b-1 urgency="med" multiple="false" state="open"}',
+  liveAsks: [{ block_id: "b-1", state: "open" }],
+};
+
+/** A register_gate call on a basis: the root's spec at version 4, on its ancestor LEGION-100's
+ * spec at version 3, which the tool makes only once the root's spec holds no open decision
+ * block. */
+const basisCall = {
+  op: "register_gate",
+  issue: "LEGION-208",
+  artifactId: "spec",
+  version: 4,
+  step: "spec",
+  basis: "dispatch://LEGION-100/spec",
+  basisVersion: 3,
+  reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
+};
+
 /**
  * A Dispatch holding the root LEGION-208 and its ancestor LEGION-100, each with a spec and a
- * Verification document. The root's spec holds one decision block, open at its version 4, where
- * `openBlock`, and none otherwise; its Verification document holds none. `paths` is every request
- * the tool sent it.
+ * Verification document. The root's spec holds one decision block, as `block` gives it, and none
+ * where there is no `block`; its Verification document holds none. `paths` is every request the
+ * tool sent it.
  */
-function treeDispatch(openBlock = false) {
+function treeDispatch(block?: DecisionBlock) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
     id,
     slug,
@@ -960,24 +990,25 @@ function treeDispatch(openBlock = false) {
           document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
         ],
       },
-      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]: openBlock
-        ? [{ id: "b-1", type: "ask", from: 0, to: 90 }]
-        : [],
+      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
+        block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
       [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
-      "/api/v1/issues/LEGION-208/asks": [
-        {
-          id: "ask-b-1",
-          kind: "question",
-          block_id: "b-1",
-          block_artifact: { id: ROOT_SPEC },
-          state: "open",
-          question: OPEN_QUESTION,
-        },
-      ],
-      [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
-        number: 4,
-        markdown: `## Export\n\n:::ask{#b-1 urgency="med" multiple="false" state="open"}\n${OPEN_QUESTION}\n:::`,
-      },
+      ...(block === undefined
+        ? {}
+        : {
+            "/api/v1/issues/LEGION-208/asks": block.asks,
+            [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
+              number: 4,
+              markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::`,
+            },
+            [`/api/v1/artifacts/${ROOT_SPEC}/text`]: {
+              markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
+              token: "sha256:live",
+              version: 4,
+              ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
+            },
+            ...block.routes,
+          }),
     },
   });
   return {
@@ -1271,17 +1302,7 @@ test("register_gate refuses a basis named in part, or one that names no issue's 
 // opens the step only on a person's approval, which the approval request's own refusal guards.
 test("register_gate refuses a basis while the root's document holds an open decision block, before the daemon is asked anything", async () => {
   const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch(true);
-  const basisCall = {
-    op: "register_gate",
-    issue: "LEGION-208",
-    artifactId: "spec",
-    version: 4,
-    step: "spec",
-    basis: "dispatch://LEGION-100/spec",
-    basisVersion: 3,
-    reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-  };
+  const { paths, dispatch } = treeDispatch(OPEN_BLOCK);
 
   const refused = await gateTool(daemon, dispatch).execute(
     "",
@@ -1340,6 +1361,344 @@ test("register_gate refuses a basis while the root's document holds an open deci
     { grantId: "grant-208", issue: "LEGION-208", artifactId: ROOT_SPEC, version: 4, step: "spec" },
   ]);
   expect(paths).toHaveLength(read);
+});
+
+// A basis registers a specific saved version, and an answer settles into a new version that ends
+// the basis: unlike `dispatch request-approval` (whose open request carries forward), a basis waits
+// until the saved version itself records each ask block — own ask or copy — settled, with the
+// answer the server holds: who answered and when. A person may change an answer while the ask
+// stays answered, and settlement then writes a version with the new time, so a version that
+// records the earlier one waits too. Each case holds for a first answer and a changed one, on a
+// Dispatch of this release, whose live text serves `asks`, and on one of the release before, which
+// serves none and writes each answer on the block's opening lines. For a copy, the answer the
+// server holds is its source ask's: the live text's `asks` give it on a Dispatch of this release,
+// and on one of the release before, which writes it onto the copy's lines only at the copy's own
+// settlement, the source ask's own route does.
+test("register_gate on a basis waits for the saved version to record an answered ask or copy settled", async () => {
+  const runWith = async (block: DecisionBlock) => {
+    const { calls, daemon } = recordingDaemon({});
+    const { dispatch, paths } = treeDispatch(block);
+    const result = await gateTool(daemon, dispatch).execute(
+      "",
+      basisCall,
+      undefined,
+      undefined,
+      context()
+    );
+    const [first] = result.content;
+    return {
+      calls,
+      paths,
+      isError: result.isError === true,
+      text: first?.type === "text" ? first.text : "",
+    };
+  };
+  const answer = { user: "alice", at: "2026-11-20T10:00:00Z" };
+  const changed = { user: "alice", at: "2026-11-20T10:05:00Z" };
+  const answeredLive = (at: string) => ({
+    block_id: "b-1",
+    state: "answered",
+    answered_by: answer.user,
+    answered_at: at,
+    selected: [],
+  });
+  // What an opening line records of the answer given at `at`, as the kept form writes it on a
+  // saved version, and a Dispatch of the release before on the live text too.
+  const answerAt = (at: string) =>
+    ` state="answered" answered_by="${answer.user}" answered_at="${at}"`;
+  const recordedAnswer = answerAt(answer.at);
+  const ownOpener = (recorded = "") => `:::ask{#b-1 urgency="med" multiple="false"${recorded}}`;
+  const copySource = {
+    copied_from: "ask-source",
+    copied_from_document: "dispatch://LEGION-100/spec",
+  };
+  const copyOpener = (recorded = "") =>
+    `:::ask{#b-1 urgency="med" multiple="false"${recorded} copied_from="${copySource.copied_from}" copied_from_document="${copySource.copied_from_document}"}`;
+  // The copy's source ask as a Dispatch of the release before serves it
+  // (`GET /api/v1/asks/{id}`) once the source holds the answer given at `at`.
+  const sourceAnswered = (at: string) => ({
+    "/api/v1/asks/ask-source": {
+      ask: {
+        id: "ask-source",
+        kind: "question",
+        block_id: "b-src",
+        block_artifact: { id: ANCESTOR_SPEC },
+        state: "answered",
+        question: OPEN_QUESTION,
+        answer: { user: answer.user, at, selected: [], text: null },
+      },
+    },
+  });
+
+  // Control: an unanswered own ask is refused before calling the daemon.
+  const unansweredOwn = await runWith({
+    asks: [ownAsk("open")],
+    versionOpener: ownOpener(),
+    liveAsks: [{ block_id: "b-1", state: "open" }],
+  });
+  expect(unansweredOwn.isError).toBe(true);
+  expect(unansweredOwn.calls).toEqual([]);
+  expect(unansweredOwn.text).toContain("legion register_gate was not called");
+  expect(unansweredOwn.text).toContain("(block b-1, ask ask-b-1)");
+  expect(unansweredOwn.text).not.toContain("still open in version 4");
+
+  // An answered own ask whose saved version holds no state is refused, naming the wait.
+  const unsettledOwn = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(),
+    liveAsks: [answeredLive(answer.at)],
+  });
+  expect(unsettledOwn.isError).toBe(true);
+  expect(unsettledOwn.calls).toEqual([]);
+  expect(unsettledOwn.text).toContain("answered but still open in version 4");
+  expect(unsettledOwn.text).toContain("wait for that version");
+
+  // An own ask whose answer changed after the saved version: the version records the earlier
+  // time, the ask holds the newer one, and the call is refused, naming the wait.
+  const changedOwn = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveAsks: [answeredLive(changed.at)],
+  });
+  expect(changedOwn.isError).toBe(true);
+  expect(changedOwn.calls).toEqual([]);
+  expect(changedOwn.text).toContain("answered but still open in version 4");
+  expect(changedOwn.text).toContain("wait for that version");
+
+  // Once the saved version records state="answered" with the answer the ask holds, registration
+  // proceeds.
+  const settledOwn = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveAsks: [answeredLive(answer.at)],
+  });
+  expect(settledOwn.isError).toBe(false);
+  expect(registrations(settledOwn.calls)).toHaveLength(1);
+
+  // So it does once the saved version records the changed answer the ask holds.
+  const changedSettledOwn = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(answerAt(changed.at)),
+    liveAsks: [answeredLive(changed.at)],
+  });
+  expect(changedSettledOwn.isError).toBe(false);
+  expect(registrations(changedSettledOwn.calls)).toHaveLength(1);
+
+  // A Dispatch of the release before serves no `asks` and writes an own ask's answer onto the
+  // block's live opening line at once, and into a version at settlement; its asks list holds the
+  // answer as this release's does. A saved version that still records the block open is refused,
+  // naming the wait.
+  const unsettledOwnBefore = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(' state="open"'),
+    liveOpener: ownOpener(recordedAnswer),
+  });
+  expect(unsettledOwnBefore.isError).toBe(true);
+  expect(unsettledOwnBefore.calls).toEqual([]);
+  expect(unsettledOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
+  expect(unsettledOwnBefore.text).toContain("wait for that version");
+
+  // So is one there that records the earlier answer while the ask holds the changed one.
+  const changedOwnBefore = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveOpener: ownOpener(answerAt(changed.at)),
+  });
+  expect(changedOwnBefore.isError).toBe(true);
+  expect(changedOwnBefore.calls).toEqual([]);
+  expect(changedOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
+  expect(changedOwnBefore.text).toContain("wait for that version");
+
+  // Once the saved version there records the answer the ask holds, the first or the changed one,
+  // registration proceeds.
+  const settledOwnBefore = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveOpener: ownOpener(recordedAnswer),
+  });
+  expect(settledOwnBefore.isError).toBe(false);
+  expect(registrations(settledOwnBefore.calls)).toHaveLength(1);
+  const changedSettledOwnBefore = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(answerAt(changed.at)),
+    liveOpener: ownOpener(answerAt(changed.at)),
+  });
+  expect(changedSettledOwnBefore.isError).toBe(false);
+  expect(registrations(changedSettledOwnBefore.calls)).toHaveLength(1);
+
+  // Control: an open copy is refused with its source's ask.
+  const openCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(),
+    liveAsks: [{ block_id: "b-1", state: "open", ...copySource }],
+  });
+  expect(openCopy.isError).toBe(true);
+  expect(openCopy.calls).toEqual([]);
+  expect(openCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(openCopy.text).toContain("answer it there");
+
+  // A settled copy whose saved version holds no state is refused, naming the wait.
+  const unsettledCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(),
+    liveAsks: [{ ...answeredLive(answer.at), ...copySource }],
+  });
+  expect(unsettledCopy.isError).toBe(true);
+  expect(unsettledCopy.calls).toEqual([]);
+  expect(unsettledCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(unsettledCopy.text).toContain("answered but still open in version 4");
+  expect(unsettledCopy.text).toContain("wait for that version");
+
+  // A copy whose source's answer changed after the saved version: the version records the
+  // earlier time, the live text the newer one, and the call is refused, naming the wait.
+  const changedCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(recordedAnswer),
+    liveAsks: [{ ...answeredLive(changed.at), ...copySource }],
+  });
+  expect(changedCopy.isError).toBe(true);
+  expect(changedCopy.calls).toEqual([]);
+  expect(changedCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(changedCopy.text).toContain("answered but still open in version 4");
+  expect(changedCopy.text).toContain("wait for that version");
+
+  // A resolved copy whose saved version holds no state is told what a resolved own ask is told.
+  const resolvedCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(),
+    liveAsks: [{ block_id: "b-1", state: "resolved", ...copySource }],
+  });
+  expect(resolvedCopy.isError).toBe(true);
+  expect(resolvedCopy.calls).toEqual([]);
+  expect(resolvedCopy.text).toContain(
+    "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, resolved but still open in version 4: write the decision into the text with dispatch doc-edit, which writes a version that carries it"
+  );
+
+  // Once the saved version records state="answered" on the copy with the answer its source
+  // holds, registration proceeds.
+  const settledCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(recordedAnswer),
+    liveAsks: [{ ...answeredLive(answer.at), ...copySource }],
+  });
+  expect(settledCopy.isError).toBe(false);
+  expect(registrations(settledCopy.calls)).toHaveLength(1);
+
+  // So it does once the saved version records the changed answer its source holds, and a Dispatch
+  // of this release is never asked for the source ask itself: the live text's `asks` give it.
+  const changedSettledCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(answerAt(changed.at)),
+    liveAsks: [{ ...answeredLive(changed.at), ...copySource }],
+  });
+  expect(changedSettledCopy.isError).toBe(false);
+  expect(registrations(changedSettledCopy.calls)).toHaveLength(1);
+  expect(changedSettledCopy.paths).not.toContain("/api/v1/asks/ask-source");
+
+  // A Dispatch of the release before serves no `asks`. Its source ask's route answers the
+  // source's first answer while the copy's lines, live and in the saved version, still record the
+  // copy open: the copy is judged by the source ask, and the call is refused, naming the wait. The
+  // next test holds the same for a changed answer.
+  const unsettledCopyBefore = await runWith({
+    asks: [],
+    versionOpener: copyOpener(' state="open"'),
+    liveOpener: copyOpener(' state="open"'),
+    routes: sourceAnswered(answer.at),
+  });
+  expect(unsettledCopyBefore.isError).toBe(true);
+  expect(unsettledCopyBefore.calls).toEqual([]);
+  expect(unsettledCopyBefore.text).toContain(
+    "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, answered but still open in version 4"
+  );
+  expect(unsettledCopyBefore.text).toContain("wait for that version");
+
+  // Once the copy's settlement has written the source's answer into the saved version, the call
+  // registers, and the source ask was read once.
+  const settledCopyBefore = await runWith({
+    asks: [],
+    versionOpener: copyOpener(recordedAnswer),
+    liveOpener: copyOpener(recordedAnswer),
+    routes: sourceAnswered(answer.at),
+  });
+  expect(settledCopyBefore.isError).toBe(false);
+  expect(registrations(settledCopyBefore.calls)).toHaveLength(1);
+  expect(settledCopyBefore.paths.filter((path) => path === "/api/v1/asks/ask-source")).toHaveLength(
+    1
+  );
+});
+
+// A Dispatch of the release before writes a changed answer at once onto the source ask and onto the
+// source block's live opening line. A copy's opening lines, live and in its latest version, keep
+// the earlier answer until the copy's own settlement writes it: the slice's tester observed this
+// on envoy-dispatch built at main e40deb104a, with the copy's live opener holding the earlier
+// answered_at while GET /api/v1/asks/{id} and the source's live opener held the new one. The
+// copy's latest version does not record the answer the server holds, and the version that copy's
+// settlement writes next ends a basis registered on this one. So register_gate on a basis is
+// refused, before the daemon is asked anything, and goes ahead once the source holds the answer
+// the copy's version records.
+test("register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before", async () => {
+  const earlier = { user: "alice", at: "2026-11-20T10:00:00Z" };
+  const changed = { user: "alice", at: "2026-11-20T10:05:00Z" };
+  const recorded = (at: string) => ` state="answered" answered_by="alice" answered_at="${at}"`;
+  const copyOpener = (at: string) =>
+    `:::ask{#b-1 urgency="med" multiple="false"${recorded(at)} copied_from="ask-source" copied_from_document="dispatch://LEGION-100/spec"}`;
+  // The source ask and its document as a Dispatch of the release before serves them once the
+  // source holds the answer given at `at`.
+  const source = (answer: { readonly user: string; readonly at: string }) => ({
+    "/api/v1/asks/ask-source": {
+      ask: {
+        id: "ask-source",
+        kind: "question",
+        block_id: "b-src",
+        block_artifact: { id: ANCESTOR_SPEC },
+        state: "answered",
+        question: OPEN_QUESTION,
+        answer: { ...answer, selected: [], text: null },
+      },
+    },
+    [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: {
+      markdown: `## Source\n\n:::ask{#b-src urgency="med" multiple="false"${recorded(answer.at)}}\n${OPEN_QUESTION}\n:::`,
+      token: "sha256:source",
+      version: 3,
+    },
+  });
+  const runWith = async (block: DecisionBlock) => {
+    const { calls, daemon } = recordingDaemon({});
+    const { dispatch } = treeDispatch(block);
+    const result = await gateTool(daemon, dispatch).execute(
+      "",
+      basisCall,
+      undefined,
+      undefined,
+      context()
+    );
+    const [first] = result.content;
+    return {
+      calls,
+      isError: result.isError === true,
+      text: first?.type === "text" ? first.text : "",
+    };
+  };
+
+  const lagging = await runWith({
+    asks: [],
+    versionOpener: copyOpener(earlier.at),
+    liveOpener: copyOpener(earlier.at),
+    routes: source(changed),
+  });
+  expect(lagging.calls).toEqual([]);
+  expect(lagging.isError).toBe(true);
+  expect(lagging.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(lagging.text).toContain("wait for that version");
+
+  const settled = await runWith({
+    asks: [],
+    versionOpener: copyOpener(changed.at),
+    liveOpener: copyOpener(changed.at),
+    routes: source(changed),
+  });
+  expect(settled.isError).toBe(false);
+  expect(registrations(settled.calls)).toHaveLength(1);
 });
 
 // The owner's plan (contract 219): register_plan names its document as register_gate does, for any
@@ -1890,9 +2249,8 @@ test("a completion once the issue moved on posts the role's own newest record of
   const recorded = { commit: TIP, handoffId: RECORD.id, handoffVersion: RECORD.version };
   for (const [phase, role, issue, read, report] of [
     // A review ends its round on its own: a request for changes moves the issue to implementing at
-    // once, an approval to its task's next step (accepting, in the default steps), or to its retro
-    // where the review is the task's last step, once the pull request is mergeable, and the
-    // reviewer completes after it.
+    // once, an approval to its task's next step (accepting, in the default steps) once the pull
+    // request is mergeable, and the reviewer completes after it.
     ["implementing", "reviewer", "LEGION-208", ["LEGION-208 review"], recorded],
     ["accepting", "reviewer", "LEGION-208", ["LEGION-208 review"], recorded],
     ["reviewing", "tester", "LEGION-208", ["LEGION-208 test"], recorded],
@@ -2390,7 +2748,7 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
   });
 }
 
-/** Legion's phase workers of an issue, in the order the summary lists them under the architect. */
+/** The phase workers of an issue, in the order the summary lists them under the architect. */
 const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
 
 /** The state at the size that cut the controller's read (dispatch://INFRA-329): the 92 issues
@@ -2563,14 +2921,18 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", undefined]]);
   expect(minted).toEqual([]);
 
-  await expect(run({ op: "set_status", issue: "LEGION-208", status: "backlog" })).resolves.toEqual({
+  // The status write names the last_seq of the reading it was decided on, which the request
+  // carries as expectedSequence: the daemon writes the status at that sequence.
+  await expect(
+    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
+  ).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog" },
+    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
   // fresh_session names the claim by its issue and role, and mints the controller's grant as
@@ -2598,51 +2960,20 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
-  // A claim of a role of the deployment (the deployment roles' contract entry) is recovered as
-  // Legion's own roles' are.
-  await run({ op: "fresh_session", issue: "LEGION-209", role: "checker" });
-  expect(calls.at(-1)).toEqual([
-    "freshSession",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
-  ]);
-  // A claim named by its token (the stranded token's contract entry), another claim of the role
-  // than the step's worker, is sent as named, and only when named; compact takes it the same way.
-  await run({
-    op: "fresh_session",
-    issue: "LEGION-209",
-    role: "tester",
-    claim: "legion-legion-legion-209-tester",
-  });
-  expect(calls.at(-1)).toEqual([
-    "freshSession",
-    {
-      grantId: "controller-grant-1",
-      issue: "LEGION-209",
-      role: "tester",
-      claim: "legion-legion-legion-209-tester",
-    },
-  ]);
-  await run({
-    op: "compact",
-    issue: "LEGION-209",
-    role: "tester",
-    claim: "legion-legion-legion-209-tester",
-  });
-  expect(calls.at(-1)).toEqual([
-    "compact",
-    {
-      grantId: "controller-grant-1",
-      issue: "LEGION-209",
-      role: "tester",
-      claim: "legion-legion-legion-209-tester",
-    },
-  ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a role no claim
-  // is on — the controller's own among them — and every operation of a claim.
+  // Refused before any mint: a status the board does not have, a missing issue, a missing
+  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
+  // operation of a claim.
   const before = calls.length;
+  const noSequence =
+    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [{ op: "set_status", issue: "LEGION-208", status: "done" }, "todo, backlog, icebox"],
-    [{ op: "set_status", status: "todo" }, "set_status requires issue"],
+    [
+      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
+      "todo, backlog, icebox",
+    ],
+    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
@@ -2651,11 +2982,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role, claim',
-    ],
-    [
-      { op: "fresh_session", issue: "LEGION-209", role: "tester", claim: " " },
-      "fresh_session's claim is a claim token",
+      'fresh_session does not accept field "status"; it takes issue, role',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -2687,82 +3014,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     isError: true,
   });
   expect(calls).toHaveLength(before);
-  expect(minted).toEqual([
-    "ses_controller",
-    "ses_controller",
-    "ses_controller",
-    "ses_controller",
-    "ses_controller",
-    "ses_controller",
-  ]);
-});
-
-// The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
-// the order of the default steps, so the controller sees the claim that works a step.
-test("read_state's summary lists the claim of a role of the deployment under its issue", async () => {
-  const state = stateOf92Issues(1);
-  const running = state.issues["INFRA-100"];
-  const merger = running?.workers?.merger;
-  if (running === undefined || merger === undefined) {
-    throw new Error("INFRA-100 lacks its merger");
-  }
-  running.workers = { checker: merger, ...running.workers };
-  const { daemon } = recordingDaemon({ state });
-  const summary = await controllerTool(daemon, []).execute(
-    "",
-    { op: "read_state" },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  const text = summary.content[0]?.type === "text" ? summary.content[0].text : "";
-  // INFRA-100 is the one issue still running, so every indented line is one of its own.
-  const under = text
-    .split("\n")
-    .filter((line) => line.startsWith("  "))
-    .map((line) => line.trim().split(" ")[0]);
-  expect(under).toEqual([
-    "slot",
-    "gate",
-    "architect",
-    "planner",
-    "implementer",
-    "tester",
-    "reviewer",
-    "merger",
-    "checker",
-  ]);
-});
-
-// The stranded token's contract entry: two claims of one issue can hold one role, and `workers`
-// shows one of them, so the summary lists each of the issue's `otherClaims` after the workers,
-// with its role, its state,
-// both turn times and its token, marks it as another claim of that role, and names the token
-// because fresh_session and compact reach that claim only by it (their `claim`).
-test("read_state's summary lists another claim of a role after the workers of its issue", async () => {
-  const state = stateOf92Issues(1);
-  const running = state.issues["INFRA-100"];
-  const tester = running?.workers?.tester?.claim;
-  if (running === undefined || tester === undefined) {
-    throw new Error("INFRA-100 lacks its tester");
-  }
-  const claimToken = "legion-acme-infra-100-tester";
-  running.otherClaims = [
-    { role: "tester", claim: { ...tester, token: claimToken, state: "suspended" } },
-  ];
-  const { daemon } = recordingDaemon({ state });
-  const summary = await controllerTool(daemon, []).execute(
-    "",
-    { op: "read_state" },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  const text = summary.content[0]?.type === "text" ? summary.content[0].text : "";
-  const under = text.split("\n").filter((line) => line.startsWith("  "));
-  expect(under.at(-1)).toBe(
-    `  tester (another claim) suspended ${tester.lastTurnStart ?? "-"} ${tester.lastTurnEnd ?? "-"} claim ${claimToken}`
-  );
+  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller"]);
 });
 
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
@@ -3697,7 +3949,7 @@ test("read_state with no field prints legion state's line for each repository wh
 // A spec step open on an ancestor's approval holds in `designGate.approvedVersion` the version its
 // root registered, which no person approved (entry 20261125161152 (gate-basis)): the summary names it as its entry in
 // `gatedSteps` does, by its status word and the ancestor's version, and so the step that waits on
-// the ancestor's request; a step on no basis keeps its approved line.
+// the ancestor's request; a step on no basis names its status word and its approved version.
 test("read_state's summary names a step on an ancestor's basis by its gatedSteps entry, not as approved", async () => {
   const root = (key: string, designGate: unknown, gatedSteps: unknown[]) => ({
     key,
@@ -3776,9 +4028,46 @@ test("read_state's summary names a step on an ancestor's basis by its gatedSteps
   expect(summary).toContain(
     "\nLEGION-214 planning in_progress\n  gate 2 pending_on_basis LEGION-200 6\n"
   );
-  expect(summary).toContain("\nLEGION-218 planning in_progress\n  gate 3 approved 3");
+  expect(summary).toContain(
+    "\nLEGION-218 planning in_progress\n  gate 3 approved, approved version 3"
+  );
   expect(summary).not.toContain("approved 4");
   expect(summary).not.toContain("approved 1");
+});
+
+// With a Dispatch that sends a digest verdict, a spec step stands `approved` with its approved
+// version below its current version, where Dispatch reports that approval current for the current
+// version (entry 20261128003114 (hash-gate-verdict)). The summary's gate line names the step's
+// status word before the approved version, so such a gate does not read as stale, and a step whose
+// approval of an older version does not stand reads as its own word says.
+test("read_state's summary names the spec step's status word beside an approved version below the current one", async () => {
+  const root = (key: string, status: string) => ({
+    key,
+    generation: 1,
+    phase: "admitted",
+    status: "in_progress",
+    workers: {},
+    designGate: { artifactId: `spec-${key}`, currentVersion: 8, approvedVersion: 7 },
+    gatedSteps: [
+      { step: "spec", artifactId: `spec-${key}`, currentVersion: 8, approvedVersion: 7, status },
+    ],
+  });
+  const state = legionState({
+    issues: {
+      "LEGION-230": root("LEGION-230", "approved"),
+      "LEGION-231": root("LEGION-231", "waiting"),
+    },
+  });
+  // The summary's text whole, so each gate line is read with the issue line before it.
+  const summary = (await summaryLinesOf(recordingDaemon({ state }).daemon)).join("\n");
+
+  expect(summary).toContain(
+    "\nLEGION-230 admitted in_progress\n  gate 8 approved, approved version 7\n"
+  );
+  expect(summary).toContain(
+    "\nLEGION-231 admitted in_progress\n  gate 8 waiting, approved version 7"
+  );
+  expect(summary).not.toContain("gate 8 approved 7");
 });
 
 // The controller reads the live trees and the held issues off the summary: one `trees` line
@@ -3819,7 +4108,7 @@ test("read_state's summary names the live trees and each held issue with its rea
 
 // What the controller reads of the pause in `read_state` with no field (dispatch://INFRA-3759,
 // R6): one line while the project is paused, naming the pause, since when, by whom and why, the
-// claims whose stop it still waits on and how many rows it holds; one line while the project
+// roles whose stop it still waits on and how many rows it holds; one line while the project
 // runs after a pause, naming that pause and when and by whom it was ended; and neither before
 // the project's first pause. The three states are the daemon's goldens, read through the client.
 test("read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs", async () => {
@@ -3831,7 +4120,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
+    "the model provider is refusing every turn; waits on 8 roles — LEGION-207 implementer, " +
     "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
     "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
@@ -3851,7 +4140,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every claim has stopped for, with nothing held yet, and one that waits on two claims
+  // A pause every role has stopped for, with nothing held yet, and one that waits on two roles
   // and holds one row.
   const pause = {
     id: 9,
@@ -3862,7 +4151,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const settled = legionState({ paused: { ...pause, waitsOn: [], held: [] } });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: settled }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on no claim; holds no row",
+      "waits on no role; holds no row",
   ]);
   const waiting = legionState({
     paused: {
@@ -3886,84 +4175,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 claims — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 2 roles — INFRA-100 architect, INFRA-101 tester; holds 1 row",
   ]);
-});
-
-// The pause's line names each claim whose stop the pause still waits on by the rule the issue lines
-// name a claim by: its issue and role, and its token beside them where the issue and the role do
-// not reach it, so fresh_session and compact reach it by its token. The issue and the role reach the
-// claim the issue's `workers` shows for the role, and, where the state shows none, the role's own
-// claim. A pause waits on every claim of an issue, so it can wait on two claims of one role — the
-// role's own and a second agent such as `implementer-2`, or the agent of another role's name that
-// holds the role for a step — and the line names them apart. A stop the daemon served without its
-// claim is named by its issue and role. Where the second agent works the role's step, the issue
-// and the role reach it, and the role's own claim is the one named with its token.
-test("read_state's summary names two claims of one role apart on the pause's line", async () => {
-  const stop = (role: string, claim?: string) => ({
-    ...(claim === undefined ? {} : { claim }),
-    issue: "LEGION-208",
-    role,
-    askedAt: "2026-11-16T08:00:00Z",
-  });
-  const state = legionState({
-    paused: {
-      id: 9,
-      since: "2026-11-16T08:00:00Z",
-      by: { kind: "operator" },
-      reason: "a provider outage",
-      waitsOn: [
-        stop("implementer", "legion-legion-legion-208-implementer"),
-        stop("implementer", "legion-legion-legion-208-implementer-2"),
-        stop("tester", "legion-legion-legion-208-reviewer"),
-        stop("merger"),
-      ],
-      held: [],
-    },
-  });
-  const lines = await summaryLinesOf(recordingDaemon({ state }).daemon);
-  const paused = lines.filter((line) => line.startsWith("paused: "));
-  expect(paused).toHaveLength(1);
-  // The names the line lists between its count of the claims and its count of the rows held.
-  const listed = /; waits on 4 claims — (.+); holds no row$/.exec(paused[0] ?? "");
-  expect(listed?.[1]?.split(", ")).toEqual([
-    "LEGION-208 implementer",
-    "LEGION-208 implementer (claim legion-legion-legion-208-implementer-2)",
-    "LEGION-208 tester (claim legion-legion-legion-208-reviewer)",
-    "LEGION-208 merger",
-  ]);
-
-  const stepped = stateOf92Issues(1);
-  const tester = stepped.issues["INFRA-100"]?.workers?.tester?.claim;
-  if (tester === undefined) throw new Error("INFRA-100 lacks its tester");
-  tester.token = "legion-acme-infra-100-tester-2";
-  stepped.paused = {
-    id: 9,
-    since: "2026-11-16T08:00:00Z",
-    by: { kind: "operator" },
-    reason: "a provider outage",
-    waitsOn: [
-      {
-        claim: "legion-acme-infra-100-tester",
-        issue: "INFRA-100",
-        role: "tester",
-        askedAt: "2026-11-16T08:00:00Z",
-      },
-      {
-        claim: "legion-acme-infra-100-tester-2",
-        issue: "INFRA-100",
-        role: "tester",
-        askedAt: "2026-11-16T08:00:00Z",
-      },
-    ],
-    held: [],
-  };
-  const second = (await summaryLinesOf(recordingDaemon({ state: stepped }).daemon)).filter((line) =>
-    line.startsWith("paused: ")
-  );
-  expect(
-    /; waits on 2 claims — (.+); holds no row$/.exec(second[0] ?? "")?.[1]?.split(", ")
-  ).toEqual(["INFRA-100 tester (claim legion-acme-infra-100-tester)", "INFRA-100 tester"]);
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
@@ -4028,6 +4241,73 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   // The daemon's own golden, read through the client: three wakes, the first of them the earliest.
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
+});
+
+// What the controller reads of the slots in `read_state` with no field: the slots line
+// the daemon wrote, on the line after the admission cap, and the legend naming it. A summary that
+// leaves the line out, or prints another, gives the controller another reading than the one
+// `legion state` prints and the tick notice carries. The state is the daemon's golden, read
+// through the client.
+test("read_state's summary prints the slots line", async () => {
+  const { admission } = daemonFixture("state.json") as {
+    readonly admission: { readonly cap: number; readonly slots: { readonly line: string } };
+  };
+  const lines = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
+
+  const capLine = lines.indexOf(`admission cap ${admission.cap}`);
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(admission.slots.line);
+  expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
+  // The legend says what each line of the summary is, the slots line among them.
+  expect(lines[0]).toContain("slots");
+});
+
+// The slots line gives the number of P0 holders after the slots in use: every holder is
+// a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
+// summary prints the daemon's line as it wrote it, so the number the controller reads is the
+// body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
+// and the reader keeps `p0` rather than dropping a key it does not name.
+test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {
+  const line =
+    "slots: 160 of 157 in use (3 P0): 100 working (oldest 2026-11-20T09:00Z), 1 stopped, 0 person, 0 issue, 59 idle (oldest 2026-11-20T08:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot.";
+  const state = legionState({
+    admission: {
+      cap: 157,
+      p0Holders: 3,
+      p0Bound: { bound: null },
+      active: [],
+      waiting: [],
+      blocked: [],
+      slots: {
+        inUse: 160,
+        cap: 157,
+        p0: 3,
+        working: { count: 100, oldest: "2026-11-20T09:00:00Z" },
+        stopped: { count: 1 },
+        person: { count: 0 },
+        issue: { count: 0 },
+        idle: { count: 59, oldest: "2026-11-20T08:00:00Z" },
+        waitOnlyForSlot: { count: 0 },
+        startedWithoutSlot: { count: 0 },
+        belowFirstWaiting: { count: 0 },
+        line,
+      },
+    },
+  });
+  expect(state.admission?.slots?.p0).toBe(3);
+
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const capLine = lines.indexOf("admission cap 157");
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(line);
+  expect(lines[capLine + 1]).toContain("160 of 157 in use (3 P0):");
+  expect(lines[capLine + 2]).toBe("p0 holders 3 bound none");
+  expect(lines.filter((each) => each.startsWith("slots: "))).toEqual([line]);
+  // The P0 count the summary prints is the body's own `admission.p0Holders`.
+  const printedP0 = Number(/in use \((\d+) P0\)/.exec(lines[capLine + 1] ?? "")?.[1]);
+  expect(state.admission?.p0Holders).toBe(printedP0);
+  expect(state.admission?.slots?.p0).toBe(printedP0);
 });
 
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for

@@ -7,7 +7,8 @@
  *  Every row runs the script with stand-ins for each program that reaches past this host or reads
  *  its clock: `curl`, which answers Dispatch's /healthz from the row's own table and records each
  *  URL; `gh`, which answers GitHub's compare with the row's status and records its arguments;
- *  `gcloud`, which answers `logging read` with the row's lines and records its arguments; and
+ *  `gcloud`, which answers the `logging read` of the fleet's announcement with the row's entries
+ *  and the read of the access log with the row's lines, and records its arguments; and
  *  `date`, which answers `date -u +%s` with the row's own now and records its arguments. Each is a
  *  bash function the script's bash imports from its environment (`standInFunctions`), so the
  *  script runs unchanged and calls each by the name it calls the program by. So every time a row
@@ -25,7 +26,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
+  type Announcement,
   accessLogRead,
+  announcementAnswer,
+  announcementEntry,
+  announcementRead,
+  anotherSha,
   curlArguments,
   dispatchPackage,
   dispatchUrl,
@@ -36,6 +42,8 @@ import {
   gcloudRecord,
   gh,
   healthz,
+  logReadRefused,
+  logReadRefusedReason,
   lookEnv,
   mergeSha,
   type Printed,
@@ -44,6 +52,7 @@ import {
   requestLine,
   requiredInputs,
   said,
+  secondsOf,
   standInFunctions,
   times,
 } from "./production-look-fixture";
@@ -62,10 +71,12 @@ interface Production {
   readonly compare?: string;
   /** Whether this look must test no commit: `curl` and `gh` then record the call and fail. */
   readonly testsNoCommit?: boolean;
-  /** The text `gcloud logging read` answers, a line each. */
+  /** The text `gcloud logging read` answers the read of the access log, a line each. */
   readonly log?: readonly string[];
-  /** Whether `gcloud logging read` fails, as a refused read does. */
+  /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
+  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
+  readonly announcement?: Announcement;
   /** The time `date -u +%s` answers, `now` unless given. */
   readonly clock?: string;
 }
@@ -95,12 +106,8 @@ function standIns(dir: string, production: Production): Record<string, string> {
   ];
   const gcloud = [
     gcloudRecord(dir),
-    ...(production.logRefused
-      ? [
-          "echo 'ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.' >&2",
-          "return 1",
-        ]
-      : []),
+    ...announcementAnswer(production.announcement),
+    ...(production.logRefused ? logReadRefused : []),
     `cat '${join(dir, "log")}'`,
   ];
   const epoch = Date.parse(production.clock ?? now) / 1000;
@@ -230,8 +237,8 @@ function logRead(start: string, end: string): string[] {
   );
 }
 
-/** FLEET_SINCE of a look whose three hours have passed: four hours before `now`. */
-const settled = { FLEET_SINCE: "2026-11-25T08:00:00Z" };
+/** The values of a look whose three hours have passed: they start four hours before `now`. */
+const settled = { FLEET_SINCE: "2026-11-25T08:00:00Z", FLEET_COMMIT: fleetSha };
 /** The line a look at a fleet that carries the merge prints before it reads the log. */
 const carriesLine = `production's fleet serves ${fleetSha}, which carries ${mergeSha} (GitHub's compare: ahead): this look reads the three hours from 2026-11-25T08:00:00Z`;
 
@@ -352,36 +359,177 @@ for (const [label, production, wanted] of [
   );
 }
 
+/** The epoch second of `now`, from which a row's announcement counts back. */
+const nowSeconds = secondsOf(now);
+
+/** The line that ends a look before the fleet's three hours have run: the commit the fleet
+ *  serves, the start of the three hours, the time they end, and that start and the commit again
+ *  as the next look takes them. */
+function waitingLine(since: string, ends: string): string {
+  return `production's fleet serves ${fleetSha}, and its three hours start at ${since}: read again at or after ${ends} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`;
+}
+
+for (const [label, inputs, nanoseconds, since, ends] of [
+  ["on a first look", {}, 0, "2026-11-25T11:00:00Z", "2026-11-25T14:00:00Z"],
+  [
+    "an earlier look's FLEET_SINCE before the announcement, for that commit",
+    settled,
+    0,
+    "2026-11-25T11:00:00Z",
+    "2026-11-25T14:00:00Z",
+  ],
+  [
+    "a fraction of a second counted as a whole one",
+    {},
+    328_125_677,
+    "2026-11-25T11:00:01Z",
+    "2026-11-25T14:00:01Z",
+  ],
+] as const) {
+  test(
+    `a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`,
+    async () => {
+      const run = await look(
+        `announced-waiting-${label}`,
+        { announcement: [announcementEntry(nowSeconds - 3600, fleetSha, nanoseconds)] },
+        inputs
+      );
+      expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
+        code: 3,
+        lines: [waitingLine(since, ends)],
+        logReads: [announcementRead],
+      });
+    },
+    rowLimit("short")
+  );
+}
+
 test(
-  "the first look at a fleet that carries the merge names FLEET_SINCE, now, and waits three hours",
+  "a fleet whose newest announcement names its commit four hours ago has served its three hours: the look reads those hours, not the three before now",
   async () => {
-    const run = await look("fleet-first", { compare: "identical" });
-    expect(
-      { code: run.code, lines: run.lines, logReads: run.gcloud.length, clock: run.date },
-      said(run)
-    ).toEqual({
-      code: 3,
+    const run = await look("announced-settled", {
+      announcement: [announcementEntry(nowSeconds - 4 * 3600, fleetSha)],
+      log: [...fullLines(distinct), ...summaryLines(distinct)],
+    });
+    expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
+      code: 0,
       lines: [
-        `production's fleet serves ${fleetSha}, which carries the merge: read again at or after 2026-11-25T15:00:00Z with FLEET_SINCE=2026-11-25T12:00:00Z`,
+        carriesLine,
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities, 400 of them GET answered 200",
+        "the full read: p90 180 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+        "the summary: smallest 151 bytes, largest 151 bytes",
       ],
-      logReads: 0,
-      clock: ["-u +%s"],
+      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
   rowLimit("short")
 );
 
 test(
-  "a look before the three hours from FLEET_SINCE have run names the time they end, and the same FLEET_SINCE",
+  "an earlier look's FLEET_SINCE past the announcement stands: the three hours it named are the ones this look reads",
   async () => {
-    const run = await look("fleet-waiting", {}, { FLEET_SINCE: "2026-11-25T11:00:00Z" });
-    expect({ code: run.code, lines: run.lines, logReads: run.gcloud.length }, said(run)).toEqual({
-      code: 3,
+    const run = await look(
+      "window-advanced",
+      {
+        announcement: [announcementEntry(secondsOf("2026-11-25T05:00:00Z"), fleetSha)],
+        log: [...fullLines(distinct), ...summaryLines(distinct)],
+      },
+      settled
+    );
+    expect(
+      { code: run.code, lines: run.lines.slice(0, 2), logReads: run.gcloud },
+      said(run)
+    ).toEqual({
+      code: 0,
       lines: [
-        `production's fleet serves ${fleetSha}, which carries the merge: read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z`,
+        carriesLine,
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities, 400 of them GET answered 200",
       ],
-      logReads: 0,
+      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
+  },
+  rowLimit("short")
+);
+
+/** What the read of the fleet's announcement answers where it does not say when the fleet began
+ *  to serve `fleetSha`. Each entry is four hours before `now`, so a look that counted from it
+ *  would not wait. */
+const silentAnnouncements: readonly (readonly [string, readonly string[]])[] = [
+  ["names another commit", [announcementEntry(nowSeconds - 4 * 3600, anotherSha)]],
+  [
+    "names another commit, whose entry holds no time as Logging writes one",
+    [announcementEntry(nowSeconds - 4 * 3600, anotherSha).replace(/^[^\t]*/, "yesterday")],
+  ],
+  ["finds no line", []],
+];
+
+for (const [label, announcement] of silentAnnouncements) {
+  test(
+    `a look whose read of the fleet's announcement ${label} counts as before: from now on a first look, and from the FLEET_SINCE an earlier look named for the fleet's commit`,
+    async () => {
+      const first = await look(`announcement-${label}-first`, {
+        announcement,
+        compare: "identical",
+      });
+      expect(
+        { code: first.code, lines: first.lines, logReads: first.gcloud, clock: first.date },
+        said(first)
+      ).toEqual({
+        code: 3,
+        lines: [waitingLine(now, "2026-11-25T15:00:00Z")],
+        logReads: [announcementRead],
+        clock: ["-u +%s"],
+      });
+
+      const later = await look(
+        `announcement-${label}-later`,
+        { announcement },
+        { FLEET_SINCE: "2026-11-25T11:00:00Z", FLEET_COMMIT: fleetSha }
+      );
+      expect({ code: later.code, lines: later.lines, logReads: later.gcloud }, said(later)).toEqual(
+        {
+          code: 3,
+          lines: [waitingLine("2026-11-25T11:00:00Z", "2026-11-25T14:00:00Z")],
+          logReads: [announcementRead],
+        }
+      );
+    },
+    rowLimit("short", "short")
+  );
+}
+
+test(
+  "a deploy during the wait starts the three hours over for the new commit",
+  async () => {
+    const run = await look(
+      "fleet-deployed",
+      {},
+      { FLEET_SINCE: "2026-11-25T07:00:00Z", FLEET_COMMIT: anotherSha }
+    );
+    expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
+      code: 3,
+      lines: [waitingLine(now, "2026-11-25T15:00:00Z")],
+      logReads: [announcementRead],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a read of the fleet's announcement that gcloud fails cannot be measured, and the look reads no log",
+  async () => {
+    const run = await look("announcement-refused", { announcement: "refused" }, settled);
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes(logReadRefusedReason),
+        verdict: verdict(run),
+        logReads: run.gcloud,
+      },
+      said(run)
+    ).toEqual({ code: 2, reason: true, verdict: [], logReads: [announcementRead] });
   },
   rowLimit("short")
 );
@@ -423,7 +571,7 @@ test(
       ],
       urls: [`${dispatchUrl}/healthz`],
       compares: [fleetCompare],
-      logReads: [logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
+      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
   rowLimit("short")
@@ -462,7 +610,7 @@ test(
         "the full read: 199 reads, fewer than 200",
         "the summary: 0 reads, fewer than 200",
       ],
-      last: "read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z",
+      last: `read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z FLEET_COMMIT=${fleetSha}`,
     });
   },
   rowLimit("short")
@@ -549,15 +697,35 @@ test(
 );
 
 test(
+  "the negative control with fewer than 200 reads of a form waits for the next three hours, and names WINDOW_START",
+  async () => {
+    const run = await look(
+      "control-fewer",
+      { testsNoCommit: true, log: fullLines(times(199, 90)) },
+      { WINDOW_START: "2026-11-23T20:00:00Z" }
+    );
+    expect({ code: run.code, verdict: verdict(run), last: run.lines.at(-1) }, said(run)).toEqual({
+      code: 3,
+      verdict: [
+        "the full read: p90 90 ms over 199 reads, at most 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the full read: 199 reads, fewer than 200",
+        "the summary: 0 reads, fewer than 200",
+      ],
+      last: "read again at or after 2026-11-24T02:00:00Z with WINDOW_START=2026-11-23T23:00:00Z",
+    });
+  },
+  rowLimit("short")
+);
+
+test(
   "a log read that fails cannot be measured",
   async () => {
     const run = await look("log-refused", { logRefused: true }, settled);
     expect(
       {
         code: run.code,
-        reason: run.stderr.includes(
-          "gcloud logging read failed: ERROR: (gcloud.logging.read) PERMISSION_DENIED"
-        ),
+        reason: run.stderr.includes(logReadRefusedReason),
         verdict: verdict(run),
       },
       said(run)

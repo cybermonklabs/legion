@@ -411,7 +411,8 @@ func serverDatabaseURL(t *testing.T, raw, database string) string {
 	t.Helper()
 	server, err := url.Parse(raw)
 	if err != nil {
-		t.Fatalf("parse %s: %v", coverageScaleURLEnv, err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatalf("%s does not parse", coverageScaleURLEnv)
 	}
 	server.Path = "/" + database
 	return server.String()
@@ -601,7 +602,11 @@ func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []w
 func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, prose [][]any, script string) {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
+	config, err := store.ConnConfig(databaseURL)
+	if err != nil {
+		t.Fatalf("parse the measurement database's URL: %v", err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("connect to load the corpus: %v", err)
 	}

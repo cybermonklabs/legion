@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -111,6 +110,13 @@ func (g givenVersion) retakesDefault() bool {
 	return g.taken && g.stored.Version.Source == record.PlanSourceDefault
 }
 
+// writesAnew says whether the version writes the steps of task anew (givenRows): each task where
+// no plan is in force, and each task the version changes or adds over the plan in force. Every
+// other task keeps its stored steps, with the names of their agents as they are stored.
+func (g givenVersion) writesAnew(task string) bool {
+	return g.stored == nil || slices.Contains(g.changed, task)
+}
+
 // versionRefusal judges fact's version, and answers what it read for the write, or the refusal.
 // A generation's first plan is taken where its task has not started: an issue the daemon has not
 // recorded, and one standing before its first step (beforeItsWork); each task waits at no act, and
@@ -140,13 +146,15 @@ func (g givenVersion) retakesDefault() bool {
 // so is any change of a task that is done or left the workflow. A plan given in a lingering tree
 // is refused too, the version in force among them.
 //
-// Each step of the version is named from every row of the issue as it stands now
-// (record.NameAgents, Store.PlanStepsOf), before anything is written, since the write deletes the
-// steps of each task it gives, from the lasting record of the names keys held (record.KeyNames),
-// and from the issue's stored claims by name (nameClaims), each with its role and the key whose
-// agent's session it holds, which keep a key's name once no row names the key and keep a name off
-// an agent of another role: so a key keeps its name, and a fresh agent that would need the name a
-// key holds gets a name of its own.
+// Each step of a task the version writes anew (writesAnew) is named from every row of the issue as
+// it stands now and from the lasting record of the names its keys held (record.NameAgents,
+// Store.PlanStepsOf and Store.KeyNames), before anything is written, since the write deletes the
+// steps of each task it gives: so a key keeps its name, and a version in which such a step's agent
+// would need a name another agent holds, a key's from an earlier version among them, is refused as
+// a plan (intake.AgentUnnamed), never by the write. A task the version keeps keeps its stored steps
+// with the names they hold, one stored with no name among them (workflow's defaultRows), so a
+// version that changes only the text of a running task is taken; and the version in force given
+// again (taken) is named and refused nothing, since nothing of it is written but its giver.
 //
 // A recorded issue whose group runs the project's default steps (groupOf, takesNoPlan) takes one
 // kind of version from its owner: a later version that changes nothing but the text of a running
@@ -201,7 +209,10 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}
 	}
-	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	if given.taken {
+		return given, nil, nil
+	}
+	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -210,13 +221,26 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	var claims record.NameClaims
-	if issue != nil {
-		if claims, err = e.nameClaims(ctx, tx, *issue); err != nil {
-			return givenVersion{}, nil, err
+	// The steps a task keeps are named with the rest, so the names they hold are taken for no new
+	// agent, and keep the names stored on them.
+	named := record.NameAgents(earlier, given.steps, held)
+	for i := range named {
+		if !given.writesAnew(named[i].Task) {
+			named[i].Agent = given.steps[i].Agent
 		}
 	}
-	given.steps = record.NameAgents(earlier, held, claims, given.steps)
+	given.steps = named
+	var reasons []plan.Refusal
+	for _, agent := range record.UnnamedAgents(earlier, given.steps, held) {
+		if slices.ContainsFunc(given.steps, func(step record.PlanStep) bool {
+			return step.PlanAgent() == agent.Step.PlanAgent() && given.writesAnew(step.Task)
+		}) {
+			reasons = append(reasons, intake.AgentUnnamed(agent.Step.Task, agent.Step.Position, string(agent.Name), agent.Holder))
+		}
+	}
+	if len(reasons) > 0 {
+		return givenVersion{}, intake.PlanRefused(reasons), nil
+	}
 	return given, nil, nil
 }
 
@@ -277,31 +301,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
-}
-
-// nameClaims is issue's stored claims by name, each with its role and the key whose agent's
-// session it holds (record.NameClaimsOf), read in tx with the rows a version is named from: the
-// claim of a key's name and the session it holds wait for the key whatever the rows still name, and
-// a name whose claim holds another role is no name for an agent of a role (record.NameAgents).
-func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.NameClaims, error) {
-	_, claims, err := e.issueClaims(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	return record.NameClaimsOf(claims), nil
-}
-
-// issueClaims is the claims' token of issue's project (claim.ProjectToken) and every stored claim
-// of issue under it, in any state (record.Store's IssueClaims): the one read of an issue's claims
-// the workflow makes, which the claims by name (nameClaims) and the claims a request reaches
-// (claimTargets) read.
-func (e *Engine) issueClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, []record.IssueClaim, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", nil, fmt.Errorf("the claims of %s: %w", issue.Key, err)
-	}
-	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
-	return project, claims, err
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error
@@ -449,9 +448,9 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 // runs, which a block naming them would differ from.
 func heldPlan(stored *record.StoredPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
-	for _, task := range stored.Tasks {
-		block := plan.Task{ID: task.Task, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.OwnerRole,
-			Merges: task.Merges, Text: task.BlockText}
+	for i := range stored.Tasks {
+		task := &stored.Tasks[i]
+		block := task.Block()
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
 		}
@@ -466,9 +465,8 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 // to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
 // task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
-// (Config.DefaultSteps), each with the type its role has in d, the engine's deployment
-// (planSteps).
-func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+// (Config.DefaultSteps), each with the type of its role (planSteps).
+func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now}
 	var tasks []record.PlanTask
@@ -477,11 +475,11 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
 			BlockText: task.Text, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, OwnerRole: task.Owner, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
-		if given.stored != nil && !slices.Contains(given.changed, task.ID) {
+		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(d, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		steps = append(steps, planSteps(fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
 	}
 	return version, tasks, steps
 }

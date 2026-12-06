@@ -4,15 +4,8 @@ import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { scriptAssignments } from "../../../../scripts/e2e/lib/script-functions";
-import {
-  composeRolePrompt,
-  composeStepPrompt,
-  DAEMON_MODULE,
-  goInDaemonModule,
-  RIG_GH_TOKEN,
-  workerPane,
-} from "./daemon-pane";
+import { composeRolePrompt, DAEMON_MODULE, RIG_GH_TOKEN, workerPane } from "./daemon-pane";
+import { RIG_OWNER, RIG_WORLD } from "./rig-world";
 
 // Every row below asks the daemon's own functions for a pane environment or a role's prompt, which
 // `go run` compiles and runs, so a host with no go runs none of them.
@@ -90,9 +83,7 @@ test.skipIf(skip)(
     expect(workerEnv).not.toHaveProperty("LEGION_JJ_PATH");
     expect(workerEnv).not.toHaveProperty("OMP_SESSION_EXCLUSIVE");
     const ghRoot = `${rig}/state/secrets/legion-skillsrig-lweval-1-tester-gh`;
-    // The bundle's one directory is that of the owner of the rig's repository, example/widgets
-    // (daemon-pane.go's rigOwner), which the pane's addressing names.
-    const ghConfigDir = `${ghRoot}/example`;
+    const ghConfigDir = `${ghRoot}/${RIG_OWNER}`;
     expect(workerEnv).toMatchObject({
       GEMINI_API_KEY: GEMINI_KEY,
       OPENAI_API_KEY: OPENAI_KEY,
@@ -244,42 +235,16 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// The rig's stand-in daemon serves a phase worker's routes alone, none of a tree architect's (its
-// design gate's among them), so the rig builds no pane prompt for one; `composeRolePrompt` below
-// composes that architect's prompt for a reader of it.
-test.skipIf(skip)(
-  "refuses the pane prompt of a tree architect",
-  () => {
-    expect(() =>
-      workerPane(
-        { rig, port: 13399, profile: "rig-profile" },
-        inherited,
-        { project: "skillsrig", issue: "LWEVAL-1", role: "architect" },
-        { daemonModule: DAEMON_MODULE, systemPrompt: true }
-      )
-    ).toThrow(
-      "a tree architect is also told its design gate policy, which the rig does not stand in for"
-    );
-  },
-  DAEMON_PANE_GUARD_MS
-);
-
 // A part of the daemon module's own role prompts, as the composition holds it: each part's text in
 // order, so every part but the last ends with its own newline, which this drops.
 const promptPart = (name: string) =>
   readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
 
-// rig.sh's assignments, read once. rigWorld gives the value rig.sh sets for the tester-proof world:
-// `worker_repo`, the repository its fixture's pull request is on, or `worker_default_branch`, the
-// default branch of its fixture's remote.
-const rigAssignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
-const rigWorld = (name: string) => rigAssignment(name).slice(name.length + 1);
-
 // The prompt a launch of a role starts with is the daemon's composition of that role's parts and
 // its addressing, and a tree's root architect is told the design gate steps after its addressing;
 // the text starts with the role's first part and ends with the addressing's last sentence. The
-// addressing names the repository and default branch of rig.sh's tester-proof world, so a tester
-// that reads its repository there reads the one the gh stand-in serves the pull request of.
+// addressing names the repository and default branch of the rig's world (rig-world.json), so a
+// worker that reads its repository there reads the one the gh stand-in serves the pull request of.
 test.skipIf(skip)(
   "composes the prompt a launch of a role starts with: its parts, its addressing, and a root architect's design gate",
   () => {
@@ -301,83 +266,15 @@ test.skipIf(skip)(
     for (const prompt of [child, reviewer]) {
       expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
     }
-    const repository = `Your issue's repository is ${rigWorld("worker_repo")} (default branch ${rigWorld("worker_default_branch")}); `;
+    const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
   DAEMON_PANE_GUARD_MS
 );
 
-// A step of a role the deployment defines is told the headless part every phase worker is told,
-// then the role's own prompt file, then the part every phase worker ends with, and its addressing
-// after a blank line, as the daemon composes such a launch.
-test.skipIf(skip)(
-  "composes the prompt of a step of a role of the deployment: the headless part, the role's own prompt and the part every worker ends with, then its addressing",
-  () => {
-    const promptFile = path.join(rig, "checker.md");
-    writeFileSync(promptFile, "You check doc comments.\n");
-    const parts = `${promptPart("roles/mechanics/headless.md")}\nYou check doc comments.\n${promptPart("go/worker-common.md")}`;
-
-    const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
-    expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
-    expect(checker).toMatch(/^Legion addressing: your role topic is `[^`]*-checker`;[^\n]*\.$/m);
-
-    const critic = composeStepPrompt(DAEMON_MODULE, promptFile, "critic");
-    expect(critic.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
-    expect(critic).toMatch(/^Legion addressing: your role topic is `[^`]*-critic`;[^\n]*\.$/m);
-  },
-  600_000
-);
-
-// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
-// goes on with them: Legion's five, then the rig's checker and critic, each with its type. Its
-// production check line comes after them (the row below).
-test.skipIf(skip)(
-  "tells an architect the roles of the rig's deployment after its addressing",
-  () => {
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. Production check: [^\n]+\.$/
-    );
-  },
-  600_000
-);
-
-// Every architect's addressing ends with the project's production check line, after the roles of
-// the deployment and, for a root's architect, after the design gate steps, as a launch's does
-// (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the line names the
-// tester.
-test.skipIf(skip)(
-  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
-  () => {
-    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. Design gate steps: [^\n]+\. Production check: tester\.$/
-    );
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. Production check: tester\.$/
-    );
-  },
-  600_000
-);
-
-// daemon-pane.go restates three of the daemon's functions, the parts of a step of a role of the
-// deployment, the sentence of the deployment's roles and the sentence of its production check, and
-// daemon-pane_test.go holds each to the daemon's own in this checkout's module. `go test` exits 0
-// on a run that holds no test, so the row asks for the test's own PASS line.
-test.skipIf(skip)(
-  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
-  () => {
-    const output = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "main_test.go": path.join(import.meta.dir, "daemon-pane_test.go"),
-      },
-      "test",
-      ["-run", "^TestTheRigsRestatementsAreTheDaemons$", "-count=1", "-v"]
-    );
-    expect(output).toMatch(/^--- PASS: TestTheRigsRestatementsAreTheDaemons \(/m);
-  },
-  600_000
-);
+// Catches: a world whose default branch is `main`, the name a worker may assume. The skills tell a
+// worker never to assume one, so on `main` a worker that guessed and a worker that read its
+// addressing score the same.
+test("the world's default branch is not `main`", () => {
+  expect(RIG_WORLD.defaultBranch).not.toBe("main");
+});

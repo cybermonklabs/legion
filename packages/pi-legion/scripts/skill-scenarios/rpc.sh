@@ -5,8 +5,10 @@
 # `{at, ms, sent|got}`, `ms` its epoch milliseconds, and rpc.jsonl both in time order once the
 # session ends.
 #
-# What it takes from the script that sources it: R, the run's directory; pin, the label's Oh My Pi;
-# omp_pid and rpc_fd, which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp; and
+# What it takes from the script that sources it: R, the run's directory; pin and pin_sha256, the
+# label's Oh My Pi and the sha256 of its release archive (rig.sh's load_label); omp_pid and rpc_fd,
+# which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp, with the pinned_omp and
+# pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
 # scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
 # again after it sources this file.
 
@@ -206,7 +208,7 @@ launch_rpc() {
   done
   [ $# = 0 ] || shift
   thens=("$@")
-  omp=$(rig_omp "$pin") || exit 1
+  omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"

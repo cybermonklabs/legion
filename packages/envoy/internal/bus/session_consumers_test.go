@@ -529,6 +529,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 // again, in stream order, everything from the first unacked message on, the acked ones after it
 // included, and each message's metadata names its stored subject, sequence, delivery and time.
 func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := context.Background()
 	const session = "ses_restart"
@@ -1050,6 +1051,51 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	}
 }
 
+// A pull whose connection reconnected ends at once: the server drops a pull request with the
+// connection it was sent on and delivers nothing for it, so a pull that waited for it would hand
+// its caller nothing until twice the idle heartbeat of silence ended it (ErrSessionPullStalled),
+// which is a 30 s stall of the relay of that session's consumer after an outage of 2 s.
+func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_pull_reconnect"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	pull := pullSession(t, consumers, session)
+	before := publishStored(t, owner, agent, "before the reconnect")
+	msg := next(t, pull)
+	if msg.StreamSeq != before {
+		t.Fatalf("before the reconnect got %d, want %d", msg.StreamSeq, before)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatalf("ack %d: %v", msg.StreamSeq, err)
+	}
+
+	if err := consumers.client.Conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	began := time.Now()
+	waited, cancel := context.WithTimeout(ctx, 2*sessionPullHeartbeat)
+	defer cancel()
+	if _, err := pull.Next(waited); !errors.Is(err, ErrSessionPullReconnected) {
+		t.Fatalf("Next after a reconnect = %v, want %v", err, ErrSessionPullReconnected)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("Next after a reconnect ended %s in, want it at the reconnect rather than at the %s of silence", took.Round(time.Millisecond), 2*sessionPullHeartbeat)
+	}
+	pull.Stop()
+
+	// The caller pulls again, on the connection that came back, and takes what was published
+	// while no pull request stood.
+	after := publishStored(t, owner, agent, "after the reconnect")
+	if msg := next(t, pullSession(t, consumers, session)); msg.StreamSeq != after {
+		t.Fatalf("after the reconnect got %d, want %d", msg.StreamSeq, after)
+	}
+}
+
 // The filters our code gives a consumer never overlap: Ensure reduces them first
 // (ReduceFilterSubjects), so a set that overlaps becomes the subject that covers it. Overlapping
 // filters cost no second delivery either - JetStream delivers a stored message to a consumer
@@ -1062,7 +1108,7 @@ func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := context.Background()
 	disjoint := []string{contracts.LegacyAgentSubject("ses_filters"), "notifications.github.o.r.>"}
-	if _, err := consumers.create(ctx, "ses_disjoint", "s-ses_disjoint", disjoint, 0, true); err != nil {
+	if _, err := consumers.create(ctx, "ses_disjoint", "s-ses_disjoint", disjoint, consumerStart{caller: true}); err != nil {
 		t.Fatalf("create with filters that do not overlap: %v", err)
 	}
 	overlapping := []string{"notifications.github.o.r.>", "notifications.github.*.r.pull"}
@@ -1078,7 +1124,7 @@ func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 	}
 
 	// A consumer whose two filters both match one subject is delivered that message once.
-	if _, err := consumers.create(ctx, "ses_collide", "s-ses_collide", overlapping, 0, true); err != nil {
+	if _, err := consumers.create(ctx, "ses_collide", "s-ses_collide", overlapping, consumerStart{caller: true}); err != nil {
 		t.Fatalf("create with the overlapping filters: %v", err)
 	}
 	pull := pullSession(t, consumers, "ses_collide")
@@ -1149,6 +1195,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
 // the read below, bounded only by the test's deadline, would take as this one.
 func TestInProgressExtendsTheAckWait(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	consumers.ackWait = 2 * time.Second
 	attempts := 0
@@ -1502,6 +1549,7 @@ func TestSessionConsumersStreamID(t *testing.T) {
 // listener refuses that registration 503 no_grant and writes nothing - no interest row, no
 // session entry - rather than making the client wait out that timeout first.
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)

@@ -2,7 +2,8 @@
 // left there. DISPATCH_E2E_PORT names the server, which e2e/api.ts addresses. e2e/api.ts addresses
 // PLAYWRIGHT_BASE_URL instead, with E2E_AGENT_TOKEN as its bearer, whenever it is set, so seed.ts
 // refuses to run while either is set. Each mode is also an exported function, which seed.test.ts
-// calls against a stubbed fetch.
+// calls against a stubbed fetch. The requests seed.ts and owner-walk-seed.ts make as the agent
+// bearer live in seed-dispatch.ts.
 //
 //   seed.ts project                        project LWEVAL, which each run's own issue is filed in;
 //                                          the world of every scenario but brainstorm
@@ -119,7 +120,7 @@ import {
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -144,9 +145,7 @@ const TesterFixture = z.object({
   issue: z.string(),
   implement: z.object({ id: z.string(), version: z.number().int() }).optional(),
 });
-/** The session the tester's predecessor wrote its implement handoff as: the implementer's, never
- * the run's own. */
-export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
+
 /** How long spec-rewrite waits for Dispatch's settlement to open the old spec's ask blocks as asks
  * (it settles a seeded document 2 s after the issue is created), and how often it looks. */
 const BLOCK_ASKS_WAIT_MS = 30_000;
@@ -700,26 +699,13 @@ export async function implementHandoff(
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
  * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh runs it once the session's claim registration names it. */
+ * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
+ * registration names it, and no other run does: the call replaces the issue's whole holder set,
+ * and testerProof is the one score that reads the role. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
   console.log(`seeded ${issue}'s tester, session ${tester}`);
-}
-
-/** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
- * Dispatch's answer. */
-async function agentPost(route: string, input: unknown): Promise<void> {
-  const response = await fetch(new URL(route, baseUrl), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${e2eAgentToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok)
-    throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
 }
 
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded

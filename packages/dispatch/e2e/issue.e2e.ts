@@ -719,7 +719,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
   await createAsk(issue.key, { question: "Which layout?" }, session);
   await subscribeSession(issue.key);
 
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   const top = async (locator: Locator) => Math.round((await locator.boundingBox())?.y ?? -1);
   const middle = async (locator: Locator) => {
@@ -755,8 +755,8 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
     expect(await inView(detailsButton, 390)).toBe(true);
-    // Measured 314 px at 390 px (2026-11-23). A line of this header is at least 44 px tall here,
-    // so one line piled on reaches 358 px and fails.
+    // At 390 px with touch on, a line of this header is at least 44 px tall. The header measured
+    // 314 px, so one extra line reaches 358 px and fails.
     const phoneHeader = await header.boundingBox();
     expect(phoneHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThan(358);
     await expect(pageFits()).resolves.toBe(true);

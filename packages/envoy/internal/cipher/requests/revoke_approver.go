@@ -8,8 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -111,12 +111,31 @@ var ErrGrantMoving = errors.New("the grant kept moving to another box while the 
 // a session's process restarts, so a second attempt finds the grant still; a third is margin.
 const revokeJudgeAttempts = 3
 
+// revokeReadReserve is what a person's revoke keeps of its route's bound, wire.RelayedDeadline (4
+// seconds), after its reads of Dispatch: the person rule's, for a login the grant does not name
+// (hideUnseenGrant), and the member-kind read of an approver's revoke (revokeApproves). Each ends
+// revokeReadReserve before the request's deadline (projectaccess.ReadContext); the member-kind read
+// ends sooner where approvesSecrets' own bound, projectaccess.RelayedReadBound, does, and the
+// person rule's read has no limit of its own, so a revoke whose context has no deadline gets no
+// limit here for that read, only the client's own. A read it ends is one Dispatch did not answer,
+// decided by the answer the broker kept, as during an outage (projectaccess.OrKept,
+// projectaccess.Client.Keep). So while Dispatch takes the calls and answers none, both reads have
+// ended 1.5 seconds into the request: the person rule's kept project answers are read by 2.5
+// seconds (projectaccess's keptReadTimeout, 1 second); the member-kind read, whose context has then
+// ended, answers at once and reads its kept row by 3.5 seconds; and the transaction (revokeJudged)
+// has what is left, about 2.5 seconds while the kept reads take the milliseconds they take on a
+// database that answers. The reserve is measured from the request's deadline, not from each
+// attempt's start: a second or third attempt, which runs only when an adoption moved the grant
+// between the rule and the transaction (revokeJudgeAttempts), starts past it, so its reads answer
+// at once from the cache or the kept answers, and add their kept reads and their transaction alone.
+const revokeReadReserve = 2500 * time.Millisecond
+
 // revokeJudged is RevokeByApprover's transaction, for the grant as the person rule judged it, and
 // standing is whether login may end it as an approver (revokeApproves, mayRevoke). It
 // locks the enrollment the rule judged first, with every other live or dormant enrollment of its
 // session (lockSessionEnrollments), in a statement of its own, and reads the grant in a later one.
 // Every writer that moves a grant off an enrollment locks that enrollment's row before it moves
-// the grant: an adoption takes its predecessors for update (enroll.adopt), and the end that hands a
+// the grant: an adoption takes its predecessors for update (enroll.Service.adopt), and the end that hands a
 // claim's rows to another pod (enroll.handOver) runs under the end's own lock of the enrollment.
 // So the lock waits for such a move in flight to commit, and the later read, which under READ
 // COMMITTED takes a snapshot of its own and sees what committed before it started, sees the grant
@@ -135,7 +154,7 @@ const revokeJudgeAttempts = 3
 // operator's withhold then writes against each locked enrollment: the names bind the session, and
 // requests.Machine reads them by the enrollment's own id, so the box the session runs on must hold
 // them itself. An enrollment's adoption takes the same lock before it reads its predecessors
-// (enroll.adopt), so an enrollment of the session either committed before the lock statement, and
+// (enroll.Service.adopt), so an enrollment of the session either committed before the lock statement, and
 // is among the locked ones, or is adopted after this commits, and takes the names off the boxes
 // this wrote them on, since a withheld name makes a box a predecessor whatever state it is in
 // (adopt's withheld clause).
@@ -214,9 +233,9 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	// names the request whose grant it ended, which is not the revoked grant's, and the
 	// enrollment that grant hung off.
 	for _, e := range withheld.ended {
-		logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
+		m.logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
 	}
-	logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
+	m.logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
 	return nil
 }
 
@@ -228,7 +247,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 // box the session runs on: an automatic grant of a withheld name left live there would be handed
 // back.
 //
-// That is the spelling enroll.adopt's session rule (ofThisSession) matches a successor of the
+// That is the spelling enroll.Service.adopt's session rule (ofThisSession) matches a successor of the
 // same principal by, and narrower than the rule: it also matches the principals of paired
 // accounts and a pod's legacy rows. Those spellings are a pod's alone, and no pod that names a
 // session follows a principal and withholds too, so the narrower set misses nothing a withhold
@@ -244,7 +263,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 // (store.LockSession) between the two reads, so an adoption of the session in flight commits
 // before the lock statement reads the session's enrollments, and one that starts later reads its
 // predecessors only after this transaction ends. The order, the session's lock and then its
-// enrollments in id order, is the one enroll.adopt takes them in, so neither waits on the other in
+// enrollments in id order, is the one enroll.Service.adopt takes them in, so neither waits on the other in
 // a cycle.
 func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]enrollmentRow, error) {
 	var name string
@@ -451,7 +470,7 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // asks nothing: the operator's revoke stands on the operator's arm alone, and a login no arm admits
 // is refused whatever it is, so a group read that comes to admit login between this read and the
 // transaction's admits nothing unasked. A machine with no client of Dispatch asks nothing, and
-// every approver stands as before.
+// every approver stands as the grant names it.
 //
 // It fails open only while Dispatch does not answer (projectaccess.Unanswered: the read's bound or
 // deadline passing, a transport failure, a 408 or a 429, a gateway's 502, 503 or 504, one of
@@ -472,7 +491,9 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // one on a session that acts for no person (a service's pod, a person's pod BROKER_POD_OPERATORS no
 // longer maps, or a machine's own session: operatorOf) is ended through the broker by nobody until
 // Dispatch answers, and the way out meanwhile is cluster access (delete the pod). Each is the
-// *projectaccess.MemberKindUncheckable it returns.
+// *projectaccess.MemberKindUncheckable it returns. The read ends revokeReadReserve before the
+// request's deadline, or at approvesSecrets' own bound, whichever comes first, so the transaction
+// has its time after a read Dispatch did not answer.
 func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) (approverStanding, error) {
 	if m.Projects == nil {
 		return approverStanding{approves: true}, nil
@@ -484,7 +505,9 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 	if allowed, asOperator := mayRevoke(login, approver, judged.operator, m.Groups, true); !allowed || asOperator {
 		return approverStanding{}, nil
 	}
-	approves, err := m.approvesSecrets(projectaccess.AskedNow(ctx), login)
+	read, cancel := projectaccess.ReadContext(projectaccess.AskedNow(ctx), 0, revokeReadReserve)
+	approves, err := m.approvesSecrets(read, login)
+	cancel()
 	if err == nil {
 		return approvesAsReadBy(approves), nil
 	}
@@ -492,7 +515,7 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 		return approverStanding{}, err
 	}
 	if ctx.Err() == nil {
-		slog.Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
+		m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
 	}
 	return approverStanding{approves: true, unchecked: true}, nil
 }

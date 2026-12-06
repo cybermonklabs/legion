@@ -545,7 +545,7 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 			AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)
 	})
 }
 
@@ -586,8 +586,8 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
 		held := issueOf(t, pool, engine, key)
-		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for the stopped task", key, held.Phase, held.Hold)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for the stopped task since %s", key, held.Phase, held.Hold, stepClock)
 		}
 		if stops := superviseRowsOf(t, pool, key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RolePlanner || stops[0].Generation != gen {
 			t.Fatalf("the step stops = %+v, want one of the planner", stops)
@@ -621,8 +621,8 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 		}
 		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
 		const told = "Reason: the owner gave version 1 of the plan while task default was stopped."
-		if previous := topEntryOfOthers(t, pool, key, claim.RoleImplementer); row.Entry <= previous || !strings.Contains(row.EntryTask, told) {
-			t.Fatalf("the implementer's row has entry %d and task %q, want above every other row's entry %d, with its task holding %q", row.Entry, row.EntryTask, previous, told)
+		if row.Entry != 1 || !strings.Contains(row.EntryTask, told) {
+			t.Fatalf("the implementer's row has entry %d and task %q, want entry 1, raised, whose task holds %q", row.Entry, row.EntryTask, told)
 		}
 		if row.StepTask != "a" || row.StepPlace != 1 {
 			t.Fatalf("the implementer's row names step %d of task %q, want step 1 of task a, the step its start raised it for", row.StepPlace, row.StepTask)
@@ -821,4 +821,36 @@ func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {
 		t.Fatalf("count the plan rows of %s: %v", key, err)
 	}
 	return rows
+}
+
+// The held plan a later version is compared with is the stored rows read back as task blocks
+// (record.PlanTask.Block), each with what its block said: its merges, its parent and its owner. So
+// a running task whose block says merges="true", names a parent and names an owner takes a later
+// version that changes its text alone, as any running task does (plan.RunningChange).
+//
+// The fault it catches is a field of the row lost on the way to the held plan, under which the
+// held task differs from the later version beside its text and the version is refused as a change
+// of the running task (its controls: Block without Merges, without ParentRef, without OwnerRole).
+func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	task := func(text string) plan.Task {
+		task := givenTask(t, text, "implementer", "tester", "reviewer")
+		task.Merges, task.ParentRef, task.Owner = true, "dispatch://LEGION-208/spec#b-r1", "architect"
+		return task
+	}
+	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, task("Build the widget."))))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	if running := planStandingOf(t, pool, engine, key, gen).task(t); running.State != record.TaskRunning {
+		t.Fatalf("task a after the gate opened = %+v, want it running", running)
+	}
+	mustTake(t, "version 2 with a's text alone changed", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, task("Build the widget, and its manual."))))
+	if kept := planStandingOf(t, pool, engine, key, gen).task(t); kept.State != record.TaskRunning || kept.BlockText != "Build the widget, and its manual." ||
+		!kept.Merges || kept.ParentRef != "dispatch://LEGION-208/spec#b-r1" || kept.OwnerRole != "architect" {
+		t.Fatalf("task a after version 2 = %+v, want it running with version 2's text, its merges, its parent and its owner", kept)
+	}
 }

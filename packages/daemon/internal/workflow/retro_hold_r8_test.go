@@ -62,8 +62,8 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 func heldBeforeItsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, why string) {
 	t.Helper()
 	held := issueOf(t, pool, engine, key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-		t.Fatalf("%s %s stands in %s with hold %+v, want held from retro for its children", key, why, held.Phase, held.Hold)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(engine.now())}) {
+		t.Fatalf("%s %s stands in %s with hold %+v, want held from retro for its children since the engine's %s", key, why, held.Phase, held.Hold, engine.now())
 	}
 	if record.Accepted(held) {
 		t.Fatalf("%s %s reads as accepted, want it accepted by nothing while it is held before its retro", key, why)

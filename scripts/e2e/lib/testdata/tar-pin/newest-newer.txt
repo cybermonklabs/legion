@@ -1,0 +1,3 @@
+# The answer for an older pin, 1.35+dfsg-4ubuntu0.3, and the version of sources-tar.txt, made by tar-pin.sh's dpkg_answer (sh -c "$dpkg_answer" sh 1.35+dfsg-4ubuntu0.3 1.35+dfsg-4ubuntu0.4) with Debian 13's dpkg 1.22.22 --compare-versions in place of Ubuntu 26.04's
+newest 1.35+dfsg-4ubuntu0.4
+against-pin newer

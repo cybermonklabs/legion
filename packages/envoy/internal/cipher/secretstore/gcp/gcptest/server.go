@@ -16,9 +16,6 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-// FakeSecret is one secret FakeSecretManager holds: Secret is its metadata as the API answers it
-// (annotations, labels, replication, create and expire times, etag), Versions its versions in the
-// order they were made, and Payloads[i] Versions[i]'s value.
 type FakeSecret struct {
 	Secret      *secretmanagerpb.Secret
 	Versions    []*secretmanagerpb.SecretVersion
@@ -32,7 +29,6 @@ type FakeSecret struct {
 	KeyUnusable bool
 }
 
-// Value is the secret's newest version's value, nil for a secret with none.
 func (s *FakeSecret) Value() []byte {
 	if len(s.Payloads) == 0 {
 		return nil
@@ -80,8 +76,6 @@ type FakeSecretManager struct {
 	// (DeadlineExceeded, Unavailable) reaches the caller. beforeCall, when set, runs with each
 	// call's method before the fake answers it, outside f.mu.
 	AnswerAfter map[string]codes.Code
-	// LostAnswers is the method of each call the fake applied and then answered with its
-	// AnswerAfter code, in order: a test that arms a lost answer reads here that it fired.
 	LostAnswers []string
 	BeforeCall  func(method string)
 	AfterCall   func(method string)
@@ -99,7 +93,6 @@ type FakeSecretManager struct {
 	Withheld []string
 }
 
-// raceOnce runs f.race on entry once, on a call after the first GetSecret.
 func (f *FakeSecretManager) raceOnce(entry *FakeSecret) {
 	if f.Race != nil && !f.Raced && f.Gets > 0 {
 		f.Raced = true
@@ -143,15 +136,12 @@ func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.U
 	return resp, err
 }
 
-// Called is the method of every call so far, in order, refused ones included.
 func (f *FakeSecretManager) Called() []string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return slices.Clone(f.Methods)
 }
 
-// CalledUnder is the authorization every call so far carried, and how many calls there were; ""
-// when the calls carried different ones or none was made.
 func (f *FakeSecretManager) CalledUnder() (authorization string, calls int) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -164,7 +154,6 @@ func (f *FakeSecretManager) CalledUnder() (authorization string, calls int) {
 	return authorization, len(f.Authorizations)
 }
 
-// Written is how many secrets f holds.
 func (f *FakeSecretManager) Written() int {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -193,7 +182,6 @@ func (f *FakeSecretManager) call(method string) error {
 	return nil
 }
 
-// NewFakeSecretManager is a fake holding no secret.
 func NewFakeSecretManager() *FakeSecretManager {
 	return &FakeSecretManager{Secrets: map[string]*FakeSecret{}}
 }

@@ -101,7 +101,7 @@ with the approval state:
 | --- | --- |
 | `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
-| `Approved v12 · changed since` | Version 12 was approved, then the document changed, other than by your own answer to a decision block (below). |
+| `Approved v12 · changed since` | Version 12 was approved, then the document changed in a way that carries no approval (below). |
 | `Changes requested` | A reviewer asked for changes. |
 
 Choose the chip to see the review history. Beside it:
@@ -117,14 +117,23 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the decisions you already made; the
 agent's summary names it in a sentence.
 
-Your own answer to a decision block in a document you approved carries your approval forward when
-that answer is the whole change since the version you approved: Dispatch records an approval in
-your name at the version your answer writes, the chip reads `Approved` at that version, and the
-review history shows it, so nobody asks you to approve again what you just decided. A change
-outside the decision blocks, a block added or answered since your approval without your own answer
-(someone else's answer, or a block waived), a decided block whose question or options were
-changed, a removed block, or a request for changes newer than your approval leaves the document
-`changed since`, and the next request shows you the diff.
+An approval stands at the version it names, and Dispatch carries it forward to a later version when
+every change since that version is one of these:
+
+- An answer to a decision block that version holds, or that block's resolution, whoever gave it.
+  Such a change writes only the block's state, who answered and when, never the answer's words.
+- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
+  version held neither.
+
+Dispatch then records an approval in the approver's name at the new version, the chip reads
+`Approved` at that version, and the review history shows it carried, so nobody asks anyone to
+approve again what was only decided or marked. After a carry, the approval stands at the version it
+was carried to, and the next version is compared with that one: add both marks of a check in one
+edit, since a check that holds one mark there and gains the other leaves the document
+`changed since`. So does any other change, and the next request shows you the diff: a change of a
+mark a block already held, a check's words or other attributes changed beside its marks, any other
+change outside the decision blocks, a block added or removed, a decided block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.

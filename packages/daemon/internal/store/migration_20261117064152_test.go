@@ -32,11 +32,12 @@ func wayBackOf(t *testing.T, version int, what string) string {
 	return block
 }
 
-// rowsAsText is each row query answers on store, as text, in the query's order: what a test holds
-// a table to before and after a statement that must leave it as it was.
-func rowsAsText(t *testing.T, store *Store, query string) []string {
+// rowsAsText is each row query answers on store, with args bound to its parameters, as text, in the
+// query's order: what a test holds a table to before and after a statement that must leave it as it
+// was.
+func rowsAsText(t *testing.T, store *Store, query string, args ...any) []string {
 	t.Helper()
-	rows, err := store.Pool().Query(t.Context(), query)
+	rows, err := store.Pool().Query(t.Context(), query, args...)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
@@ -139,9 +140,10 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that keys a phases row by its step runs that migration's way back first (docs/kubernetes.md),
-// which writes the key (issue, role) again: the earlier release's upsert of a phases row names it
-// (entry), and no unique index of the newer key answers it.
+// that keys a phases row by its step runs that migration's way back first
+// (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
+// earlier release's upsert of a phases row names it, and no unique index of the newer key answers
+// it.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))

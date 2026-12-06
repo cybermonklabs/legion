@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -30,10 +29,11 @@ type bootReads struct {
 	instructions                          []byte             // nil when the configuration names none
 	variantInstructions                   []variantInstructions
 	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
+	rolePrompts                           []rolePrompt      // the words of each role of `roles`, in the file's order
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
-	// warnings are the lines of what the operator configured that this release takes and a later
-	// release refuses (checkOperatorConfig), which readBoot logs and CheckStart answers.
+	// warnings are the lines of what the operator configured that the daemon takes and warns of
+	// (checkOperatorConfig).
 	warnings []string
 }
 
@@ -49,6 +49,16 @@ type variantInstructions struct {
 	contents   []byte
 }
 
+// rolePrompt is the prompt file of a role of `roles` as boot read it: the role and the file's words
+// (config.ReadRolePrompt). Boot writes one copy per entry under the state directory
+// (writeInstructionsCopies, config.RolePromptCopy), each launch reads the file again into that
+// copy (instructionsCopies.refresh), and a launch of the role reads the copy
+// (prompts.Composer.ComposeStep), never the operator's file.
+type rolePrompt struct {
+	role  config.Role
+	words string
+}
+
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
 // and getenv for the OMP invocation) and the files they name, writing nothing: the project key's
 // shape (config.CheckProjectKey), the project token, the operator bearer's file, operator
@@ -60,9 +70,10 @@ type variantInstructions struct {
 // compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
 // instructions file, every declared variant's instructions file, the file of every hook that reads
-// its words from one (`hooks[].prompt_file`), the Dispatch bearer's file, or under
-// dispatch_token_broker the transition token's file where the configuration names one, and the
-// runtime's own reads (readTmux, readSandbox).
+// its words from one (`hooks[].prompt_file`), the prompt file of every role of `roles`
+// (`roles.<name>.prompt_file`), the Dispatch bearer's file, or under dispatch_token_broker the
+// transition token's file where the configuration names one, and the runtime's own reads
+// (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
 // runtime. prepare runs it first; CheckStart is it for `legion config check`, so the check refuses
 // whatever boot refuses before its first write, with one exception: under dispatch_token_broker,
@@ -141,6 +152,17 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 			r.hookPrompts = map[string]string{}
 		}
 		r.hookPrompts[hook.Name] = words
+	}
+	// The prompt file of every role of `roles`, read and refused as a hook's is
+	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
+	// check` and `legion probe-boot` alike. Boot writes the words it read to the role's copy
+	// (writeInstructionsCopies), which each launch of the role reads.
+	for _, role := range cfg.Roles {
+		words, err := config.ReadRolePrompt(role)
+		if err != nil {
+			return bootReads{}, err
+		}
+		r.rolePrompts = append(r.rolePrompts, rolePrompt{role: role, words: words})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments
@@ -272,7 +294,7 @@ func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func
 // quotes, and every arm of the `experiments` key, `experiments.memory` included, in the
 // experiments' words.
 func checkRoleConfigFiles(cfg config.Config) error {
-	for _, role := range overlayRoles(cfg) {
+	for _, role := range cfg.OverlayRoles() {
 		for _, file := range cfg.RoleConfigFiles[role] {
 			if err := podsafety.CheckOverlay(file); err != nil {
 				return fmt.Errorf("role_config_files.%s names %s, which the %s's Oh My Pi could not read: %w", role, file, role, err)
@@ -295,17 +317,6 @@ func checkRoleConfigFiles(cfg config.Config) error {
 	return nil
 }
 
-// overlayRoles are the roles whose role_config_files the boot reads: Legion's
-// (config.RoleConfigRoles, the controller among them), then each role of `roles` in the file's
-// order, so an overlay of a role the deployment defines is read at boot as one of Legion's is.
-func overlayRoles(cfg config.Config) []claim.Role {
-	roles := slices.Clone(config.RoleConfigRoles)
-	for _, role := range cfg.Roles {
-		roles = append(roles, role.Name)
-	}
-	return roles
-}
-
 // CheckedNATS is whom the daemon's NATS credentials authenticate as, as CheckStart read them: the
 // pane seed's user and the daemon seed's user by public key, and the account the daemon's service
 // token names (nats_daemon_service_token_file, else NATS_DAEMON_SERVICE_TOKEN_FILE), each "" when
@@ -320,8 +331,8 @@ type CheckedNATS struct {
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
 // (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
-// credential, and the warnings boot logs of what the operator configured that a later release
-// refuses (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
+// credential, and the warnings boot logs of what the operator configured that the daemon takes
+// and warns of (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
 // one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
 // leaves unset from the process's own PG* environment variables, whatever lookup holds, as it does

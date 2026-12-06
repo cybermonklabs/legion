@@ -32,14 +32,14 @@
 -- derive it from: the counts beside it say how many moves back the issue has made, never which
 -- move raised the entry standing now. The release before this one refused every completion of an
 -- entry the issue had moved past, whatever head it named, and true is the reading under which
--- this release does the same: the route refuses a behind completion whatever head it names when
--- the entry was raised by a move back (internal/api/handoff.go). So a row the upgrade found
--- refuses a behind completion as it did before the upgrade, until the next start raises that
--- role's entry and writes what its own move was. A found row whose entry a forward move raised
--- is refused that way too, in the refusal's words for a move back, where this release would
--- otherwise take a completion at the recorded head; that asks a turn that outlived its phase to
--- do the work again, as the release before asked it. No completion that release refused is
--- taken, so there is no window to close and no statement for an operator to run.
+-- this release does the same: the entry fence refuses a behind completion whatever head it names
+-- when the entry was raised by a move back (internal/intake/facts.go, BehindEntryClause). So a
+-- row the upgrade found refuses a behind completion as it did before the upgrade, until the next
+-- start raises that role's entry and writes what its own move was. A found row whose entry a
+-- forward move raised is refused that way too, in the refusal's words for a move back, where this
+-- release would otherwise take a completion at the recorded head; that asks a turn that outlived
+-- its phase to do the work again, as the release before asked it. No completion that release
+-- refused is taken, so there is no window to close and no statement for an operator to run.
 --
 -- The column is added with the default true, which every row it finds takes, and its default is
 -- then set to false, which only an insert that does not name the column reads. This release's

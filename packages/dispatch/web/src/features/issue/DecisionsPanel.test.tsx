@@ -361,9 +361,9 @@ test("Change opens the comment composer on decisions.md, quoting the decision's 
 
 // Two places of the panel hold no markup and draw their text's plain-text projection: an open
 // question's link, and the name the Keep and the Change are given (the Change's form here). Each
-// drops the formatting and reads a `dispatch://` address as its target's name - the reading
-// list's `issue-open-question` and `issue-decision`. Drawn as the characters they are, each would
-// hold `**` and the address.
+// drops the formatting and reads a `dispatch://` address to an issue as the issue's key - the
+// reading list's `issue-open-question` and `issue-decision`. Drawn as the characters they are,
+// each would hold `**` and the address.
 test("an open question and the Change's name read their text's plain-text projection", async () => {
   const user = userEvent.setup();
   const question = "**Which** index does dispatch://CORE-2 need?";
@@ -398,15 +398,11 @@ test("an open question and the Change's name read their text's plain-text projec
     renderPanel();
     const open = await screen.findByRole("region", { name: "Open questions" });
     expect(
-      await within(open).findByRole("link", {
-        name: "Which index does CORE-2 Cut the release need?",
-      })
+      await within(open).findByRole("link", { name: "Which index does CORE-2 need?" })
     ).toHaveAttribute("href", "/issues/CORE-1/spec#b-q1");
     const waiting = list("Waiting for your review");
     await user.click(within(waiting).getByRole("button", { name: "Change" }));
-    expect(
-      within(waiting).getByRole("form", { name: "Change Warm CORE-2 Cut the release first" })
-    ).toBeDefined();
+    expect(within(waiting).getByRole("form", { name: "Change Warm CORE-2 first" })).toBeDefined();
   } finally {
     read.mockRestore();
     summary.mockRestore();
@@ -415,8 +411,8 @@ test("an open question and the Change's name read their text's plain-text projec
 
 // A link under a decision names the statement it shaped by its first line (the decision card's
 // `decision-statement-line`), and never by the block's id. A link holds no markup, so the line
-// is the statement's text as plain words: the formatting is gone and a `dispatch://` address
-// reads as its target's name, as the same text reads in any other plain line. Drawn as the
+// is the statement's text as plain words: the formatting is gone and a `dispatch://` address to
+// an issue reads as the issue's key, as the same text reads in any other plain line. Drawn as the
 // characters it is, the link would hold `**Warm** dispatch://CORE-2 before the cut.`.
 test("a shaped block's link reads its first line as plain words, never by the block's id", async () => {
   const view: IssueDecisions = {
@@ -456,9 +452,7 @@ test("a shaped block's link reads its first line as plain words, never by the bl
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    const link = await within(waiting).findByRole("link", {
-      name: "Warm CORE-2 Cut the release before the cut.",
-    });
+    const link = await within(waiting).findByRole("link", { name: "Warm CORE-2 before the cut." });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/spec#b-p1");
     expect(within(waiting).queryByText(/Block p1/)).toBeNull();
     expect(link.textContent).not.toContain("**");

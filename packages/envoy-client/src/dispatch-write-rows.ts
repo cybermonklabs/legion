@@ -209,6 +209,7 @@ const updatedIssue = z.looseObject({
   components: components.optional(),
   repo: issueFields.repo.optional(),
   resolved_repo: issueFields.resolved_repo.optional(),
+  due_date: issueFields.due_date,
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
   advances: z.array(advance).nullable().optional(),
@@ -219,13 +220,16 @@ const updatedIssue = z.looseObject({
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
-   *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. */
+   *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It
+   *  reads `repo` and `due_date` behind a check of their own (`refuseUnsavedRepository`,
+   *  `refuseUnsavedDueDate`), which says what an answer without them means, so both are optional. */
   issue: z.looseObject({
     key: issueFields.key,
     title: issueFields.title,
     project: issueFields.project,
     assignee: issueFields.assignee.optional(),
     repo: issueFields.repo.optional(),
+    due_date: issueFields.due_date,
     advice: caughtAdvice,
   }),
   markdownRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),

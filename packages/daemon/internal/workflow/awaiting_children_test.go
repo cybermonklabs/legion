@@ -85,7 +85,8 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 			if err != nil {
 				return err
 			}
-			if place, _ = w.PlaceOf(target); place == (record.TaskPlace{}) {
+			var found bool
+			if place, found = w.PlaceOf(target); !found {
 				return fmt.Errorf("the walk of %s holds no place of %s", key, target)
 			}
 		}
@@ -127,10 +128,7 @@ func cwVerdict(trigger TriggerKind) string {
 // one of those phases is held while a Dispatch child of it is open, whatever the move is — a
 // completion, a review, or a worker's or the architect's move back — and the parent waits in
 // awaiting_children holding that start, with no worker started and the one awaiting-children
-// notice in place of the phase-finished the start would have sent. The rule holds step too, the
-// phase of a role the deployment defines. Today's line has no step, so the table this test walks
-// holds no row of it: TestAnOpenChildHoldsTheStartOfADeploymentStep and
-// TestAParentAtADeploymentStepWaitsForAnOpenChild hold step on a plan that names such a role.
+// notice in place of the phase-finished the start would have sent.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -283,9 +281,8 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 		{Key: "LEGION-211", Status: "todo", Cycle: cwParent}}
 	want := " " + ChildCycleReason(cwChild, cwParent) + ". " + ChildCycleReason("LEGION-211", cwParent) + "."
 	for name, reason := range map[string]string{
-		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
-		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
-			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
+		"children-first":    ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
+		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open}).Reason,
 	} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the %s notice's reason %q does not say %q", name, reason, want)
@@ -482,8 +479,8 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 	t.Run("with the pod tables", func(t *testing.T) {
 		rig := newWakeRig(t)
 		seedMirrorChild(t, rig.pool, cwChild, "todo", cwParent)
-		armBackstop(t, rig.pool, wakeToken(t, claim.RoleImplementer), claim.RoleImplementer, wakeAt.Add(time.Hour))
-		armBackstop(t, rig.pool, wakeToken(t, claim.RoleTester), claim.RoleTester, wakeAt.Add(2*time.Hour))
+		armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
+		armBackstop(t, rig.pool, claim.RoleTester, wakeAt.Add(2*time.Hour))
 
 		rig.apply("back", back)
 
@@ -499,7 +496,7 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 		pool := migratedPool(t)
 		cwSeedParent(t, pool, cwParent, phase.Implementing, 42)
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		armBackstop(t, pool, wakeToken(t, claim.RoleImplementer), claim.RoleImplementer, wakeAt.Add(time.Hour))
+		armBackstop(t, pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
 
 		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", back)
 

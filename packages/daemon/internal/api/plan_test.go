@@ -123,17 +123,19 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
 		"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
 	twoTasks := PlanReason{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."}
-	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and the work of each would merge by itself. This release of Legion does not carry it out yet."}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoTasks, twoSinks)
+	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
+	twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoTasks, twoSinks, twoMerges)
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
 		PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."})
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoTasks, twoSinks,
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoTasks, twoSinks, twoMerges,
 		PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither the deployment nor the plan defines."})
 	// A version that keeps the task of the default steps and adds a second is a plan of two tasks
 	// like any other: the route refuses it, so the workflow never takes it.
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
 		PlanReason{Reason: "the plan has 2 tasks (default, a), and this release runs one task for each issue. This release of Legion does not carry it out yet."},
-		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and the work of each would merge by itself. This release of Legion does not carry it out yet."})
+		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
+		PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
 	}
@@ -161,22 +163,40 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
 }
 
-// register_plan judges a plan against the deployment the server is given (Options.Deployment),
-// the roles the daemon's settings define: with checker in it, `implementer checker` is taken;
-// without it, the plan is refused naming checker; and `reviewer implementer` is refused with the
-// reason of a step that reads a pull request before the implementer, whatever the deployment.
+// deploymentWith is Legion's own roles of a step and one role of the deployment, name, of the
+// type typ.
+func deploymentWith(name string, typ plan.Type) plan.Deployment {
+	roles := plan.BuiltinRoles()
+	roles[name] = plan.RoleDef{Name: name, Type: typ}
+	return plan.Deployment{Roles: roles}
+}
+
+// register_plan judges a plan against the deployment the server is given (Options.Deployment):
+// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
+// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
+// request before the implementer, whatever the deployment. A server given no deployment judges
+// against Legion's own roles alone, and answers as a server given them does: checker refused,
+// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
+// type implementation after the implementer is refused, since Legion's retro is done by the
+// implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
+	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
 		name       string
 		deployment plan.Deployment
 		steps      string
 		refused    []PlanReason
 	}{
-		{"checker in the deployment", checkerDeployment(), "implementer checker", nil},
-		{"checker in no deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker",
-			[]PlanReason{{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}}},
-		{"a review before the implementer", checkerDeployment(), "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"checker in the deployment", checker, "implementer checker", nil},
+		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
+		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
+		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
+			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)
@@ -376,7 +396,8 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 			"Legion does not carry out an element, so an element names no steps, owner or merges, and " + id + " names steps."}
 	}
 	twoTasks := PlanReason{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."}
-	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and the work of each would merge by itself. This release of Legion does not carry it out yet."}
+	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
+	twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
 	// The fake gives planDoc no slug, so it is the primary document of LEGION-208.
 	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), parented(taskBlock("e1", ""), spec))
 	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer reviewer"), parented(taskBlock("e1", "implementer"), spec))
@@ -389,8 +410,8 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 		t.Fatalf("register version 1 = %d %s, want 200: e1 is an element of a, which names nothing only a task carries out", taken.Code, taken.Body)
 	}
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2), elementWithSteps("e1"))
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoTasks, twoSinks)
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), twoTasks, twoSinks,
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoTasks, twoSinks, twoMerges)
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), twoTasks, twoSinks, twoMerges,
 		PlanReason{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 4 of the plan holds. " +
 			"Name a typed block of this version in parent, or leave parent out."})
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5),
@@ -472,7 +493,8 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoTasks,
 		PlanReason{Task: "b", Reason: "task b needs a. This release of Legion does not carry it out yet."})
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2), twoTasks,
-		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and the work of each would merge by itself. This release of Legion does not carry it out yet."},
+		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
+		PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."},
 		PlanReason{Task: "b", Reason: "task b needs x, which names no task of this plan."})
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
@@ -556,9 +578,10 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 		roles = append(roles, string(letters[i/(37*37*37)])+digits(i, rest, 3))
 	}
 	// A step of another role may name any key, and acceptance takes the key owner alone, so each
-	// step acceptance:k is refused for its key.
+	// step acceptance:<key> is refused for its key; the role stands at two steps of two keys (j
+	// then k), two agents, so it is refused for the repeat too.
 	steps := mib / len("acceptance:k ")
-	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
+	keyed := "acceptance:j " + strings.TrimSuffix(strings.Repeat("acceptance:k ", steps-1), " ")
 	// The ring: t00000 to t39999, each needing the next and the last the first.
 	const ringSize = 40_000
 	ring := make([]dispatch.DocumentBlock, ringSize)
@@ -571,19 +594,18 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 		name    string
 		blocks  []dispatch.DocumentBlock
 		bound   int
-		reasons int    // the reasons the answer holds
-		counts  []int  // what the reasons that count the rest of a kind count
+		reasons int
+		counts  []int
 		cut     string // the mark of a value quoted in part, which the sentence holds
 	}{
 		{"262,144 needs words that name no task", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), strings.Join(words, " "))},
 			perKind, plan.MostReasons + 1, []int{len(words) - plan.MostReasons}, ""},
 		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
 			perKind, plan.MostReasons + 1, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Three kinds: a key acceptance does not take at each step, no implementer, and no
-		// implementer before each step. The steps of key k are one agent, which stands at each step
-		// of the role acceptance, so no second agent starts with that role.
+		// Four kinds: a key acceptance does not take at each step, the role acceptance at two
+		// steps, no implementer, and no implementer before each step.
 		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
-			3 * perKind, 2*(plan.MostReasons+1) + 1, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
+			4 * perKind, 2*(plan.MostReasons+1) + 2, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
 		// Three kinds: the plan's tasks, the need of each task, and the one cycle.
 		{"a ring of 40,000 tasks", ring, 3 * perLongKind, 1 + plan.MostReasons + 1 + 1, []int{ringSize - plan.MostReasons}, ""},
 		// The id alone is refused; with steps that each name it, a whole id gave tens of MB.
@@ -670,7 +692,7 @@ func TestRegisterPlanQuotesNoByteOfAURLsCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		blocks []dispatch.DocumentBlock
-		task   string // the task of the reason that quotes the word
+		task   string
 		quote  string
 	}{
 		{"a need", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), plantedURL)}, "a", quote},
@@ -917,5 +939,73 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 	for _, refusal := range []*intake.Refusal{intake.TaskNotFound("LEGION-208", "b", []string{"a"}), intake.FinishedTask("LEGION-208", "a", record.TaskDone, intake.StopOfTask)} {
 		facts.refusal = refusal
 		refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", "a"), refusal.Status, refusal.Code, refusal.Message)
+	}
+}
+
+// ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
+// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
+// implementation role, so the key is the plan's cause.
+func ownerKeyedSteps(role string, typ plan.Type) string {
+	if typ == plan.TypeImplementation {
+		return role + ":owner reviewer"
+	}
+	return "implementer " + role + ":owner"
+}
+
+// Each plan this release does not carry out yet is refused through register_plan with 409
+// PLAN_REFUSED, each reason saying it does not carry it out yet, and no fact is recorded: one plan
+// for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
+// one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
+// that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
+// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
+// acceptance with no step before it. Family (a) has no row of a role of the deployment or of a
+// role a plan defines: register_plan judges a plan against Legion's own roles (plan.BuiltinRoles),
+// since no caller gives it a role of the deployment yet, and plan.Supported refuses every role
+// block, so no plan defines one.
+//
+// The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
+// each registration taken.
+func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	type family struct{ name, steps string }
+	roles := plan.BuiltinRoles()
+	names := make([]string, 0, len(roles))
+	for name := range roles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var families []family
+	for _, name := range names {
+		if name != "acceptance" {
+			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, roles[name].Type)})
+		}
+	}
+	families = append(families,
+		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
+		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
+		family{name: "no step implementer", steps: "tester"},
+		family{name: "a review step before any implementer", steps: "reviewer implementer"},
+		family{name: "an acceptance with no step before it", steps: "acceptance"},
+	)
+	for i, family := range families {
+		statuses.givePlan(planDoc, i+1, taskBlock("a", family.steps))
+	}
+	for i, family := range families {
+		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, i+1)
+		if answer.Code != http.StatusConflict {
+			t.Errorf("register %s (%s) = %d %s, want 409", family.name, family.steps, answer.Code, answer.Body)
+			continue
+		}
+		var refusal PlanRefusal
+		decodeInto(t, answer, &refusal)
+		if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+			return strings.Contains(reason.Reason, "does not carry it out yet")
+		}) {
+			t.Errorf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("refused registrations recorded %#v, want nothing", got)
 	}
 }

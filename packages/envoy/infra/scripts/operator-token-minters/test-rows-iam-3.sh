@@ -126,7 +126,6 @@ dm_row() {
       [ "$(count_prefix 'UNKNOWN ')" -eq 0 ] || fail "an agent's account holding roles/deploymentmanager.editor: an UNKNOWN beside the finding"
       ;;
     control)
-      # The same world, run by a copy without the step: what found the holder is the step.
       iam "$project_res" roles/deploymentmanager.editor "serviceAccount:$worker_gsa"
       copy="$temporary_dir/copy-without-dm-$$"
       rm -rf "$copy"

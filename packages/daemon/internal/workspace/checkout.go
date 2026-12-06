@@ -30,8 +30,6 @@ import (
 // outbox.unprovisioned) before its pane starts.
 const checkoutMarkerFile = "legion-checkout"
 
-// writeCheckoutMarker creates or truncates `.jj/legion-checkout` in dir through openJJ and
-// rolefile.OpenRegular, following no link and refusing any entry there that is no regular file.
 func writeCheckoutMarker(dir string) error {
 	jj, err := openJJ(dir, nil)
 	if err != nil {
@@ -48,10 +46,6 @@ func writeCheckoutMarker(dir string) error {
 	return nil
 }
 
-// HasCheckoutMarker reports whether `.jj/legion-checkout` (checkoutMarkerFile) exists as a regular
-// file in dir, opened through openJJ and rolefile.OpenRegular without following a link or blocking
-// on a special file. Provision asks it of a workspace with no sparse pattern, and a tmux launch of
-// one CheckedOut finds whole, which still needs a provision to remove the marker when it is there.
 func HasCheckoutMarker(dir string) (bool, error) {
 	jj, err := openJJ(dir, nil)
 	if err != nil {
@@ -69,8 +63,6 @@ func HasCheckoutMarker(dir string) (bool, error) {
 	return true, nil
 }
 
-// removeCheckoutMarker removes `.jj/legion-checkout` in dir through openJJ and rolefile.Unlinkat,
-// following no link. A missing marker is no error.
 func removeCheckoutMarker(dir string) error {
 	jj, err := openJJ(dir, nil)
 	if err != nil {

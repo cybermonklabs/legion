@@ -52,8 +52,8 @@ const BEFORE_TOKEN = fixtureSecret("dsp")
 
 // Each row's `60_000` is its hang guard, and the afterEach's own `60_000` is the afterEach's: Bun
 // times an afterEach by the `--timeout` the run names, 5 s when it names none, and not by its
-// row's. It is the package test script's own `--timeout` (`bun test --timeout=60000`,
-// package.json), given here so a run of this file alone has it too. It is a number at each row,
+// row's. It is 60 s, the guard these rows were sized to (the package's `"//"` note names them),
+// given here so a run of this file alone has it too. It is a number at each row,
 // not a named constant, because Biome formats a `test(…)` call whose last argument is a number as
 // a test call and any other as a plain call. Each row waits for the event it needs (a
 // refresher's outcome written and its lock gone, a process ended, a file another process writes)

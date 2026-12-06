@@ -15,13 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
-// shadowedTables are the tables the plan's decision 2 gives a shadow, events among them.
+// shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
+// graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
 var shadowedTables = []string{
 	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_versions",
 	"artifact_reviews", "check_results", "check_result_retractions", "issue_links",
-	"issue_external_links", "issue_components", "priority_tuples", "projects", "repo_projects",
-	"ask_followers", "comment_deliveries", "message_deliveries",
+	"issue_external_links", "issue_components", "priority_tuples", "projects",
+	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
+
+// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut: graph_tuples,
+// since no read at a cut takes a fact off a tuple (asof's graphTuplesShadow).
+var emptyAtEveryCut = map[string]bool{"graph_tuples": true}
 
 // column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
 // and its collation, as information_schema names it: empty for a type that has none and for the
@@ -36,7 +41,8 @@ type column struct{ name, kind, collation string }
 // bytes), so a statement that orders or compares it at a cut answers in another order. Each
 // shadow also runs, bound in front of a statement at a cut of now, over a database with a row in
 // every shadowed table written as the writers write them, and at that cut answers each table's
-// rows.
+// rows, but for a table whose shadow holds none (emptyAtEveryCut), which answers no row of the
+// rows it holds.
 func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -90,7 +96,10 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 			if err := rows.Err(); err != nil {
 				t.Fatalf("select * from %s at a cut of now: %v", table, err)
 			}
-			if answered != stored {
+			switch {
+			case emptyAtEveryCut[table] && answered != 0:
+				t.Errorf("%s at a cut of now answers %d of the %d rows it holds, want none: its shadow holds no row at any cut", table, answered, stored)
+			case !emptyAtEveryCut[table] && answered != stored:
 				t.Errorf("%s at a cut of now answers %d rows, want the %d it holds", table, answered, stored)
 			}
 		})
@@ -196,12 +205,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
-	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/asof', 'ASOF', $1, true, $2)`,
-		w.encode(alice), made)
-	w.event(projectOwned("ASOF"), "settings.repo_project.updated", alice, map[string]any{
-		"deleted": false,
-		"mapping": model.RepoProject{Repo: "acme/asof", Project: "ASOF", Default: true, CreatedBy: alice, CreatedAt: made},
-	}, made)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
 	w.insertIssue(blocker)
@@ -266,6 +269,10 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		askID, w.encode(ask.Author), w.encode(ask.Options), made)
 	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
+	// The ask's node holds its answer state, a tuple, which the graph_tuples shadow gives at no
+	// cut.
+	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0)`, askID, made, w.encode(ask.Author))
 
 	replyID := "00000000-0000-4000-8000-0000000000c1"
 	turn := "human"
@@ -879,18 +886,24 @@ func TestTheProjectDefaultIsUnknownBeforeItsFirstEvent(t *testing.T) {
 	}
 }
 
-// Migration 20261119000230 added projects.default_repo and filled it from each project's
-// repository mapping, whose default row named the project's default repository before it. From
-// that migration on, each change of the default appends a project.updated that carries the
-// project, which leaves default_repo out where the default is cleared. So at a cut the default is
-// the newest such event's since the migration; else the present one, when no such event is later
-// than the cut; else the mapping's default row, at the cut or, for a later cut, at the migration.
+// Migration 20261119000230 added projects.default_repo and filled it without appending an event.
+// From the migration on, each project.created or project.updated carries the whole project.
+// Its payload includes default_repo and omits it when the default is cleared.
+// At a cut, the default comes from the newest such event at or before the cut since the migration.
+// If there is no such event at the cut, use the present value when the cut is at or after the
+// migration and no such event is later than the cut.
+// Otherwise the default is unknown and reads as null, as default_assignee does before Dispatch
+// began to record it.
+// The read uses no repository mapping.
+// Neither a stored mapping row nor a mapping event changes the answer.
 func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 	w := newWorld(t)
 	w.exec(`update schema_migrations set applied_at = '2026-11-19T00:00:00Z' where version = 20261119000230`)
 	made := when(t, "2026-11-01T00:00:00Z")
 	w.project("MAPPED", "carol", made)
 	w.project("CHANGED", "carol", made)
+	w.project("ROWED", "carol", made)
+	w.project("MOVED", "carol", made)
 	for _, mapping := range []struct{ repo, at string }{
 		{"acme/first", "2026-11-10T00:00:00Z"},
 		{"acme/second", "2026-11-12T00:00:00Z"},
@@ -902,6 +915,20 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 	w.event(projectOwned("MAPPED"), "settings.repo_project.updated", alice,
 		map[string]any{"mapping": map[string]any{"repo": "acme/first", "project": "MAPPED", "default": false}}, when(t, "2026-11-12T00:00:00Z"))
 	w.exec(`update projects set default_repo = 'acme/second' where key = 'MAPPED'`)
+
+	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
+		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
+	steps := []string{model.GatedStepDecisions}
+	w.exec(`update projects set default_repo = 'acme/rowed', gated_steps = $1 where key = 'ROWED'`, steps)
+	w.event(projectOwned("ROWED"), "project.updated", alice,
+		map[string]any{"key": "ROWED", "name": "ROWED", "gated_steps": steps, "default_repo": "acme/rowed"}, when(t, "2026-11-20T00:00:00Z"))
+
+	w.event(projectOwned("MOVED"), "settings.repo_project.updated", alice,
+		map[string]any{"mapping": map[string]any{"repo": "acme/old", "project": "MOVED", "default": true}}, when(t, "2026-11-10T00:00:00Z"))
+	w.exec(`update projects set default_repo = 'acme/new' where key = 'MOVED'`)
+	w.event(projectOwned("MOVED"), "project.updated", alice,
+		map[string]any{"key": "MOVED", "name": "MOVED", "default_repo": "acme/new"}, when(t, "2026-11-20T00:00:00Z"))
+
 	w.event(projectOwned("CHANGED"), "project.updated", alice,
 		map[string]any{"key": "CHANGED", "name": "CHANGED", "default_repo": "acme/set"}, when(t, "2026-11-20T00:00:00Z"))
 	w.event(projectOwned("CHANGED"), "project.updated", alice,
@@ -911,10 +938,18 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 		want         *string
 		why          string
 	}{
-		{"2026-11-11T00:00:00Z", "MAPPED", new("acme/first"), "the mapping's default row at the cut, before the migration"},
-		{"2026-11-13T00:00:00Z", "MAPPED", new("acme/second"), "the mapping's default row moved before the cut"},
-		{"2026-11-20T00:00:00Z", "MAPPED", new("acme/second"), "no change since the migration: the present value"},
-		{"2026-11-19T12:00:00Z", "CHANGED", nil, "a change after the cut, none before it: the mapping, which names none, at the migration"},
+		{"2026-11-11T00:00:00Z", "MAPPED", nil, "before the migration: unknown"},
+		{"2026-11-13T00:00:00Z", "MAPPED", nil, "before the migration, after the mapping's default moved: unknown"},
+		{"2026-11-18T23:59:59.999999Z", "MAPPED", nil, "one microsecond before the migration's applied_at: unknown"},
+		{"2026-11-19T00:00:00Z", "MAPPED", new("acme/second"), "at applied_at with no event after: the present value"},
+		{"2026-11-20T00:00:00Z", "MAPPED", new("acme/second"), "after the migration, no event since: the present value"},
+		{"2026-11-10T00:00:00Z", "ROWED", nil, "a mapping row no event names, before the migration: unknown"},
+		{"2026-11-19T12:00:00Z", "ROWED", nil, "after the migration, before the project's first event since: the value the migration filled, which no event holds: unknown"},
+		{"2026-11-20T12:00:00Z", "ROWED", new("acme/rowed"), "after a project.updated that changed only the gated steps: that event's default_repo"},
+		{"2026-11-19T12:00:00Z", "MOVED", nil, "after the migration, before the project's first change of its default since: unknown"},
+		{"2026-11-20T12:00:00Z", "MOVED", new("acme/new"), "the first change since the migration, at the cut"},
+		{"2026-11-10T00:00:00Z", "CHANGED", nil, "no mapping, before the migration: null"},
+		{"2026-11-19T12:00:00Z", "CHANGED", nil, "after the migration, before the first change: null"},
 		{"2026-11-20T12:00:00Z", "CHANGED", new("acme/set"), "the newest change at the cut"},
 		{"2026-11-22T00:00:00Z", "CHANGED", nil, "a change that leaves default_repo out clears it"},
 	} {

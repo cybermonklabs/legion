@@ -118,7 +118,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 		brokerURL: strings.TrimSuffix(brokerURL, "/"),
 		account:   account,
 		projects:  projects,
-		client:    &http.Client{Timeout: edgeRepositoryReadTimeout},
+		client:    &http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)},
 		now:       time.Now,
 		withheld:  withheld,
 		logger:    logger,
@@ -144,7 +144,7 @@ func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the listener's own account: %w", errRepositoriesUnknown, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, edgeRepositoryReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sendRequestBound(edgeRepositoryReadTimeout))
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, e.brokerURL+edgeRepositoriesPath+"?project="+url.QueryEscape(project), nil)
 	if err != nil {

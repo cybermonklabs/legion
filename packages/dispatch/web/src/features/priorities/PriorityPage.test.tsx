@@ -87,6 +87,7 @@ function issue(key: string, advances: string[] = []): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -558,6 +559,8 @@ test("the work under the priority is the issues table, scoped and under its own 
   expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
   expect(listing).toHaveBeenCalledWith({ advances: ["rocq-lean"], open: true });
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // The work table opens with what a reader of one priority's work reads first, so Title, which

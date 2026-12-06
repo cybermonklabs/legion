@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The moment forms of the excerpt backoff's reads are the server's own work, as the forms they
-// stand beside (DriftedExcerpts, NextExcerptRetry) are: the docs piece moves the reference-excerpt
-// reconciliation onto them, and their answer reaches no reader. Their reasons are named here, beside their rows, as
+// The moment forms of the excerpt backoff's reads are the server's own work, as the form they
+// stand beside (NextExcerptRetry) is: the reference-excerpt reconciliation reads them, and their
+// answer reaches no reader. Their reasons are named here, beside their rows, as
 // visibility_census_seed_test.go sets the census's seed from a file of its own.
 func init() {
 	readsWithoutAViewer["DriftedExcerptsAt"] = serverWork
@@ -101,15 +101,14 @@ func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 	}
 }
 
-// With no moment (nil), the forms judge and measure a backoff by the database's own now(), as the
-// reconciliation will once the docs piece moves it onto them, and answer what main's forms answer
-// on the same rows. No clock is read: a deferral stamped a century and more ahead (2200, inside the
-// 292 years a time.Duration can hold, which the wait is read into) is not yet due whenever the row
-// runs, and one stamped decades past (2000) is long due. Held back, nothing is
-// listed and a retry is owed with a wait still to come; due again, the document is listed, backed
-// off, and the owed retry's wait is already spent. At each stage DriftedExcerptsAt(nil) lists what
-// DriftedExcerpts lists, and NextExcerptRetryAt at a moment is NextExcerptRetry's time less that
-// moment, which holds the two copies of each query equal while both stand.
+// With no moment (nil), the forms judge and measure a backoff by the database's own now(), the
+// clock the reconciliation stamps and judges every retry by in production. No clock is read: a
+// deferral stamped a century and more ahead (2200, inside the 292 years a time.Duration can hold,
+// which the wait is read into) is not yet due whenever the row runs, and one stamped decades past
+// (2000) is long due. Held back, nothing is listed and a retry is owed with a wait still to come;
+// due again, the document is listed, backed off, and the owed retry's wait is already spent. At
+// each stage NextExcerptRetryAt at a moment is NextExcerptRetry's time less that moment, which
+// holds the two copies of the next retry's query equal while both stand.
 func TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -138,13 +137,6 @@ func TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock(t *testing.T) {
 		if !stage.heldBack && (len(drifted) != 1 || drifted[0] != backedOff) {
 			t.Fatalf("%s: the drift at the database's now() = %#v; want the document, backed off", stage.name, drifted)
 		}
-		mains, err := DriftedExcerpts(ctx, database.Pool, 20)
-		if err != nil {
-			t.Fatalf("%s: main's drift: %v", stage.name, err)
-		}
-		if !slices.Equal(drifted, mains) {
-			t.Fatalf("%s: the drift with no moment = %#v, main's form = %#v; want the same", stage.name, drifted, mains)
-		}
 		wait, owed, err := NextExcerptRetryAt(ctx, database.Pool, nil)
 		if err != nil || !owed {
 			t.Fatalf("%s: the next retry at the database's now() = %v (owed %t), %v; want one owed", stage.name, wait, owed, err)
@@ -166,9 +158,9 @@ func TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock(t *testing.T) {
 	}
 }
 
-// With sequential scans priced out, the drift query of the moment form (driftedExcerptsAtQuery)
-// must still have a plan, and it must read refs through refs_excerpt_drift alone, as
-// driftedExcerptsQuery's own does (TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce).
+// With sequential scans priced out, the drift query (driftedExcerptsAtQuery), the one the
+// reconciliation lists owed documents by, must still have a plan, and it must read refs through
+// refs_excerpt_drift alone, never every document's mentions.
 // The query's parameters are the limit ($1) and the moment a backoff is judged at ($2, a
 // timestamptz), written into the query's text ($1 as 20, $2 as now()) so EXPLAIN can plan it.
 func TestTheDriftQueryAtAMomentReadsRefsThroughTheDriftIndexAlone(t *testing.T) {

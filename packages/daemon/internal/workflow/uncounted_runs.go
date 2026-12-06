@@ -63,7 +63,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if !open {
 			continue
 		}
-		agent, startedAt, err := e.upgradedStart(ctx, tx, issue, step.at)
+		agent, startedAt, err := e.upgradedStart(ctx, tx, issue, w, step.at)
 		if err != nil {
 			return 0, err
 		}

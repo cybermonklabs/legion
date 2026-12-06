@@ -196,7 +196,7 @@ fake_cache "$fake"
 c=$fake/cache
 printf 'object' >"$c/ab/ab$(hexid 7 | cut -c3-)-d"
 PATH=$fake/bin:$PATH run begin "$fake/state"
-printf 'compiled' >"$c/cd/cd$(hexid 8 | cut -c3-)-d" # the build writes one entry and reads none
+printf 'compiled' >"$c/cd/cd$(hexid 8 | cut -c3-)-d"
 PATH=$fake/bin:$PATH run end "$fake/state"
 check "end exits 0" "$(is "$status" 0)"
 check "warns that the build marked none of the restored entries" \

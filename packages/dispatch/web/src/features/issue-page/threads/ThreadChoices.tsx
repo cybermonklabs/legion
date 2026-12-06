@@ -1,13 +1,7 @@
 import type { ReactNode } from "react";
 
-import {
-  focusVisibleRing,
-  pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
-  pageMutedText,
-  pagePaperBg,
-} from "../../../theme/classes";
+import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../../theme/classes";
+import { focusVisibleRing, pageInkFill, pageMutedText } from "../../../theme/shell-classes";
 import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 

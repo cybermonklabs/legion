@@ -152,8 +152,8 @@ export class Services {
   }
 
   /** A Dispatch-shaped frame naming `messageId` at attempt 1 as alice's steer on no issue,
-   *  carrying `body`: what any holder of the listener token can write
-   *  (dispatch-user-turns.sh's forged_frame), sent to the session the listener lists. */
+   *  carrying `body`: what any holder of the listener token can write, sent to the session the
+   *  listener lists. */
   async forgeDispatchFrame(
     session: string,
     messageId: string,

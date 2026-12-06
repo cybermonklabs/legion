@@ -551,6 +551,7 @@ func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []
 // and a project's slug, which never reached an issue's document of the project, matches none
 // there under issue=none either.
 func TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	get := func(t *testing.T, target string) []byte {
 		t.Helper()
@@ -710,6 +711,7 @@ func newestVersionFactsOf(t *testing.T, row map[string]json.RawMessage) newestVe
 // direction=out) answer alike. The upload of a version answers the row counting the version it
 // wrote, and a reference closure's member the facts the list answers of it.
 func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -883,6 +885,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 // rows as its limit takes, total the whole count, and each row carries the member only where the
 // query names it, a handoff's body the one recorded.
 func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -988,6 +991,7 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 // version is written it leaves the artifact's row with no actor for its author, which no read the
 // upload makes before its answer decodes, as the /api/v1 upload, which reads nothing back, shows.
 func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")

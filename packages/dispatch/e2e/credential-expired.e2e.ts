@@ -108,12 +108,14 @@ const expiredLogin = expiredMachineLogin(
     identifiers: ["worker-9.example.com"],
     kind: "launcher_credential",
     lifetime_seconds: 900,
+    machine_account: null,
     reason: "",
     record_id: expiredMachineRecordID,
     requested_at: askedAt,
     rules_version: "v3",
     service: null,
     session: { enrollment: null, request: null },
+    thumbprint: null,
   },
   deadline
 );

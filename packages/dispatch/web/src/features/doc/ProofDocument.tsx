@@ -1,4 +1,5 @@
-import { decodeBlockId, isIdPrefix } from "@legion/contracts";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -18,28 +19,25 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
+import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
+import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
-  badgeMed,
   dangerText,
   linkHoverText,
   linkText,
-  pageFailedText,
   pageInkText,
-  pageLabelChip,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
@@ -50,17 +48,14 @@ import {
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { watchPicturePath } from "../refs/reference-target";
-import {
-  buildDispatchReference,
-  buildIssuePath,
-  buildProjectPath,
-  documentRoute,
-} from "../refs/routes";
+import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -71,7 +66,7 @@ import type { ConnectionState, DocumentConnection } from "./connection";
 import { colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
-import type { EditorHandle, EditorOptions } from "./editor";
+import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
 import type { Highlight } from "./highlight";
 import {
@@ -90,8 +85,21 @@ import { FRAGMENT_NAME } from "./roots";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import type { AskBlockHost } from "./typed-block-drawing";
+import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
+
+/**
+ * The mark the drawn document carries once its editor has built every one of its blocks, which
+ * the `<article>` below stamps.
+ *
+ * The build draws the document a batch of blocks at a time
+ * (`@legion/proof-editor`'s `progressive-build.ts`), so a document already holding blocks says
+ * nothing about a block it has not reached yet. A reader of the drawn document that has to tell
+ * a block this document does not hold from one the build is still on its way to - the Inbox's
+ * column, which falls back where the block it was opened at is not there
+ * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
+ */
+export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same
@@ -114,6 +122,23 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryKey: ["artifact", artifactId, "text"],
     queryFn: () => api.getArtifactText(artifactId),
   });
+
+/** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
+ * with the read the issue page takes them from (`issueAsksQuery`), or, where `issueKey` is null,
+ * the document's own, as a project document's are. A rendered ask block reads who asked from
+ * these, and the server's read of its ask (`servedAskOfBlock`). The issue's read answers rows that
+ * carry more than an ask, so the options take either read's key and fetch and read both as asks
+ * with their display trees (`AskWithTrees`), which the open decision's question draws from. */
+export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
+  const { queryKey, queryFn } =
+    issueKey === null
+      ? {
+          queryKey: ["artifact", artifactId, "asks"],
+          queryFn: () => api.listArtifactAsks(artifactId),
+        }
+      : issueAsksQuery(issueKey);
+  return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
+};
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
@@ -203,11 +228,15 @@ export interface ProofDocumentProps {
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
   onAskAnswered?(askId: string): void;
-  /** Called with this document's live editor as the document makes it, and with `undefined` as
-   *  it tears that editor down: a host that acts on the editor's view itself - a row of an
-   *  issue's outline holds every edit of it to the row's own block (`issue-page/node-caret.ts`) -
-   *  takes it here, in the task the editor is made in, which has drawn the document by then
-   *  where the room already held it. */
+  /** Called with the editor's view as the document constructs it, before its build draws a
+   *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
+   *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
+   *  stands from the first batch the build draws, which takes the reader's edits
+   *  (`@legion/proof-editor`'s `beforeBuild`). */
+  onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
+  /** Called with this document's live editor once its build has drawn the document into it -
+   *  the same view `onEditorConstructed` was given - and with `undefined` as it tears that
+   *  editor down. */
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   /** Called in `pane` only, with the server's reason, when the document cannot be opened: a tree
@@ -268,6 +297,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onUnavailable,
@@ -279,6 +309,9 @@ export function ProofDocument({
 }: ProofDocumentProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
+  // The editor effect's construction, for the close below: the editor from its construction on,
+  // built or still building.
+  const constructionRef = useRef<EditorConstruction | undefined>(undefined);
   // The handle this document's references are drawn through, beside the ref the callbacks reach
   // it by: the titles are a render of their own, so the surface that draws them re-renders with
   // the editor it draws into.
@@ -300,8 +333,10 @@ export function ProofDocument({
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
   activeMarkIdRef.current = activeMarkId;
-  // The host's hold on the editor, read through a ref like the mark above, so a host that
+  // The host's holds on the editor, read through refs like the mark above, so a host that
   // re-renders reopens nothing.
+  const onEditorConstructedRef = useRef(onEditorConstructed);
+  onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -407,16 +442,18 @@ export function ProofDocument({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
   });
+  // When the aside is drawn, leave 3rem for its 2.75rem button and a gap.
+  const hasBlockReferences = blockReferencesQuery.data?.some(
+    (block) => block.references.comments + block.references.asks > 0
+  );
   const versionQuery = useQuery({
     enabled: version !== undefined,
     queryKey: ["artifact", artifact.id, "version", version],
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
-  const asksQuery = useQuery({
-    queryKey: owner.kind === "issue" ? ["asks", owner.key] : ["artifact", artifact.id, "asks"],
-    queryFn: () =>
-      owner.kind === "issue" ? api.listIssueAsks(owner.key) : api.listArtifactAsks(artifact.id),
-  });
+  const asksQuery = useQuery(
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
+  );
   /** Every ask indexed from a typed block of this document, in every state — the rendered blocks
    * read who asked from these, and an answered block still names its asker. */
   const blockAsks = useMemo(
@@ -428,6 +465,32 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
+  const servedAsk = (blockId: string): ServedAsk | undefined =>
+    servedAskOfBlock(
+      asksQuery.data ?? [],
+      liveTextQuery.data,
+      artifact.id,
+      blockId,
+      owner.kind === "issue" ? undefined : owner.project
+    );
+  // The server's read of the ask each mounted block shows, by block id, read once per render for
+  // the cards below and for the editor's refusal of a reading in an open ask, which reads the
+  // answer states at each edit: a ref, so the editor made once reads the latest asks read.
+  const servedAsks = new Map(
+    askBlockHosts.map((host) => {
+      const blockId = String(host.node.attrs.blockId);
+      return [blockId, servedAsk(blockId)] as const;
+    })
+  );
+  const askStates = useRef<ReadonlyMap<string, string>>(new Map());
+  askStates.current = new Map(
+    [...servedAsks].flatMap(([blockId, served]) =>
+      served === undefined
+        ? []
+        : [[blockId, "ask" in served ? served.ask.state : served.rendered.state] as const]
+    )
+  );
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
   // Naming a version is the name dialog's form, which shows a refusal itself; a rebuild shows
   // its own beside its button.
@@ -503,8 +566,11 @@ export function ProofDocument({
     setIsNameDialogOpen(true);
   }, []);
   // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
-  // versions) refresh once it lands, since the server writes the outcome into the block, and a
-  // host that selected the question hears of its answer too.
+  // versions) refresh once it lands, since the server's ask node now holds the outcome the block
+  // shows and the answer writes one version, which changes only the block's server-owned
+  // attributes when the answer is that version's whole change (the server's
+  // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
+  // version), and a host that selected the question hears of its answer too.
   const blockAnswered = useCallback(
     (askId: string) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
@@ -543,11 +609,12 @@ export function ProofDocument({
     [artifact.id, pendingWaiter]
   );
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now and `refocus` once more after the drawing around its
-  // target has settled (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own
-  // blocks, whose hosted cards and pictures draw after it opened and push a target below them
-  // down. The editor's drawn root is what grows, so it is what is watched. One re-run waits at a
-  // time: a newer focus drops an older one's, and so does the editor unbinding.
+  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
+  // drawing around its target, until the reader moves on or the limit passes
+  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
+  // hosted cards and pictures draw after it opened and push a target below them down. The
+  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
+  // newer focus drops an older one's, and so does the editor unbinding.
   const focusInEditor = useCallback((focus: () => void, refocus: () => void = focus) => {
     disposeRefocusRef.current?.();
     focus();
@@ -635,6 +702,7 @@ export function ProofDocument({
     page
       ? [
           {
+            effect: "moves the reader",
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",
@@ -700,6 +768,13 @@ export function ProofDocument({
     let mounted = true;
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
+    // The editor as it is constructed, before its build draws a block, until its teardown: the
+    // handle arrives only after the build's last batch, and the editor is on the screen and takes
+    // edits from its first, so the teardown and an admission reach the editor being built through
+    // this. Its `destroy` and `setAccess` are the bound handle's own.
+    let construction: EditorConstruction | undefined;
+    // Whether the host has this effect's editor: its view as it was constructed, or its handle.
+    let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
@@ -725,18 +800,33 @@ export function ProofDocument({
       setLoadError(error instanceof Error ? error.message : String(error));
     };
     const teardown = () => {
+      const tornDown = editor;
       disposeEditorBindings?.();
-      editor?.destroy();
+      // The construction is the editor, built or still building: destroying it tears a bound
+      // editor down and stops a build still running alike.
+      void construction?.destroy();
       document?.destroy();
-      if (editorRef.current === editor) {
+      if (editorRef.current === tornDown) {
         editorRef.current = undefined;
+      }
+      if (constructionRef.current === construction) {
+        constructionRef.current = undefined;
       }
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
       }
-      setEditorHandle((current) => (current === editor ? undefined : current));
-      if (editor !== undefined) onEditorHandleRef.current?.(undefined);
+      // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
+      // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
+      // torn-down document as completely drawn.
+      if (tornDown !== undefined) {
+        parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+      }
+      // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
+      setEditorHandle((current) => (current === tornDown ? undefined : current));
+      if (handedOver) onEditorHandleRef.current?.(undefined);
+      handedOver = false;
       disposeEditorBindings = undefined;
+      construction = undefined;
       editor = undefined;
       document = undefined;
     };
@@ -903,7 +993,7 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              editor?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
+              construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
             onOutsideSchema: () => {
               if (!mounted) {
@@ -939,15 +1029,18 @@ export function ProofDocument({
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
-                // A pane publishes no presence at all: the reader is skimming a document from a
-                // list, not working in it, and the width rule would read the window rather than
-                // the column and send it.
+                // The rule follows the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the
+                // window's pixels: that query is in rem, so the layout and the rule switch at one
+                // width at any default font size. A pane publishes no presence at all: the reader
+                // is skimming a document from a list, not working in it, and the width rule would
+                // read the window rather than the column and send it.
                 awareness:
                   !page ||
                   (globalThis.document.documentElement.clientWidth > 0 &&
-                    globalThis.document.documentElement.clientWidth < 1280)
+                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
                     ? null
                     : connection.awareness,
+                askStateOf: (blockId) => askStates.current.get(blockId),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onMarkAction: (action) => {
@@ -1014,6 +1107,29 @@ export function ProofDocument({
                 // of the document by it, so the editor refuses one to a block of a type the
                 // pointer's attribute does not allow.
                 documentRef,
+                // The host takes the editor as it is constructed, for this connection alone
+                // while mounted, as the construction and the handle below are.
+                beforeBuild: (view) => {
+                  if (mounted && document === connection) {
+                    handedOver = true;
+                    onEditorConstructedRef.current?.({ view });
+                  }
+                },
+                // A construction handed over for a connection a refusal has since torn down, or
+                // for an unmounted page, belongs to nothing, and its build stops here.
+                onConstructed: (built) => {
+                  if (!mounted || document !== connection) {
+                    void built.destroy();
+                    return;
+                  }
+                  construction = built;
+                  constructionRef.current = built;
+                  // An admission or a close that landed since `createEditor` was called, so the
+                  // editor has the access from its first batch.
+                  built.setAccess(
+                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
+                  );
+                },
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1025,7 +1141,11 @@ export function ProofDocument({
                   }
                   editor = handle;
                   editorRef.current = handle;
+                  // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
+                  // an empty document stays hidden until the host reveals it.
+                  handle.reveal();
                   setEditorHandle(handle);
+                  handedOver = true;
                   onEditorHandleRef.current?.(handle);
                   disposeEditorBindings = bindEditor(handle, connection);
                 })
@@ -1078,7 +1198,7 @@ export function ProofDocument({
   // read-only admission it was given.
   useEffect(() => {
     setQuoteRefusal(undefined);
-    editorRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
+    constructionRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
@@ -1262,7 +1382,8 @@ export function ProofDocument({
       editor already handles keyboard activation of its own links. */}
       <article
         aria-label="Document"
-        className="dispatch-doc relative"
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
@@ -1293,12 +1414,11 @@ export function ProofDocument({
               owner={owner.kind === "document" ? owner : undefined}
               readOnly={blocksReadOnly}
               rowResolution={isClosed}
+              served={servedAsks.get(blockId)}
             />
           );
         })}
-        {blockReferencesQuery.data?.some(
-          (block) => block.references.comments + block.references.asks > 0
-        ) ? (
+        {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
             className="pointer-events-none absolute top-0 right-0 z-10 w-8"
@@ -1366,6 +1486,7 @@ export function ProofDocument({
             highlight={highlight}
             issueKey={artifact.issue_key}
             owner={owner.kind === "document" ? owner : undefined}
+            servedAsk={servedAsk}
             version={version}
           />
         </div>

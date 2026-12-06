@@ -33,6 +33,7 @@ import {
 } from "./inbox-filter";
 import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, test } from "./test";
@@ -1141,7 +1142,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     // socket opened after it names an id far above the log's head.
     let forceGap = false;
     let opens = 0;
-    await page.routeWebSocket(/\/ws\/live$/u, (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
       opens += 1;
       const rewrite = forceGap && opens > 1;
       const server = route.connectToServer();

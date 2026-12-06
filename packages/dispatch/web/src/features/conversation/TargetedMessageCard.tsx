@@ -1,15 +1,17 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  type DeliveryAttemptState,
+} from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, Agent, DeliveryAttemptState, MessageDeliveryMode } from "../../api/types";
+import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   secondaryButtonBorder,
   secondaryButtonText,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";

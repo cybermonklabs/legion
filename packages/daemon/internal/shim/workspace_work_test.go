@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
@@ -211,8 +213,10 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone. Every command is real git or jj under the fixture's isolated
-// home, which the shim under test is given too (workspaceCommand, docs/testing.md).
+// workspace added to that clone, in the directory workspace.Location gives the issue, from whose
+// name the shim reads its issue's own branch (adoptsBranch). Every command is real git or jj under
+// the fixture's isolated home, which the shim under test is given too (workspaceCommand,
+// docs/testing.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
@@ -226,12 +230,16 @@ func newWorkFixture(t *testing.T) *workFixture {
 		}
 	}
 	root := t.TempDir()
+	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), workIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws"),
+		clone: filepath.Join(root, "clone"), ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -255,10 +263,9 @@ func newWorkFixture(t *testing.T) *workFixture {
 	return f
 }
 
-// read is the real shim's answer to one workspace-work frame, asked over the daemon's end of the
-// worker stream, with the shim's environment naming the fixture's workspace. It also holds that Oh
-// My Pi read nothing of the read.
-func (f *workFixture) read() shimwire.WorkspaceWorkResult {
+// ask starts the real shim with its environment naming the fixture's workspace, runs send on the
+// daemon's end of the worker stream, and holds that Oh My Pi read nothing of what send asked.
+func (f *workFixture) ask(frame string, send func(p *peer)) {
 	f.t.Helper()
 	path := socketPath(f.t)
 	daemon := listen(f.t, path)
@@ -269,16 +276,28 @@ func (f *workFixture) read() shimwire.WorkspaceWorkResult {
 	run(f.t, cfg, newClock())
 	p := daemon.accept(f.t)
 	p.open(f.t)
-	p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000})
-	got, ok := p.next(f.t).(shimwire.WorkspaceWorkResult)
-	if !ok || got.ID != "read-1" {
-		f.t.Fatalf("the shim answered %#v, want the result of read-1", got)
-	}
+	send(p)
 	p.send(f.t, shimwire.GetState{ID: "after"})
 	p.next(f.t)
 	if types := frameTypes(child.received(f.t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		f.t.Fatalf("OMP read %v; workspace-work is the shim's own", types)
+		f.t.Fatalf("OMP read %v; %s is the shim's own", types, frame)
 	}
+}
+
+// read is the real shim's answer to one workspace-work frame, asked over the daemon's end of the
+// worker stream, with the shim's environment naming the fixture's workspace. It also holds that Oh
+// My Pi read nothing of the read.
+func (f *workFixture) read() shimwire.WorkspaceWorkResult {
+	f.t.Helper()
+	var got shimwire.WorkspaceWorkResult
+	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
+		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000})
+		var ok bool
+		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != "read-1" {
+			f.t.Fatalf("the shim answered %#v, want the result of read-1", got)
+		}
+	})
 	return got
 }
 

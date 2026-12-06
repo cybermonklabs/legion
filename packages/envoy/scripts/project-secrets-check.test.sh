@@ -484,7 +484,7 @@ case "$url" in
   */v1/secrets/*/reread) ;;
   */v1/grants/*/values)
     [ "$proof" = "proof-for-$url" ] || { echo '{"error":"no proof"}'; exit 0; }
-    echo '{"airlock":{"names":{"PRIV_KEY":{"value":"agent-secrets-placeholder-not-a-secret"}},"proxy_password":"pw-not-a-secret"}}'
+    echo '{"airlock":{"names":{"PRIV_KEY":{"value":"agent-secrets-placeholder-not-a-secret","variables":[]}},"proxy_password":"pw-not-a-secret"}}'
     ;;
   *) echo "fake curl: unexpected $url" >&2; exit 2 ;;
 esac

@@ -84,15 +84,19 @@ type GitHubScope struct {
 
 // Minted is one minted token: the value a release hands over, and when it stops working, zero
 // when the type's upstream does not say. The airlock's proxy mints again five minutes before
-// Expires, so no call starts on a token about to end. LeftOut is, for each account a github-app
-// profile's token was minted for, every entry the cut to what its installation holds left out of
-// the profile's permissions, sorted: "<permission>" for a permission the installation holds none
-// of, and "<permission>:<level>" for one it holds at a lower level, which was asked for in place
-// of the higher one. It is nil when the cut left nothing out, and for every other type.
+// Expires, so no call starts on a token about to end. Accounts is every account a github-app or
+// github-installations profile's token was minted for, lowercased as LeftOut's keys are, sorted
+// and each once; it is nil for every other type. LeftOut is, for each of those accounts, every
+// entry the cut to what its installation holds left out of the profile's permissions, sorted:
+// "<permission>" for a permission the installation holds none of, and "<permission>:<level>" for
+// one it holds at a lower level, which was asked for in place of the higher one. An account whose
+// cut left nothing out is not in it, and it is nil when the cut left nothing out on any account,
+// and for every other type.
 type Minted struct {
-	Value   string
-	Expires time.Time
-	LeftOut map[string][]string
+	Value    string
+	Expires  time.Time
+	Accounts []string
+	LeftOut  map[string][]string
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the
@@ -171,8 +175,8 @@ var ErrMintSeveralInstallations = fmt.Errorf("%w: the profile releases one accou
 // client matches "has no installation on" in those words (packages/daemon's appauth).
 var ErrMintNoInstallation = fmt.Errorf("%w", ErrMintRefused)
 
-// MintErrorClass names the class err wraps, for the broker's log line: "stored-value",
-// "refused", "narrowing", "binding", "upstream", or "unknown" for an error that wraps none.
+// MintErrorClass names the class err wraps, for the broker's log line: "stored-value", "refused",
+// "narrowing", "binding", "upstream", or "unknown" for an error that wraps none.
 func MintErrorClass(err error) string {
 	switch {
 	case errors.Is(err, ErrMintStoredValue):

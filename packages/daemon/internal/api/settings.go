@@ -121,11 +121,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`, a decimal number of hours: how long
-	// the background work a phase worker's own session reports may stand before the daemon names
-	// that worker to its architect, which it does once and with nothing sent. It is in hours,
-	// where the bound above is in minutes, because this bound is hours and the file takes it
-	// that way (config's readHours).
+	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity
+	// report before the daemon notifies the architect, including when it blocks working-copy
+	// adoption. The notice does not release the hold.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -237,8 +235,13 @@ type KubernetesSettings struct {
 	Setup []string `json:"setup"`
 	// TestPostgres is whether every issue pod serves its own PostgreSQL for tests, which every
 	// role of such a pod is told as LEGION_TEST_PG_DSN, so every pod may read it.
-	TestPostgres    bool                    `json:"test_postgres"`
-	RepositoryCache RepositoryCacheSettings `json:"repository_cache"`
+	TestPostgres bool `json:"test_postgres"`
+	// TestPostgresDisk is the size of the test database's own disk, absent while the file sets
+	// none and the cluster stays on the pod's emptyDir. It is no credential, and a role reads it to
+	// know whether a test database it fills counts against its pod's disk limit, so every pod may
+	// read it.
+	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
+	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
 	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
 	// have had no turn in progress and no turn due before the daemon releases it, and how long
 	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
@@ -273,16 +276,19 @@ type SandboxSettings struct {
 }
 
 // MicroVMSettings is `runtime.kubernetes.sandbox.microvm`: the ComputeClass of the microVM pods'
-// nodes, absent in a block no issue pod uses that names none; the microVM issue pods' workspace
-// volume's class, `runtime.kubernetes.storage_class` when the block names none, which the
-// controller's disk is on in either sandbox; whether a microVM issue pod keeps that volume, false
-// when the block names none; and the metadata endpoint's two members, absent while the block names
-// none.
+// nodes, absent in a block no issue pod uses that names none; the RuntimeClass every microVM pod
+// runs under, `microvm` when the block names none; the guest memory in MiB every microVM pod asks
+// Kata for, 256 when the block names none; the microVM issue pods' workspace volume's class,
+// `runtime.kubernetes.storage_class` when the block names none, which the controller's disk is on
+// in either sandbox; whether a microVM issue pod keeps that volume, false when the block names
+// none; and the metadata endpoint's two members, absent while the block names none.
 type MicroVMSettings struct {
-	ComputeClass string            `json:"compute_class,omitempty"`
-	StorageClass string            `json:"storage_class"`
-	KeepVolume   bool              `json:"keep_volume"`
-	Metadata     *MetadataSettings `json:"metadata,omitempty"`
+	ComputeClass  string            `json:"compute_class,omitempty"`
+	RuntimeClass  string            `json:"runtime_class"`
+	DefaultMemory int               `json:"default_memory"`
+	StorageClass  string            `json:"storage_class"`
+	KeepVolume    bool              `json:"keep_volume"`
+	Metadata      *MetadataSettings `json:"metadata,omitempty"`
 }
 
 // MetadataSettings is `runtime.kubernetes.sandbox.microvm.metadata`.
@@ -342,8 +348,7 @@ type TolerationSettings struct {
 }
 
 // PodResourcesSettings is the settled reservations of the two pods the daemon builds: every issue
-// pod's, whose one container runs Legion's six workflow roles and each role of the deployment,
-// and the controller's pod's.
+// pod's, whose one container runs all six workflow roles, and the controller's pod's.
 type PodResourcesSettings struct {
 	Issue      ReservationSettings `json:"issue"`
 	Controller ReservationSettings `json:"controller"`
@@ -564,8 +569,11 @@ type HookSettings struct {
 }
 
 // RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
-// (absent where the file names none), the GitHub App it works as and the path of its prompt file.
-// The words of the prompt are never shown, as a hook's are not (HookSettings).
+// (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
+// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
+// modelArgument refuses), the GitHub App it names and
+// the path of its prompt file. The words of the prompt are never shown, as a hook's are not
+// (HookSettings).
 type RoleSettings struct {
 	Name       string `json:"name"`
 	Type       string `json:"type"`
@@ -679,7 +687,7 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for _, role := range cfg.Roles {
 		settings.Roles = append(settings.Roles, RoleSettings{
-			Name: string(role.Name), Type: string(role.Type), Model: role.Model, GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
+			Name: string(role.Name), Type: string(role.Type), Model: role.ModelShown(), GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
 		})
 	}
 	for _, roleType := range cfg.RoleTypes {
@@ -755,9 +763,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore: string(block.SessionStore.Kind),
-		Setup:        stringsOf(block.Setup),
-		TestPostgres: block.TestPostgres,
+		SessionStore:     string(block.SessionStore.Kind),
+		Setup:            stringsOf(block.Setup),
+		TestPostgres:     block.TestPostgres,
+		TestPostgresDisk: block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
@@ -795,7 +804,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy)}
 	}
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
-		settings.Sandbox.MicroVM = &MicroVMSettings{ComputeClass: microVM.ComputeClass, StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume}
+		settings.Sandbox.MicroVM = &MicroVMSettings{
+			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
+			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume,
+		}
 		if metadata := microVM.Metadata; metadata != nil {
 			settings.Sandbox.MicroVM.Metadata = &MetadataSettings{WorkloadPool: metadata.WorkloadPool, IdentityProvider: metadata.IdentityProvider}
 		}

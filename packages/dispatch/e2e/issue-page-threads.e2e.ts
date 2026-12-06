@@ -15,7 +15,7 @@ import {
   PRESET_NAMES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
@@ -1573,7 +1573,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     await expect(refPicker(page), "@ in New thread's box opens the picker").toHaveCount(0);
 
     // Each box the writing list names under Threads: a covered one writes a comment and carries
-    // the picker, and one that writes a message carries none (R11).
+    // the picker behind every trigger, and one that writes a message carries none (R11).
     const rows = DISPATCH_WRITING_BOXES.filter((row) =>
       row.files.some((file) => file.includes("/features/issue-page/threads/"))
     );
@@ -1608,11 +1608,20 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
         ? scope.locator(row.reach)
         : scope.getByRole("textbox", { exact: true, name: row.reach });
       await expect(reached.first(), `the box ${row.box} is not where its row says`).toBeVisible();
-      await reached.first().fill("@");
-      if (row.covered) {
-        await expect(refPicker(page), `@ in the box ${row.box} opens no picker`).toBeVisible();
-      } else {
-        await expect(refPicker(page), `@ in the box ${row.box} opens the picker`).toHaveCount(0);
+      for (const trigger of ["@", "#", "[["]) {
+        await reached.first().fill(trigger);
+        if (row.covered) {
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens no picker`
+          ).toBeVisible();
+        } else {
+          await nextFrames(page);
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens the picker`
+          ).toHaveCount(0);
+        }
       }
     }
   });

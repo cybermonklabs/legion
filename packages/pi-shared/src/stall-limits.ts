@@ -48,7 +48,7 @@ export interface StallLimitsLog {
 
 export const DEFAULT_STALL_LIMITS: StallLimits = {
   // 5 minutes is one model turn per stalled worker, and it leaves the 60 s idle window a Stage 3
-  // e2e measures to the single `session_stop` continuation reminder.
+  // e2e measured to the single `session_stop` continuation reminder.
   reminderMs: 300_000,
   // 15 minutes is longer than a CI run here, so a worker that said what it waits on is not woken
   // in the middle of the wait.

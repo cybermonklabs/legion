@@ -16,14 +16,8 @@ import { pastePlainText, withHTMLElementGlobal } from "./paste";
 
 test("a refused paste leaves the next paste's text intact instead of poisoning every later one", async () => {
   await withMarksEditor("", async ({ view }) => {
-    // A mark span of a kind this schema has no parser for (only `dispatch: "ask"` matches):
-    // throws inside the clipboard plugin's own `parsePlainText`, uncaught.
     expect(() => pastePlainText(view, 'see <span data-dispatch="bogus">this</span> now')).toThrow();
 
-    // The heal costs no editor feature: the fresh parser built after the throw still handles a
-    // GFM table, a bold span inside a cell, and this library's own `dispatchAsk` span (the only
-    // mark the schema has, needing no backend record to parse) exactly as the first, uncorrupted
-    // parser would have.
     const table =
       '| a | b |\n| --- | --- |\n| **bold** | <span data-dispatch="ask" data-id="a1" data-by="human:alice">q</span> |\n';
     expect(() => withHTMLElementGlobal(() => pastePlainText(view, table))).not.toThrow();
@@ -40,7 +34,6 @@ test("a refused paste leaves the next paste's text intact instead of poisoning e
     expect(types).toContain("strong");
     expect(types).toContain("dispatchAsk");
 
-    // The recovery is permanent, not one-shot: a further ordinary paste still works.
     expect(() => pastePlainText(view, "and another")).not.toThrow();
     expect(view.state.doc.textContent).toContain("and another");
   });

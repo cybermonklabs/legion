@@ -9,20 +9,16 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names but a role's prompt file: a path key (`instructions`,
-// `private_name_rules_file`, `envoy_token_file`, `nats_nkey_seed_file`,
-// `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`, `operator_token_file`,
-// `hooks[].prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
+// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
+// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
+// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
+// `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, the daemon's read of the
-// private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
+// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
+// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
 // at each launch, so an edit of one needs no restart.
-// A role's `prompt_file` (`roles.<name>.prompt_file`) is resolved and kept as a path too, and Load
-// also reads it, refusing one the daemon cannot read; `legion config check` reads it as Load does
-// (CheckRolePrompts), and LoadForValidation, which the commands that only name the daemon run,
-// does not.
 package config
 
 import (
@@ -270,15 +266,9 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is how long the background work a phase worker's own session reports may
-	// stand before the daemon tells that worker's architect of it (`worker_background_hours`,
-	// four hours by default). A worker whose session reports background work running is left
-	// alone by the silence repair above, because a bound cannot tell a worker with a
-	// forty-minute job from one whose job hung; this is the other half of that, and it sends
-	// nothing at all — the daemon names the worker to its architect once and the architect
-	// decides (internal/daemon's tellSilentPhaseWorkers, workflow's workerBackgroundStalled).
-	// The key is a number of hours because that bound is hours, and no deployment may set it at
-	// or under WorkerSilence (checkWorkerBackground).
+	// WorkerBackground is the age that triggers an architect notice for a running activity
+	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
+	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -463,7 +453,7 @@ var tossedKeys = map[string]string{
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
 	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
-	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to the topic of each claim it asks rather than queueing it as a task, and the round ends at its bound whatever the claims answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 }
 
@@ -603,16 +593,8 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys {
+	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
 		return cfg, err
-	}
-	// The daemon's own load reads each role's prompt file, which a check of the file reads too
-	// (CheckRolePrompts) and the commands that only name the daemon do not.
-	if err := CheckRolePrompts(cfg.Roles); err != nil {
-		return Config{}, err
-	}
-	if file.GitHubApps == nil {
-		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {
@@ -712,12 +694,6 @@ func tokenShaped(name string) bool {
 	return redact.TokenShaped(name)
 }
 
-// roleName reports whether role is a role's name a reader takes: a name of the role grammar
-// (claim.IsRole) that holds no token's run (tokenShaped).
-func roleName(role claim.Role) bool {
-	return claim.IsRole(role) && !tokenShaped(string(role))
-}
-
 // keyShapeWords is keyShape as a refusal says it.
 const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
@@ -783,8 +759,8 @@ var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
 // control character goes with them, and its refusal names its key alone. A key whose own grammar
 // a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
 // grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
-// grammar, read only once the file is loaded: a role's `prompt_file` (CheckRolePrompts),
-// `instructions` (readDeploymentInstructions) and a hook's `prompt_file` (ReadHookPrompt).
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions), a
+// hook's `prompt_file` (ReadHookPrompt) and a role's `prompt_file` (ReadRolePrompt).
 func pathShape(path string) bool {
 	return pathWord.MatchString(path) && !tokenShaped(path)
 }

@@ -156,7 +156,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-elan-is-taken-away-before-the-control-installs
       - name: Take elan away, so the control installs rather than finds one
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       - id: mark-base-elan
         name: Mark when the install with nowhere to go for elan began
@@ -253,7 +253,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-elan-install-must-read-the-copy
       - name: Take elan away, so the faulted install must read the copy
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
@@ -403,7 +403,7 @@ jobs:
 
       # Case 9 of 20: elan's primary serves one byte changed, and the copy must stay untried.
       - name: Take elan away for its primary case
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       - name: Corrupt elan for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt elan
@@ -422,7 +422,7 @@ jobs:
       # Case 10 of 20: elan's copy serves one byte changed, after the primary — the real host,
       # which the fault holds — did not serve them at all.
       - name: Take elan away for its second-source case
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       - name: Corrupt elan for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt elan

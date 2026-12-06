@@ -66,9 +66,12 @@ type issueResponse struct {
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
+	ExternalLinks          []IssueLink     `json:"external_links"`
 }
 
-// issue is the response as Issue: Dispatch's issue detail, and the issue its PATCH answers with.
+// issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
+// (IssueRow's GET /api/v2/issues/{key}?exclude=artifacts), as the detail reads IssueRow falls
+// back to answer it, and as Dispatch's PATCH of an issue answers it.
 func (r issueResponse) issue() Issue {
 	return Issue{
 		Key:                    r.Key,
@@ -89,6 +92,7 @@ func (r issueResponse) issue() Issue {
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
+		Links:                  r.ExternalLinks,
 	}
 }
 
@@ -209,6 +213,11 @@ type approvalResponse struct {
 	Seq *int64  `json:"seq"`
 	// By is who gave the review State shows, and is absent where Dispatch names nobody.
 	By *actor `json:"by"`
+	// CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version, each nil
+	// where Dispatch sends none or null: DigestOwed is a pointer so that an absent digest_owed reads
+	// apart from false.
+	CurrentSHA256 *string `json:"current_sha256"`
+	DigestOwed    *bool   `json:"digest_owed"`
 }
 
 // askReadResponse is one ask as GET /api/v1/asks/{id} answers it, its thread left undecoded: the

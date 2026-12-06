@@ -36,8 +36,8 @@ func ownersPlan(issue string, generation uint64, version int, givenBy claim.Toke
 		StepsByDefault: true, State: TaskWaiting,
 	}}
 	steps := []PlanStep{
-		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast", Agent: "implementer"},
-		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
+		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 	}
 	return v, tasks, steps
 }
@@ -104,38 +104,6 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	})
 }
 
-// PlanStepsOf is every plan_steps row of an issue, of every generation, each with the name of its
-// agent, ordered by generation, task and place: what the naming of a version's agents reads before
-// the version is written, so a key keeps the name an earlier generation gave it. Another issue's
-// rows are not among them.
-func TestPlanStepsOfReadsEveryGenerationsStepsWithTheirNames(t *testing.T) {
-	st := migratedStore(t)
-	ctx := context.Background()
-	issue := issueFixture(planIssue)
-	issue.Generation = 2
-	first, firstTasks, firstSteps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
-	second, secondTasks, secondSteps := ownersPlan(planIssue, 2, 1, planOwner, planGivenAt.Add(time.Hour))
-	secondTasks[0].Task = "b"
-	for i := range secondSteps {
-		secondSteps[i].Task = "b"
-	}
-	secondSteps[0].Agent = "implementer-of-b"
-	other, otherTasks, otherSteps := ownersPlan(unrecorded, 2, 1, otherOwner, planGivenAt)
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
-		putPlan(t, tx, second, secondTasks, secondSteps)
-		putPlan(t, tx, first, firstTasks, firstSteps)
-		putPlan(t, tx, other, otherTasks, otherSteps)
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		got, err := NewStore().PlanStepsOf(ctx, tx, planIssue)
-		must(t, err)
-		if want := append(append([]PlanStep{}, firstSteps...), secondSteps...); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the steps of %s = %#v, want every generation's, in order: %#v", planIssue, got, want)
-		}
-	})
-}
-
 // A later version is the plan in force: Plan reads the highest version, the tasks it gives are
 // written over the tasks of the same id, and their steps are the steps it gives, so a step the
 // later version leaves out is gone. The same version given twice is refused, and so is a step of a
@@ -197,9 +165,8 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 // The step a phases row runs is a step of one generation's plan, whose task ids the next
 // generation's plan need not share, so a new generation clears it with the entry's task: the row
 // reads no step until the new generation's own start of the role writes one. Its entry stays, as
-// ClearGeneration keeps each role's highest entry, into which it folds the role's other rows. The
-// row reads its step before the clear, which is the control: a store that never kept the step
-// would read none after it too.
+// ClearGeneration keeps every entry. The row reads its step before the clear, which is the
+// control: a store that never kept the step would read none after it too.
 func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

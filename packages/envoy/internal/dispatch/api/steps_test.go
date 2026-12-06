@@ -713,9 +713,10 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
-// issueRecordWrite is one of the five records of an issue that only a Legion daemon writes: a
-// step, a step's rating, a step's experiment, a plan and the role holders. Each is built with an id
-// of its own, so the write lands as a record of its own and its read finds that record.
+// issueRecordWrite is one of the six records of an issue that only a Legion daemon writes: a
+// step, a step's rating, a step's experiment, a step's commits, a plan and the role holders. Each
+// is built with an id of its own, so the write lands as a record of its own and its read finds
+// that record.
 type issueRecordWrite struct {
 	name string
 	// path is the write's target on issue.
@@ -729,7 +730,7 @@ type issueRecordWrite struct {
 }
 
 func issueRecordWrites() []issueRecordWrite {
-	step, retro, drawn, plan := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	step, retro, drawn, committed, plan := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	holders := []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}
 	return []issueRecordWrite{
 		{
@@ -767,6 +768,19 @@ func issueRecordWrites() []issueRecordWrite {
 				read := stepOf(t, handler, issue, drawn)
 				if read.Experiment == nil || *read.Experiment != "planning" || read.Variant == nil || *read.Variant != "b" {
 					t.Errorf("the run read back is %s, want its variant planning/b", asJSON(t, read))
+				}
+			},
+		},
+		{
+			name: "a step's commits", refusal: apicode.StepWriter.V1Name(),
+			path: func(issue string) string { return "/api/v1/issues/" + issue + "/steps/" + committed + "/commit-set" },
+			body: func(actor map[string]any) map[string]any {
+				return withFields(stepIdentity(actor), map[string]any{"start_commit": headX, "fix_check": "k-ci"})
+			},
+			landed: func(t *testing.T, handler http.Handler, issue string) {
+				t.Helper()
+				if read := stepOf(t, handler, issue, committed); ptrText(read.StartCommit) != headX || ptrText(read.FixCheck) != "k-ci" {
+					t.Errorf("the run read back is %s, want start_commit %s and fix_check k-ci", asJSON(t, read), headX)
 				}
 			},
 		},

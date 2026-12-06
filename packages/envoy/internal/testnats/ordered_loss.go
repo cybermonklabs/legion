@@ -3,7 +3,6 @@
 package testnats
 
 import (
-	"encoding/json"
 	"slices"
 	"strconv"
 	"sync"
@@ -20,9 +19,7 @@ const heartbeatEvery = 500 * time.Millisecond
 
 // ConsumerHold is a consumer HoldConsumerLost deleted and holds lost.
 type ConsumerHold struct {
-	conn    *natsgo.Conn
-	stream  string
-	creates chan *natsgo.Msg
+	creates *ConsumerCreates
 	once    sync.Once
 	stopped chan struct{}
 	done    chan struct{}
@@ -70,26 +67,15 @@ func HoldConsumerLost(t testing.TB, conn *natsgo.Conn, stream, consumer string) 
 		t.Fatalf("the consumer %s on %s has no deliver subject: it is no ordered consumer", consumer, stream)
 	}
 	hold := &ConsumerHold{
-		conn:     conn,
-		stream:   stream,
-		creates:  make(chan *natsgo.Msg, 1024),
 		stopped:  make(chan struct{}),
 		done:     make(chan struct{}),
 		startSeq: info.Delivered.Stream + 1,
 		filter:   info.Config.FilterSubject,
 		filters:  info.Config.FilterSubjects,
 	}
-	// Every consumer create on the stream is a request to the server's JetStream API, which a
-	// subscriber of the API's subject is sent a copy of; nats.go's replacement is one that starts
-	// at the lost consumer's next sequence (resetOrderedConsumer). Subscribed before the delete,
-	// the hold misses none, and a stall of the test leaves them queued on the connection.
-	_, err = conn.ChanSubscribe("$JS.API.CONSUMER.CREATE."+stream+".>", hold.creates)
-	if err != nil {
-		t.Fatalf("follow the consumer creates on %s: %v", stream, err)
-	}
-	if err := conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("follow the consumer creates on %s: %v", stream, err)
-	}
+	// nats.go's replacement is a consumer create that starts at the lost consumer's next sequence
+	// (resetOrderedConsumer). Followed before the delete, the hold misses none.
+	hold.creates = FollowConsumerCreates(t, conn, stream)
 	heartbeat := &natsgo.Msg{
 		Subject: info.Config.DeliverSubject,
 		Header: natsgo.Header{
@@ -140,34 +126,11 @@ func (h *ConsumerHold) Release() {
 // the server sent before its call, so none is left unread.
 func (h *ConsumerHold) Replaced(t testing.TB) bool {
 	t.Helper()
-	// nats.go's flush takes only a context that carries a deadline. Context gives it testDeadline,
-	// and under -timeout 0, where there is none, shows it the farthest deadline, which bounds
-	// nothing a test reaches: the flush ends on the server's answer, or at testDeadline, and decides
-	// nothing a server that answers late would.
-	if err := h.conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("read the consumer creates on %s: %v", h.stream, err)
-	}
-	for {
-		select {
-		case msg := <-h.creates:
-			var request struct {
-				Config struct {
-					DeliverPolicy  string   `json:"deliver_policy"`
-					OptStartSeq    uint64   `json:"opt_start_seq"`
-					FilterSubject  string   `json:"filter_subject"`
-					FilterSubjects []string `json:"filter_subjects"`
-				} `json:"config"`
-			}
-			if err := json.Unmarshal(msg.Data, &request); err != nil {
-				t.Fatalf("read a consumer create on %s (%s): %v", h.stream, msg.Subject, err)
-			}
-			config := request.Config
-			if config.DeliverPolicy == "by_start_sequence" && config.OptStartSeq == h.startSeq &&
-				config.FilterSubject == h.filter && slices.Equal(config.FilterSubjects, h.filters) {
-				h.replaced++
-			}
-		default:
-			return h.replaced > 0
+	for _, create := range h.creates.Take(t) {
+		if create.DeliverPolicy == "by_start_sequence" && create.OptStartSeq == h.startSeq &&
+			create.FilterSubject == h.filter && slices.Equal(create.FilterSubjects, h.filters) {
+			h.replaced++
 		}
 	}
+	return h.replaced > 0
 }

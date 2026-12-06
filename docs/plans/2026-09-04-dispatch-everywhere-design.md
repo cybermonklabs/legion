@@ -25,7 +25,9 @@ session) but today it is Legion-shaped and half-broken:
   `pull_request_review`). Every other repo is deaf.
 - The running container carries `legion-implementer`'s OAuth client, not the dispatch App's.
 
-## Decisions (settled with Sami)
+## Decisions
+
+[PR #777](https://github.com/cybermonklabs/legion/pull/777) records the tool contract and session provenance that shipped.
 
 - **Explicit only.** Agents call `dispatch` when appropriate; the built-in `ask` is not
   mirrored or replaced. Agents that know the tool exists use it.

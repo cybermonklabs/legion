@@ -211,7 +211,7 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			t.Fatalf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }

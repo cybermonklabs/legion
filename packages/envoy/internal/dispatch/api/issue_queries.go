@@ -120,6 +120,11 @@ var (
 // production's counts of 2026-11-28 (2,060 rows, a walk of 6,478; build Job
 // infra-5609-r4-cuts-2b-6vfbd).
 //
+// The components terms the listing reads sort and group their issue keys in byte order, where every
+// other statement's sort them under the database's collation: the two forms answer the same, and
+// the byte order is cheaper over a list's many keys and dearer for one issue
+// (issueComponentsTermsWith).
+//
 // readAdvances false is the one listing text that answers no `advances` relation: it leaves out
 // the relation read (the reading of the log for every issue of the rows' chains) and the columns'
 // join, and keeps `subjects_chain`, which the components, repository and priority terms read too.
@@ -152,7 +157,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		parameter++
 	}
 	const chain = "subjects_chain"
-	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, issueAdvancesLive, issueComponentsTermsOn, issueListFiltered
+	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, prioritystore.AdvancesLiveJoin, issueComponentsTermsOn, issueListFiltered
 	if atCut {
 		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
 		live, componentsOn, filtered = issueAdvancesLiveAtCut, issueComponentsTermsAtCutOn, issueListFilteredAtCut
@@ -229,7 +234,7 @@ func issueListFilteredAtCut(filters, columns, pinnedJoin string) string {
 // `filtered` once and reads them there (issueSummaryQuery), so a column the select or the walk
 // comes to read is added here, or the unpaged text fails to prepare.
 const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
 
 // issueListFilters are the eleven filters a listing request carries, written as sixteen
@@ -399,19 +404,15 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // left to the default collation an order that weighs punctuation last (glibc's en_US, which a
 // deployment's database was created with) answers `cicd` before `ci-fixes` where Go puts
 // `ci-fixes` first, and the merge then lists an id the issue holds both ways twice.
-var issueAdvancesTerms = issueAdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLive)
+var issueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
 
 // issueAdvancesTermsAtCut are issueAdvancesTerms for a read at a cut (asof): the priority of a
 // relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the statement
 // defines before these terms.
-var issueAdvancesTermsAtCut = issueAdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
 
-// issueAdvancesLive and issueAdvancesLiveAtCut are the two joins issueAdvancesTermsJoining takes
-// as live: of the priority a relation names (cu.to_id) to the priority live now, or to the one
-// live at the cut.
-var issueAdvancesLive = `priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = cu.to_id
-			and live.state = '` + prioritystore.StateLive + `'`
-
+// issueAdvancesLiveAtCut joins the priority a relation names (cu.to_id) to the one live at the
+// cut, in place of prioritystore.AdvancesLiveJoin.
 const issueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
 
 // issueAdvancesWalk is advances_chain as a walk of its own, which the issue read and the
@@ -425,58 +426,12 @@ var issueAdvancesWalk = `advances_chain as (
 		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
 	)`
 
-// issueAdvancesChainOf is advances_chain read from chain, a refs.IssueChainTerm the statement
-// defines before it that climbs every link, rather than walked: each of its rows, with the
-// issue's key as issue_key, which are the rows issueAdvancesWalk makes for every subject and
-// parent an issue carries. The walk also keeps a key no issue carries, since it reads no row for
-// a subject and none for a parent before it steps to it, and chain, which reads both, does not:
-// the listing's subjects are its rows' keys, but for the null key `listed` names beside an empty
-// filtered set, which no row joins, and the issues table's foreign key on parent_key refuses a
-// parent no issue carries. The term is not materialized: the two terms that read it each scan
-// chain, so its rows are not copied into a store of their own first.
-//
-// Its start, the subject's key, is in collation "C". `advances` groups by it with ordered
-// aggregates, so its rows are sorted by subject and id, and under the database's collation (glibc
-// en_US on a deployment) each comparison of two subjects' keys is a strcoll call, where in "C" it
-// is a comparison of bytes: production's 5,715 rows of a priority's whole list sorted in about
-// 27 ms. The groups are the same, since en_US is deterministic and so holds two keys equal exactly
-// when their bytes are; the listing joins the answer back to its rows in the same collation
-// (issueListAdvancesJoin), because Postgres compares no two texts of different implicit
-// collations.
-func issueAdvancesChainOf(chain string) string {
-	return `advances_chain as not materialized (
-		select c.start collate "C" as start, c.key as issue_key, c.depth
-		from ` + chain + ` c
-	)`
-}
-
 // issueAdvancesTermsOn are issueAdvancesTerms over chain, the name of a refs.IssueChainTerm the
 // statement defines before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing
-// reads its rows' relations so (issueSummaryQuery), with live, the join issueAdvancesTermsJoining
-// takes.
+// reads its rows' relations so (issueSummaryQuery), with live, the join
+// prioritystore.AdvancesTermsJoining takes.
 func issueAdvancesTermsOn(chain, live string) string {
-	return issueAdvancesTermsJoining(issueAdvancesChainOf(chain), live)
-}
-
-// issueAdvancesTermsJoining writes issueAdvancesTerms over chain, the term advances_chain
-// (issueAdvancesWalk, or issueAdvancesChainOf a walk the statement shares), with live, the join
-// of the priority that a relation names (cu.to_id) to a live priority, aliased live
-// (issueAdvancesLive, issueAdvancesLiveAtCut).
-func issueAdvancesTermsJoining(chain, live string) string {
-	return chain + `, advances_current as (
-		` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
-	), advances as (
-		select c.start as issue_key,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
-		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
-		from advances_chain c
-		left join advances_current cu on cu.from_id = c.issue_key
-		left join ` + live + `
-		group by c.start
-	)`
+	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
 }
 
 // prioritiesLiveAtCutTerm is the term priorities_live_at_cut: each priority that was live at the
@@ -500,8 +455,8 @@ const prioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 // issueListAdvancesJoin is issueAdvancesJoin for the listing, whose `advances` answers its keys in
-// collation "C" (issueAdvancesChainOf): the row's key is compared in the same collation, which
-// holds the same keys equal.
+// collation "C" (prioritystore.AdvancesChainOf): the row's key is compared in the same
+// collation, which holds the same keys equal.
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 
 // issueAdvancesFilterTerms answer the listing's `advances` query keys, as terms computed once
@@ -656,6 +611,7 @@ func issueSummaryColumns(advances string) string {
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
 	       ` + refs.IssueRepoColumns + `,
+	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at`
 }
 
@@ -1218,7 +1174,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
 // resolve turns the scanned row into the summary the response carries, refusing an issue whose
@@ -1422,24 +1378,28 @@ type issuePullRequest struct {
 	URL string `json:"url"`
 }
 
-// issueReadParts are the parts of an issue's read beyond its row, its progress, its external
-// links and its artifacts: GET /api/v1/issues/{key} reads every one of them
-// (everyIssueReadPart), and GET /api/v2/issues/{key} only those its include= names (the route
-// map's J3). pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
-// issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
+// issueReadParts are the parts of an issue's read beyond its row, its progress and its external
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), and GET
+// /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
+// its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
+// one batch of the row's statement and its external links', the two statements PATCH's answer
+// runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
+// getIssueV2 does not name it, since issueReadV2 carries no pull request
+// (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
-	blocks: true, openAsks: true, children: true, commentCount: true, designGates: true, referencedByCount: true,
-	pullRequest: true,
+	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
+	referencedByCount: true, pullRequest: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
-// progress, its artifacts with every version, review and approval request, and each part parts
-// named; a part it did not name is left at its zero value.
+// progress, and each part parts named, its artifacts with every version, review and approval
+// request among them; a part it did not name is left at its zero value, so a read that names no
+// artifacts holds none.
 type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
@@ -1491,9 +1451,12 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	return read, nil
 }
 
-// readIssueParts is the database work of an issue's read, both versions': its two batches, the
-// first queuing the parts that name the issue's key alone, the second what only the first's
-// answers name, each read as who may see it. A key no issue carries answers pgx.ErrNoRows.
+// readIssueParts is the database work of an issue's read, both versions': its two batches, each
+// read as who may see it. The first queues the row, its external links and each part parts names
+// that the issue's key alone addresses; the second, what only the first's answers name. The
+// issue's artifacts are read only where parts names them, so a read that names neither the
+// artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
+// carries answers pgx.ErrNoRows.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1520,11 +1483,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.blocks)
 		})
 	}
-	first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
-		scanned, err := collectArtifacts(rows)
-		read.artifacts = scanned
-		return err
-	})
+	if parts.artifacts {
+		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
+			scanned, err := collectArtifacts(rows)
+			read.artifacts = scanned
+			return err
+		})
+	}
 	if parts.openAsks {
 		first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
@@ -1568,7 +1533,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.referencedByCount && !atCut {
-		if err := refs.QueueBacklinkCounts(first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
 	}
@@ -1725,7 +1690,7 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
 		from issues i
 		` + issueProgressLateral + `
 		` + issueAdvancesJoin + `
@@ -1758,7 +1723,7 @@ const issueCommentCountStatement = `select count(*) from comments where issue_ke
 // merged last by merged_at, with rows that have no merged_at after all rows that have one and the
 // higher number first on a tie, else the closed one with the highest number. This is the order
 // delivery.NewestPullRequestHead takes for open and merged rows, with the merged order written as
-// newestMergeFirst in delivery/merge_holds.go, so the header and the results read name the same
+// newestMergeFirst in delivery/merges.go, so the header and the results read name the same
 // pull request. An edit of a pull request that merged earlier moves its event_at past a later
 // merge, so event_at is not used. Open and closed rows order by number alone: upsertHeadRow writes
 // merged_at only for merged rows.
@@ -1813,6 +1778,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
+	targets = append(targets, &issue.DueDate)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

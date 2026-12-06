@@ -381,12 +381,13 @@ export async function openView(page: Page): Promise<Locator> {
   return menu;
 }
 
+/** One choice of one section of the open **View** menu, read through the section's fieldset. */
+export function viewChoice(menu: Locator, section: string, value: string): Locator {
+  return menu.getByRole("group", { name: section }).locator(`[data-inbox-view-choice="${value}"]`);
+}
+
 /** Picks one choice of one **View** section; the sections share value words, so each is read
  *  through its own fieldset. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  const menu = await openView(page);
-  await menu
-    .getByRole("group", { name: section })
-    .locator(`[data-inbox-view-choice="${value}"]`)
-    .click();
+  await viewChoice(await openView(page), section, value).click();
 }

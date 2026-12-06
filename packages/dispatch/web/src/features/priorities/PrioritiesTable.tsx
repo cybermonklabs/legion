@@ -10,7 +10,7 @@ import {
 import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
-import { textMutedOnSurfaceMuted } from "../../theme/classes";
+import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";

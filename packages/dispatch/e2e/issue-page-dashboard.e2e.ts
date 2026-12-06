@@ -73,7 +73,7 @@ import {
   type Preset,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { getComment, getIssue } from "./api";
 import {

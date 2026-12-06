@@ -11,10 +11,9 @@ import type {
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { carriedBlocks, type FollowedBlocks } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
-import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./composer-words";
+import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
 /** A send's own copy of the draft, taken when it starts: what the request is built from, and
  *  what a refusal hands back. Who it addresses is in its text, written there as a reference
@@ -425,22 +424,6 @@ function attempt(
   return owner.kind === "issue"
     ? api.createComment(owner.issueKey, input, bounds)
     : api.createArtifactComment(owner.artifactId, input, bounds);
-}
-
-/** The block ids an edit's save carries, given `followed`, the comment's blocks as the editor
- *  followed them, and `body`, the text the save sends: the revision the blocks route answered,
- *  and where each carried id starts in `body` once trimmed. None when the blocks route never
- *  answered, or when the spans are no longer offsets into `body`; the server then matches blocks
- *  by their text.
- *  The one place they are worked out, so a send kept across a reload carries exactly what its
- *  first attempt did (`held-sends.ts`) and Dispatch reads one body under that send's key. */
-export function carriedIdsOf(
-  followed: FollowedBlocks | undefined,
-  body: string
-): CarriedBlockIds | undefined {
-  if (followed === undefined) return undefined;
-  const carried = carriedBlocks(followed.spans, followed.value, body.trim());
-  return carried === undefined ? undefined : { base_revision: followed.revision, blocks: carried };
 }
 
 /**

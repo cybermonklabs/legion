@@ -17,8 +17,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`); list a new scope in `ShortcutHelp.tsx`'s `SCOPE_ORDER` and `SCOPE_LABELS`, or `?` drops it.
 
-- Colour: import a composite from `theme/classes.ts`; a new pair is a new static composite there.
-
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
 
 - One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.

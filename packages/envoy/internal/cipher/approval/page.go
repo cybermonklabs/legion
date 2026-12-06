@@ -390,11 +390,11 @@ const (
 // asks to sign in as someone else (switching) is sent to sign in, naming no login_hint: the
 // record that would name one is not read. The person's kind is read as the decision reads it
 // (requests.Machine.DecidesSecrets), so a page that shows a request offers a decision that reads
-// the same answer while it is young, and within projectaccess.RelayedReadBound, so a Dispatch that
-// does not answer leaves the person waiting no longer than a route Dispatch relays: one call to
-// Dispatch may take longer.
+// the same answer while it is young, and within projectaccess.RelayedReadBound on the page's clock
+// (pageClock), so a Dispatch that does not answer leaves the person waiting no longer than a route
+// Dispatch relays: one call to Dispatch may take longer.
 func (p *Page) mayShowRecords(w http.ResponseWriter, r *http.Request, sess Session, id string, switching bool) bool {
-	read, cancel := context.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
+	read, cancel := p.pageClock().WithTimeout(r.Context(), projectaccess.RelayedReadBound)
 	decides, err := p.cfg.Machine.DecidesSecrets(read, sess.Login)
 	cancel()
 	if err == nil && decides {
@@ -421,10 +421,10 @@ func (p *Page) mayShowRecords(w http.ResponseWriter, r *http.Request, sess Sessi
 
 // restrictedDecider reports whether Dispatch calls login, the page's signed-in person, a
 // restricted member, read as mayShowRecords reads it (requests.Machine.DecidesSecrets, within
-// projectaccess.RelayedReadBound). A read that fails reports false: the decision asks again, and
-// refuses what it cannot check.
+// projectaccess.RelayedReadBound on the page's clock). A read that fails reports false: the
+// decision asks again, and refuses what it cannot check.
 func (p *Page) restrictedDecider(ctx context.Context, login string) bool {
-	read, cancel := context.WithTimeout(ctx, projectaccess.RelayedReadBound)
+	read, cancel := p.pageClock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	decides, err := p.cfg.Machine.DecidesSecrets(read, login)
 	return err == nil && !decides

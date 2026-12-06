@@ -529,6 +529,59 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     });
   });
 
+  // `issueCommand` reads the create's `due_date` to say a day was not saved, and
+  // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
+  // answers none, and that answer is still the call's: the command says itself what it means. A
+  // due date in a form no Dispatch answers is no answer of the call's.
+  test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
+    for (const method of ["issue", "updateIssue"] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const [answer] = row === undefined ? [] : answersOf(row.route);
+      if (row === undefined || answer === undefined) {
+        throw new Error(`the table drives no ${method}`);
+      }
+      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
+        string,
+        unknown
+      >;
+      const day = "2026-12-03";
+      for (const [reading, body, expected] of [
+        ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
+        ["null", { ...withoutDueDate, due_date: null }, { answered: true, due_date: null }],
+        [
+          "no due_date, as a Dispatch older than due dates answers",
+          withoutDueDate,
+          { answered: true },
+        ],
+        [
+          "a number",
+          { ...withoutDueDate, due_date: 20261203 },
+          { answered: false, landed: DISPATCH_ANSWER_LOST },
+        ],
+      ] as const) {
+        const got = await outcome(
+          row,
+          answer.status,
+          "application/json",
+          JSON.stringify(body),
+          "this"
+        );
+        const answered = got.answered as Record<string, unknown> | undefined;
+        expect(
+          {
+            answered: answered !== undefined,
+            ...(answered !== undefined && "due_date" in answered
+              ? { due_date: answered.due_date }
+              : {}),
+            ...(got.landed === undefined ? {} : { landed: got.landed }),
+            ...(got.thrown === undefined ? {} : { thrown: got.thrown }),
+          },
+          `${method}, answered with ${reading}`
+        ).toEqual(expected);
+      }
+    }
+  });
+
   for (const row of CASES) {
     const label = `${row.method} (${row.route}${row.variant === undefined ? "" : `, ${row.variant}`})`;
     const [verb, template] = row.route.split(" ") as [string, string];

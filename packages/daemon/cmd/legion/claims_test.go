@@ -262,10 +262,7 @@ func (d *recordingDaemon) requests() []seenRequest {
 
 // operatorDaemon is the daemon's HTTP surface as `legion claims` reaches it: the real
 // api.NewServer over real claim machines and a fake runtime, on a loopback port, with every
-// request that reached it recorded. Its record is a migrated database of its own that holds no
-// issue, as a real daemon's holds none of an operator's tree: the spawn and the controller's
-// recoveries read the worker on a role's step from it (api's workerToken), and refuse on a daemon
-// with no record.
+// request that reached it recorded.
 type operatorDaemon struct {
 	*recordingDaemon
 	t               *testing.T
@@ -292,6 +289,8 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
+	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
+	// role's step (api's workerToken) before it reaches a claim machine.
 	records := testpg.CloneStore(t, "legion_cmd_claims")
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -960,7 +959,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not a role`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
 		},
 		{
 			name: "a bearer the daemon does not hold",
@@ -1034,7 +1033,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	token := writeFile(t, "operator-token", claimsOperatorToken)
 	for _, sub := range []struct {
 		name  string
-		flags [][2]string // every required flag, with a valid value
+		flags [][2]string
 	}{
 		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
 		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},
@@ -1243,43 +1242,6 @@ func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing
 			claim: api.OperatorClaim{Token: "legion-legion-legion-210-reviewer", Role: "reviewer", Issue: "LEGION-210",
 				State: "failed", Generation: 2, PluginContract: api.DaemonAPIVersion()},
 			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed - 2 " + thisBinarysContract + " - - - -\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var out bytes.Buffer
-			writeClaimLine(&out, tc.claim)
-			if out.String() != tc.want {
-				t.Fatalf("claim line = %q, want %q", out.String(), tc.want)
-			}
-		})
-	}
-}
-
-// A claim whose refused launch's fact the store has not taken (api.OperatorClaim.UnrecordedRefusal)
-// prints the cause word `refusal-unrecorded` beside its state, where a claim with no failure record
-// prints `-`: the daemon tries such a fact again for as long as it fails, and nothing else on the
-// listing says that the claim waits on a fact the store does not take. A claim that failed prints
-// the cause it failed with instead, which is why it runs nothing; `--json` carries both.
-func TestClaimLineNamesARefusalTheStoreHasNotRecorded(t *testing.T) {
-	t.Parallel()
-	unrecorded := &api.UnrecordedRefusalView{Since: time.Date(2026, 11, 23, 17, 0, 0, 0, time.UTC), Attempts: 4, Error: "the database did not answer"}
-	for _, tc := range []struct {
-		name  string
-		claim api.OperatorClaim
-		want  string
-	}{
-		{
-			name: "suspended for its pod",
-			claim: api.OperatorClaim{Token: "legion-legion-legion-208-tester", Role: "tester", Issue: "LEGION-208",
-				State: "suspended", SuspendedBy: "daemon", Generation: 2, PluginContract: api.DaemonAPIVersion(), UnrecordedRefusal: unrecorded},
-			want: "legion-legion-legion-208-tester tester LEGION-208 suspended refusal-unrecorded 2 " + thisBinarysContract + " - - - -\n",
-		},
-		{
-			name: "failed",
-			claim: api.OperatorClaim{Token: "legion-legion-legion-208-tester", Role: "tester", Issue: "LEGION-208",
-				State: "failed", Generation: 2, PluginContract: api.DaemonAPIVersion(), UnrecordedRefusal: unrecorded,
-				Failure: &api.ClaimFailureView{Cause: supervise.CauseLaunchRefused, Detail: "launch failures ran out"}},
-			want: "legion-legion-legion-208-tester tester LEGION-208 failed launch_refused 2 " + thisBinarysContract + " - - - -\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

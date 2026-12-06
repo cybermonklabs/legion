@@ -253,6 +253,10 @@ func (s *Server) DropName(name string) {
 // what it held when the CONNECT was answered. An HTTP/2 connection carries many requests at
 // once, each a stream with an authority of its own, and each stream is one call of this
 // function: decided, swapped and forwarded to the CONNECT target as an HTTP/1.1 request is.
+// Its grant reads and its hold check run under one bound taken as its reads start (grantReads),
+// but for the two that come after the proxy has read the command's body or called an upstream,
+// which take one of their own at the read; what it carries to the service, and the watch of that
+// call, run under none.
 func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	info, ok := r.Context().Value(connKey{}).(connInfo)
 	if !ok || info.target == "" {
@@ -286,14 +290,23 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// minutes holds one connection open for as long as it likes. The read is the three
 	// indexed reads AirlockConnection makes and nothing else, which is what its own contract
 	// says it is for - the full release checks are AirlockValues's, once per grant per pod.
-	connection, err := s.grants.AirlockConnection(r.Context(), info.password)
+	// Every grant read below and the hold check run under this one bound (grantReads), but for two
+	// that take a bound of their own from the request's context at the read: the read of a leftover
+	// placeholder's grant (placeholderGrant), which comes after a Limited name's post or an AWS
+	// call's body has been read from the command, and the read of an access token's placeholder
+	// (exchangeToken), which comes after the exchange at the token endpoint. A long upload or a
+	// slow exchange could otherwise leave them this bound already ended, and a false ERROR line.
+	// The call carried to the service, and its watch, keep the request's own context.
+	reads, endReads := s.grantReads(r.Context())
+	defer endReads()
+	connection, err := s.grants.AirlockConnection(reads, info.password)
 	if err != nil {
 		// The one rule for a failed grant read (grantRefusal): the read's own answer about
 		// this grant is 407 in the broker's words, which a command reads from its proxy, and
 		// a read that did not happen is 503 and says nothing of why. The line is logged
 		// against the grant the connection was opened for, which is the only grant this
 		// request has a name for.
-		status, code, why := s.grantRefusal("connection", err)
+		status, code, why := s.grantRefusal(reads, "connection", err)
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
 	}
@@ -304,7 +317,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The person the grant's session acts for, asked of the hold for this request as for the
 	// CONNECT, and before any value is read: a request on a connection opened before Dispatch
 	// held them stops here, the values this pod holds for the grant left unread (holdRefusal).
-	if status, code, why := s.holdRefusal(r.Context(), connection.Operator); status != 0 {
+	if status, code, why := s.holdRefusal(reads, connection.Operator); status != 0 {
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
 	}
@@ -342,11 +355,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The grant and the (name, slot) pair this request is handled for, from the grants as they are
 	// now: a name the operator has withheld since the CONNECT is not among them, and its placeholder
 	// stops at this request while the grant's other names go on.
-	handled, found, err := s.handledFor(r.Context(), rules, connection, request)
+	handled, found, err := s.handledFor(reads, rules, connection, request)
 	if err != nil {
 		// The same rule as the connection read above (grantRefusal): a read of the enrollment's other
 		// grants that did not happen is 503, since nothing says which grant the request is for.
-		status, code, why := s.grantRefusal("enrollment", err)
+		status, code, why := s.grantRefusal(reads, "enrollment", err)
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
 	}
@@ -431,13 +444,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	values, err := s.valuesFor(r.Context(), info.grant)
+	values, err := s.valuesFor(reads, info.grant)
 	if err != nil {
 		// The same rule as the connection read above (grantRefusal), so that one answer does
 		// not say the grant has ended where the other says the broker could not read it: the
 		// full release checks ending a grant is 407, and a read of them that did not happen
 		// is 503 and carries none of its own words, which here would be the store's.
-		status, code, why := s.grantRefusal("values", err)
+		status, code, why := s.grantRefusal(reads, "values", err)
 		s.refuse(w, r, info.callFor(chosen), status, code, why)
 		return
 	}
@@ -939,13 +952,19 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // (connInfo.grant). A read that fails so is the requests package's project check that cannot ask
 // Dispatch, among others, and that is the outage in which only the hold's kept answer and its
 // deadline still say whether the person may be served, so such a read must not skip them.
-func (s *Server) carryRefusal(ctx context.Context, info connInfo, chosen pair) *cutCall {
+//
+// The reads and the hold check of one check run under a bound of their own, taken as the check
+// starts reading (grantReads) from watch, the watch's context, which the call's end cancels: a
+// store that stalls fails that one check with its ERROR line, and the next check reads again.
+func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair) *cutCall {
 	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
 		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
 	}
+	ctx, endCheck := s.grantReads(watch)
+	defer endCheck()
 	grant, err := s.grants.AirlockConnection(ctx, info.password)
 	if err != nil {
-		if cut := s.carryRead("connection", err); cut != nil {
+		if cut := s.carryRead(ctx, "connection", err); cut != nil {
 			return cut
 		}
 		return s.carryHold(ctx, info.grant.Operator)
@@ -955,7 +974,7 @@ func (s *Server) carryRefusal(ctx context.Context, info connInfo, chosen pair) *
 	}
 	if info.handledBy != "" {
 		if grant, err = s.grants.AirlockConnection(ctx, info.handledBy); err != nil {
-			return s.carryRead("connection", err)
+			return s.carryRead(ctx, "connection", err)
 		}
 	}
 	if _, carried := grant.Names[chosen.name]; !carried {
@@ -963,7 +982,7 @@ func (s *Server) carryRefusal(ctx context.Context, info connInfo, chosen pair) *
 	}
 	values, err := s.valuesFor(ctx, grant)
 	if err != nil {
-		return s.carryRead("values", err)
+		return s.carryRead(ctx, "values", err)
 	}
 	secret, carried := values[chosen.name]
 	if !carried {
@@ -988,14 +1007,14 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	case hold.Held, hold.HeldUnkept:
 		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
 	case hold.DeadlinePassed:
-		s.log.Error(holdUnreadable, "person", operator, "error", v.Err)
+		s.logHoldUnread(ctx, operator, v.Err)
 		status, code, words := v.Refusal()
 		return &cutCall{status, code, words}
 	default:
 		// Every other check that decides nothing — Dispatch refusing the broker's own account
 		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
 		// — leaves the call to the reads after it, logged as a read that failed is.
-		s.log.Error(holdUnreadable, "person", operator, "error", v.Err)
+		s.logHoldUnread(ctx, operator, v.Err)
 	}
 	return nil
 }
@@ -1015,10 +1034,10 @@ func noSlotValue(chosen pair) string {
 	return "the broker released no " + chosen.slot + " value for " + chosen.name
 }
 
-// carryRead is what one read of carryRefusal's answers for the call: a refusal of this grant
-// ends it, in the status, code and words every other call of that grant is refused with, and
-// anything else is a read that did not happen, which grantRefusal has logged and which ends
-// nothing.
+// carryRead is what one read of carryRefusal's, made on ctx, answers for the call: a refusal of
+// this grant ends it, in the status, code and words every other call of that grant is refused
+// with, and anything else is a read that did not happen, which grantRefusal has logged and which
+// ends nothing.
 //
 // What tells the two apart is grantRefusal's own answer and not the error, because the two do
 // not always agree: a mint whose upstream could not be asked reaches here as an ErrMintFailed,
@@ -1026,8 +1045,8 @@ func noSlotValue(chosen pair) string {
 // since nothing of it says the grant has ended. Reading the error here would end a WebSocket or
 // a stream a github-app, google-login or azure-login name still carries every time its upstream
 // has a bad minute.
-func (s *Server) carryRead(read string, err error) *cutCall {
-	status, code, why := s.grantRefusal(read, err)
+func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall {
+	status, code, why := s.grantRefusal(ctx, read, err)
 	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden {
 		return &cutCall{status, code, why}
 	}

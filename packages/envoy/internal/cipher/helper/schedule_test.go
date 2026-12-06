@@ -178,6 +178,7 @@ func TestAReLoginAfterALauncherRefusalRetiresTheDroppedCredential(t *testing.T) 
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { cred := b.cred.Load(); return cred != nil && cred.id != dropped })
 	waitFor(t, func() bool {
 		f.mu.Lock()

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -512,6 +513,23 @@ type referenceQuestion struct {
 // refs.ScopeOf reads: a document version, an ask, a comment and an issue message.
 var questionSourceKinds = []string{"artifact", "ask", "comment", "message"}
 
+// sourceQuestionsCacheControl lets a browser answer a repeat of an ask's, a comment's or a
+// message's question map from its own cache for a minute. A page reads a source's map once, when
+// its text mounts, and the document's map (kind=artifact) after that, which an event refreshes
+// and which carries no cache header. A page loaded from an older build reads every source map it
+// holds again on each document version and each ask event anywhere, and this is the one answer of
+// the server that reaches such a page already open: its repeats within the minute stay in the
+// browser. The map depends on who asks -
+// refs.ScopeOf names a document only to a caller who may see it, and refs.QuestionMap leaves out
+// the asks the caller may not see - and a browser keeps an answer by its URL, so the answer also
+// says `Vary: Cookie` (sourceQuestionsVary): a person who signs in after another on the same
+// browser profile reads the map again rather than the other person's.
+const sourceQuestionsCacheControl = "private, max-age=60"
+
+// sourceQuestionsVary is the request header a cached source map is kept under besides its URL:
+// the session cookie that says who asks.
+const sourceQuestionsVary = "Cookie"
+
 // getReferenceQuestions answers the question map a `#id` in one source's text resolves against:
 // refs.ScopeOf for the document that text belongs to, then refs.QuestionMap for that document's
 // question blocks. The page that renders a text reads it once for the whole text, as the
@@ -547,6 +565,10 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
 	if !ok {
 		return
+	}
+	if kind != "artifact" {
+		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -607,7 +629,7 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 // (Horizon.Safe), and a mention above it waits for a later read. A
 // request that ends first answers Await's error.
 func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := context.WithTimeout(ctx, referencesSinceWait)
+	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
 	safe, err := s.horizon().Await(wait)
 	cancel()
 	if err == nil || ctx.Err() != nil {
@@ -1079,12 +1101,15 @@ const referencesClosureBound = 2 * time.Second
 // bound, and at that deadline pgx closes the connection while the server's statement runs on (its
 // default BuildContextWatcherHandler, as outbox/lease.go records). The context, a second past the
 // bound, stays as the last guard, for a wait no statement_timeout covers, such as the begin's. The
-// rollback runs on a context of its own, as the near-copy gate's does (duplicates.go): the read's
-// context has expired exactly when the rollback matters, and pgx answers a rollback on an expired
-// context by destroying the connection instead of returning it to the pool.
+// read's start, what is left of the bound, and the context's bound are all read on the server's
+// clock (s.clock()), so a test whose server runs on a fake that stands still (clocktest.New)
+// names each statement's budget exactly and knows that only a statement_timeout can end the
+// read. The rollback runs on a context of its own, as the near-copy gate's does (duplicates.go):
+// the read's context has expired exactly when the rollback matters, and pgx answers a rollback
+// on an expired context by destroying the connection instead of returning it to the pool.
 func (s *server) boundedClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
-	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, referencesClosureBound+time.Second)
+	started := s.clock().Now()
+	ctx, cancel := s.clock().WithTimeout(ctx, referencesClosureBound+time.Second)
 	defer cancel()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -1095,16 +1120,17 @@ func (s *server) boundedClosure(ctx context.Context, who model.Actor, issueKey s
 		defer cancelRollback()
 		_ = tx.Rollback(rollback)
 	}()
-	return refs.Closure(ctx, closureBudget{tx: tx, started: started}, who, issueKey, s.deps.Origins)
+	return refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started}, who, issueKey, s.deps.Origins)
 }
 
 // closureBudget is boundedClosure's transaction tx as refs.Closure reads it (refs.Queryer). Before
 // each statement it passes on, it gives that statement what is left of referencesClosureBound
-// since started, the start of the read (setStatementBudget), so a statement that waits, on a lock
-// or for the CPU, takes its wait out of the time of every statement after it. It answers the
-// budget's refusal in place of a statement it does not send.
+// since started, the start of the read on clock (setStatementBudget), so a statement that waits,
+// on a lock or for the CPU, takes its wait out of the time of every statement after it. It
+// answers the budget's refusal in place of a statement it does not send.
 type closureBudget struct {
 	tx      pgx.Tx
+	clock   clock.Clock
 	started time.Time
 }
 
@@ -1123,9 +1149,9 @@ func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pg
 }
 
 // spend gives the next statement of the read what is left of referencesClosureBound since
-// started (setStatementBudget).
+// started, read on the budget's clock (setStatementBudget).
 func (b closureBudget) spend(ctx context.Context) error {
-	return setStatementBudget(ctx, b.tx, referencesClosureBound-time.Since(b.started))
+	return setStatementBudget(ctx, b.tx, referencesClosureBound-b.clock.Now().Sub(b.started))
 }
 
 // refusedRow is the row closureBudget answers for a statement it did not send: its Scan answers

@@ -31,8 +31,12 @@ import (
 // (its process's, read once at start) is set back to it, which needs no privilege: an agent that
 // raises its own score in its in-process shell does not stay raised. A process of no role that the
 // classifier does not protect is left as it is. A write that fails is counted, logged once for
-// that process (its pid with its start time) and not tried again for as long as it lives. An
-// external program runs at its parent's score until the next scan, guestInterval at most.
+// that process (its pid with its start time) and not tried again for as long as it lives. A
+// process Oh My Pi starts as a tool process (its bash tool's external programs, the eval kernels,
+// `direnv`) writes 1000 into its own oom_score_adj as it starts from Oh My Pi
+// 18.18.6-sami.20261128-225428 on (`packages/utils/src/oom-score.ts` there), so the scan finds it
+// raised already; any other external program runs at its parent's score until the next scan,
+// guestInterval at most.
 //
 // The kills. The kernel counts each process it kills in the cgroup's oom_kill (memory.events in v2,
 // memory.oom_control in v1), and a killed grandchild's exit goes to its parent, not to the
@@ -81,9 +85,11 @@ import (
 // leaves as well.
 //
 // A role's session ends with a SIGKILL its role-init sends: once the role's shim has exited,
-// role-init sends SIGTERM over the role's namespace, waits up to its drain for the role's processes
-// to go, and sends SIGKILL to each one left (kill(-1)), which shows in ShdPnd as the kernel's does;
-// on the stop path it sends that kill(-1) as soon as it has reaped the shim. So the watch keeps,
+// role-init sends SIGTERM to every process of the role, waits up to its drain for them to go, and
+// sends SIGKILL to each one left, a descendant of its own, through a pidfd on it
+// (internal/launcher's killDescendants; the launcher's sweep of the role's user namespace ends
+// whatever outlives role-init), which shows in ShdPnd as the kernel's does; on the stop path it
+// sends that SIGKILL as soon as it has reaped the shim. So the watch keeps,
 // for each role, the time it last saw a session process of that role (Class.Session) leave /proc
 // (leftAt): its stat gone or back with another start time (gone), where a zombie has not left.
 // Every such SIGKILL comes after a session process of its role has left, so each pass reads the
@@ -266,7 +272,8 @@ type GuestConfig struct {
 }
 
 // guestInterval is the time between two scans: the guard's default interval, which bounds how long
-// an external program keeps its parent's score before the watch raises it.
+// an external program that does not raise its own score keeps its parent's before the watch
+// raises it.
 const guestInterval = time.Duration(shimwire.MemoryGuardIntervalDefault) * time.Millisecond
 
 // guestStatEvery is how often the watch reads memory.stat and the limit for its hourly line.

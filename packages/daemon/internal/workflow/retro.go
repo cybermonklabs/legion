@@ -64,22 +64,11 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
-// RetroAgentRole is the role whose agent does an issue's retro after its close: the one place that
-// chooses it, so the close, the start, the claim the close keeps and a cancelled release's resume
-// of that agent (the daemon's releaseResume) all name the same role. It is the role that works the
-// retro phase (phase.RoleFor), the implementer.
-func RetroAgentRole() claim.Role {
+// retroAgentRole is the role whose agent does issue's retro after its close: the one place that
+// chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
+// the role that works the retro phase (phase.RoleFor), the implementer.
+func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 	return phase.RoleFor(phase.Retro)
-}
-
-// retroAgent is the claim token of the agent of the retro of w, the walk of stood's run
-// (retroStood), whose role is role (RetroAgentRole): the agent of the retro's place on the walk
-// (stepToken), the one rule a start of the retro inside the workflow takes too (placeToken). On a
-// walk with plan rows that is the agent of the task's last implementation step (Walk.stepAt), so a
-// key's agent that ran that step does the retro in the claim it ran it in; a walk with no plan rows
-// names the role's own token.
-func (e *Engine) retroAgent(stood record.Issue, w Walk, role claim.Role) (claim.Token, error) {
-	return e.stepToken(stood, w, record.TaskPlace{Kind: record.PlaceRetro}, role)
 }
 
 // retroCloseKind is what a close owes the retro of the issue's newest run (retroAtClose).
@@ -101,7 +90,7 @@ const (
 )
 
 // retroClosePlan is what a close does for the retro of the issue's run: kind, the run (its
-// generation), the role and the claim token of the retro's agent (RetroAgentRole), the phase
+// generation), the role and the claim token of the retro's agent (retroAgentRole), the phase
 // entry of a retro running at the close (0 for every other kind), and when the retro's step row
 // started, for a retro already running or queued (the bound counts from it).
 type retroClosePlan struct {
@@ -140,25 +129,26 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || newest == nil {
 		return retroClosePlan{}, err
 	}
-	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
-		return retroClosePlan{}, nil
-	}
-	role := RetroAgentRole()
-	stood := retroStood(issue, newest.Generation)
-	w, err := e.walk(ctx, tx, stood)
-	if err != nil {
-		return retroClosePlan{}, err
-	}
-	agent, err := e.retroAgent(stood, w, role)
+	role := e.retroAgentRole(issue)
+	// The retro's agent is the claim of the worker on its role's step (record.WorkerClaim), the
+	// claim the close spares and the retro's row records, as retroHoldsRole reads it.
+	agent, err := e.workerClaim(ctx, tx, issue, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
 	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent}
-	if !newest.RetroHad() {
+	switch {
+	case !newest.RetroHad():
 		plan.kind = retroCloseOwed
 		return plan, nil
+	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
+		return retroClosePlan{}, nil
 	}
 	plan.retroStart = *newest.RetroStartedAt
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return retroClosePlan{}, err
+	}
 	if step, ok := retroStep(w, issue); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
@@ -176,7 +166,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		plan.kind = retroCloseQueued
 		return plan, nil
 	}
-	row, err := e.phaseRowOn(ctx, tx, stood, w, role)
+	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -191,18 +181,12 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 // bound, RetroAfterCloseBound after that row's start, the agent and the entry of a running retro,
 // and a retro_bound row due at the bound ends it should nobody report it (retroBoundEnded). A
 // retro owed or queued is handed its task (retroAfterCloseTask, which names pr, the issue's pull
-// request row as the close read it, nil for none) by a start of its agent that names the run, the
-// agent's claim (which can be a key's agent's, holding another role) and no phase, at the issue's
-// generation, as a production check's look names its check: the outbox fences it on the run's open
-// retro, gives the claim the retro's role, resumes a suspended claim, relaunches a retired one in
-// its kept session and creates one that never launched. The start names the agent of the retro's
-// place on the run's walk (record.SuperviseRequest.Agent), by the rule every start of a step's
-// agent names it, the retro's start inside the workflow among them (stepReach, through claimReach
-// for the agent's claim the close planned): so a claim that records another agent's session
-// (supervise.Claim.SessionOfAnotherAgent), as a key's whose name that agent took, begins a session
-// of its own for the retro rather than resume the key's. A running retro gets no task: its turn
-// goes on, and its completion is taken on its entry. The walk of the run is read for a retro handed
-// its task alone, whose step row and task stand on it.
+// request row as the close read it, nil for none) by a start of its agent that names the run and
+// no phase, at the issue's generation, as a production check's look names its check: the outbox
+// fences it on the run's open retro, resumes a suspended claim, relaunches a retired one in its
+// kept session and creates one that never launched. A running retro gets no task: its turn goes
+// on, and its completion is taken on its entry. The walk of the run is read for a retro handed its
+// task alone, whose step row and task stand on it.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest) error {
 	if plan.kind == retroCloseNone {
 		return nil
@@ -247,12 +231,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if !plan.handsTask() {
 		return nil
 	}
-	rw := retroWalk(w)
-	at, err := e.standingPart(ctx, tx, stood, rw)
-	if err != nil {
-		return err
-	}
-	to, err := e.claimReach(stood, rw, plan.role, plan.agent)
+	at, err := e.standingPart(ctx, tx, stood, retroWalk(w), nil)
 	if err != nil {
 		return err
 	}
@@ -260,8 +239,8 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: to.claim,
-		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Agent: to.agent})
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
+		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
@@ -541,10 +520,10 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
-// issue, so its claim is closed (retired, its session kept), by its token (record.RunRetro.Agent,
-// which can be a key's agent), unless it is the claim of the worker on the step of the role of the
-// issue's open production check, the claim the check's close stops (closeCheck). The pod goes with
-// an IssueSuspend, unless the check is still open: its close writes the suspension.
+// issue, so its claim is closed (retired, its session kept), by a row naming its role, unless it
+// is the claim of the worker on the step of the role of the issue's open production check
+// (Engine.workerClaim), the claim the check's close stops (closeCheck). The pod goes with an
+// IssueSuspend, unless the check is still open: its close writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
@@ -560,9 +539,9 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 		checks = worker == ended.Agent
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
-	if ended.Agent != "" && !checks {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: RetroAgentRole(),
-			Claim: ended.Agent, Generation: issue.Generation, Reason: reason}); err != nil {
+	if slot, ok := ended.Agent.Slot(); ok && !checks {
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: claim.Role(slot),
+			Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
 		}
 	}
@@ -893,7 +872,7 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if retroWakeQueued(run) {
 		return nil
 	}
-	wake := wakeRow(*root, claim.RoleArchitect, token, pods.WakeRoleMessage, string(token), 0, retroArchitectWakeTask(string(token)))
+	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), 0, retroArchitectWakeTask(string(token)))
 	wake.RetroWake = true
 	e.logOnCommit(ctx, "wake: a message to the root architect of a closed tree wakes it while the tree takes a retro's wake",
 		"tree", root.Key, "architect", token, "state", held.State)

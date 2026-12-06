@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,11 +231,17 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
 // longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to a second (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
+// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
 // base rows the read sums, is locked in another connection, so the read waits however fast it
 // would run, and the bound is what ends it: the answer's code, which the route gives a statement
-// Postgres ended at its statement_timeout alone, says so, and the answer comes no sooner than the
-// bound after the request began, which load can only lengthen.
+// Postgres ended at its statement_timeout alone, says so.
+//
+// The pool's trace (backendStatements) shows that the bound the message names is the bound the
+// statement ran under: on the connection that ran the coverage statement, the transaction it ran
+// in set store.StatementTimeoutSetting of that bound after its begin and before the statement. A
+// setting sent on another connection, in a transaction that ended before the statement, or after
+// the statement does not bound it, and unboundedBecause reads the trace as the search statement
+// tests do.
 //
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
@@ -243,16 +250,18 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // count of 0 means the statement ended, and not that the read cannot see it, is a statement of the
 // test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
 // read must count it as blocked before the test cancels it. The control has no clock of its own,
-// so no wait for it races the product's one-second bound, as a wait for the coverage statement to
-// show blocked did: a machine that took longer than the bound to read pg_stat_activity failed a
-// correct run.
+// so no wait for it races the product's bound.
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// Not parallel: it shortens embedqueue's coverage statement timeout for the whole process
 	// (embedqueue.ShortenCoverageBoundForTest).
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	statements := &backendStatements{}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
-	const bound = time.Second
+	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
+	// reach it. The lock the test holds ends the statement only through the bound, however fast the
+	// machine runs, so no verdict depends on the bound's length.
+	const bound = 100 * time.Millisecond
 	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
 	blocked := func() int {
@@ -295,35 +304,41 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		return count, count == 0
 	})
 
-	type answer struct {
-		response *httptest.ResponseRecorder
-		took     time.Duration
-	}
-	answered := make(chan answer, 1)
+	answered := make(chan *httptest.ResponseRecorder, 1)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search/coverage", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
-	started := time.Now()
 	go func() {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		answered <- answer{response, time.Since(started)}
+		answered <- response
 	}()
 	got := testwait.Receive(t, fmt.Sprintf("the route's answer, with its statement bound to %s", bound), answered)
 
-	if got.response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.response.Code, got.response.Body.String())
+	if got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.Code, got.Body.String())
 	}
-	if refusal := decodeBody[apiErrorBody](t, got.response); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" || !strings.Contains(refusal.Error, bound.String()) {
-		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.response.Body.String(), bound)
+	if refusal := decodeBody[apiErrorBody](t, got); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" || !strings.Contains(refusal.Error, bound.String()) {
+		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.Body.String(), bound)
 	}
-	if got.took < bound {
-		t.Errorf("coverage past its bound answered %s after the request began, want at least its %s bound", got.took, bound)
+	// The coverage statement is the one statement of the trace that reads the delta rows up to a
+	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
+	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
+	// setting, so apart is false.
+	const coverageMark = "from search_coverage_deltas limit "
+	setting := store.StatementTimeoutSetting(bound)
+	seen := statements.statements()
+	if at := slices.IndexFunc(seen, func(statement backendStatement) bool {
+		return strings.Contains(statement.sql, coverageMark)
+	}); at < 0 {
+		t.Errorf("the pool's trace holds no statement reading %q, want the coverage statement", coverageMark)
+	} else if why := unboundedBecause(seen, at, false, setting); why != "" {
+		t.Errorf("the coverage statement %.80q did not run under its %s bound: %s", seen[at].sql, bound, why)
 	}
 	type freed struct {
 		conns      int32
 		statements int
 	}
-	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("the pool to hold the %d acquired connections it held before the request and no backend to be blocked: the bound frees the coverage statement's backend (acquired connections, blocked backends)", acquired), func() (freed, bool) {
+	testwait.Until(t, fmt.Sprintf("the pool to hold the %d acquired connections it held before the request and no backend to be blocked: the bound frees the coverage statement's backend (acquired connections, blocked backends)", acquired), func() (freed, bool) {
 		now := freed{conns: database.Pool.Stat().AcquiredConns(), statements: blocked()}
 		return now, now.conns == acquired && now.statements == 0
 	})

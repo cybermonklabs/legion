@@ -372,7 +372,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		case end.Exited != nil:
 			return end.Exited.ExitCode(), nil
 		case end.Signal != "":
-			return 1, nil // killed by a signal
+			return 1, nil
 		}
 		return 0, fmt.Errorf("run Oh My Pi: %w", err)
 	}

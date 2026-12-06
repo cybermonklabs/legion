@@ -629,6 +629,7 @@ function todo(key: string, title: string): IssueSummary {
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     created_at: "2026-09-13T00:00:00Z",
     created_by: null,
+    due_date: null,
     key,
     labels: [],
     last_seq: 1,

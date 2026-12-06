@@ -29,10 +29,8 @@ const (
 )
 
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
-// issue's close alone (Engine.leave): a phase worker stays live until its issue closes, so no row
-// that only moves the issue between phases suspends anyone. The one other suspension of a claim of
-// an open issue, of a keyed agent's claim whose next step is of another role or another agent, is
-// that step's start's, at the claim's turn's end, and no row's (the outbox's prepareClaimForStep).
+// issue's close alone (Engine.leave): a phase worker stays live from its role's first assignment
+// until its issue closes, so no row that only moves the issue between phases suspends anyone.
 type EffectKind string
 
 const (
@@ -44,9 +42,8 @@ const (
 
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
-// implementer's completion never moves an issue on a pull request closed without merging, nor with
-// none recorded (hasOpenOrMergedPR). No other step's completion reads it.
+// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
+// completion never moves an issue on a pull request closed without merging, nor with none recorded.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
@@ -56,9 +53,9 @@ type Snapshot struct {
 // Row is one declarative workflow transition. The engine interprets its effects transactionally.
 // FromPlace and ToPlace are where the task stands before and after the move, by the positions of
 // the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
-// place 0, and admitted and done at no place. A stored walk takes the row whose FromPlace is where
-// its task stands (Walk.row) and moves the task to its ToPlace, so two steps that run as one phase
-// are two rows; a walk with no plan rows reads neither.
+// place 0, admitted at no place, and done at the merge, where the task stays. A walk takes the row
+// whose FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
+// ToPlace, so two steps that run as one phase are two rows.
 type Row struct {
 	From      phase.Phase
 	Trigger   TriggerKind
@@ -111,14 +108,14 @@ var stepRows = []struct {
 // rows on its role's trigger (stepRows), at each position of the line that phase stands at; the
 // merge, out of merging into done; and a backward row from each position of the line to each
 // position before it (backwardRows). A head that conflicts with its base moves no phase
-// (merge_forward.go). A failed step's return is one of those backward rows: to the first step of
-// the type implementation before it (Walk.returnTarget), or to the earlier step its completion
-// names, and a failed step with neither stops its task. Each row carries the places of
+// (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
+// implementation before it (Walk.returnTarget), or to the earlier step its completion names
+// (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
-// deployment defines or two steps of one role, has a row for each. A row into accepting starts
-// nobody, because accepting's role is the tree's architect; every other row into a phase of the
-// line starts its role. No row carries a status of its own: every status a row writes is its
-// target phase's, which PhaseStatus holds.
+// deployment defines, has a row for each. A row into accepting starts nobody, because accepting's
+// role is the tree's architect; every other row into a phase of the line starts its role. No row
+// carries a status of its own: every status a row writes is its target phase's, which PhaseStatus
+// holds.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
 		Effects: effectsInto(line[0])}}
@@ -187,7 +184,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 }
 
 // placeAt is where a task stands at position at of line: the retro or the merge at place 0, and
-// any other phase at the step of place at+1.
+// any other phase at the step of place at+1, since the steps stand first on every line.
 func placeAt(line []phase.Phase, at int) record.TaskPlace {
 	switch line[at] {
 	case phase.Retro:
@@ -237,7 +234,9 @@ func backwardRows(line []phase.Phase) []Row {
 // that Legion works it, and merging keeps the retro that the phase before it wrote. The phases
 // where an issue waits rather than works have no status of their own: the issue keeps the one it
 // already shows, which is what the empty status does, since no write is enqueued for one
-// (Engine.status).
+// (Engine.status). Two waits have a status of their own: verifying shows testing, since what it
+// waits for is the checks of the merged work, and awaiting_children shows in_progress, since the
+// parent's work is under way (dispatch://INFRA-3320 R11).
 func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }
@@ -262,7 +261,10 @@ var phaseStatus = map[phase.Phase]string{
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
-	phase.Done:             "done",
+	// The issue's work merged and its close waits for the checks of its goal: Dispatch's own word for
+	// testing on a production-like surface.
+	phase.Verifying: "testing",
+	phase.Done:      "done",
 	// The issue waits on an unfinished Dispatch issue and runs nothing.
 	phase.Held: "",
 }

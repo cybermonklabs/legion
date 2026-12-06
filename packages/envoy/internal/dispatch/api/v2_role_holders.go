@@ -9,45 +9,36 @@ package api
 // of the /api/v1 name can tell it.
 
 import (
-	"cmp"
 	"net/http"
 	"slices"
 	"strings"
 )
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
-const issueRoleHoldersText = "holders, each {role, session, claim, works_step, recorded_at}, claim the " +
-	"Legion claim token the session holds its role by (empty where the publication named none) and " +
-	"works_step whether that claim works the role's step: Legion's six roles in workflow order and then " +
-	"each role the deployment defines by name, the sessions of one role by session, since a role can have " +
-	"more than one session; [] when no session holds a role"
+const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
+	"deployment defines by name, [] when no session holds a role"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the publication PUT
 // /api/v1/issues/{key}/role-holders makes (putIssueRoleHoldersFrom), once the no-op rule of
 // dispatch://INFRA-4071/spec R8 has found the body is a change. The set records no setter,
 // so a body naming the stored set answers it and
 // writes nothing (noSetterRecorded), once the core has refused the writers a write refuses, asked
-// the proof a write would ask for and found the project marked and each holder's daemon_proven
-// what the write would write (putIssueRoleHoldersFrom). A holder is its role, its session, its
-// claim and whether that claim works the role's step, so a body that changes only a claim or a
-// works_step is a change. The body and the stored set are each put in one order, by role and then
-// by session, before they are compared, since the body names a set and its order says nothing: a
-// role can have more than one session, and a session holds one role.
+// the proof a write would ask for and found the project marked and each pair's daemon_proven what
+// the write would write (putIssueRoleHoldersFrom). The body and the stored set are each put in one
+// order, by role, before they are compared, since the body names a set and its order says nothing.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
-	byRole := func(left, right issueRoleHolder) int {
-		return cmp.Or(strings.Compare(left.Role, right.Role), strings.Compare(left.Session, right.Session))
-	}
+	byRole := func(left, right issueRoleHolder) int { return strings.Compare(left.Role, right.Role) }
 	s.putIssueRoleHoldersFrom(w, r, body, func(stored issueRoleHolders) bool {
 		sent := body
 		ordered := slices.SortedFunc(slices.Values(*body.Holders), byRole)
 		sent.Holders = &ordered
 		held := make([]issueRoleHolder, len(stored.Holders))
 		for index, holder := range stored.Holders {
-			held[index] = issueRoleHolder{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep}
+			held[index] = issueRoleHolder{Role: holder.Role, Session: holder.Session}
 		}
 		slices.SortFunc(held, byRole)
 		present := sent

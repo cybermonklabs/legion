@@ -217,7 +217,7 @@ func TestTheDispatchTokenCountsFollowTheLaunches(t *testing.T) {
 func rewriteRecord(t *testing.T, g *rig, loc runtime.Locator, edit func(map[string]any)) {
 	t.Helper()
 	slot, _ := loc.Claim.Slot()
-	role := launcherOf(slot)
+	role := claim.Role(slot)
 	s := g.sandbox(loc.Sandbox.Name)
 	if s == nil {
 		t.Fatalf("sandbox %s is absent", loc.Sandbox.Name)

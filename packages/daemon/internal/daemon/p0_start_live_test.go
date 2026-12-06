@@ -11,7 +11,7 @@
 // Nothing is seeded. Each root reaches the daemon as Dispatch's own issue.updated event of a person
 // handing it to Legion, in the shape a Dispatch that resolves priorities writes, as the hand-written
 // files of internal/intake/testdata/dispatch-resolved are: `resolved_priority` and `priority_from`
-// beside `priority`, and `changed`. The daemon applies the stand-in's detail read of a root it does
+// beside `priority`, and `changed`. The daemon applies the stand-in's read of the row of a root it does
 // not record yet in place of the event (prepareIssue), so the stand-in answers the same three keys
 // for it. Each change of the bound goes through the daemon's own routes: the operator's, which
 // `legion project set-p0-bound` and `clear-p0-bound` call under the operator's bearer, and the
@@ -21,7 +21,8 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// `.github/go-legs.yaml` runs this package in daemon-go / daemon-go-race, the job c-bound-boot names.
+// `.github/go-legs.yaml` runs this package in the race legs, daemon-go-race-legs of
+// .github/workflows/ci-job-daemon-go.yaml, whose check runs are `daemon-go / daemon-go-race (leg <n>)`.
 package daemon
 
 import (

@@ -391,7 +391,7 @@ func TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits(t *testing.T
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-755", "B")
+	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", "session-architect")
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "registered-closed-gate",
@@ -405,7 +405,7 @@ func TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits(t *testing.T
 		t.Fatalf("root after closed gate = %#v, want unanswered awaiting_person on gate version 3", root)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
-	if behind := issue(t, pool, "LEGION-755"); behind.Phase != phase.Admitted || behind.Status != "todo" {
+	if behind := issue(t, pool, "LEGION-NEXT"); behind.Phase != phase.Admitted || behind.Status != "todo" {
 		t.Fatalf("the root waiting behind it = %#v, want it still waiting in line: the wait frees no row", behind)
 	}
 	assertNoArchitectSuspension(t, pool, "LEGION-100")
@@ -429,7 +429,7 @@ func TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits(t *testing.T
 func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
-	seedSlotted(t, pool, "LEGION-759", "A")
+	seedSlotted(t, pool, "LEGION-RUN", "A")
 	root := record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -438,7 +438,7 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, root.Key)
 	takeSlot(t, pool, root.Key)
-	seedWaiting(t, pool, "LEGION-755", "Z")
+	seedWaiting(t, pool, "LEGION-NEXT", "Z")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
 			t.Fatalf("seed closed gate: %v", err)
@@ -454,12 +454,12 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		t.Fatalf("root after approval = %#v, want its wait ended and its first phase started on the row it held", resumed)
 	}
 	assertSlots(t, pool, []record.Slot{
-		{Issue: "LEGION-759", Index: 0, AdmittedAt: fixedNow},
+		{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow},
 		{Issue: root.Key, Index: 1, AdmittedAt: fixedNow},
 	})
 	// The root that never ran is still waiting: the resume took no row from the cap, and freed
 	// none either.
-	assertWaiting(t, pool, []string{"LEGION-755"})
+	assertWaiting(t, pool, []string{"LEGION-NEXT"})
 	var statusWrites, architectStarts int
 	for _, effect := range effects(t, pool) {
 		if effect.issue != root.Key {
@@ -483,7 +483,7 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 func TestANewerSpecVersionWakesARootAwaitingAGate(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
-	seedSlotted(t, pool, "LEGION-759", "A")
+	seedSlotted(t, pool, "LEGION-RUN", "A")
 	root := record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -513,7 +513,7 @@ func TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase(t *testing.T) 
 	seedArchitectSession(t, pool, "LEGION-100", "session-architect")
 	parent := "LEGION-100"
 	putIssue(t, pool, record.Issue{
-		Key: "LEGION-752", Tree: "LEGION-100", Parent: &parent, Project: testProject, Title: "child", Phase: phase.Implementing,
+		Key: "LEGION-CHILD", Tree: "LEGION-100", Parent: &parent, Project: testProject, Title: "child", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 	})
 
@@ -1222,7 +1222,7 @@ func TestARegistrationReadOutranksAnOlderHandBackOfItsRequest(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-755", "B")
+	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	read := record.EventMark{Seq: 10, At: handedBackAt.Add(time.Minute)}
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{
@@ -1474,7 +1474,7 @@ func TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait(t *te
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			seedSlotted(t, pool, "LEGION-100", "A")
-			seedWaiting(t, pool, "LEGION-755", "B")
+			seedWaiting(t, pool, "LEGION-NEXT", "B")
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 			if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", registered, admission.engine, admission); err != nil {
 				t.Fatalf("register gate v4: %v", err)
@@ -1612,7 +1612,7 @@ func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			seedSlotted(t, pool, "LEGION-100", "A")
-			seedWaiting(t, pool, "LEGION-755", "B")
+			seedWaiting(t, pool, "LEGION-NEXT", "B")
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 			mirrorAsk(t, pool, record.RootAsk{Issue: "LEGION-100", Ask: "ask-question", Kind: "question", Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4, ByTree: true, PersonSeq: 4})
 			if tc.gate != nil {
@@ -1823,7 +1823,7 @@ func TestAPersonsActDeliveredBeforeTheEventThatStartsItsWaitStartsNoWait(t *test
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			seedSlotted(t, pool, "LEGION-100", "A")
-			seedWaiting(t, pool, "LEGION-755", "B")
+			seedWaiting(t, pool, "LEGION-NEXT", "B")
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 			seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 
@@ -1852,7 +1852,7 @@ func TestARegistrationFencesNoQuestion(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-755", "B")
+	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	read := record.EventMark{Seq: 20, At: handedBackAt}
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{
@@ -1883,7 +1883,7 @@ func TestAReviewTheGateAlreadyAppliedStillAnswersTheWaitItFollows(t *testing.T) 
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-755", "B")
+	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	// The gate applies the review, a newer version follows, and only then does the architect's
@@ -1909,7 +1909,7 @@ func TestARegistrationOfAnotherDocumentMovesTheWaitToIt(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-755", "B")
+	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	applyFact(t, pool, admission, "hand-back", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "human", Actor: architect, Mark: handBack})

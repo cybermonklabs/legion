@@ -477,6 +477,16 @@ test("an empty description says none is written: above the empty editor for a wr
   expect(reader.scope.queryByRole("textbox")).toBeNull();
 });
 
+test("an empty description reveals the editor's root once the editor is built", async () => {
+  const { scope } = described("");
+  // `hidden: true` so a missing `reveal()` fails straight on the root's `display: none` rather
+  // than waiting out `findByRole`'s default visibility filter.
+  const box = await scope.findByRole("textbox", { hidden: true, name: "Description of P1" });
+  const root = box.closest<HTMLElement>(".proof-editor");
+  expect(root).not.toBeNull();
+  expect(root?.style.display).not.toBe("none");
+});
+
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {
   const { editor, onSave, rerender, scope } = described(OUTLINE);
   const { box, handle } = await editor();

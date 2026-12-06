@@ -37,11 +37,11 @@ fixture() {
 }
 
 # the fixture's one file, written from this harness's stdin.
-rows() { # rows <root>
+rows() {
   cat > "$1/packages/dispatch/web/src/rows.test.tsx"
 }
 
-run_check() { # run_check <root>
+run_check() {
   set +e
   out=$("$1/.github/scripts/check-fireevent-reasons.sh" 2>&1)
   status=$?

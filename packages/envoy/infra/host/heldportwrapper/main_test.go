@@ -71,8 +71,6 @@ func TestTheListenerServesTheHeldSocketInTheWrappersProcess(t *testing.T) {
 	}
 }
 
-// With no test serving the abstract socket, the wrapper exits 1 at once, naming the socket it
-// asked, and the port stays the test's alone.
 func TestWithNoSocketServedTheWrapperExitsNamingIt(t *testing.T) {
 	skipOffLinux(t)
 	wrapper := cmdtest.Build(t, "envoy-listener-heldport")
@@ -87,8 +85,6 @@ func TestWithNoSocketServedTheWrapperExitsNamingIt(t *testing.T) {
 	requireTheTestsAlone(t, held)
 }
 
-// A listener binary that does not exist ends the wrapper with exit 1, naming the socket, and leaves
-// no process holding the socket it received: the port is the test's alone again.
 func TestATargetThatCannotRunLeavesTheSocketTheTestsAlone(t *testing.T) {
 	skipOffLinux(t)
 	wrapper := cmdtest.Build(t, "envoy-listener-heldport")
@@ -110,8 +106,6 @@ func skipOffLinux(t *testing.T) {
 	}
 }
 
-// buildListener builds packages/envoy/cmd/listener from this branch as Envoy's own jobs do, in the
-// workspace of the repository's root go.work, and returns the binary.
 func buildListener(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "..", "cmd", "listener")})
@@ -135,10 +129,8 @@ func startWrapper(t *testing.T, wrapper string, port int, target string) *cmdtes
 	return cmdtest.Start(t, "the wrapper", cmd)
 }
 
-// listeningRecord matches the listener's JSON "envoy-listener listening" line, capturing its addr.
 var listeningRecord = regexp.MustCompile(`"msg":"envoy-listener listening".*"addr":"([^"]*)"`)
 
-// listeningAddr waits for the listener's "envoy-listener listening" line and returns its addr.
 func listeningAddr(t *testing.T, process *cmdtest.Process) string {
 	t.Helper()
 	process.WaitForOutput(t, `"msg":"envoy-listener listening"`)

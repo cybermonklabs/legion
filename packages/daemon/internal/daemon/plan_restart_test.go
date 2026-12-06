@@ -156,8 +156,10 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
 // second one boots on the same store: once its boot has applied its resume by rule, neither issue
 // has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stopped task's hold with SQL before the second boot, and the boot's resume
-// by rule then starts the tester again.
+// The control clears the stop with SQL before the second boot, the issue's hold and its task's
+// stopped state, which the workflow writes and clears together (stopTask, restartTask): a stopped
+// task's step is no running step (record.Issue.Running), whatever the issue's phase. The boot's
+// resume by rule then starts the tester again.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
@@ -189,6 +191,8 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {
 			r.exec("update issues set phase = 'testing', held_from = null where key = $1", stopped)
+			r.exec(`update plan_tasks set state = 'running', stopped_reason = '' where issue = $1 and task = 'a'
+				and generation = (select generation from issues where key = $1)`, stopped)
 		})
 		r.waitBoots(2)
 		r.awaitLaunch(r.tokenOf(stopped, claim.RoleTester))
@@ -196,21 +200,14 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 }
 
-// stopAtTesting is stopAtTestingOn over the plan `implementer tester`.
+// stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
+// take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
+// outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
+// tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
 func (r *ownerStepsRig) stopAtTesting() string {
-	r.t.Helper()
-	return r.stopAtTestingOn("implementer", "tester")
-}
-
-// stopAtTestingOn walks the walk's issue on the plan steps, an implementer's step and then a
-// tester's, to testing, has its tester take its task, and has its owner stop task a there
-// (stop_task). Once the tester's turn ends, the outbox's step_stop suspends it, by the daemon, and
-// the issue stands held from testing. The tester's pane has stopped, so the walk forgets its
-// claimant. It answers the issue's key.
-func (r *ownerStepsRig) stopAtTestingOn(steps ...string) string {
 	t := r.t
 	t.Helper()
-	r.givePlan(steps...)
+	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	tester := r.worker(claim.RoleTester)

@@ -244,11 +244,13 @@ func TestTheAgentSecretsBinaryLinksItsListedModules(t *testing.T) {
 // not ship and the README says build without the value prompt, a value piped in standing for it:
 // Windows, FreeBSD, and a 32-bit Linux architecture. Each target is a build of its own:
 // CGO_ENABLED=0, its GOOS and its GOARCH are an environment the package's shared build
-// (buildAgentSecrets) is not made in.
+// (buildAgentSecrets) is not made in, and no target reuses another's compile, so they build at
+// once.
 func TestTheAgentSecretsBinaryBuildsWithoutThePrompt(t *testing.T) {
 	t.Parallel()
 	for _, target := range []struct{ goos, goarch string }{{"windows", "amd64"}, {"freebsd", "amd64"}, {"linux", "386"}} {
 		t.Run(target.goos+"/"+target.goarch, func(t *testing.T) {
+			t.Parallel()
 			cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)})
 		})
 	}
@@ -264,23 +266,34 @@ func TestTheBrokerBinaryLinksItsListedModules(t *testing.T) {
 // TestABuildWithoutAStoreLinksNoneOfItsSDK builds agent-secrets for linux once per registered
 // store with that store's tag (cipher_no_<id>), which leaves its registry file out, and holds that
 // no module the binary links is or lies under one of the store's ServiceSDKs: a deployment that
-// leaves a store out ships none of its SDK. Control: the default build links each store's SDK.
+// leaves a store out ships none of its SDK. Control: the default build links each store's SDK,
+// read with go list -deps under the same environment (listModules), as every other row here reads
+// a build's modules.
 func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
-	defaultBuild := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")})
+	t.Parallel()
+	env := []string{"CGO_ENABLED=0", "GOOS=linux"}
+	defaultModules := listModules(t, "agent-secrets for linux", ".", env...)
+
+	// The rows run one after another, so that a build cache that lacks the packages they compile
+	// under CGO_ENABLED=0 GOOS=linux, such as a dev box's first run, compiles those packages once:
+	// the first tagged build compiles them, and the later builds reuse them. At once, each build
+	// would compile them again, with three times the CPU beside the package's other parallel tests.
 	for _, b := range backends.All() {
 		t.Run(b.ID(), func(t *testing.T) {
-			if len(b.ServiceSDKs()) > 0 && len(sdkModules(t, defaultBuild, b.ServiceSDKs())) == 0 {
-				t.Fatalf("control: the default build links none of %s's SDK %v, so a build without it proves nothing", b.ID(), b.ServiceSDKs())
+			sdks := b.ServiceSDKs()
+			if len(sdks) > 0 && !slices.ContainsFunc(defaultModules, func(path string) bool { return isSDKModule(path, sdks) }) {
+				t.Fatalf("control: the default build links none of %s's SDK %v, so a build without it proves nothing", b.ID(), sdks)
 			}
-			binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-tags=cipher_no_" + b.ID()}, Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")})
-			if linked := sdkModules(t, binary, b.ServiceSDKs()); len(linked) > 0 {
+			binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-tags=cipher_no_" + b.ID()}, Env: append(os.Environ(), env...)})
+			if linked := sdkModules(t, binary, sdks); len(linked) > 0 {
 				t.Fatalf("agent-secrets built with cipher_no_%s links %q, the %s store's SDK", b.ID(), linked, b.ID())
 			}
 		})
 	}
 }
 
-// sdkModules is each module the binary links that is or lies under one of sdks.
+// sdkModules reads the binary's build info and returns each linked module that is or lies under
+// one of sdks.
 func sdkModules(t *testing.T, binary string, sdks []string) []string {
 	t.Helper()
 	info, err := buildinfo.ReadFile(binary)
@@ -289,50 +302,35 @@ func sdkModules(t *testing.T, binary string, sdks []string) []string {
 	}
 	var linked []string
 	for _, dep := range info.Deps {
-		for _, sdk := range sdks {
-			if dep.Path == sdk || strings.HasPrefix(dep.Path, sdk+"/") {
-				linked = append(linked, dep.Path)
-			}
+		if isSDKModule(dep.Path, sdks) {
+			linked = append(linked, dep.Path)
 		}
 	}
 	return linked
 }
 
+// isSDKModule reports whether path is or lies under one of sdks.
+func isSDKModule(path string, sdks []string) bool {
+	return slices.ContainsFunc(sdks, func(sdk string) bool {
+		return path == sdk || strings.HasPrefix(path, sdk+"/")
+	})
+}
+
 // TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules holds the cipher_no_aws build of
-// agent-secrets for linux to agentSecretsModulesWithoutAWS. It reads the modules as every other
-// row here does, with go list -deps under the tag, and compiles nothing.
+// agent-secrets for linux to agentSecretsModulesWithoutAWS. It reads go list -deps under the tag
+// without compiling the command.
 func TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules(t *testing.T) {
 	t.Parallel()
 	requireModules(t, "agent-secrets for linux without AWS", ".", agentSecretsModulesWithoutAWS, "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=-tags=cipher_no_aws")
 }
 
-// requireModules fails t unless the command in dir, built with env, links exactly the modules
-// want lists, by path without version, naming each module it links that want does not list and
-// each want lists that it does not link. A module that enters is a dependency to weigh before it
-// ships; one that leaves is taken off the list by the change that drops it.
-//
-// The modules are read with go list -deps under env, not from a built binary: a binary's
-// debug/buildinfo records the module of every non-standard package its build compiles, and
-// go list -deps lists those packages for the same GOOS, GOARCH and CGO_ENABLED without compiling
-// one, where a build of each GOOS compiled every dependency again on each run (the build cache
-// holds none of them). linkedModules reads the listing.
+// requireModules fails t unless the dependency modules listed by go list -deps for the command
+// in dir under env match want exactly. It reports each added or removed module by path, without
+// version. A module that enters is a dependency to weigh before it ships; the change that drops
+// a module takes it off the list.
 func requireModules(t *testing.T, what, dir string, want []string, env ...string) {
 	t.Helper()
-	list := exec.Command("go", "list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}", ".")
-	list.Dir = dir
-	list.Env = append(os.Environ(), env...)
-	out, err := list.Output()
-	if err != nil {
-		stderr := ""
-		if exit, ok := err.(*exec.ExitError); ok {
-			stderr = string(exit.Stderr)
-		}
-		t.Fatalf("go list -deps of %s in %s with %q: %v\n%s", what, dir, env, err, stderr)
-	}
-	linked, err := linkedModules(string(out))
-	if err != nil {
-		t.Fatalf("go list -deps of %s in %s: %v", what, dir, err)
-	}
+	linked := listModules(t, what, dir, env...)
 	var entered, left []string
 	for _, path := range linked {
 		if !slices.Contains(want, path) {
@@ -347,6 +345,35 @@ func requireModules(t *testing.T, what, dir string, want []string, env ...string
 	if len(entered) > 0 || len(left) > 0 {
 		t.Fatalf("%s links modules its list does not name: %q; and no longer links modules its list names: %q", what, entered, left)
 	}
+}
+
+// listModules is the modules the command in dir links when built with env, read with go list
+// -deps under env rather than from a built binary: a binary's debug/buildinfo records the module
+// of every non-standard package its build compiles, and go list -deps lists those packages for the
+// same GOOS, GOARCH and CGO_ENABLED without compiling one. When ENVOY_TEST_GO_OVERLAY is set,
+// go list uses it so the listing and cmdtest.BuildCommand read the same sources.
+func listModules(t *testing.T, what, dir string, env ...string) []string {
+	t.Helper()
+	args := []string{"list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}"}
+	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	list := exec.Command("go", append(args, ".")...)
+	list.Dir = dir
+	list.Env = append(os.Environ(), env...)
+	out, err := list.Output()
+	if err != nil {
+		stderr := ""
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = string(exit.Stderr)
+		}
+		t.Fatalf("go list -deps of %s in %s with %q: %v\n%s", what, dir, env, err, stderr)
+	}
+	linked, err := linkedModules(string(out))
+	if err != nil {
+		t.Fatalf("go list -deps of %s in %s: %v", what, dir, err)
+	}
+	return linked
 }
 
 // linkedModules reads a `go list -deps -f '{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}'`

@@ -172,12 +172,26 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 
 // decisionBlockChecks runs the related-item check for each decision block a document edit added,
 // once the edit has committed, so a block whose question restates a decision already made or work
-// already filed is answered with it while the writer is still at the document. The first
-// decisionBlockCheckLimit blocks are checked at once, all under one allowance (relatedBounds), so
-// an edit waits on its checks no longer than an issue create waits on its one; each block past
+// already filed is answered with it while the writer is still at the document. The checks of the
+// first decisionBlockCheckLimit blocks start at once, all under one allowance (relatedBounds), so
+// the edit waits on them no longer than an issue create can wait on its one; each block past
 // them answers as not made, and all of those are recorded in one round trip. A block's source is
 // the document's issue, or the project document itself when it has no issue, left out of its
 // results as an ask's owner is. Nil when the edit added no block.
+//
+// Starting at once is not searching at once. Each check's meaning stage, and each question's
+// cross-project leg, holds one of the process's meaningSearchLimit-1 internal places while it
+// embeds or runs its statement (meaningSlots), and they get those places in the order they ask,
+// after any other check of the process that asked first. So an edit of five questions asks for up
+// to ten places and has three. The fourth and fifth stages start only as earlier ones end, and a
+// stage whose embedding and statement have not both answered when its meaning allowance ends
+// (relatedMeaningAllowance from its check's start, the edit's) searches by keywords alone
+// (meaning_timeout), whether it waited for a place or its search ran long. A leg asks for its
+// place only once its stage's embedding has answered, behind the stages of the edit's later
+// questions, and the check takes nothing from a leg that has not answered within its grace of
+// the stage's answer (crossProjectGrace): that question offers no answered question of another
+// project, and the leg's warning says whether it waited for a slot or its read did not answer
+// (relatedMeaningStage).
 //
 // Each check reads and records under a connection mark of its own (store.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
@@ -361,9 +375,9 @@ type relatedPick struct {
 // request's header asked for decides it, on this path as on every read of the same answer, and
 // the caller resolves its own reader once this returns.
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Suggestions {
-	started := time.Now()
+	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
-	record.totalMS = int(time.Since(started).Milliseconds())
+	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
@@ -440,7 +454,8 @@ func (s *server) runRelatedCheck(
 	}
 	exclusion := relatedExclusion{issueKey: cmp.Or(input.source.issueKey, input.excludeIssue), artifactID: input.source.artifactID}
 	excluded := input.excluded()
-	stagesStarted := time.Now()
+	clk := s.clock()
+	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
@@ -456,7 +471,7 @@ func (s *server) runRelatedCheck(
 		default:
 			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
 		}
-		stage.took = time.Since(stagesStarted)
+		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
 	})
 
@@ -475,7 +490,7 @@ func (s *server) runRelatedCheck(
 	case s.deps.Embedder == nil:
 		reason = relatedReasonNoEmbedder
 	default:
-		meaningCtx, endMeaning = context.WithDeadline(bounded, started.Add(meaningAllowance))
+		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
 		meaningRead, err := store.ForConcurrentRead(meaningCtx)
 		if err != nil {
@@ -515,7 +530,7 @@ func (s *server) runRelatedCheck(
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded, input.trees != nil)
-			stage.took = time.Since(stagesStarted)
+			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
 	}
@@ -555,7 +570,7 @@ func (s *server) runRelatedCheck(
 			case stage = <-meaning:
 				got = true
 			default:
-				record.meaningMS = milliseconds(time.Since(stagesStarted))
+				record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 				reason = relatedReasonMeaningTimeout
 			}
 		}
@@ -573,7 +588,7 @@ func (s *server) runRelatedCheck(
 	// meaning stage, that wait with it (D7).
 	if answered && answer.cross != nil {
 		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
-		record.meaningMS = milliseconds(time.Since(stagesStarted))
+		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
 	// The check needs nothing more of the meaning context: what still runs on it is a
 	// cross-project leg the grace left behind, or the leg of a stage that did not answer, which
@@ -632,11 +647,8 @@ func (s *server) runRelatedCheck(
 // and starting it there gives it the most time. It reuses this stage's own embedding, so the
 // check calls the embedding service no more often than it does without it.
 //
-// The one-project response is the stage's answer whenever it has one, and the stage answers as
-// soon as it has it: it hands the leg's answer over unread (relatedStage.cross), and the check
-// waits for it (awaitCrossProject). A cross-project leg that failed, that overran its grace or
-// that found nothing leaves that response whole, with no reason recorded and no cross-project
-// item.
+// The stage returns its one-project answer without waiting for the cross-project read.
+// awaitCrossProject applies the grace, and crossProjectDropReason classifies failures.
 //
 // A meaning search this stage's own context ended, and one the server ended itself at the bound
 // beginSearchScan sets on each search statement (searchStatementBound), are the same thing to
@@ -647,6 +659,11 @@ func (s *server) runRelatedCheck(
 // reason is read from the error too. Were it not, the bound this server holds on its own query
 // would reach the writer as "meaning search failed", which is what the check says when something
 // broke.
+//
+// The stage holds a relatedMeaningSlot during embedding and the meaning statement,
+// not while it waits for keyword terms. If admission or the statement outlasts the
+// allowance, the check returns keyword results. decisionBlockChecks describes the
+// queue when one edit contains several questions.
 //
 // trees says the check's caller asked for the display trees (relatedInput.trees). The leg makes
 // a reader of its own from it rather than registering with the caller's: it runs on a goroutine
@@ -666,6 +683,11 @@ func (s *server) relatedMeaningStage(
 		}
 		return relatedStage{reason: reason}
 	}
+	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
+	defer slot.release()
+	if err := slot.take(ctx); err != nil {
+		return failed(relatedReasonMeaningTimeout, err)
+	}
 	vector, err := s.embedQuery(ctx, text)
 	if err != nil {
 		return failed(relatedReasonEmbedFailed, err)
@@ -680,7 +702,8 @@ func (s *server) relatedMeaningStage(
 			reader := s.readDisplayTrees(crossRead, trees)
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), reader)
 			if err != nil {
-				slog.Warn("dispatch: the related-item check offers no answered question of another project", "error", err)
+				slog.Warn("dispatch: the related-item check offers no answered question of another project",
+					"reason", crossProjectDropReason(crossRead, err), "error", err)
 			}
 			// Before the send, which is the only hand-over of these results: the trees stand in
 			// the answers by the time any other goroutine can read one.
@@ -690,18 +713,40 @@ func (s *server) relatedMeaningStage(
 	}
 	select {
 	case <-pick.ready:
-	case <-ctx.Done():
-		return failed(relatedReasonMeaningTimeout, nil)
+	default:
+		slot.release()
+		select {
+		case <-pick.ready:
+		case <-ctx.Done():
+			return failed(relatedReasonMeaningTimeout, nil)
+		}
 	}
 	if pick.err != nil || pick.terms.NoLexemes {
 		// The check answers not made without reading this.
 		return failed(relatedReasonMeaningFailed, nil)
+	}
+	if err := slot.take(ctx); err != nil {
+		return failed(relatedReasonMeaningTimeout, err)
 	}
 	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
 	return relatedStage{response: response, cross: cross}
+}
+
+// crossProjectDropReason says why a cross-project leg that ended with err offers nothing: it never
+// had a slot (errMeaningSlotWait), the check stopped waiting for it while it read (ctx, the leg's,
+// ended at its grace, the meaning deadline or the request's end), or its read failed on its own.
+func crossProjectDropReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, errMeaningSlotWait):
+		return "waited for a meaning-search slot"
+	case ctx.Err() != nil:
+		return "the check stopped waiting before the read answered"
+	default:
+		return "the read failed"
+	}
 }
 
 // awaitCrossProject is the check's wait for its cross-project leg once the meaning stage has
@@ -715,7 +760,7 @@ func (s *server) relatedMeaningStage(
 // them at random; an answer that is already there when the grace ends is taken, as
 // runRelatedCheck takes the stage's own.
 func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []model.SearchResult) []model.SearchResult {
-	grace, endGrace := context.WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
+	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
 	case results := <-cross:
@@ -1066,7 +1111,7 @@ const relatedCheckInsert = `
 // (retryRecord). Each row's id is chosen here and the insert does nothing where it exists, since
 // the first attempt's statement may still land after its context gave up on it.
 func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
 	defer cancel()
 	var inserts [][]any
 	for _, row := range rows {
@@ -1125,7 +1170,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.goDetached(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := context.WithTimeout(s.lifetime, relatedRecordRetryTimeout)
+		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			slog.Warn(message, logged(err)...)

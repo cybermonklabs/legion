@@ -152,3 +152,47 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("the profile holds %q after the resumes, want the one session file %q", files, saved)
 	}
 }
+
+// A pane of a role that names its model runs that model, not the one the operator's settings put
+// on the `default` role: the pane's command names the spec's model where a spec that names none
+// names @default (runtime.SpawnSpec.OhMyPiModel). Measured on the pinned binary: a profile whose
+// `modelRoles.default` is one model, and the pane's command of a spec naming another answering
+// with that other model. The same launch of a spec that names no model is the control, and
+// answers with the role's.
+func TestAPaneNamingItsRolesModelRunsThatModel(t *testing.T) {
+	omp := testbin.OMP(t)
+	dir := t.TempDir()
+	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testbin.OMPHome(t, omp, home)
+	testbin.WriteOMPProfile(t, home,
+		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
+			"    apiKey: unused\n    models:\n      - id: role-default\n        name: Role default\n      - id: checker\n        name: Checker\n",
+		"modelRoles:\n  default: operator/role-default\n")
+	if err := os.WriteFile(filepath.Join(dir, "role.md"), []byte("The test's role prompt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := Host{StateDir: dir}
+	for _, tc := range []struct{ model, want string }{
+		{"", "operator/role-default"},
+		{"operator/checker", "operator/checker"},
+	} {
+		spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-checker", Model: tc.model,
+			Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(dir, "role.md")}}}
+		inner, _, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, host, writeLaunchPrompt(t, spec, host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(testwait.Context(t), shell, "-c", inner)
+		var out, errOut bytes.Buffer
+		cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = work, testbin.OMPEnviron(home), strings.NewReader(`{"type":"get_state","id":"1"}`+"\n"), &out, &errOut
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", inner, err, out.String(), errOut.String())
+		}
+		if got := testbin.StateModel(t, out.String()); got != tc.want {
+			t.Errorf("the pane of a spec naming the model %q runs %s, want %s\nstderr: %s", tc.model, got, tc.want, errOut.String())
+		}
+	}
+}

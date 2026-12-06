@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -47,7 +46,7 @@ type News struct {
 	OpeningOwed bool
 	Items       []NewsChange
 	// Back is the phases a move back of Issue reaches where Issue stands in accepting
-	// (MoveBackTargets), which its answer names (acceptingAnswer); nil elsewhere, where nothing
+	// (MoveBackTargetsOf), which its answer names (acceptingAnswer); nil elsewhere, where nothing
 	// reads it.
 	Back []phase.Phase
 	// Members is every member of the tree, the root among them, in the order the architect's
@@ -100,18 +99,15 @@ func (c NewsChange) to() int {
 }
 
 // NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// the role that works it there (Role, record.Issue.RoleAt: the role of the phase, and at step the
-// role of the running step, which the plan names), what its news is (State), and, for a member
-// owed news, the items its holder is owed. Architect is the key of the issue whose architect holds
-// the member in accepting, where that is an architect other than the tree root's: the member's own,
-// or one between it and the root (the owner walk, record.OwningIssue). The summary names that
-// architect as the one told. Every other member has none. Back is the phases a move back of the
-// member reaches where the root architect answers it in accepting (NewsYouAnswer), as News.Back is
-// the holder's.
+// what its news is (State), and, for a member owed news, the items its holder is owed. Architect
+// is the key of the issue whose architect holds the member in accepting, where that is an
+// architect other than the tree root's: the member's own, or one between it and the root (the
+// owner walk, record.OwningIssue). The summary names that architect as the one told. Every other
+// member has none. Back is the phases a move back of the member reaches where the root architect
+// answers it in accepting (NewsYouAnswer), as News.Back is the holder's.
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
-	Role      claim.Role
 	State     NewsState
 	Items     []NewsChange
 	Architect string
@@ -220,8 +216,7 @@ const (
 // take no new work, so the work goes to an issue of the tree whose pull request is still open, or
 // to a person.
 //
-// It names no notice kind: a phase worker's session holds no notice, and the end-to-end proof
-// fails a run where one reads as if it did (scripts/e2e/lib/workflow.sh, worker_notices).
+// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {
@@ -243,8 +238,11 @@ func RenderNews(news News) string {
 // reviewer. Otherwise it is open, and the sentence is the opened message of the approval that
 // opened it: the row whose approval Dispatch recorded last (record.EventMark.After), the later
 // step in the tree's order where the marks cannot tell, with each step that stands open on an
-// ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage). It is "" when
-// no row holds an approval, which says nothing.
+// ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage), naming an
+// approval of a version below the latest as one Dispatch reports current for the latest
+// (dispatch://INFRA-6065 R3). It reads the gate that holds work (record.GateOpen) rather than the
+// standing told, so a task sent while a version owes its digest says the gate is closed, as the
+// merger's hold holds it then. It is "" when no row holds an approval, which says nothing.
 func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) string {
 	if held, closed := classify.StandingGate(steps, gates); closed {
 		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion)
@@ -263,7 +261,7 @@ func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignS
 	if openedStep == "" {
 		return ""
 	}
-	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, basisStepsOf(steps, gates))
+	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, opened.LatestVersion, basisStepsOf(steps, gates))
 }
 
 // holderNews is the holder's form after its gate sentence: what changed for its issue, then the
@@ -308,7 +306,7 @@ func nothingChanged(item NewsChange) string {
 
 // holderRule is the closing paragraph of a holder's news: the rule its role's prompt carries for
 // answering it. The architect holding an issue in accepting answers by its sign-off or a move
-// back to back, the phases of the steps of its task before the acceptance (acceptingAnswer). The
+// back to back, the phases a move back of the issue reaches (MoveBackTargetsOf, acceptingAnswer). The
 // planner revises its plan in place when it is stale, since the plan is its own work wherever its
 // task places its step (prompts/go/planner.md), and comments when it is current. Every other phase
 // worker moves back when its work is stale, and comments when it is current.
@@ -328,8 +326,8 @@ func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 }
 
 // acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
-// named as subject: its sign-off, or a move back to back, the phases of the steps of its task
-// before the acceptance (MoveBackTargets), which the daemon's send reads from the task and refuses
+// named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
+// move back reaches (MoveBackTargetsOf), which the daemon's send reads from the task and refuses
 // to send without. It is written once for its two readers: the closing rule of the holder form
 // (holderRule) and the root architect's line for a member it answers itself (memberWords).
 func acceptingAnswer(subject string, back []phase.Phase) string {
@@ -338,22 +336,6 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 		named[i] = string(p)
 	}
 	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
-}
-
-// MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase before accepting, the phases of the
-// steps of the task before the acceptance, as the walk's backward rows reach them (backwardRows).
-// So the answer of the news (acceptingAnswer) names no phase a move would be refused for, where
-// the task has no step for it, and leaves out none a move reaches. A line that holds no accepting,
-// or no step before it, is an error: an issue stands in accepting only on a task with an
-// acceptance after its implementer step (plan.Supported), so such a line is a record the news
-// cannot answer.
-func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	at := slices.Index(line, phase.Accepting)
-	if at < 1 {
-		return nil, fmt.Errorf("the line %v holds no step before an acceptance", line)
-	}
-	return slices.Clone(line[:at]), nil
 }
 
 // architectNews is the root architect's summary after its gate sentence: each pair of versions
@@ -452,13 +434,13 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 		owes = "owed " + strings.Join(owed, ", and ")
 	}
 	holder := "the holder of its phase"
-	switch {
+	switch role := phase.RoleFor(member.Phase); {
 	case member.Architect == member.Issue:
 		holder = "its own architect"
 	case member.Architect != "":
 		holder = "the architect of " + member.Architect
-	case member.Role != "":
-		holder = "its " + string(member.Role)
+	case role != "":
+		holder = "its " + string(role)
 	}
 	switch member.State {
 	case NewsSentNow:

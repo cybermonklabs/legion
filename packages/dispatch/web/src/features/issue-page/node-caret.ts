@@ -5,6 +5,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import type * as YProseMirror from "y-prosemirror";
 
 import type { DisplayTree } from "../../api/types";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -88,16 +89,17 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
  * selection is reported the moment it is made (happy-dom), the emptied one reads as a caret out
  * of the block (`caretOutOfBlock`), which places it again, and again.
  */
-export function selectInEditor(anchor: Point, focus: Point = anchor): void {
+function selectInEditor(anchor: Point, focus: Point = anchor): void {
   window.getSelection()?.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
   document.dispatchEvent(new Event("selectionchange"));
 }
 
 /**
  * Whether the editor in `host` holds the focus with the caret out of `blockId`'s block, where
- * `caretInBlock` put it: the caret moves out with the editable as the editor makes its views
- * again (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock`
- * puts no caret either.
+ * `caretInBlock` put it: ProseMirror writes its own selection over a caret it has not read yet,
+ * as it takes the focus and as it redraws (`selectInEditor`), which moves the caret out
+ * (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock` puts
+ * no caret either.
  */
 export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined): boolean {
   const drawn = drawnBlock(host, blockId);
@@ -148,7 +150,7 @@ const EDITING_CHORDS: Readonly<Record<string, true>> = {
 export const MAC_PLATFORM = /Mac|iP(hone|[oa]d)/;
 
 /** A place in the page, as each end of a selection is one. */
-export type Point = readonly [node: Node, offset: number];
+type Point = readonly [node: Node, offset: number];
 
 /**
  * Keeps a key pressed in the editor in `host` from taking its caret out of `blockId`'s block,
@@ -223,10 +225,11 @@ export function confineKey(
     // `selectionchange`, which every listener on the page hears, and the editor's action bar reads
     // each one on a touch selection as the reader's new selection, which it hides and shows again
     // 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every key, the
-    // bar blinked at each Ctrl+C on a touch device with a keyboard. Not during a composition: the
-    // input method holds the caret then, and ProseMirror reads the page itself as a composition
-    // starts and as it ends, and leaves a key pressed in one alone (`inOrNearComposition`).
-    if (!event.isComposing && event.key !== "Process" && !holdsSelection(view, ...selected)) {
+    // bar blinked at each Ctrl+C on a touch device with a keyboard. Not for an input method's key
+    // (`inputMethodKey`): the input method holds the caret then, and ProseMirror reads the page
+    // itself as a composition starts and as it ends, and leaves a key pressed in one alone
+    // (`inOrNearComposition`).
+    if (!inputMethodKey(event) && !holdsSelection(view, ...selected)) {
       document.dispatchEvent(new Event("selectionchange"));
     }
     return;

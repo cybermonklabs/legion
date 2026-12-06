@@ -125,6 +125,7 @@ import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
 import { settledScrollTop } from "./mermaid-helpers";
+import { expectIssueReference } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -468,20 +469,23 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
 });
 
 // c-tree with R1, R14 and R16: a Contents entry is a plain line, and names each reference its
-// words cite as the node's row in the outline names it, by the one rule and from the same names
-// the page published: another issue by its key and then its title. The entry drew the key alone
-// where the row drew the key and the title. The entry's line may be cut at a word to its box, so
-// it is read to the title's first words; the row draws the reference whole.
+// words cite from the same names the page published as the node's row in the outline names it. A
+// plain line holds no markup, so the entry writes another issue by its key alone, with no status
+// mark and no title, where the row draws the issue's status mark and its key, its title in its
+// accessible name. The entry writes the key once the page has named the issue, and the address as
+// its author wrote it before, so it is read until it opens with the key. Its line may be cut at a
+// word to its box, so it is read to the first words after the key.
 // SLOW(>=2s): two seeded issues with their specs, a question on the child, and a load of the page
-// read until the cited issue's name is drawn in both places.
-test("a Contents entry names an issue its words cite by key and title, as its outline row does", async ({
+// read until the cited issue is named in both places.
+test("a Contents entry writes an issue its words cite by its key alone, where its outline row draws the mark and the key", async ({
   browser,
 }) => {
+  const said = "sets the release day: do the notes ship on that day too?";
   const seed = async () => {
     const seeded = await seedChildWithSpec();
     const cited = await getIssue(seeded.parent.key);
     const question = await createAsk(seeded.child.key, {
-      question: `dispatch://${cited.key} sets the release day: do the notes ship on that day too?`,
+      question: `dispatch://${cited.key} ${said}`,
     });
     return { child: seeded.child.key, cited, question: question.id };
   };
@@ -489,25 +493,24 @@ test("a Contents entry names an issue its words cite by key and title, as its ou
     await gotoIssue(page, `/issues/${seeded.child}/conversation`);
     await expectIssuePageDrawn(page);
     const reference = `dispatch://${seeded.cited.key}`;
-    const named = `${seeded.cited.key} ${seeded.cited.title}`;
-    const opening = `${seeded.cited.key} ${seeded.cited.title.split(" ").slice(0, 2).join(" ")}`;
+    const opening = `${seeded.cited.key} ${said.split(" ").slice(0, 2).join(" ")}`;
     const entry = contentsPane(page).locator(
       `[data-contents-entry="${seeded.question}"] [data-contents-line]`
     );
     await expect(entry, "the Contents list does not list the question").toBeVisible();
     await expect
       .poll(async () => ((await entry.textContent()) ?? "").trim().slice(0, opening.length), {
-        message: "the Contents entry does not open with the cited issue's key and title",
+        message: "the Contents entry does not open with the cited issue's key alone",
       })
       .toBe(opening);
+    await expect(entry, "the Contents entry writes the cited issue's title").not.toContainText(
+      seeded.cited.title
+    );
     await expect(entry, "the Contents entry draws the reference's address").not.toContainText(
       "dispatch://"
     );
     const row = nodeRow(page, seeded.question).first();
-    await expect(
-      rowReference(row, reference),
-      "the outline row does not name the cited issue by its key and title"
-    ).toHaveText(named);
+    await expectIssueReference(rowReference(row, reference), seeded.cited);
     await expect(rowWords(row), "the outline row draws the reference's address").not.toContainText(
       "dispatch://"
     );

@@ -43,9 +43,10 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 // ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
 // says. A root set back to todo starts a new generation of the whole tree, and its children
 // carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
-// generation read a handoff of the last.
-func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, now time.Time) error {
-	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, e.forgetSuperseded)
+// generation read a handoff of the last. generation is the generation the root, tree, leaves
+// (record.Store.ClearTreeGeneration).
+func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
+	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
 	if err != nil {
 		return err
 	}

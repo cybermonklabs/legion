@@ -13,6 +13,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import type { Subprocess } from "bun";
 import pkg from "../../package.json";
+import { RIG_WORLD } from "./rig-world";
 import { StandinLogLine } from "./scored-runs-contracts";
 
 const STANDIN = path.join(import.meta.dir, "daemon-standin.ts");
@@ -22,9 +23,9 @@ export const OWN_CONTRACT = daemonContract(pkg, import.meta.dir);
 /** A Legion project token: lower-case letters and digits (`isLegionProjectToken`). */
 export const PROJECT = "skillsstandin";
 /** The repository and default branch the stand-in's state puts every issue on: its seventh and
- *  eighth words. */
-export const REPOSITORY = "example/widgets";
-export const DEFAULT_BRANCH = "trunk";
+ *  eighth words, the rig's world (rig-world.json), which the pane's addressing reads too. */
+export const REPOSITORY = RIG_WORLD.repository;
+export const DEFAULT_BRANCH = RIG_WORLD.defaultBranch;
 export const REPO = [REPOSITORY, DEFAULT_BRANCH] as const;
 
 export interface Standin {

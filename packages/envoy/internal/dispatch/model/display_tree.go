@@ -14,8 +14,6 @@ import "encoding/json"
 // write a row for.
 type DisplayTree json.RawMessage
 
-// MarshalJSON writes the tree's bytes where they stand, as a json.RawMessage does: they are
-// already the JSON the read built.
 func (t DisplayTree) MarshalJSON() ([]byte, error) {
 	return json.RawMessage(t).MarshalJSON()
 }

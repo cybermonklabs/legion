@@ -30,8 +30,8 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(later); why != "" || !maps.Equal(read, want) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want %v: a field it does not know is passed over", later, read, why, want)
 	}
-	// A role the deployment defines is a role of the table, since a launch writes it beside Legion's
-	// six (the daemon's specs.roleIdentities): the read takes every name of the role grammar.
+	// A key of the role grammar outside Legion's six is a key the reader takes: a daemon of a later
+	// release may write one, though this daemon's launch writes Legion's six alone.
 	deployed := `{"checker":{"name":"a","email":"b"}}`
 	if read, why := runtime.ReadRoleIdentities(deployed); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", deployed, read, why)

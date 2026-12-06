@@ -26,9 +26,7 @@ func TestClaimIssueIsTheIssueTheClaimIsOn(t *testing.T) {
 	}
 }
 
-// A claim's role is its stored role, the role of the step its agent does now, which need not be the
-// name its token ends in (here the implementer's token on the tester's step); a token no claim
-// holds is refused.
+// The stored role can differ from the agent named in the token. A missing claim is refused.
 func TestClaimRoleIsTheClaimsStoredRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

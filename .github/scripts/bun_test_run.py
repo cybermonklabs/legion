@@ -93,7 +93,6 @@ def refuse(message: str) -> int:
 
 
 def patterns_of(command: list) -> list:
-    """Every pattern from `-t <p>`, `-t<p>`, `-t=<p>`, or the long flag with a space or `=`."""
     found = []
     for at, word in enumerate(command):
         if word in PATTERN_FLAGS and at + 1 < len(command):
@@ -106,9 +105,6 @@ def patterns_of(command: list) -> list:
 
 
 def bun_words(command: list):
-    """(the words of the `bun test` the command runs, None), or (None, why it cannot keep one
-    report of its tests). For `bun run <script>`, those are the script's words, then the command's
-    own after the script's name, as bun appends them."""
     if command[1] != "run":
         return command, None
     manifest = Path("package.json")
@@ -130,7 +126,6 @@ def bun_words(command: list):
 
 
 def block_errors(buffer: bytes | bytearray, end: int, trimmed: bool):
-    """Read the block ending at the trigger's start offset, without reading earlier lines."""
     errors = None
     while end:
         line_end = end - 1  # Skip the line feed immediately before end.

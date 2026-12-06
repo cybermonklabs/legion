@@ -868,6 +868,56 @@ test("a code span containing tag-shaped text renders the literal characters with
   }
 });
 
+// A body is not a document: its author writes what they like, and an agent's comment ends in
+// Legion's `<!-- legion: … -->` footer. A body renders its Markdown all the same, never the
+// literal-text fallback with every `**` showing: an HTML comment draws as nothing, as GitHub
+// draws it, and any other raw HTML as its own characters.
+const LEGION_FOOTER = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
+
+for (const [what, markdown] of [
+  ["a block HTML comment", `**Retro** complete.\n\n${LEGION_FOOTER}`],
+  [
+    "a block of other raw HTML",
+    "**Retro** complete.\n\n<details>\n<summary>Logs</summary>\n</details>",
+  ],
+  ["an inline HTML comment", `**Retro** complete <!-- legion: done --> today.`],
+] as const) {
+  test(`a body holding ${what} renders its Markdown, with no comment text and no fallback`, async () => {
+    const view = render(<MarkdownBody markdown={markdown} />);
+
+    try {
+      expect(
+        await within(view.container).findByText("Retro", { selector: "strong" })
+      ).toBeDefined();
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(view.container.textContent).not.toContain("<!--");
+      expect(view.container.textContent).not.toContain("legion");
+      expect(view.container.textContent).not.toContain("**");
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a body of raw HTML shows its text literally, creates no element, and still formats", async () => {
+  const view = render(
+    <MarkdownBody markdown={"Before **it**:\n\n<img src=x onerror=alert(1)>\n\nAfter **it**."} />
+  );
+
+  try {
+    expect(await within(view.container).findByText("<img src=x onerror=alert(1)>")).not.toBeNull();
+    expect(view.container.querySelector("img")).toBeNull();
+    expect(view.container.querySelector("script")).toBeNull();
+    // The rest of the body around it is formatted, and no part of it fell back to its source.
+    expect(
+      Array.from(view.container.querySelectorAll("strong"), (strong) => strong.textContent)
+    ).toEqual(["it", "it"]);
+    await waitFor(() => expect(fallbackMark(view.container)).toBeNull());
+  } finally {
+    view.unmount();
+  }
+});
+
 test("raw unsupported HTML renders as literal text with no element created", async () => {
   // The engine draws a block of HTML as a paragraph whose one child is that block's text as
   // inline HTML (`remarkHtmlBlockParagraphs`), so a body that is nothing but a tag parses and the
@@ -909,7 +959,7 @@ test("a clock time such as 16:25Z renders as Markdown, not as the literal-text f
   }
 });
 
-test("a bare dispatch ask reference renders an inline link to the ask route with the resolved question", async () => {
+test("a bare dispatch ask reference renders an inline link to the ask route with the ask's citation", async () => {
   await warmMarkdownRenderer();
   const askRead: AskRead = {
     ask: {
@@ -953,13 +1003,11 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   );
 
   try {
-    // Until the ask is read the link shows the reference as its author wrote it, never a short
-    // form of it: a target that never resolves then reads as the words on the page.
-    const link = await within(view.container).findByRole("link", {
-      name: "dispatch://CORE-1/ask/ask-1",
-    });
+    // Until the ask is read the link shows its key and its kind, never a short form of it nor
+    // the question's words; read, it names its asker.
+    const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    await waitFor(() => expect(link.textContent).toBe("Ship it?"));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · question by alice"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
     expect(getAsk).toHaveBeenCalledWith("ask-1");
   } finally {
@@ -1037,8 +1085,8 @@ test("a block reference reads as the headline of its text: the pinned version's,
 // its author wrote: the block read answers a 404 `NOT_FOUND`, in words nothing reads, that has
 // the post read for its mark, and a node that carried the post's deletion and the empty text the
 // delete left would read the same. It never reads as the deleted line, which is the post's own link's
-// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its words
-// then ` · edited`.
+// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its
+// citation then ` · edited`.
 test("a block reference to a deleted post keeps the words its author wrote, and one to an edited post marks it", async () => {
   await warmMarkdownRenderer();
   const comment = "11111111-1111-4111-8111-111111111111";
@@ -1060,7 +1108,11 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) => {
     if (reference === block("b1")) {
       return Promise.resolve(
-        node("b1", { edited_at: "2026-11-13T12:00:00Z", text: "Keep the export at noon." })
+        node("b1", {
+          edited_at: "2026-11-13T12:00:00Z",
+          made_by: [{ id: "alice", kind: "user" }],
+          text: "Keep the export at noon.",
+        })
       );
     }
     if (reference === block("b2")) {
@@ -1095,7 +1147,7 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
     view.container.querySelector(`a[data-dispatch-ref="${block(id)}"]`)?.textContent;
 
   try {
-    await waitFor(() => expect(link("b1")).toBe("Keep the export at noon. · edited"));
+    await waitFor(() => expect(link("b1")).toBe("CORE-1 · block of a comment by alice · edited"));
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
     expect(getReferences).toHaveBeenCalledWith(block("b2"));
     expect(link("b2")).toBe(block("b2"));
@@ -1206,7 +1258,9 @@ test("two references in one body each resolve their own inline link and title, r
   );
 
   try {
-    const askLink = await within(view.container).findByRole("link", { name: "Ship it?" });
+    const askLink = await within(view.container).findByRole("link", {
+      name: "CORE-1 · question by alice",
+    });
     const documentLink = await within(view.container).findByRole("link", { name: "Runbook.md" });
     expect(askLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
@@ -1552,6 +1606,27 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
       expect(view.container.textContent).not.toContain("- x");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // The worker parses every body past the threshold, so the raw-HTML policy has to reach it as
+  // the soft-break policy does: a retro's comment is longer than 2,000 characters far more often
+  // than it is shorter, and it is the body the footer is on.
+  test("renders the Markdown of a long body holding the Legion footer, with no comment in it", async () => {
+    const worker = installFakeParseWorker();
+    const markdown = `${longBody("A retro the worker is parsing")}\n${LEGION_FOOTER}\n`;
+    expect(markdown.length).toBeGreaterThan(markdownWorkerThreshold);
+    const view = render(<MarkdownBody markdown={markdown} />);
+
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(view.container.textContent).not.toContain("legion");
+      expect(view.container.textContent).not.toContain("<!--");
     } finally {
       view.unmount();
     }

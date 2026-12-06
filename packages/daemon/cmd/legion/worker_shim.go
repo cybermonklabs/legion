@@ -52,8 +52,9 @@ func init() {
 // LEGION_WORKSPACE names in the background once Oh My Pi has started (shim.Config.WarmCodegraph);
 // a build that finishes logs one success line with the build's duration and the time since the
 // role's launch. A stop before the build ends — role-init's SIGTERM to every process of the role
-// (its kill(-1) as the role's PID 1), which ends Oh My Pi and the codegraph build together — ends
-// the warm-up with Oh My Pi:
+// (its kill(-1) as the role's PID 1 in a gVisor pod, and in a microVM pod one SIGTERM through a
+// pidfd to each descendant of its own, internal/launcher's signalDescendants), which ends Oh My Pi
+// and the codegraph build together — ends the warm-up with Oh My Pi:
 // the shim exits only once the build's lease is released, waiting at least shim.MinWarmUpDrain
 // and at most what --stop-grace leaves once the agent's own grace and the stdout drain are spent,
 // so the role's relaunch is never told a live build holds it. From shim.MinStopGrace up the whole
@@ -145,12 +146,12 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 // then the directories environ's TMPDIR, cache and data homes and Go and bun caches name, which
 // are the issue's shared scratch and its shared Go caches, none of which anything else makes — a
 // role told a temporary directory nothing created cannot run — and Oh My Pi's profile directory
-// under the XDG_STATE_HOME the runtime names for this agent's slot, the one directory of the set
-// that is this agent's alone whatever role its step is on, without which Oh My Pi would not read
-// the variable and its browser broker's lock would be the name every agent of the pod takes; then
-// the image's gh extensions linked into gh's extension directory under the data home, where gh
-// reads them and nothing else puts them (podsafety.EnsureGhExtensions). A directory or link that
-// cannot be made is a refusal to start, naming it, as a providers key that cannot be read is.
+// under the XDG_STATE_HOME the runtime names for this role, the one directory of the set that is
+// this role's alone, without which Oh My Pi would not read the variable and its browser broker's
+// lock would be the name every role of the pod takes; then the image's gh extensions linked into
+// gh's extension directory under the data home, where gh reads them and nothing else puts them
+// (podsafety.EnsureGhExtensions). A directory or link that cannot be made is a refusal to start,
+// naming it, as a providers key that cannot be read is.
 func podSafeEnvironment(environ []string) ([]string, error) {
 	environ = podsafety.Apply(environ)
 	if err := podsafety.EnsureScratch(environ); err != nil {

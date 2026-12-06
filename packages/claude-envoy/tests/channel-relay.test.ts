@@ -2,9 +2,10 @@
  * A Claude Code or Codex session whose inbound is the listener's relay socket
  * (`ENVOY_INBOUND=listener`): the channel server dials the socket rather than NATS
  * (`dialChannelInbound`), and neither live view takes its control subject on it, since the socket
- * carries no agent stream and refuses that subject (`subject_not_granted`); and a session whose own
- * relay subject the listener refuses is told why and takes it again at the heartbeat. The socket
- * is a stand-in that serves the socket's wire and the broker's token exchange on one origin
+ * carries no agent stream and refuses that subject (`subject_not_granted`); a session whose own
+ * relay subject the listener refuses is told why and takes it again at the heartbeat; and each
+ * reopen of the socket begins a new epoch, which reaches the session's task values. The socket is
+ * a stand-in that serves the socket's wire and the broker's token exchange on one origin
  * (`@legion/envoy-client/test/relay-socket-stand-in`).
  */
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
@@ -342,6 +343,65 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     )
     expect(server.subs.at(-1)).toEqual({ session: SESSION, subject: relaySubject })
     expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+  } finally {
+    await session.shutdown()
+  }
+}, 30_000)
+
+// A session on the relay socket is relayed no task frame: only an edge listener serves the socket,
+// and an edge listener runs no task relay. A reopen of the socket takes the subject again on the
+// new socket and begins a new epoch, whose first registration answer the session's task values
+// are told of, as they are of a NATS reconnect's.
+test("a reopen of the relay socket takes the relay subject again and tells the session's task values a new epoch", async () => {
+  const server = startRelaySocketStandIn()
+  started.push(() => server.stop())
+  const settings = await relaySettings(server)
+  const { inbound } = settings
+  if ("off" in inbound) throw new Error(`inbound is off: ${inbound.off}`)
+  const dialled = await dialChannelInbound(
+    inbound,
+    settings.url,
+    () => SESSION,
+    "claude-envoy-channel-test",
+    () => undefined,
+    undefined,
+    AbortSignal.timeout(10_000),
+  )
+  started.push(() => dialled.connection.close())
+  let epochs = 0
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: dialled.connection,
+      ...(dialled.reportOutagesTo === undefined
+        ? {}
+        : { reportOutagesTo: dialled.reportOutagesTo }),
+      client: recordingClient([], { subscribe: async (input) => noInterest(input.sessionID) }),
+      taskValues: {
+        relayed: () => {},
+        epoch: () => {
+          epochs += 1
+        },
+      },
+    }),
+  )
+  try {
+    const relaySubject = standInDeliverSubject(SESSION)
+    await waitFor(async () => epochs === 1, "the first epoch's answer")
+    expect(server.subs).toEqual([{ session: SESSION, subject: relaySubject }])
+
+    // The listener is stopping: the socket opens again at once and takes the subject again. The
+    // new epoch can be told from the registration's answer before the stand-in has read the
+    // socket's second sub, so the test waits for both.
+    server.close(1012, "listener_stopping")
+    await waitFor(
+      async () => epochs === 2 && server.subs.length === 2,
+      "the reopen's epoch and subscription",
+    )
+    expect(server.upgrades.filter((upgrade) => upgrade.status === 101)).toHaveLength(2)
+    expect(server.subs).toEqual([
+      { session: SESSION, subject: relaySubject },
+      { session: SESSION, subject: relaySubject },
+    ])
   } finally {
     await session.shutdown()
   }

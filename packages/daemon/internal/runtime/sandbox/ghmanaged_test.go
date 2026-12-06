@@ -26,14 +26,14 @@ var managedIssue = ghrepo.MustParse("Mona-Cat_Octo/widgets")
 
 // servingManagedUser is a daemon whose two Apps are installed on sjawhar and managedUser and
 // which serves the smoke repository alone, with the daemon's own gh answers
-// (appauth.GitHubCredential and appauth.GitHubDirs over the two records their bundles share):
+// (appauth.GitHubBundles and appauth.GitHubDirs over the two records their bundles share):
 // the managed user's repository is no repository the daemon serves, and an issue on it is run
 // because both Apps are installed on that account (INFRA-2543 R4).
 func servingManagedUser(o *Options) {
 	served := servesOneOf(func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")} })
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	apps := sourceOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, installedOnOwners{managedUser, "sjawhar"})
-	o.GitHubCredential = appauth.GitHubCredential(apps, served, ghrepo.Renames{}, installed, left, o.DeploymentApps, o.Log)
+	o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.DeploymentApps, o.Log)
 	o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 		return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
 	}
@@ -107,7 +107,7 @@ func TestAManagedUsersGhKeysReadBackAsItsDirectoryAndItsPodHasNotDrifted(t *test
 	if projected, _ := ghProjectionOf(pod, claim.RoleTester); !slices.Contains(projected.dirs, managedUser) {
 		t.Errorf("the tester's projection reads as the directories %q, want %s among them", projected.dirs, managedUser)
 	}
-	apps, err := podAppRoles(g.r, podKindFor(claim.RoleTester))
+	apps, err := podAppRoles(g.r.deploymentApps, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
 	if err != nil {
 		t.Fatal(err)
 	}

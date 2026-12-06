@@ -61,7 +61,7 @@ func (d *basisDispatch) Reviews(_ context.Context, artifactID string) ([]dispatc
 	return d.reviews[artifactID], nil
 }
 
-func (d *basisDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *basisDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	issue, ok := d.issues[key]
 	if !ok {
 		return dispatch.Issue{}, fmt.Errorf("Dispatch has no issue %s", key)
@@ -93,10 +93,12 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	// Dispatch shows the root too, whose last_seq the root's gate seed reads before its document.
 	client := &basisDispatch{approvals: map[string]dispatch.Approval{}, reviews: map[string][]dispatch.Review{},
 		owners: map[string]string{basisSeedDoc: basisSeedAncestor, basisSeedRootDoc: basisSeedRoot},
-		issues: map[string]dispatch.Issue{basisSeedAncestor: {Key: basisSeedAncestor, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true}},
-		asks:   map[string]dispatch.Ask{}}
+		issues: map[string]dispatch.Issue{basisSeedAncestor: {Key: basisSeedAncestor, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true},
+			basisSeedRoot: {Key: basisSeedRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true}},
+		asks: map[string]dispatch.Ask{}}
 	rig := &basisSeedRig{t: t, pool: pool, records: records, client: client,
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now}}
 	for _, issue := range []record.Issue{
@@ -158,12 +160,13 @@ func noticesOfKind(t *testing.T, pool *store.Pool, issue string, kind record.Not
 	return noticesIn(t, pool, "outbox", issue, kind)
 }
 
-// noticesIn is every notice of kind that table holds keyed by issue, oldest first: the outbox
-// itself (noticesOfKind) or its record of every row written (outbox_written, writtenNotices).
+// noticesIn is every notice of kind that table holds keyed by issue, or of every kind where kind
+// is "", oldest first: the outbox itself (noticesOfKind) or its record of every row written
+// (outbox_written, writtenNotices).
 func noticesIn(t *testing.T, pool *store.Pool, table, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from `+table+` where kind = $1 and issue = $2
-		and payload->>'kind' = $3 order by id`, string(record.OutboxKindNotice), issue, string(kind))
+		and ($3::text = '' or payload->>'kind' = $3) order by id`, string(record.OutboxKindNotice), issue, string(kind))
 	if err != nil {
 		t.Fatalf("read the %s notices of %s in %s: %v", kind, issue, table, err)
 	}
@@ -539,12 +542,12 @@ func (d *countedBasisDispatch) Approval(ctx context.Context, artifactID string) 
 	return d.basisDispatch.Approval(ctx, artifactID)
 }
 
-func (d *countedBasisDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *countedBasisDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.issueReads[key]++
 	if key == d.failing {
 		return dispatch.Issue{}, d.failure
 	}
-	return d.basisDispatch.GetIssue(ctx, key)
+	return d.basisDispatch.IssueRow(ctx, key)
 }
 
 func (d *countedBasisDispatch) Ask(ctx context.Context, id string) (dispatch.Ask, error) {

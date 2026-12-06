@@ -217,9 +217,9 @@ func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
 // drops: ProjectToken strips everything outside [a-z0-9] (LEGION-565's claim.ProjectToken), and
 // a project naming a claim or a Sandbox must go through it first. A deployment's own project
 // name may carry such characters (claim.ProjectToken's doc: "sjawhar/legion" names the same role
-// topics under either daemon), and Stage 4a's root-ready configures Options.Project with the
-// run's own dashed label while its claim tokens use the stripped form the same way, which is
-// this test's scenario (LEGION-462 e2e: scripts/e2e/stage4a-sandbox-runtime.sh's root-ready).
+// topics under either daemon), and the live Go harness's root-ready configures Options.Project
+// with the run's own dashed label while its claim tokens use the stripped form the same way,
+// which is this test's scenario.
 func TestALauncherHelloIsAcceptedWhenTheConfiguredProjectCarriesCharactersAClaimTokenDrops(t *testing.T) {
 	t.Parallel()
 	dashed := "s4a-dashed-project"
@@ -372,7 +372,7 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 
 // A Claude Code launch's start command carries one file beside its credentials and the system
 // prompt file every launch carries: the MCP document its agent command reads, naming the image's
-// bun and the claude-envoy server it runs, with the plugin's data under the slot's own Claude Code
+// bun and the claude-envoy server it runs, with the plugin's data under the role's own Claude Code
 // directory. It travels in Files and not in the spec's secrets, which would point a `<NAME>_FILE`
 // variable at it and be refused for its name besides. An Oh My Pi launch carries no such file.
 func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
@@ -398,10 +398,11 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 		t.Fatalf("the MCP document %q: %v", raw, err)
 	}
 	server, named := document.MCPServers[claudelaunch.MCPServer]
+	slot, _ := spec.Claim.Slot()
 	if !named || server.Command != "/usr/local/bin/bun" ||
 		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(claim.Agent(spec.Role))+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(claim.Agent(spec.Role)))
+		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(slot))
 	}
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)

@@ -75,7 +75,7 @@ var subcommands = []subcommand{
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), stdout)
+		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -402,17 +402,18 @@ func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, or
 }
 
 // backfillFiles moves every uploaded file's bytes from Postgres into the bucket
-// DISPATCH_FILE_STORE_BUCKET names, opened by files.Open as the server opens it, so the two never
-// read one value as two stores (files.BackfillRows); with --verify-only it reads back every
-// file already moved and checks it against its row's hash, moving nothing (files.VerifyRows); with
-// --restore, the rollback, it writes every moved file's bytes back into its row from the bucket
-// (files.RestoreRows). Each pass names the rows it could not do and goes on past them, exits 1
-// when any failed, and can be run again at any time; the server serves a row from its bytes
-// whenever it holds them. The move refuses, with exit 1 and before it touches a row, while a live
-// server process has no bucket (bucketlessProcesses): that process serves a file only from its row.
+// DISPATCH_FILE_STORE_BUCKET names (files.BackfillRows). The subcommand passes files.Open as
+// openStore, so it interprets the setting exactly as the server does. With --verify-only it reads
+// back every file already moved and checks its hash against its row, moving nothing
+// (files.VerifyRows). With --restore, the rollback, it writes every moved file's bytes back
+// into its row from the bucket (files.RestoreRows). Each pass names the rows it could not do and
+// goes on past them, exits 1 when any failed, and can be run again at any time. The server serves
+// a row from its bytes whenever it holds them. The move refuses, with exit 1 and before it touches
+// a row, while a live server process has no bucket (bucketlessProcesses): that process serves a
+// file only from its row.
 // It reads and writes file versions alone, never a document's, so it installs no block schema
 // (openMigratedWithoutBlockSchema).
-func backfillFiles(ctx context.Context, args []string, databaseURL, bucket string, out io.Writer) int {
+func backfillFiles(ctx context.Context, args []string, databaseURL, bucket string, openStore func(ctx context.Context, setting string) (files.Store, error), out io.Writer) int {
 	flags := flag.NewFlagSet("backfill-files", flag.ContinueOnError)
 	flags.SetOutput(out)
 	verifyOnly := flags.Bool("verify-only", false, "read back every file already moved and check it against its row's hash, moving nothing")
@@ -450,7 +451,7 @@ func backfillFiles(ctx context.Context, args []string, databaseURL, bucket strin
 			return 1
 		}
 	}
-	fileStore, err := files.Open(ctx, bucket)
+	fileStore, err := openStore(ctx, bucket)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-files: %v\n", err)
 		return 1

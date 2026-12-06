@@ -1690,7 +1690,7 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 
 	for what, template := range map[string]placement{
 		"a template on the retired Legion pool":          retired(),
-		"a template under another RuntimeClass":          {microVMRuntimeClass, current().selector, current().tolerations},
+		"a template under another RuntimeClass":          {"microvm", current().selector, current().tolerations},
 		"a template of an earlier operator's selector":   {gvisor, map[string]string{"kubernetes.io/arch": "arm64"}, current().tolerations},
 		"a template of an earlier operator's toleration": {gvisor, current().selector, nil},
 	} {

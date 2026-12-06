@@ -3,12 +3,9 @@ package intake
 import (
 	"net/http"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -73,6 +70,18 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: LEGION-208 started its work before Legion took plans, " +
 				"so it runs the steps it started with to their end. This plan changed nothing.",
 			Reasons: []plan.Refusal{{Reason: "LEGION-208 started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing."}}}},
+		{"a version whose agent would take a name a key holds", PlanRefused([]plan.Refusal{AgentUnnamed("a", 1, "implementer", "k")}), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: step 1 of task a needs an agent of its own, and key k, from this version or an earlier one, " +
+				"holds the name implementer, which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. " +
+				"This release of Legion does not carry it out yet.",
+			Reasons: []plan.Refusal{{Task: "a", Reason: "step 1 of task a needs an agent of its own, and key k, from this version or an earlier one, holds the name implementer, " +
+				"which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet."}}}},
+		{"a version whose agent would take a name an agent with no key holds", PlanRefused([]plan.Refusal{AgentUnnamed("a", 2, "tester", "")}), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: step 2 of task a needs an agent of its own, and another agent of this plan, with no key, " +
+				"holds the name tester, which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. " +
+				"This release of Legion does not carry it out yet.",
+			Reasons: []plan.Refusal{{Task: "a", Reason: "step 2 of task a needs an agent of its own, and another agent of this plan, with no key, holds the name tester, " +
+				"which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet."}}}},
 		{"a plan given at a generation the issue has left", PlanStaleGeneration("LEGION-208", 1, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_STALE_GENERATION",
 			Message: "the plan was given for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Give the plan again. This plan changed nothing."}},
 		{"a plan of an issue whose group runs the default steps", PlanNotTaken("LEGION-208", inPlanningB), Refusal{Status: http.StatusConflict,
@@ -123,6 +132,19 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}
 }
 
+// AgentUnnamed quotes the key that holds the name as every reason of a plan quotes its words
+// (plan.Quoted): within plan.MostQuotedBytes, with the mark of a cut, so the rule that bounds every
+// other reason's quote bounds this one too. The key here, longer than a plan can name now
+// (plan.MostKeyBytes), shows the cut. The fault: the key written whole into the answer.
+func TestAnUnnamedAgentsReasonQuotesTheKeyWithinABound(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("k", 300)
+	reason := AgentUnnamed("a", 1, "implementer", long).Reason
+	if strings.Contains(reason, long) || !strings.Contains(reason, "key "+long[:plan.MostQuotedBytes]+"… (cut from 300 bytes), from this version") {
+		t.Fatalf("AgentUnnamed with a key of 300 bytes = %q, want the key cut at %d bytes and marked", reason, plan.MostQuotedBytes)
+	}
+}
+
 func TestStaleEntryRefusalsNameARecordedCountZeroRun(t *testing.T) {
 	t.Parallel()
 	entry := record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}}
@@ -165,46 +187,6 @@ func TestStaleEntryRefusalsNameAZeroEntryAsNoRun(t *testing.T) {
 		t.Run(stale.name, func(t *testing.T) {
 			if refusal := stale.make(record.StepEntry{}); !strings.Contains(refusal.Message, "asked of no run of a step") {
 				t.Fatalf("zero entry is not described as absent: %s", refusal.Message)
-			}
-		})
-	}
-}
-
-// Entry numbers identify runs on the issue-wide counter. Their difference is not a count of
-// entries missed by this role, so a refusal reports the two identities without another number.
-func TestAStaleCompletionReportsItsTwoEntryIdentities(t *testing.T) {
-	t.Parallel()
-	refusal := StaleEntry("LEGION-208", claim.RoleTester, phase.Testing, 9, 2, nil, "the completion was refused")
-	if refusal.Status != http.StatusConflict || refusal.Code != StaleEntryCode {
-		t.Fatalf("stale completion refusal = %+v, want 409 %s", refusal, StaleEntryCode)
-	}
-	for _, receiver := range []string{"LEGION-208", string(claim.RoleTester), string(phase.Testing)} {
-		if !strings.Contains(refusal.Message, receiver) {
-			t.Fatalf("stale completion refusal names no receiver %q: %s", receiver, refusal.Message)
-		}
-	}
-	clause := StaleEntryClause("LEGION-208", claim.RoleTester, phase.Testing, 9, 2, "completion")
-	if !strings.HasPrefix(refusal.Message, clause+", and ") {
-		t.Fatalf("stale completion refusal does not use the shared entry clause %q: %s", clause, refusal.Message)
-	}
-}
-
-func TestAStaleEntryClauseReportsItsTwoEntryIdentities(t *testing.T) {
-	t.Parallel()
-	for _, report := range []string{"completion", "move back"} {
-		t.Run(report, func(t *testing.T) {
-			clause := StaleEntryClause("LEGION-208", claim.RoleTester, phase.Testing, 9, 2, report)
-			for _, receiver := range []string{"LEGION-208", string(claim.RoleTester), string(phase.Testing)} {
-				if !strings.Contains(clause, receiver) {
-					t.Fatalf("stale-entry clause names no receiver %q: %s", receiver, clause)
-				}
-			}
-			numbers := make(map[string]int)
-			for _, number := range regexp.MustCompile(`[0-9]+`).FindAllString(clause, -1) {
-				numbers[number]++
-			}
-			if want := (map[string]int{"208": 1, "2": 1, "9": 1}); !reflect.DeepEqual(numbers, want) {
-				t.Fatalf("stale-entry clause reports numeric values %v, want only receiver and entry identities %v: %s", numbers, want, clause)
 			}
 		})
 	}

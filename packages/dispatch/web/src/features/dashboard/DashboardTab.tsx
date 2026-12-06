@@ -9,7 +9,8 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";

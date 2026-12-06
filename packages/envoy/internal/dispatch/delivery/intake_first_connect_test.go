@@ -63,7 +63,14 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	// After the client's Close in registration, so it runs first: a row that fails before the
 	// bind does not leave the callback held.
 	t.Cleanup(openGate)
-	if !client.Connected() || !client.AwaitingConnectionForTest() {
+	// The client's connected flag is moved only by the connection's own callbacks
+	// (bus.Client.Connected, noteConnection), and nats.go runs ConnectedCB asynchronously after
+	// Connect returns, so the connection reads connected only once that callback has run; the held
+	// gate sits after it, so the flag rises while onConnect is held. The wait is bounded, and the
+	// row's point is unchanged: the holder keeps the durable through a first-connect callback that
+	// lands inside its bind.
+	connected := testwait.Holds(5*time.Second, time.Millisecond, client.Connected)
+	if !connected || !client.AwaitingConnectionForTest() {
 		t.Fatalf("the intake's client reports connected = %t and awaiting its first-connect callback = %t before the intake starts, want both true: the row needs a connection nats.go reports CONNECTED whose callback has not run",
 			client.Connected(), client.AwaitingConnectionForTest())
 	}
@@ -99,10 +106,14 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 		t.Fatalf("the first-connect callback did not run within %s of the gate opening inside the bind", firstConnectWithin)
 	}
 	boundAt, boundLogged := loggedAt(logs(), "dispatch delivery: NATS consumer bound")
-	connectedAt, connectedLogged := loggedAt(logs(), "envoy nats connected")
-	if !boundLogged || !connectedLogged || connectedAt.Before(boundAt) {
-		t.Fatalf("bound logged at %s (%t), the client's connection at %s (%t); want the connection logged after the bind",
-			boundAt.Format(time.RFC3339Nano), boundLogged, connectedAt.Format(time.RFC3339Nano), connectedLogged)
+	// The client hands its "envoy nats connected" line to its connection's writer, which writes it
+	// on a goroutine of its own once the first-connect callback has handed it over.
+	connectedAt := testwait.Until(t, `the client's "envoy nats connected" line`, func() (time.Time, bool) {
+		return loggedAt(logs(), "envoy nats connected")
+	})
+	if !boundLogged || connectedAt.Before(boundAt) {
+		t.Fatalf("bound logged at %s (%t), the client's connection at %s; want the connection logged after the bind",
+			boundAt.Format(time.RFC3339Nano), boundLogged, connectedAt.Format(time.RFC3339Nano))
 	}
 	t.Logf("bound at %s, the client's first-connect callback logged at %s, %s later",
 		boundAt.Format(time.RFC3339Nano), connectedAt.Format(time.RFC3339Nano), connectedAt.Sub(boundAt))

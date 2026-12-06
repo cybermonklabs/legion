@@ -1,10 +1,13 @@
-/** A document table whose cell names an issue with a long title, read for its width. The
- *  reference is drawn as the issue's title, and a table cell sizes its column to what it holds,
- *  so a cap on the reference that the cell cannot resolve would size the column to the whole
- *  title and scroll the table sideways. The layout rows let a table scroll inside its own box, so
- *  this row holds the table itself (dispatch://INFRA-5200). */
-import { createIssue, createProject } from "./api";
+/** A document table whose cells cite a document with a long name and an issue with a long title,
+ *  read for its width. The document is drawn as its whole name, and a table cell sizes its column
+ *  to what it holds, so a cap on the reference that the cell cannot resolve would size the column
+ *  to the whole name and scroll the table sideways. The issue is drawn as its status mark and its
+ *  key, with its title in its accessible name alone, so its cell holds the mark and the key and
+ *  no title. The layout rows let a table scroll inside its own box, so this row holds the table
+ *  itself (dispatch://INFRA-5200). */
+import { createIssue, createIssueArtifact, createProject } from "./api";
 import { pinFontFaces } from "./layout-check";
+import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
@@ -18,17 +21,22 @@ test("a document table whose cell names an issue with a long title is no wider t
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const named = await createIssue({ project: "CORE", title: LONG_TITLE });
+  const { artifact: notes } = await createIssueArtifact(named.key, {
+    content: "# Notes\n\nThe workflow, measured at every width.\n",
+    name: LONG_TITLE,
+  });
+  const notesReference = `dispatch://${named.key}/artifact/${notes.slug}`;
   const document = await createIssue({
     project: "CORE",
     spec: [
       "The steps of the plan, one per row.",
       "",
-      "| Step | Issue | Note |",
+      "| Step | Cites | Note |",
       "| --- | --- | --- |",
-      `| one | ${named.key} | short |`,
-      "| two | none | short |",
+      `| one | ${notesReference} | short |`,
+      `| two | ${named.key} | short |`,
     ].join("\n"),
-    title: "A plan whose table names an issue",
+    title: "A plan whose table names an issue and its document",
   });
 
   await withAlice(browser, async (page) => {
@@ -38,8 +46,12 @@ test("a document table whose cell names an issue with a long title is no wider t
     await pinFontFaces(page);
     const table = page.locator(".dispatch-doc .milkdown table").first();
     await expect(table).toBeVisible();
-    await expect(table.locator(".dispatch-reference").first()).toContainText(
-      LONG_TITLE.slice(0, 40)
+    await expect(
+      table.locator(`a.dispatch-reference[data-dispatch-href="${notesReference}"]`)
+    ).toContainText(LONG_TITLE.slice(0, 40));
+    await expectIssueReference(
+      table.locator(`a.dispatch-reference[data-dispatch-href="dispatch://${named.key}"]`),
+      named
     );
     const measured = await table.evaluate((element) => ({
       clientWidth: element.clientWidth,

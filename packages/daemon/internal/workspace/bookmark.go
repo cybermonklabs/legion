@@ -358,12 +358,22 @@ func readBookmark(ctx context.Context, run Runner, workspace Workspace, name str
 	if result.ExitCode != 0 {
 		return bookmarkRows{}, fmt.Errorf("Bookmark %s could not be resolved; workspace %s was not created: %w", name, workspace.Dir, commandFailure(list, result))
 	}
-	var rows bookmarkRows
+	rows, bad, ok := parseBookmarkRows(result.Stdout)
+	if !ok {
+		return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, bad, strings.Join(list, " "), workspace.Dir)
+	}
+	return rows, nil
+}
+
+// parseBookmarkRows reads every row bookmarkRowTemplate printed, keeping local and origin. It
+// returns the first line that does not match the template's shape or repeats a place, with ok
+// false.
+func parseBookmarkRows(out string) (rows bookmarkRows, bad string, ok bool) {
 	seen := map[string]bool{}
-	for _, line := range nonEmptyLines(result.Stdout) {
-		where, row, ok := parseBookmarkRow(line)
-		if !ok || seen[where] {
-			return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, line, strings.Join(list, " "), workspace.Dir)
+	for _, line := range nonEmptyLines(out) {
+		where, row, valid := parseBookmarkRow(line)
+		if !valid || seen[where] {
+			return bookmarkRows{}, line, false
 		}
 		seen[where] = true
 		switch where {
@@ -373,7 +383,7 @@ func readBookmark(ctx context.Context, run Runner, workspace Workspace, name str
 			rows.origin = row
 		}
 	}
-	return rows, nil
+	return rows, "", true
 }
 
 // parseBookmarkRow reads one line bookmarkRowTemplate printed, reporting whether it has the shape.

@@ -16,8 +16,8 @@ import (
 // interestMarkerCollector removes the delete markers the interest bucket accumulates, one pass at
 // a time.
 //
-// Every delete path leaves one: the reaper for each dead session, an unsubscribe-all, the admin
-// delete. The bucket has no MaxAge and keeps one message per subject, so a marker stays until
+// Every delete path leaves one: a reaper delete, an unsubscribe-all, the admin delete. A stop
+// leaves none. The bucket has no MaxAge and keeps one message per subject, so a marker stays until
 // something removes it, and every listener restart streams all of them before its cache is ready,
 // delivering nothing meanwhile (LEGION-374).
 //

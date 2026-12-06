@@ -73,6 +73,7 @@ const (
 //     MEMBER_KIND_UNCHECKABLE with nothing written and nothing released; once Dispatch answers,
 //     the same release and the same enrollment go through (the control).
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
@@ -212,7 +213,6 @@ func restrictedMemberEnv(t *testing.T, databaseURL string, cluster *oidctest.Iss
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
-		"BROKER_DRAIN_SECONDS=0",
 	}
 }
 

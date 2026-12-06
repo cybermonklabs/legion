@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -28,14 +29,15 @@ var peerProc = "/proc"
 // the /tmp that role-init covers, answers that copy instead.
 var launcherExecutable = func() (string, error) { return os.Readlink("/proc/self/exe") }
 
-// requireTraceScope refuses a generation that would use the session writer token unless Yama's
-// ptrace_scope (ptraceScopeFile) reads an integer of 1 or more. The session peer check admits the
-// agent's own process and no descendant of it. That holds only while no descendant can act as the
-// agent: take its admitted connection (pidfd_getfd), read or write its memory (/proc/<pid>/mem,
-// process_vm_writev) or trace it. Each of these needs ptrace attach access, and a scope of 1 or
-// more refuses that access to a descendant. A scope of 0, a file that cannot be read and text that
-// is not an integer each leave that open, so each refuses the start. The error names the file and
-// what it read.
+// requireTraceScope refuses a gVisor pod's generation that would use the session writer token
+// unless Yama's ptrace_scope (ptraceScopeFile) reads an integer of 1 or more. The session peer
+// check admits the agent's own process and no descendant of it. That holds only while no
+// descendant can act as the agent: take its admitted connection (pidfd_getfd), read or write its
+// memory (/proc/<pid>/mem, process_vm_writev) or trace it. Each of these needs ptrace attach
+// access, and a scope of 1 or more refuses that access to a descendant. A scope of 0, a file that
+// cannot be read and text that is not an integer each leave that open, so each refuses the start.
+// The error names the file and what it read. A microVM guest has no Yama, and there the check
+// refuses an agent that is still dumpable in its place (sessionPeer.requireNotDumpable).
 func requireTraceScope() error {
 	raw, err := os.ReadFile(ptraceScopeFile)
 	if err != nil {
@@ -47,6 +49,34 @@ func requireTraceScope() error {
 			" a process of the role could then trace the agent and use its connection to the session database", ptraceScopeFile, text)
 	}
 	return nil
+}
+
+// PiLegionRoot is the packed pi-legion the worker image carries, this launcher's own release,
+// whose package.json names its extension, skills and the daemon API contract it speaks: the root
+// every pod loads Legion's extension from (internal/runtime/sandbox's legionPlugin).
+const PiLegionRoot = "/opt/legion/pi-legion"
+
+// AgentPreloadModule is pi-legion's preload module, which makes a microVM role's agent not
+// dumpable (packages/pi-legion/preload/not-dumpable.ts), at the path the worker image carries it
+// under PiLegionRoot.
+const AgentPreloadModule = PiLegionRoot + "/preload/not-dumpable.ts"
+
+// agentPreloadEnv is what a generation of this launcher is told of the agent's preload. Where the
+// generation runs under role-init in a microVM pod (preloads), shimwire.AgentPreloadVariable names
+// AgentPreloadModule, over whatever the start command carried, and the role's shim hands the module
+// to the agent's exec alone (shimwire.PreloadedAgentEnv), so the agent is not dumpable before its
+// first connection to the session socket: a microVM guest has no Yama, and the session peer check
+// refuses an agent that is still dumpable in its place (sessionPeer.requireNotDumpable). Anywhere
+// else, a gVisor pod and the controller's single-role form, the variable is taken out of the
+// environment, so a value the daemon's start command or the launcher's own environment carried
+// preloads nothing. shimwire.NotDumpableParentVariable is the shim's to set, and is taken out in
+// both.
+func agentPreloadEnv(env []string, preloads bool) []string {
+	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
+	if !preloads {
+		return env
+	}
+	return append(env, shimwire.AgentPreloadVariable+"="+AgentPreloadModule)
 }
 
 // sessionPeer is the Admit of one generation's session proxy when the session database names a
@@ -70,10 +100,11 @@ func requireTraceScope() error {
 //
 // The first connection whose check finds the agent pins it, by its pid and its start time, under
 // the check's own lock. Every later connection must come from that pid, and the pid must still
-// have that start time, so a process that takes the pid after the agent ends is refused. A table
-// that cannot be read, a missing role-init, shim or agent, and a peer that is not the pin each
-// refuse the connection, with an error that says why: the proxy logs it as the refusal's reason.
-// The check never admits on an error.
+// have that start time, so a process that takes the pid after the agent ends is refused. In a
+// microVM pod the agent must also not be dumpable, at each of its connections
+// (requireNotDumpable). A table that cannot be read, a missing role-init, shim or agent, and a
+// peer that is not the pin each refuse the connection, with an error that says why: the proxy logs
+// it as the refusal's reason. The check never admits on an error.
 type sessionPeer struct {
 	m          *manager
 	generation uint64
@@ -102,7 +133,7 @@ type sessionPeer struct {
 // start is refused rather than every connection of the generation.
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
 	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
-	if envValue(env, claudelaunch.SessionVariable) != "" {
+	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		p.claude = true
 		return p, nil
 	}
@@ -161,7 +192,54 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 		return fmt.Errorf("pid %d is another process now: it started at %d, and the agent of generation %d started at %d",
 			p.pid, start, p.generation, p.start)
 	}
+	if p.m.cfg.MicroVM {
+		return p.requireNotDumpable()
+	}
 	return nil
+}
+
+// requireNotDumpable refuses the pinned agent of a microVM pod's generation while it is still
+// dumpable. A microVM guest has no Yama (requireTraceScope), so a process of the role, which runs
+// as the agent's uid in the agent's user namespace, could act as the agent through ptrace access to
+// it: take its admitted connection (pidfd_getfd), read or write its memory or trace it. A process
+// that is not dumpable refuses that access to every caller without CAP_SYS_PTRACE in its user
+// namespace, which the role's processes lack (roleUID) and the launcher, which owns that
+// namespace, holds, so the launcher still reads every file findAgent reads of it. pi-legion's
+// preload makes the agent not dumpable (agentPreloadEnv). Such a process has its per-process
+// files, status among them, owned by root, while its /proc/<pid> directory keeps the process's
+// owner (task_dump_owner, fs/proc/base.c), so the agent is not dumpable where the owners of the
+// two differ. Both are read at each connection: an exec makes a process dumpable again and keeps
+// its pid and its start time. The error names both paths and what each is owned by.
+func (p *sessionPeer) requireNotDumpable() error {
+	dir := filepath.Join(p.proc, strconv.Itoa(p.pid))
+	status := filepath.Join(dir, "status")
+	dirOwner, err := ownerOf(dir)
+	if err != nil {
+		return fmt.Errorf("read the owner of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+	}
+	statusOwner, err := ownerOf(status)
+	if err != nil {
+		return fmt.Errorf("read the owner of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+	}
+	if statusOwner == dirOwner {
+		return fmt.Errorf("the agent of generation %d, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
+			" where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent"+
+			" and use its connection to the session database", p.generation, p.pid, status, statusOwner, dir, dirOwner)
+	}
+	return nil
+}
+
+// ownerOf is the uid that owns path, a link followed. On every Unix build os.Stat answers a
+// *syscall.Stat_t; anything else is refused, naming what it answered, rather than read as uid 0.
+func ownerOf(path string) (uint32, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return stat.Uid, nil
+	}
+	return 0, fmt.Errorf("stat %s answered %T, not the *syscall.Stat_t of a Unix build", path, info.Sys())
 }
 
 // findAgent is the generation's agent in the process table: the oldest direct child of the shim

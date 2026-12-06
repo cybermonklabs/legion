@@ -14,7 +14,8 @@ import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
-import { type InboxRoute, parseInboxSearch } from "../refs/routes";
+import type { InboxRoute } from "../refs/page-routes";
+import { parseInboxSearch } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
@@ -47,6 +48,7 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
     closed_at: null,
     created_at: row.created_at,
     created_by: { id: "alice", kind: "user" },
+    due_date: null,
     external_links: [],
     key: row.issue_key ?? "",
     labels: [],

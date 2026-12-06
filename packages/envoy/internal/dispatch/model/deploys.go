@@ -18,7 +18,6 @@ type Deploy struct {
 	RecordedBy Actor     `json:"recorded_by"`
 }
 
-// CheckDeploy is the current build a live check reads, beside its branch bases.
 type CheckDeploy struct {
 	Program    string    `json:"program"`
 	Commit     string    `json:"commit"`

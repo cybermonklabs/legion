@@ -1,14 +1,14 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { controlPadding } from "../../components/control-names";
 import { landWhole } from "../../components/focus-place";
+import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
   surfaceBg,
-  surfaceMutedHoverBg,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { usePriorityWrites } from "./priority-writes";
 
 /** Each button here, at the size of the toolbar it stands in (`controlPadding`'s `toolbar`), so

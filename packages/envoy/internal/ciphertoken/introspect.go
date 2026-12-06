@@ -74,11 +74,11 @@ const ScopeResults = oauthwire.ScopeResults
 // (Introspection.CI), carried here for the reason the project scopes are.
 type CIRun = oauthwire.CIRun
 
-// ScopeApprove is the one OAuth scope an approve-only token holds: beside ProjectScopePerson, a
-// person, and no service, no projects and no cut (approveShapeOf) it is the token the broker mints
-// for a person's approve grant and spends through its proxy, which a verifier accepts only under
-// Options.ServesApproveOnly, and in any other shape it is no session's credential
-// (ErrNotASession).
+// ScopeApprove is the OAuth scope that a confirmed box sign-in holds beside person. A verifier
+// accepts that shape as an ordinary session token (approveShapeOf). ScopeApprove alone marks
+// the approve-only token the broker mints for a person's approve grant and spends through its
+// proxy. A verifier accepts that shape only under Options.ServesApproveOnly. No other shape
+// with ScopeApprove is a session's credential (ErrNotASession).
 const ScopeApprove = oauthwire.ScopeApprove
 
 // ScopeLegionStatus is the OAuth scope the broker grants a Legion daemon's own token, in the
@@ -155,9 +155,10 @@ func cutOf(answer Introspection) (time.Time, error) {
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
 // yet. Consented is non-nil only for a consented token, carrying its consentable scopes, including
-// the empty list a person approved, and SignIn the sign-in it was traded from. LegionStatus is
-// whether Scope holds the word ScopeLegionStatus, read one word at a time as
-// shapeOf reads it and with no slice built, since this too runs on every request a verifier
+// the empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for
+// a confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
+// LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
+// as shapeOf reads it and with no slice built, since this too runs on every request a verifier
 // decides.
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
@@ -183,9 +184,15 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		}
 	}
 	for word := range strings.FieldsSeq(answer.Scope) {
-		if word == ScopeLegionStatus {
+		switch word {
+		case ScopeLegionStatus:
 			caller.LegionStatus = true
-			break
+			return caller
+		case ScopeApprove:
+			// Of the shapes accepted by sessionCaller, only person approve is ordinary
+			// and holds approve.
+			caller.Approve = shape == shapeOrdinary
+			return caller
 		}
 	}
 	return caller

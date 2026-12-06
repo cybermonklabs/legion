@@ -5,11 +5,10 @@ import { SQL, type TransactionSQL } from "bun";
 /**
  * Measures how long every Envoy message waited, in the role session it
  * reached, for that session's next assistant message, and which tool call was open when it
- * arrived. The source is the project's Oh My Pi session store, a shared database, so it is read
- * through the deployment's read-only login: the connection URL comes from the file
- * `SESSION_READER_DSN_FILE` names, or from `--dsn-file`. The session URL the file
- * `OMP_SESSION_SQL_DSN_FILE` names is never a route for a read: it is what the role's own agent
- * writes its transcript with. Each session is its `omp_session_files.content` row followed
+ * arrived. The source is the project's Oh My Pi session store, a shared database, and the
+ * connection URL comes only from the file `--dsn-file` names. The session URL the file
+ * `OMP_SESSION_SQL_DSN_FILE` names is never used for a read: the role's own agent writes its
+ * transcript with it. Each session is its `omp_session_files.content` row followed
  * by its `omp_session_files_parts` rows in `start_offset` order, which is the shape
  * `packages/daemon/internal/ompsessions/ompsessions.go` defines and reads back, and every read is
  * scoped by `path`, the primary key of both tables, since a scan of the parts table takes
@@ -68,7 +67,7 @@ const SAFE_STATE = /^[a-z][a-z-]{0,19}$/;
 const UNSTAMPED = "unstamped";
 const SUFFIX = ".jsonl";
 
-const USAGE = `usage: bun scripts/sessions/message-wait.ts --since <duration> [options]
+const USAGE = `usage: bun scripts/sessions/message-wait.ts --since <duration> --dsn-file <path> [options]
 
 Measures, over the project's Oh My Pi session store, how long each Envoy message waited in the
 role session it reached for that session's next assistant message, and which tool call was open
@@ -82,9 +81,7 @@ Options:
                           default only the role sessions themselves are measured: the session
                           file the daemon launches, named for its launch.
   --path-contains <text>  Measure only the sessions whose path holds this text, e.g. infra-338.
-  --dsn-file <path>       The explicit route: the file holding the store's connection URL.
-                          Without it the URL comes from the file SESSION_READER_DSN_FILE names,
-                          the deployment's read-only login, and there is no other route.
+  --dsn-file <path>       Required. The file that holds the session store's connection URL.
   --help                  Print this.
 
 Prints one line per wait of at least the threshold, longest first, in two groups: the waits a
@@ -104,15 +101,22 @@ arrival are the ones whose own span holds that instant, not the ones open where 
 
 Exit status: 0 when the measurement ran, whatever it found; 2 when it could not run.`;
 
+const NO_DSN_FILE =
+  "unavailable: no --dsn-file: give --dsn-file a file that holds the session store's " +
+  "connection URL";
+
 interface Options {
   readonly sinceMs: number;
   readonly thresholdMs: number;
   readonly includeSubagents: boolean;
   readonly pathContains?: string;
-  readonly dsnFile?: string;
+  readonly dsnFile: string;
 }
 
-/** A command line the script refuses. Its message is the usage, never an argument's text. */
+/**
+ * A command line the script refuses. Its message is the usage or a fixed line, never an
+ * argument's text.
+ */
 class UsageError extends Error {}
 
 /** One Envoy message's arrival in a session, and what became of it. */
@@ -211,13 +215,14 @@ function parseArguments(argv: readonly string[]): Options | "help" {
   const pathContains = flags["path-contains"];
   const dsnFile = flags["dsn-file"];
   if (pathContains === "" || dsnFile === "") throw new UsageError(USAGE);
+  if (dsnFile === undefined) throw new UsageError(NO_DSN_FILE);
   const threshold = flags.threshold;
   return {
     sinceMs: parseDuration(since),
     thresholdMs: threshold === undefined ? DEFAULT_THRESHOLD_MS : parseDuration(threshold),
     includeSubagents: flags["include-subagents"] === true,
     ...(pathContains === undefined ? {} : { pathContains }),
-    ...(dsnFile === undefined ? {} : { dsnFile }),
+    dsnFile,
   };
 }
 
@@ -505,10 +510,10 @@ const READ_ONLY = "read only";
  * reaches, and a row-security policy the tables' owner attaches runs in each reader's session. So
  * every read names each table public.<table>, and a policy or a view fails the read rather than
  * runs in it. Then, inside that transaction and before anything is read in it, it confirms from
- * the server that the begin took: a deployment can point this script at a server or a route that
- * dropped it, and reading on a write-capable connection is what the shared store's pool cannot
- * take. Every read of the store goes through here, so a read added later cannot be the one that
- * skips either.
+ * the server that the begin took: the URL in the file `--dsn-file` names can lead to a server or a
+ * pool that dropped it, and reading on a write-capable connection is what the shared store's pool
+ * cannot take. Every read of the store goes through here, so a read added later cannot be the one
+ * that skips either.
  */
 async function readOnly<T>(sql: SQL, read: (tx: TransactionSQL) => Promise<T>): Promise<T> {
   return await sql.begin(READ_ONLY, async (tx) => {
@@ -583,18 +588,9 @@ async function main(argv: readonly string[]): Promise<number> {
     console.log(USAGE);
     return 0;
   }
-  const dsnFile = options.dsnFile ?? process.env.SESSION_READER_DSN_FILE;
-  if (dsnFile === undefined || dsnFile === "") {
-    console.error(
-      "unavailable: SESSION_READER_DSN_FILE names no file, so this deployment gives no read " +
-        "route to the session store, which is a fault of the deployment to report; --dsn-file " +
-        "names the file holding the URL of a read-only login where you have one"
-    );
-    return 2;
-  }
   let dsn: string;
   try {
-    dsn = (await readFile(dsnFile, "utf8")).trim();
+    dsn = (await readFile(options.dsnFile, "utf8")).trim();
   } catch (error) {
     console.error(`unavailable: that file could not be read${errorCode(error)}`);
     return 2;

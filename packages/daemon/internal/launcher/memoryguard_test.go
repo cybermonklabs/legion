@@ -33,6 +33,18 @@ func useContainerInit(t *testing.T, first bool) {
 	t.Cleanup(func() { containerInit = previous })
 }
 
+// inMicroVMStage runs the case t in a stage of its own PID namespace and answers whether this
+// process is that stage, where the case's body runs; in the test process it answers false once the
+// stage's run of t has passed, and fails or skips t as that run did. A microVM pod's role-init and
+// its deleter share their starter's PID namespace, so every case that starts one runs it in a
+// stage, as roleinit_microvm_test.go's cases do, where what it signals or reads is the stage's
+// alone. Under Linux it is runInMicroVMStage (memoryguard_linux_test.go), which that file's init
+// sets; a role's namespaces need Linux, so elsewhere it skips t.
+var inMicroVMStage = func(t *testing.T) bool {
+	t.Skip("a microVM role's namespaces need Linux")
+	return false
+}
+
 const (
 	guardMiB = uint64(1) << 20
 	guardGiB = uint64(1) << 30
@@ -819,8 +831,10 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 // was killed twice with the guard able to end nothing: the classifier then spared every direct
 // child of the shim. The warm-up is told by its command, the image's `codegraph` script under its
 // shell before the script's exec and its bundled node on codegraph.js after it, never by an
-// agent's argument that only names the CodeGraph plugin. It stays the role's, and a session
-// process like every direct child of the shim, for the naming of a kill.
+// agent's argument that only names the CodeGraph plugin, nor by a model the agent is started on
+// whose base name is codegraph.js: a deployment's role names its model, which the agent's command
+// line carries after `--model`, and the loader takes such a model. It stays the role's, and a
+// session process like every direct child of the shim, for the naming of a kill.
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -831,6 +845,8 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const (
 		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
 		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
+		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
+		checkerNamespace                                                     = "pid:[4026532300]"
 	)
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
@@ -845,8 +861,11 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
+		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
+		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
 	)
-	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}}
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
 	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
@@ -859,6 +878,7 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		{warmUpGit, memoryguard.Class{Role: "tester"}, "a process the warm-up started"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
 		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true}, "the warm-up, the codegraph script under its shell"},
+		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
@@ -866,10 +886,11 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	}
 }
 
-// Each process is the role's whose role-init is its ancestor, then the role's whose role-init
-// shares its PID namespace, and no role's otherwise: a process in a PID namespace of its own under
-// a role-init is that role's by its ancestor, and one reparented out of the role-init's subtree is
-// the role's by its namespace.
+// In a gVisor pod, where each role-init is the init of a PID namespace of the role's own, each
+// process is the role's whose role-init is its ancestor, then the role's whose role-init shares its
+// PID namespace, and no role's otherwise: a process in a PID namespace of its own under a role-init
+// is that role's by its ancestor, and one reparented out of the role-init's subtree is the role's
+// by its namespace.
 func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.T) {
 	t.Parallel()
 	pod, classifier := podTree(t)
@@ -894,6 +915,66 @@ func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.
 		{treeReviewerMCP, "reviewer", "the reviewer's MCP server"},
 		{treeReviewerFakeMCP, "reviewer", "a command under the reviewer's claude"},
 		{treeReviewerCrossed, "reviewer", "a process whose ancestor and namespace disagree, by its ancestor"},
+	} {
+		if got := classes[tc.pid].Role; got != tc.role {
+			t.Errorf("%s (pid %d): role = %q, want %q", tc.what, tc.pid, got, tc.role)
+		}
+	}
+}
+
+// A microVM pod's role-inits run in the launcher's own PID namespace (roleNamespaceAttr), which the
+// launcher's processes, a `kubectl exec` shell and the orphans the launcher adopts as the
+// container's PID 1 share with every role, so there a PID namespace names no role: a process
+// outside every role-init's subtree is no role's, and one inside the tester's subtree is the
+// tester's, a process in a PID namespace of its own under it included, as one inside the
+// reviewer's is the reviewer's. With the namespace read as a role's, every process of the pod
+// outside the role-inits' subtrees, the launcher among them, was the role whose role-init the scan
+// read last.
+func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
+	t.Parallel()
+	exe := launcherExe(t)
+	launcher := os.Getpid()
+	const omp = "/opt/omp/bin/omp"
+	const (
+		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = 860, 861, 862, 863, 864
+		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = 870, 871, 872, 873
+		execShell, execChild, adopted                                     = 880, 881, 882
+	)
+	pod := newGuardPod(t)
+	// Every process but the sandbox is in the launcher's PID namespace, the one a microVM pod's
+	// container has (guardPod.write's containerNamespace).
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: testerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--microvm", "--role", "tester"}},
+		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}},
+		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, anon: 2 * guardGiB},
+		guardProcess{pid: testerCommand, ppid: testerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}},
+		guardProcess{pid: testerSandbox, ppid: testerCommand, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=zygote"}, ns: sandboxNamespace},
+		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--microvm", "--role", "reviewer"}},
+		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}},
+		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, anon: guardGiB},
+		guardProcess{pid: reviewerCommand, ppid: reviewerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "npm test"}},
+		guardProcess{pid: execShell, ppid: launcher, exe: "/usr/bin/bash", args: []string{"bash"}},
+		guardProcess{pid: execChild, ppid: execShell, exe: "/usr/bin/python3.13", args: []string{"python3", "big.py"}},
+		guardProcess{pid: adopted, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}},
+	)
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}}
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	for _, tc := range []struct {
+		pid  int
+		role string
+		what string
+	}{
+		{launcher, "", "the launcher"},
+		{execShell, "", "a shell a kubectl exec started"},
+		{execChild, "", "what that shell ran"},
+		{adopted, "", "an orphan the launcher adopted as the container's PID 1"},
+		{testerInit, "tester", "the tester's role-init"},
+		{testerAgent, "tester", "the tester's agent"},
+		{testerCommand, "tester", "a command under the tester's agent"},
+		{testerSandbox, "tester", "a PID namespace of its own under the tester's role-init, by its ancestor"},
+		{reviewerInit, "reviewer", "the reviewer's role-init"},
+		{reviewerCommand, "reviewer", "a command under the reviewer's agent"},
 	} {
 		if got := classes[tc.pid].Role; got != tc.role {
 			t.Errorf("%s (pid %d): role = %q, want %q", tc.what, tc.pid, got, tc.role)

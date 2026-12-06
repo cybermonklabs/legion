@@ -26,14 +26,14 @@ function startOfLast(text: string, count: number): number {
   return at;
 }
 
-/** What a result of a spec check keeps of `observed`, as Dispatch keeps it (`cutObserved`,
- *  spec_results.go): each NUL, which Dispatch cannot store, as U+FFFD, then the text whole when it
- *  is SPEC_CHECK_OBSERVED_MAX characters or fewer, else its first SPEC_CHECK_OBSERVED_START
- *  characters, SPEC_CHECK_OBSERVED_CUT_NOTE and its last SPEC_CHECK_OBSERVED_END characters,
- *  that many in all: the start names the test, and the end says why it failed. Each byte of a
- *  file that is not UTF-8 is already U+FFFD, as the command decodes the files it reads. A test's
- *  log can be larger than any request Dispatch takes, so `dispatch result --project` sends only
- *  what Dispatch keeps, and the result is written. */
+/** What a result of a spec check keeps of `observed`, as Dispatch keeps it (`CutObserved`, in
+ *  packages/envoy/internal/dispatch/specresults): each NUL, which Dispatch cannot store, as U+FFFD,
+ *  then the text whole when it is SPEC_CHECK_OBSERVED_MAX characters or fewer, else its first
+ *  SPEC_CHECK_OBSERVED_START characters, SPEC_CHECK_OBSERVED_CUT_NOTE and its last
+ *  SPEC_CHECK_OBSERVED_END characters, that many in all: the start names the test, and the end
+ *  says why it failed. Each byte of a file that is not UTF-8 is already U+FFFD, as the command
+ *  decodes the files it reads. A test's log can be larger than any request Dispatch takes, so
+ *  `dispatch result --project` sends only what Dispatch keeps, and the result is written. */
 export function observedAsKept(observed: string): string {
   const text = observed.replaceAll("\u0000", "\uFFFD");
   if (lengthOfFirst(text, SPEC_CHECK_OBSERVED_MAX) === undefined) return text;

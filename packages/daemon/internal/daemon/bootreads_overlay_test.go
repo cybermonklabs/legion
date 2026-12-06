@@ -13,7 +13,7 @@ import (
 // The tmux boot reads each overlay of a role the deployment defines, as it reads Legion's: an
 // overlay of role_config_files.checker that no pane could read refuses the boot, naming the key,
 // the file and the role. The roles it walks are Legion's (config.RoleConfigRoles), then each role
-// of `roles` in the file's order (overlayRoles).
+// of `roles` in the file's order (config.Config.OverlayRoles).
 func TestTheBootChecksADeploymentRolesOverlays(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "checker.yml")
@@ -28,8 +28,8 @@ func TestTheBootChecksADeploymentRolesOverlays(t *testing.T) {
 		t.Errorf("checkRoleConfigFiles = %v, want an error that begins %q", err, want)
 	}
 
-	wantRoles := append(slices.Clone(config.RoleConfigRoles), "checker")
-	if got := overlayRoles(cfg); !slices.Equal(got, wantRoles) {
-		t.Errorf("overlayRoles = %v, want %v", got, wantRoles)
+	wantRoles := []claim.Role{"architect", "planner", "implementer", "tester", "reviewer", "merger", "controller", "checker"}
+	if got := cfg.OverlayRoles(); !slices.Equal(got, wantRoles) {
+		t.Errorf("OverlayRoles = %v, want %v", got, wantRoles)
 	}
 }

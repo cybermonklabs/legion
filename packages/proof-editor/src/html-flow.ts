@@ -209,7 +209,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
 
     // ASCII alphabetical.
     if (asciiAlpha(code)) {
-      assert(code !== null) // Always the case.
+      assert(code !== null)
       effects.consume(code)
       buffer = String.fromCharCode(code)
       return tagName
@@ -319,7 +319,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function tagCloseStart(code: Code): State | undefined {
     if (asciiAlpha(code)) {
-      assert(code !== null) // Always the case.
+      assert(code !== null)
       effects.consume(code)
       buffer = String.fromCharCode(code)
       return tagName
@@ -868,7 +868,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     }
 
     if (asciiAlpha(code) && buffer.length < constants.htmlRawSizeMax) {
-      assert(code !== null) // Always the case.
+      assert(code !== null)
       effects.consume(code)
       buffer += String.fromCharCode(code)
       return continuationRawEndTag

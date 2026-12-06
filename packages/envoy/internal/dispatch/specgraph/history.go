@@ -42,20 +42,14 @@ type FixtureHistory struct {
 	Commits []FixtureCommit `json:"commits" input:"present: [] is no commit, so no result carries"`
 }
 
-// FixtureCommit is one commit of a FixtureHistory: its id, its parent and its tree.
 type FixtureCommit struct {
 	ID     string            `json:"id" input:"nonzero"`
 	Parent string            `json:"parent" input:"zero: a commit with no parent; Changed never reads it"`
 	Files  map[string]string `json:"files" input:"nonzero"`
 }
 
-// historyForm is the form of history.json, with the type of each value, as ReadFixtureHistory
-// names it for a value of another type.
 const historyForm = `{"commits":[{"id":"<commit>","parent":"<commit>","files":{"<repository path>":"<content label>"}}, …]}`
 
-// ReadFixtureHistory reads a history.json. It refuses what decodeJSON refuses, a value of another
-// type than historyForm needs named by its place among them, and what FixtureHistory.check
-// refuses, a file that does not set commits among them.
 func ReadFixtureHistory(r io.Reader) (FixtureHistory, error) {
 	var h FixtureHistory
 	if err := decodeJSONFrom(r, &h, historyForm); err != nil {
@@ -160,12 +154,8 @@ func (h FixtureHistory) Changed(from, to string) ([]string, bool, error) {
 	return h.trees().Changed(from, to)
 }
 
-// fixtureTrees is the tree of each commit of a FixtureHistory by its id, whose ids are unique
-// (FixtureHistory.check): the history as the judge reads it, each answer of Changed reading two
-// trees by their ids.
 type fixtureTrees map[string]map[string]string
 
-// trees is the tree of each commit of h by its id.
 func (h FixtureHistory) trees() fixtureTrees {
 	trees := make(fixtureTrees, len(h.Commits))
 	for _, c := range h.Commits {
@@ -174,7 +164,6 @@ func (h FixtureHistory) trees() fixtureTrees {
 	return trees
 }
 
-// Changed is FixtureHistory.Changed of the history whose trees t holds, the one body of both.
 func (t fixtureTrees) Changed(from, to string) ([]string, bool, error) {
 	a, okFrom := t[from]
 	b, okTo := t[to]
@@ -184,8 +173,6 @@ func (t fixtureTrees) Changed(from, to string) ([]string, bool, error) {
 	return pathsChanged(a, b), true, nil
 }
 
-// pathsChanged is the sorted paths whose label differs between the trees a and b, or that one of
-// them does not hold.
 func pathsChanged(a, b map[string]string) []string {
 	var changed []string
 	for path, label := range a {
@@ -202,12 +189,10 @@ func pathsChanged(a, b map[string]string) []string {
 	return changed
 }
 
-// GitHistory is the history of the git clone at Dir.
 type GitHistory struct {
 	Dir string `input:"nonzero"`
 }
 
-// dirFault is the refusal of g with no Dir, or nil.
 func (g GitHistory) dirFault() error {
 	if g.Dir == "" {
 		return errors.New("specgraph: history: a GitHistory sets no Dir, so git would read the clone of the working directory of the process")
@@ -307,15 +292,12 @@ func (g GitHistory) command(args ...string) *exec.Cmd {
 	return cmd
 }
 
-// git runs command(args) with stdin as its input, and gives its output.
 func (g GitHistory) git(stdin string, args ...string) ([]byte, error) {
 	cmd := g.command(args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	return cmd.Output()
 }
 
-// gitReason is the reason of err, an error of a run of git: the first line that git wrote on its
-// stderr, as quoted prints it, or err itself when git wrote none or did not run.
 func gitReason(err error) string {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

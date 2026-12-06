@@ -22,31 +22,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The plan `implementer reviewer tester`: the implementer is asked in reviewing, and a later read
-// finds the head mergeable, which clears the record's confirmed conflict and leaves the ask, which
-// the implementer can still act on. The approval then starts the tester, which is held, as the
-// fence reads it.
-func TestATesterStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T) {
+// The plan `implementer reviewer planner`: a daemon before this one asked the implementer in
+// reviewing (legacyRoundAsk), and a later read finds the head mergeable, which clears the record's
+// confirmed conflict and leaves the ask, which the implementer can still act on. The approval then
+// starts the planner, which is held, as the fence reads it: the owed ask decides, whatever GitHub
+// last answered for the head.
+func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T) {
 	t.Parallel()
-	pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), "implementer", "reviewer", "tester")
+	why := record.ConflictCheckNotGreen
+	pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), "implementer", "reviewer", "planner")
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	legacyRoundAsk(t, pool, conflictConfirmWait, why)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 		HeadSHA: conflictHead, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != "" || pr.MergeForward == nil {
 		t.Fatalf("after the mergeable read the record holds conflicting head %q and ask %+v, want none and the implementer's ask", pr.ConflictingHead, pr.MergeForward)
 	}
 	approvesAsTheReviewer(t, pool, readsAfter(3*time.Minute), 1, conflictHead, firstConflictRead.Add(3*time.Minute))
-	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("after the approval the issue is in %s, want testing", got)
+	if got := issuePhase(t, pool); got != phase.Planning {
+		t.Fatalf("after the approval the issue is in %s, want planning", got)
 	}
-	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{implementerAsked(t, phase.Reviewing, why), heldIn(t, claim.RoleReviewer, phase.Reviewing, why),
-		heldIn(t, claim.RoleTester, phase.Testing, why)}
+	want := []record.MergeForwardMessage{implementerAsked(phase.Reviewing, why), heldIn(claim.RoleReviewer, phase.Reviewing, why),
+		heldIn(claim.RolePlanner, phase.Planning, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-		t.Errorf("the merge-forward messages are %+v, want %+v: the tester starts while the implementer's ask is owed", got, want)
+		t.Errorf("the merge-forward messages are %+v, want %+v: the planner starts while the implementer's ask is owed", got, want)
 	}
-	if worker, held := heldWorker(storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")); !held || worker != claim.RoleTester {
-		t.Errorf("the fence's held rule names %q (held %t), want the tester", worker, held)
+	if worker, held := heldWorker(storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")); !held || worker != claim.RolePlanner {
+		t.Errorf("the fence's held rule names %q (held %t), want the planner", worker, held)
 	}
 }
 
@@ -64,12 +66,12 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		t.Fatalf("after the move back the issue is in %s, want planning", got)
 	}
 	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{implementerAsked(t, phase.Implementing, why), withdrawnIn(t, phase.Planning, why)}
+	want := []record.MergeForwardMessage{implementerAsked(phase.Implementing, why), withdrawnIn(phase.Planning, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the implementer is told once, and the planner is not held", got, want)
 	}
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleImplementer, seededClaim(t, claim.RoleImplementer), record.MergeForwardAsk, conflictHead); why == "" {
+	if why := leftMergeForwardAt(issue, false, &pr, claim.RoleImplementer, record.MergeForwardAsk, conflictHead); why == "" {
 		t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
 	}
 	if worker, held := heldWorker(issue, pr); held {
@@ -77,26 +79,51 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 	}
 }
 
-// On the default steps a conflict confirmed in merging, with a check the base requires not green,
-// asks the merger. The merger moves the issue back into testing, where the merger's ask is owed by
-// nobody: the implementer is asked in testing, for R0's reason with no rules read at the move, and
-// the tester is held.
-func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEnters(t *testing.T) {
+// A conflict confirmed in merging, with a check the base requires not green, asks the merger. The
+// merger's move back out of merging leaves the merger's ask owed by nobody
+// (record.MergeForwardOwedAt). On the plan `implementer planner tester`, its move into the planning
+// after the implementer asks the implementer there, for R0's reason with no rules read at the move
+// (classify.ConflictNeedsMerge: record.ConflictRulesUnread), and holds the planner. On the default
+// steps its move into testing asks nobody and holds nobody, since no conflict interrupts the
+// tester's round (classify.ConflictDefersForRound), and the record keeps the merger's ask.
+func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEntersOutsideARound(t *testing.T) {
 	t.Parallel()
-	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
-		To: phase.Testing, Reason: "the merge needs a test of the base's change"})
-	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("after the merger's move back the issue is in %s, want testing", got)
-	}
-	why := record.ConflictRulesUnread
-	want := []record.MergeForwardMessage{mergerAsked(t), implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why)}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-		t.Errorf("the merge-forward messages are %+v, want %+v: the implementer is asked in testing and the tester is held", got, want)
-	}
-	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Asked() != claim.RoleImplementer || mf.Phase != phase.Testing {
-		t.Errorf("the record's merge forward = %+v, want the implementer's ask in testing", mf)
+	unread := record.ConflictRulesUnread
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		to    phase.Phase
+		want  []record.MergeForwardMessage
+		// asked is the role the record's ask names after the move, and in the phase it was made in.
+		asked claim.Role
+		in    phase.Phase
+	}{
+		{name: "into the planning after the implementer", steps: []string{"implementer", "planner", "tester"}, to: phase.Planning,
+			want:  []record.MergeForwardMessage{mergerAsked(), implementerAsked(phase.Planning, unread), heldIn(claim.RolePlanner, phase.Planning, unread)},
+			asked: claim.RoleImplementer, in: phase.Planning},
+		{name: "into testing", to: phase.Testing, want: []record.MergeForwardMessage{mergerAsked()},
+			asked: claim.RoleMerger, in: phase.Merging},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pool *pgxpool.Pool
+			if len(tc.steps) == 0 {
+				pool = seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+			} else {
+				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), tc.steps...)
+			}
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
+				To: tc.to, Reason: "the merge needs another look at the base's change"})
+			if got := issuePhase(t, pool); got != tc.to {
+				t.Fatalf("after the merger's move back the issue is in %s, want %s", got, tc.to)
+			}
+			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the merge-forward messages are %+v, want %+v", got, tc.want)
+			}
+			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Asked() != tc.asked || mf.Phase != tc.in {
+				t.Errorf("the record's merge forward = %+v, want the %s's ask made in %s", mf, tc.asked, tc.in)
+			}
+		})
 	}
 }
 
@@ -126,20 +153,21 @@ func asksDelivered(t *testing.T, pool *pgxpool.Pool, launch uint64) {
 	seedPR(t, pool, pr)
 }
 
-// On the default steps the implementer is asked in testing, the tester is held, and the ask's row
-// is delivered to the implementer's launch 1. The implementer's claim fails: the merge is still
-// owed to it, so the tester stays held, the failure sends no merge-forward message, and the
-// architect is told once, in the worker-died notice its failure sends. The ready of the
-// implementer's launch 2, which no row reaches, asks it again, once, and the tester stays held; a
-// merge that lands then tells the tester the new head.
+// On the default steps a daemon before this one asked the implementer in testing and held the
+// tester (legacyRoundAsk), and the ask's row is delivered to the implementer's launch 1. The
+// implementer's claim fails: the merge is still owed to it, so the tester stays held, the failure
+// sends no merge-forward message, and the architect is told once, in the worker-died notice its
+// failure sends. The ready of the implementer's launch 2, which no row reaches, asks it again,
+// once, and the tester stays held; a merge that lands then tells the tester the new head.
 func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
+	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
 	asksDelivered(t, pool, 1)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer})
-	why := record.ConflictCheckNotGreen
-	asked := []record.MergeForwardMessage{heldIn(t, claim.RoleTester, phase.Testing, why)}
+	why := record.ConflictRequiresCurrent
+	asked := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, asked) {
 		t.Errorf("after the implementer's claim failed the merge-forward messages are %+v, want %+v: the failure sends none", got, asked)
 	}
@@ -161,7 +189,7 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	}
 
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), implementerReady(2))
-	again := []record.MergeForwardMessage{heldIn(t, claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(t, phase.Testing, why), 2)}
+	again := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, again) {
 		t.Errorf("after the ready of the implementer's launch 2 the merge-forward messages are %+v, want %+v: the ask once more", got, again)
 	}
@@ -183,7 +211,8 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 // (owedAskClause after joinReason): that the role does not work the phase, that nothing is held,
 // and, for a claim OpenAI's cyber-policy refusal failed, that it does not start again by itself.
 // So each "it" of the role's own clauses still names the role, and the worker the merge holds is
-// named last. The case is the implementer asked in testing, with the tester held for its merge.
+// named last. The case is the implementer asked in testing, with the tester held for its merge, by
+// a daemon before this one (legacyRoundAsk).
 func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 	t.Parallel()
 	owed := ". The merge of main forward onto head " + conflictHead + " is owed to the implementer, and its ask is sent again " +
@@ -200,7 +229,8 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			confirmsConflict(t, pool, requiresCurrent)
+			legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
 			asksDelivered(t, pool, 1)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Cause: tc.cause})
 			died := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -209,46 +239,6 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 			}
 			if died[0].Reason != tc.want {
 				t.Errorf("the worker-died reads %q, want %q", died[0].Reason, tc.want)
-			}
-		})
-	}
-}
-
-// The worker-died notice of the implementer's failed claim, while the merge of the head is owed to
-// it, says that merge is that agent's own to make where it works the step of the worker the merge
-// would hold too, and names no worker held (dispatch://INFRA-4112): in `implementer:a tester:a`
-// key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, and no hold
-// reaches the claim the merge is asked of (holdStartedWorker), so "the tester is held for it" would
-// be false. The control is `implementer tester`, whose tester is held.
-func TestTheWorkerDiedOfAKeyedAgentTheMergeIsOwedToSaysTheMergeIsItsOwn(t *testing.T) {
-	t.Parallel()
-	owed := ". The merge of main forward onto head " + conflictHead + " is owed to the implementer, and its ask is sent again " +
-		"when the implementer starts again"
-	implementer := seededClaim(t, claim.RoleImplementer)
-	for _, tc := range []struct {
-		name   string
-		steps  []string
-		tester claim.Token
-		held   string
-	}{
-		{"key a's agent on the implementer's and the tester's steps", []string{"implementer:a", "tester:a"}, implementer,
-			"; the tester's step is that agent's too, so the merge is its own to make and no worker is held for it"},
-		{"control: the tester on a step of no key", []string{"implementer", "tester"}, seededClaim(t, claim.RoleTester), "; the tester is held for it"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 2, Entry: 1})
-			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-			asksDelivered(t, pool, 1)
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Cause: supervise.CauseDied})
-			died := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-			if len(died) != 1 {
-				t.Fatalf("the worker-died notices of LEGION-208 are %+v, want one", died)
-			}
-			if want := "the implementer does not work LEGION-208's phase testing; nothing is held" + owed + tc.held; died[0].Reason != want {
-				t.Errorf("the worker-died reads %q, want %q", died[0].Reason, want)
 			}
 		})
 	}
@@ -271,7 +261,7 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 		t.Errorf("after the retry the merge-forward messages are %+v, want none: the retry's launch is not ready yet", got)
 	}
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleMerger, Launch: 2})
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{sentAgain(mergerAsked(t), 2)}) {
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{sentAgain(mergerAsked(), 2)}) {
 		t.Errorf("after the ready of the merger's launch 2 the merge-forward messages are %+v, want the merger's ask sent again", got)
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
@@ -285,11 +275,12 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 func TestAReadyOfALaunchTheAskWasSentAtSendsItNoMore(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
+	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
 	asksDelivered(t, pool, 1)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), implementerReady(2))
-	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{heldIn(t, claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(t, phase.Testing, why), 2)}
+	why := record.ConflictRequiresCurrent
+	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the ready of the implementer's launch 2 the merge-forward messages are %+v, want %+v", got, want)
 	}
@@ -299,17 +290,19 @@ func TestAReadyOfALaunchTheAskWasSentAtSendsItNoMore(t *testing.T) {
 	}
 }
 
-// The implementer is asked in testing, and its claim fails before the ask's row is delivered: the
-// row stays queued for the implementer, and its delivery reaches the next launch. So the ready of
-// the implementer's launch 2 writes no second row, and the record keeps no launch it was sent at.
+// A daemon before this one asked the implementer in testing (legacyRoundAsk), and its claim fails
+// before the ask's row is delivered: the row stays queued for the implementer, and its delivery
+// reaches the next launch. So the ready of the implementer's launch 2 writes no second row, and the
+// record keeps no launch it was sent at.
 func TestAReadyWhileTheAsksRowIsQueuedWritesNoSecondAsk(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
+	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer})
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), implementerReady(2))
-	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why)}
+	why := record.ConflictRequiresCurrent
+	want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the ready of the implementer's launch 2 the merge-forward messages are %+v, want %+v: the queued row reaches that launch", got, want)
 	}
@@ -321,10 +314,10 @@ func TestAReadyWhileTheAsksRowIsQueuedWritesNoSecondAsk(t *testing.T) {
 // A ready of the implementer's later launch asks it again only while the merge of the head is
 // owed to it: an ask that was withdrawn, and one that landed, are sent nothing at that ready. The
 // control's ask is owed, and is sent again.
+// The asks made in testing are the round's, which a daemon before this one made (legacyRoundAsk).
 func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 	t.Parallel()
-	why := record.ConflictCheckNotGreen
-	rules := &record.BaseRules{Required: []string{"ci"}}
+	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name  string
 		seed  func(t *testing.T) *pgxpool.Pool
@@ -332,12 +325,13 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 	}{
 		{name: "control: the implementer's ask made in testing", seed: func(t *testing.T) *pgxpool.Pool {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-			confirmsConflict(t, pool, rules)
+			confirmsConflict(t, pool, requiresCurrent)
+			legacyRoundAsk(t, pool, conflictConfirmWait, why)
 			return pool
-		}, again: []record.MergeForwardMessage{sentAgain(implementerAsked(t, phase.Testing, why), 2)}},
+		}, again: []record.MergeForwardMessage{sentAgain(implementerAsked(phase.Testing, why), 2)}},
 		{name: "the ask of implementing, withdrawn by the move back into planning", seed: func(t *testing.T) *pgxpool.Pool {
 			pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
-			confirmsConflict(t, pool, rules)
+			confirmsConflict(t, pool, requiresCurrent)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
 				To: phase.Planning, Reason: "the plan misses a case"})
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || !mf.Withdrawn {
@@ -347,7 +341,8 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 		}},
 		{name: "the ask made in testing, landed", seed: func(t *testing.T) *pgxpool.Pool {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-			confirmsConflict(t, pool, rules)
+			confirmsConflict(t, pool, requiresCurrent)
+			legacyRoundAsk(t, pool, conflictConfirmWait, why)
 			landsMergeForward(t, pool)
 			return pool
 		}},
@@ -366,18 +361,20 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 }
 
 // On the default steps the tester moves back into planning, which stands before the implementer,
-// while the implementer's ask made in testing is owed: the planner is held, a merge that lands
-// tells it the new head, and its completion at the head the merge replaced is refused.
+// while the implementer's ask made in testing by a daemon before this one (legacyRoundAsk) is owed:
+// the planner is held, a merge that lands tells it the new head, and its completion at the head
+// the merge replaced is refused.
 func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
+	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester,
 		To: phase.Planning, Reason: "the plan misses a case"})
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	asked := mergeForwardMessages(t, pool)
-	if want := []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why),
-		heldIn(t, claim.RolePlanner, phase.Planning, why)}; !reflect.DeepEqual(asked, want) {
+	if want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
+		heldIn(claim.RolePlanner, phase.Planning, why)}; !reflect.DeepEqual(asked, want) {
 		t.Errorf("after the move back the merge-forward messages are %+v, want %+v", asked, want)
 	}
 	landsMergeForward(t, pool)
@@ -392,18 +389,19 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	}
 }
 
-// On the default steps the implementer is asked in testing and its merge lands, and then the
-// branch moves back to the head the merge replaced, as a forced push moves it: the record's ask
-// has landed, and its confirmed conflict is of the head the pull request stands at again. A landed
-// ask is owed to nobody (record.OpenMergeForward), so the tester's completion and the reviewer's approval at that
-// head move the issue on with nobody held, and the move into merging asks the merger to merge the
-// base forward onto that head, once, and holds it for no ask. A later read that finds the head
-// still conflicting asks nothing more: the merger owes the merge.
+// On the default steps a daemon before this one asked the implementer in testing (legacyRoundAsk)
+// and its merge lands, and then the branch moves back to the head the merge replaced, as a forced
+// push moves it: the record's ask has landed, and its confirmed conflict is of the head the pull
+// request stands at again. A landed ask is owed to nobody (record.OpenMergeForward), so the
+// tester's completion and the reviewer's approval at that head move the issue on with nobody held,
+// and the move into merging asks the merger to merge the base forward onto that head, once, and
+// holds it for no ask. A later read that finds the head still conflicting asks nothing more: the
+// merger owes the merge.
 func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, requiresCI)
+	confirmsConflict(t, pool, requiresCurrent)
+	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
 	landsMergeForward(t, pool)
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", HeadSHA: conflictHead, Before: forwardHead, Sender: "legion-implementer[bot]"})
@@ -412,10 +410,10 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 		t.Fatalf("after the branch moved back the record holds head %s, conflicting head %s and ask %+v, want %s twice and the ask landed at %s",
 			pr.HeadSHA, pr.ConflictingHead, pr.MergeForward, conflictHead, forwardHead)
 	}
-	why := record.ConflictCheckNotGreen
-	before := []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why),
-		{Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead,
-			Base: "main", Phase: phase.Testing, PullRequest: 42, Why: why}}
+	why := record.ConflictRequiresCurrent
+	before := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
+		{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead, Base: "main",
+			Phase: phase.Testing, PullRequest: 42, Why: why}}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, before) {
 		t.Errorf("after the branch moved back the merge-forward messages are %+v, want %+v", got, before)
 	}
@@ -444,7 +442,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("after the retro's completion the issue is in %s, want merging", got)
 	}
-	want := append(slices.Clip(before), mergerAsked(t))
+	want := append(slices.Clip(before), mergerAsked())
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the move into merging the merge-forward messages are %+v, want %+v: the merger asked once, and held for nothing", got, want)
 	}
@@ -452,11 +450,11 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	if mf := pr.MergeForward; mf == nil || mf.Asked() != claim.RoleMerger || mf.Head != conflictHead || mf.Landed != "" {
 		t.Errorf("the record's merge forward = %+v, want the merger's open ask of %s", mf, conflictHead)
 	}
-	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, seededClaim(t, claim.RoleMerger), record.MergeForwardAsk, conflictHead); why != "" {
+	if why := leftMergeForwardAt(issue, false, &pr, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
 		t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 	}
 
-	applyRefusingNothing(t, pool, readsAfter(9*time.Minute), conflictingRead(requiresCI))
+	applyRefusingNothing(t, pool, readsAfter(9*time.Minute), conflictingRead(requiresCurrent))
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a later read finds %s conflicting the merge-forward messages are %+v, want %+v as before", conflictHead, got, want)
 	}

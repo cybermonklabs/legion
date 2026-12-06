@@ -1,14 +1,8 @@
 import type { ReactNode } from "react";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
-import {
-  pageHairBorder,
-  pageInkBorder,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  pageStateText,
-} from "../../theme/classes";
+import { pageHairBorder, pageInkBorder, pageStateText } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";

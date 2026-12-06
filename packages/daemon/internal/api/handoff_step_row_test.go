@@ -18,14 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A role that stands at two steps of a task completes each, and the two completions are two facts
-// even where they report the same thing in one pass: the key names the place of the step when the
-// task names the role at two places. In `implementer tester:a reviewer tester:a`, the tester's
-// completions of steps 2 and 4 name one handoff record and the verdict pass in pass 0, with no
-// return between; both are applied, and neither is answered HANDOFF_ALREADY_RECORDED, so the
-// workflow judges the second (which refuses a record named again, HANDOFF_NOT_NEW). Before, the
-// key named no place, the second was taken as the first's duplicate, and the task never moved
-// past step 4. A role at one place keeps the key it had (TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows).
+// A role that stands at two steps of a task completes each, and the key names the place of the step
+// where the task names the role at two places. In `implementer tester:a reviewer tester:a`, the
+// tester's completions of steps 2 and 4 name one handoff record and the verdict pass in pass 0,
+// with no return between, yet take distinct keys, `:p2` and `:p4`, so each is a fact of its own and
+// the second is not answered HANDOFF_ALREADY_RECORDED. The harness records facts and runs no
+// workflow (newHandoffHarness), so this checks the keys; the workflow judges the second on its own
+// (HANDOFF_NOT_NEW). A role at one place keys its completion with no place.
 func TestTwoCompletionsOfOneRoleInOnePassAreTwoFacts(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-208"
@@ -74,7 +73,7 @@ func seedStepsAt(t *testing.T, h *harness, key string, words []string, place int
 			name, agentKey, _ := strings.Cut(word, ":")
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: name, AgentKey: agentKey, Type: builtin[name].Type})
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, steps, nil)); err != nil {
 			return err
 		}
 		for at := range len(words) + 1 {
@@ -96,10 +95,9 @@ func seedStepsAt(t *testing.T, h *harness, key string, words []string, place int
 // and the agent's turn of step 2, still open on step 2's entry, completes at the pull request's head
 // with a record of its own: its entry is at or below step 2's row, another step of the role, so the
 // route refuses it HANDOFF_STALE_ENTRY, saying so, and applies no fact. The control is a role at one
-// step, `implementer tester:a reviewer`, whose step a forward move handed again at the same head: the
-// same completion is taken, as it was before a role stood at two steps. Without the route's read of
-// the other step (record.OtherStepsEntry) the first completion was applied, and only the
-// workflow's own fence, behind this route, refused it.
+// step, `implementer tester:a reviewer`, whose step a forward move handed again at the same head:
+// the same completion is taken. The route reads the other step (record.OtherStepsEntry) to refuse
+// before the fact, and the workflow's own fence behind it refuses the same.
 func TestTheRouteRefusesATurnOfARolesOtherStep(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -152,8 +150,6 @@ func TestTheRouteRefusesATurnOfARolesOtherStep(t *testing.T) {
 // reviewer's two steps, and the reviewer's claim still serves step 4's entry. Its completion is
 // applied, its key naming step 4 (`:p4`). The control is the same completion serving an entry no
 // row of the reviewer stands on: refused HANDOFF_NOT_CURRENT_PHASE, with no fact applied.
-// Before, the route read the reviewer's latest place at or before step 3, step 2's row, whose entry
-// is below step 4's, and refused the completion of step 4 HANDOFF_NOT_CURRENT_PHASE too.
 func TestALateCompletionOfARolesLaterStepIsHeldToThatStep(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -188,49 +184,6 @@ func TestALateCompletionOfARolesLaterStepIsHeldToThatStep(t *testing.T) {
 			}
 			if keys := completionKeys(t, h, key); len(keys) != 1 || !strings.HasSuffix(keys[0], ":p4") {
 				t.Fatalf("the completion keys of %s = %q, want one, naming step 4 (:p4)", key, keys)
-			}
-		})
-	}
-}
-
-// The route refuses a completion from a claim of the role that does not work the step before its
-// entry fence, as the workflow does. In `implementer:a tester:a reviewer`, the tester's row names
-// key a's agent on step 2 at entry 2, and the tester's own claim, serving entry 1, which no row of
-// the role stands on, completes at a commit the pull request has left: the route answers 409
-// HANDOFF_NOT_THE_STEPS_WORKER naming key a's agent and applies no fact. The control is the same
-// completion where the row names the tester's own claim: the fence answers HANDOFF_STALE_ENTRY.
-// Before, the route asked the fence alone, and answered the other claim HANDOFF_STALE_ENTRY too,
-// whose words promise it the task of entry 2, which goes to key a's agent.
-func TestTheRouteRefusesAClaimThatDoesNotWorkTheStepBeforeItsFence(t *testing.T) {
-	const key = "LEGION-208"
-	const keyed = claim.Token("legion-legion-legion-208-implementer")
-	for _, tc := range []struct {
-		name  string
-		keyed bool
-		code  string
-	}{
-		{"the row names key a's agent", true, "HANDOFF_NOT_THE_STEPS_WORKER"},
-		{"the control: the row names the tester's own claim", false, intake.StaleEntryCode},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			seedIssueAt(t, h, key, phase.Testing)
-			seedPullRequest(t, h, key, headSHA)
-			tester := newLiveClaim(t, h, key, claim.RoleTester)
-			holder := tester.token
-			if tc.keyed {
-				holder = keyed
-			}
-			seedStepsAt(t, h, key, []string{"implementer:a", "tester:a", "reviewer"}, 2, claim.RoleTester, holder, map[int]int64{2: 2})
-			takeTask(t, h, tester.token, "outbox:77", "test "+key, 1, 1)
-
-			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-				Commit: strings.Repeat("ab", 20), HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, tc.code)
-			if tc.keyed && (!strings.Contains(message, string(keyed)+" works its step") || strings.Contains(message, intake.StaleEntryInstruction)) {
-				t.Fatalf("the refusal = %q, want it to name %s as the step's worker and promise no task", message, keyed)
-			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("facts after the refusal = %#v, want none applied", got)
 			}
 		})
 	}

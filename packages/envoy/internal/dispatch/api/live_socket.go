@@ -39,6 +39,9 @@ import (
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
 //     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
 //     judged again;
+//   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
+//     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
+//     offers Reload, which a socket refused before the upgrade could not tell it;
 //   - 1012 (service restart) when Dispatch shuts down (server.lifetime) or the disconnect test hook
 //     asks, and as it opens once the shutdown waits for the open sockets (closeUnserved);
 //   - 1008 (policy violation) once its caller no longer resolves (whileCallerResolves);
@@ -77,6 +80,8 @@ const (
 	// liveSocketCredentialExpiredReason is the reason a 4001 close carries when the credential the
 	// socket's upgrade carried has expired rather than the socket's own age (errCredentialExpired).
 	liveSocketCredentialExpiredReason = "credential expired"
+	// liveSocketBuildRetiredReason is the reason a 4002 close carries (retiredBuild).
+	liveSocketBuildRetiredReason = "build retired"
 )
 
 // liveSocket is one open GET /ws/live socket, the deliveryLiveConn the hub sends to.
@@ -296,16 +301,17 @@ func (socket *liveSocket) close(code int, reason string) {
 	socket.endReads(liveSocketCloseWait)
 }
 
-// closeUnserved ends a socket that opened once Dispatch's shutdown was already waiting for the
-// open ones (liveSocketSet.wait), which it does not serve: it closes with 1012, as every open
-// socket does at shutdown, so the page reconnects to a server that is not stopping. It reads off
+// closeUnserved ends a socket Dispatch accepted and does not serve, closing it with code and reason
+// as it opens: with 1012 once Dispatch's shutdown is already waiting for the open sockets
+// (liveSocketSet.wait), as every open socket closes at shutdown, so the page reconnects to a server
+// that is not stopping; and with 4002 for a page of a retired build (retiredBuild). It reads off
 // whatever the page sent until the page's close arrives or liveSocketCloseWait passes, so the
 // connection ends with a FIN behind the close frame rather than a reset that can overtake it.
-func (socket *liveSocket) closeUnserved() {
+func (socket *liveSocket) closeUnserved(code int, reason string) {
 	defer socket.cancel()
 	defer socket.conn.Close()
 	defer socket.stopReadDeadline()
-	socket.close(gws.CloseServiceRestart, "")
+	socket.close(code, reason)
 	for {
 		if _, _, err := socket.conn.NextReader(); err != nil {
 			return
@@ -315,15 +321,13 @@ func (socket *liveSocket) closeUnserved() {
 
 // write sends the page each queued frame, the hub's queue ahead of the stream, and every heartbeat
 // a ping beside a heartbeat frame (a browser shows the page no ping), until the reader ends,
-// something closes the socket, or the socket reaches its age. No stream frame goes out ahead of a
-// hub frame queued before it: a sub the read loop replaces has every frame the hub sends it queued
-// before the replacement starts (Unsubscribe takes the hub's lock, which the hub sends under), so
-// the replacement's frames follow the replaced view's last answer.
-func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat, age time.Duration, readerDone <-chan struct{}) {
-	ticker := time.NewTicker(heartbeat)
+// something closes the socket, or the socket reaches its age, which aged receives. No stream frame
+// goes out ahead of a hub frame queued before it: a sub the read loop replaces has every frame the
+// hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
+// hub sends under), so the replacement's frames follow the replaced view's last answer.
+func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
+	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), heartbeat, false)
 	defer ticker.Stop()
-	aged := time.NewTimer(age)
-	defer aged.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
 	// holds none. It goes out once the hub's queue is empty.
 	var taken liveStreamFrame
@@ -362,7 +366,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 		case <-socket.shut:
 			socket.close(socket.shutCode, socket.shutReason)
 			return
-		case <-aged.C:
+		case <-aged:
 			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
 			return
 		case <-lifetime:
@@ -375,12 +379,17 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 				socket.close(gws.ClosePolicyViolation, "")
 			}
 			return
-		case <-ticker.C:
+		case <-ticker.C():
+			ticker.Took()
 			if err := socket.conn.WriteControl(gws.PingMessage, nil, time.Now().Add(liveSocketWriteWait)); err != nil {
 				socket.endReads(0)
 				return
 			}
-			frame = liveHeartbeat
+			if !socket.writeFrame(liveHeartbeat) {
+				return
+			}
+			ticker.Next()
+			continue
 		case frame = <-socket.queue:
 		case queued := <-stream:
 			// The look above found the hub's queue empty, but a hub frame can arrive before the pick,
@@ -429,16 +438,28 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))
+	if err != nil {
+		// A read that fails retires nothing: the socket is served as it was before pages named a build.
+		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
+	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return // the upgrader has answered the request
 	}
-	age := s.liveSocketAge()
+	aged := s.clock().NewTimer(s.liveSocketAge())
+	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	if retired {
+		// The request's own line names the page's build (web_build).
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
+		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		return
+	}
 	if !s.liveSockets.add(socket) {
-		socket.closeUnserved()
+		socket.closeUnserved(gws.CloseServiceRestart, "")
 		return
 	}
 	defer s.liveSockets.remove(socket)
@@ -459,7 +480,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, age, readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, s.deps.LiveSocketPingClock, aged.C(), readerDone)
 	}()
 
 	var readErr error

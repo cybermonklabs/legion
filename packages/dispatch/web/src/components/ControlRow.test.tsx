@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -6,7 +6,13 @@ import { useState } from "react";
 import { layOutLine, withCss } from "../__tests__/chips-line";
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
+import {
+  installResizeObserver,
+  layOutPanel,
+  stacked,
+  type WatchedScroll,
+  watchScrolls,
+} from "../__tests__/scroll-box";
 import { Chip } from "./Chip";
 import { ControlRow, type ControlRowProps } from "./ControlRow";
 
@@ -545,7 +551,9 @@ test("a chip the focus reaches in the panel of +N more stands whole in the panel
   const names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"];
   const restore = layOutLine({ width: 300 }, Object.fromEntries(names.map((name) => [name, 100])));
   const view = render(<RemovableChips names={names} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  // Every scroll the page is asked for. The panel scrolls its own box, which `walked` reads.
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     await user.click(screen.getByRole("button", { name: "5 more filters" }));
     const panel = screen.getByRole("dialog", { name: "5 more filters" });
@@ -573,9 +581,14 @@ test("a chip the focus reaches in the panel of +N more stands whole in the panel
       ["Delta", 60],
       ["Gamma", 8],
     ]);
-    expect(scrolls).not.toHaveBeenCalled();
+    // Each by what scrolled and how, so a failed match prints a line rather than a whole tree.
+    expect(
+      scrolls
+        .filter(({ element }) => element !== panel)
+        .map(({ element, how }) => `${how} of ${element?.tagName ?? "the page"}`)
+    ).toEqual([]);
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
     view.unmount();
     restore();
   }
@@ -884,7 +897,8 @@ function DialogInSlotRow() {
 test("a control of a dialog drawn in a slot hands its focus to no control of the row", async () => {
   const user = userEvent.setup();
   const view = render(<DialogInSlotRow />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     const dialog = screen.getByRole("dialog", { name: "Session groups" });
     const deleteGroup = screen.getByRole("button", { name: "Delete group" });
@@ -905,11 +919,11 @@ test("a control of a dialog drawn in a slot hands its focus to no control of the
         focused === null || focused === document.body
           ? "the page"
           : (focused.getAttribute("aria-label") ?? focused.textContent),
-      scrolls: scrolls.mock.calls.length,
+      scrolls: scrolls.length,
     };
     expect(landed).toEqual({ focus: "the page", scrolls: 0 });
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
     view.unmount();
   }
 });

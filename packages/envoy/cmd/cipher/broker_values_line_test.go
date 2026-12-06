@@ -368,7 +368,7 @@ func TestTheEnrollmentIDsPrintOnOneLine(t *testing.T) {
 		t.Setenv(cipherclient.SessionVar, "")
 		forceMetadataMachine(t)
 		var stdout bytes.Buffer
-		if err := login(context.Background(), &stdout, &approvingWriter{t: t, issuer: issuer}); err != nil {
+		if err := login(context.Background(), &stdout, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 			t.Fatalf("login: %v", err)
 		}
 		everyLineIsOne(t, "login's stdout", stdout.String(), 1)

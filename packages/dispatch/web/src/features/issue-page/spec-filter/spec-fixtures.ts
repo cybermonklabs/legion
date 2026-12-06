@@ -59,6 +59,7 @@ export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
     created_by: READER_ACTOR,
     decisions_artifact_id: "artifact-dec",
     design_gates: [],
+    due_date: null,
     external_links: [],
     holder_state: null,
     key: KEY,

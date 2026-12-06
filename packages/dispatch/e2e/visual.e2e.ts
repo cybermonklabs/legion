@@ -23,14 +23,17 @@
  *  and `./two-builds-routes`'s route paths, which is a module of data that imports nothing, and
  *  `./users` reaches no further than `./api` and the harness ports, so both are safe.
  *
- *  ONE SEED FOR THE WHOLE FILE. No row resets the database and no row seeds it: the corpus every
- *  baseline was taken against is the one the host wrote once. What that asks of a row is that its
- *  page write nothing, since a write would be seen by every row after it, so each row signs in and
- *  navigates afresh, and the seed writes first each read mark a page of the shot set writes as it
- *  draws - the broadcast page's read of its replies and the Spec tab's read of the spec
- *  (`e2e/review-seed.ts`) - so a page's own write changes nothing any row compares. Every other
- *  write a row's page tries, to the API or on a document socket, is stopped before it reaches the
- *  corpus and fails that row by name (`guardSharedCorpus`, `e2e/visual-guard.ts`).
+ *  ONE SEED FOR THE WHOLE FILE. No row resets the database or seeds it. Every row draws the
+ *  corpus the host wrote once, so a write could change what later rows draw. Each row signs in
+ *  and navigates afresh. The seed writes the broadcast page's read of its replies and the Spec
+ *  tab's read of the spec first, so repeating either mark changes nothing (`e2e/review-seed.ts`).
+ *  The guard stops other writes to `/api/` and `/auth/` and records them (`guardSharedCorpus`,
+ *  `e2e/visual-guard.ts`). It drops document socket frames that would change the document or
+ *  that it cannot read. It counts repeats and changes to derived attributes instead of naming
+ *  them as writes.
+ *  On the live socket it drops and records frames other than subscribes and unsubscribes.
+ *  It also drops subscribes of unlisted view kinds and records those kinds. The row fails if the
+ *  guard records a stopped write or finds an unlisted API read, sign-in read or live view kind.
  *
  *  WHAT WOULD DRIFT BETWEEN TWO RUNS OF ONE PAGE, and what is done about each:
  *
@@ -76,6 +79,7 @@ import { fileURLToPath } from "node:url";
 import { type Browser, expect, test } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
+import { nextFrames, settledPageHeight, settledScrollTop } from "./frames";
 import {
   listedRequests,
   phoneShotRoutes,
@@ -101,6 +105,14 @@ import { reviewSessions } from "./workspace";
 /** Both schemes in one row, as `e2e/accessibility.e2e.ts` reads them: a sign-in and a navigation
  *  paid once rather than twice, and each shot names its scheme. */
 const SCHEMES = ["light", "dark"] as const;
+
+/** How many times a touch row grows its viewport to the page's height before it gives up: a
+ *  page whose height follows its viewport's without end fails its row and names each height. */
+const TOUCH_HEIGHT_READS = 5;
+
+/** The most screens a touch row shoots one at a time, for a page whose height follows its
+ *  viewport's: a page taller than this many phone screens fails its row and names its height. */
+const TOUCH_SCREENS = 8;
 
 /** The stylesheet each shot is taken under, which paints every `<time>` over (the mask list
  *  below says why it is painted and not masked). */
@@ -168,7 +180,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
   }
   const seed = readVisualSeed(seedPath);
   await withAlice(browser, async (page) => {
-    // Before the first navigation, so every write the page tries is stopped and named.
+    // Install the guard before navigation so it sees the page's first requests and socket frames.
     const writes = await guardSharedCorpus(page, seed.readMarks);
     // The page's clock, pinned a minute after the corpus was written. Every relative label
     // these pages draw - "just now", "2 minutes ago", "0m", "Updated just now" - is that
@@ -185,6 +197,10 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     // is the gap between the two: a literal would drift against a corpus written now.
     await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + 60_000) });
     await page.goto(route.path(seed));
+    // Read the live context's pointer rather than the row's name. The layout uses this query.
+    const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))
+      ? page.viewportSize()
+      : null;
     for (const colorScheme of SCHEMES) {
       await page.emulateMedia({ colorScheme });
       // Before the shot, so no baseline is taken of a loading skeleton, a 404 or a page
@@ -196,8 +212,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       // assertion throws out of the `SCHEMES` loop, so a change that moved both schemes was
       // reported as one, and the reader fixed light, re-ran, and met dark the round after.
       // It also costs one screenshot on a failing row only, which a failing row can afford.
-      await expect.soft(page).toHaveScreenshot(`${route.name}-${colorScheme}.png`, {
-        fullPage: true,
+      const screenshotOptions = {
         // The one thing on these pages that is not the same twice and cannot be waited for:
         // the moment the page answered. A `<time>` carries the relative labels of the Inbox
         // and the Agents page, and the page's own clock is pinned above so each reads the
@@ -350,7 +365,85 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         // `e2e/review-routes.ts`.
         threshold: 0,
         maxDiffPixels: 20,
+      };
+      const name = `${route.name}-${colorScheme}.png`;
+      if (touchViewport === null) {
+        await expect.soft(page).toHaveScreenshot(name, { fullPage: true, ...screenshotOptions });
+        continue;
+      }
+
+      // Chromium's capture beyond the viewport lays the page out without touch emulation, so
+      // the page drawn for it loses `(any-pointer: coarse)`: its 44 px floor, and each control
+      // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. A touch row takes
+      // only shots that fit the viewport, which keep touch on, in one of two ways. One
+      // measurement picks between them: after each resize, read the height once it has held for
+      // 10 frames. The issues table re-fits in a React render after the resize event.
+      //
+      // - The page's height holds once the viewport takes it (read again after each resize, at
+      //   most `TOUCH_HEIGHT_READS` times): one shot of the whole page at that height. Its cost is
+      //   that a layout that reads the viewport's height draws at the grown height, as no phone
+      //   draws it: the review sheet fixed to the viewport's bottom stands at the page's foot.
+      // - The page's height follows its viewport's and never holds: the issues table takes all
+      //   the room the window leaves under its pager (`table-layout.ts`, `boxHeightNow`), so the
+      //   `priority` page stays taller than its viewport. The viewport stays the phone's, and the
+      //   page is shot one screen at a time down its height, the last screen aligned to its foot,
+      //   each with its own baseline, `<route>-<scheme>-<n>.png`. The page keeps the layout a
+      //   phone gives it; a fixed or sticky element draws again in each screen. At most
+      //   `TOUCH_SCREENS` screens.
+      const heights: number[] = [];
+      let held = false;
+      try {
+        // Wait for the phone layout to settle before sizing the first grown viewport.
+        let height = await settledPageHeight(page);
+        heights.push(height);
+        for (let read = 1; read <= TOUCH_HEIGHT_READS; read++) {
+          await page.setViewportSize({ width: touchViewport.width, height });
+          // Let the table re-fit before deciding whether the page height held.
+          const grown = await settledPageHeight(page);
+          heights.push(grown);
+          if (grown === height) {
+            held = true;
+            break;
+          }
+          height = grown;
+        }
+        if (held) await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
+      } finally {
+        await page.setViewportSize(touchViewport);
+      }
+      if (held) {
+        test.info().annotations.push({
+          description: `${name}: heights ${heights.join(", ")} px; one shot of the whole page`,
+          type: "touch shot",
+        });
+        continue;
+      }
+      // Wait for the restored phone layout before counting and positioning the screens.
+      const pageHeight = await settledPageHeight(page);
+      const screens = Math.ceil(pageHeight / touchViewport.height);
+      test.info().annotations.push({
+        description: `${name}: heights ${heights.join(", ")} px did not hold; ${screens} screens of a ${pageHeight} px page`,
+        type: "touch shot",
       });
+      if (screens > TOUCH_SCREENS) {
+        throw new Error(
+          `${name}: a ${pageHeight} px page takes ${screens} screens, more than ${TOUCH_SCREENS}`
+        );
+      }
+      for (let screen = 1; screen <= screens; screen++) {
+        const top = Math.min(
+          (screen - 1) * touchViewport.height,
+          pageHeight - touchViewport.height
+        );
+        await page.evaluate((y) => window.scrollTo(0, y), top);
+        await settledScrollTop(page);
+        await nextFrames(page);
+        await expect
+          .soft(page)
+          .toHaveScreenshot(`${route.name}-${colorScheme}-${screen}.png`, screenshotOptions);
+      }
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await settledScrollTop(page);
     }
     // The server answers the page's reads and live views itself, so a write it made while
     // answering one is outside what the guard stops; the Go test that holds those writes sends

@@ -44,10 +44,7 @@ const sandboxNamespace = "legion"
 // Running Sandbox with no pod gets the pod its podTemplate describes, Ready, with the owner
 // reference and labels the controller gives it; a Suspended Sandbox's pod is deleted; a Sandbox's
 // Service is made when it asks for one and removed with it. Each pod it reports Ready starts the
-// pod's processes through onPodReady — in this rig, a real `legion launcher` per slot, one slot for
-// each role name, the slot of the agent named for that role. Each slot's Secret of a live pod is
-// projected into that pod's files through onSecret, when the pod is made and after each write of
-// the Secret, as the kubelet projects it.
+// pod's processes through onPodReady — in this rig, a real `legion launcher` per role.
 type issueSandboxAPI struct {
 	// url is the server a test served the API on (serve), empty until one did.
 	url     string
@@ -69,19 +66,13 @@ type issueSandboxAPI struct {
 	deletes map[string]metav1.DeleteOptions
 	created []string
 	// onPodReady runs, off the API's lock, for every pod the controller created and reported
-	// Ready, with the pod's own uid and each of its slots' launcher tokens, a slot being named for
-	// the agent that runs in it; onPodGone for every
+	// Ready, with the pod's own uid and each of its roles' launcher tokens; onPodGone for every
 	// pod it deleted. Both are the rig's.
 	onPodReady func(pod, uid string, roles map[string]string)
 	onPodGone  func(pod string)
-	// onSecret runs, off the API's lock, with the data of each slot's Secret of each pod the
-	// controller made: once for the pod, before onPodReady, and again after each write of that
-	// Secret while the pod lives. It is the kubelet's projection of a slot's Secret into the
-	// pod's files, which a launch into a pod it keeps waits for (internal/launcher's
-	// awaitGitHubCredential), and the rig's. projected is the resourceVersion of each Secret it
-	// last ran with, by the pod's uid and the Secret's name.
+	// Project a slot's Secret before starting launchers and whenever its version changes.
 	onSecret  func(pod, slot string, data map[string][]byte)
-	projected map[string]string
+	projected map[string]string // pod UID and Secret name to the last projected version
 	// hold, when set, holds each watch at the first event it picks until release is closed, and
 	// every event behind it with it (holdWatches): a watch the API server is slow to deliver, while
 	// the API already answers the write that event carries.
@@ -224,8 +215,7 @@ func (a *issueSandboxAPI) run(t *testing.T) {
 	})
 }
 
-// reconcile is one pass of the controller stand-in, and of the kubelet's projection of each slot's
-// Secret (onSecret).
+// reconcile is one pass of the controller stand-in.
 func (a *issueSandboxAPI) reconcile() {
 	type work struct {
 		pod   string
@@ -237,8 +227,8 @@ func (a *issueSandboxAPI) reconcile() {
 		pod, slot string
 		data      map[string][]byte
 	}
-	var todo []work
 	var projections []projection
+	var todo []work
 	a.mu.Lock()
 	for name, object := range a.objects["sandboxes"] {
 		spec, _ := object["spec"].(map[string]any)
@@ -273,7 +263,8 @@ func (a *issueSandboxAPI) reconcile() {
 			todo = append(todo, work{pod: name, gone: true})
 		}
 	}
-	if a.onSecret != nil {
+	project := a.onSecret
+	if project != nil {
 		projected := map[string]string{}
 		for pod, object := range a.objects["pods"] {
 			meta, _ := object["metadata"].(map[string]any)
@@ -296,10 +287,7 @@ func (a *issueSandboxAPI) reconcile() {
 	}
 	ready := a.onPodReady
 	gone := a.onPodGone
-	project := a.onSecret
 	a.mu.Unlock()
-	// As the kubelet does: a gone pod's containers end, and a made pod's volumes are projected
-	// before its containers start, as a live pod's are again once their Secret changes.
 	for _, w := range todo {
 		if w.gone && gone != nil {
 			gone(w.pod)
@@ -315,14 +303,13 @@ func (a *issueSandboxAPI) reconcile() {
 	}
 }
 
-// launcherTokensLocked is every slot of the pod, named for the agent that runs in it, with the
-// launcher token the daemon wrote into its slot's Secret: the pod's own view of
-// <roles-dir>/<slot>/launcher/LAUNCHER_TOKEN.
+// launcherTokensLocked is every role of the pod with the launcher token the daemon wrote into its
+// role Secret: the pod's own view of <roles-dir>/<role>/launcher/LAUNCHER_TOKEN.
 func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 	roles := map[string]string{}
 	for name, object := range a.objects["secrets"] {
 		role, ok := slotOfSecret(pod, name)
-		if !ok {
+		if !ok || !ownedBySandboxNamed(object, pod) {
 			continue
 		}
 		token := secretData(object)["LAUNCHER_TOKEN"]
@@ -334,8 +321,6 @@ func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 	return roles
 }
 
-// slotOfSecret is the slot of pod a Secret named name is for, and false for a Secret of no slot of
-// it: a slot's Secret is named <sandbox>-<slot>-boot (runtime/sandbox's roleSecretName).
 func slotOfSecret(pod, name string) (string, bool) {
 	slot, ok := strings.CutPrefix(name, pod+"-")
 	if !ok {
@@ -344,10 +329,7 @@ func slotOfSecret(pod, name string) (string, bool) {
 	return strings.CutSuffix(slot, "-boot")
 }
 
-// ownedBySandboxNamed is whether object names the Sandbox sandbox among its owners, as every
-// Secret the runtime writes for a slot of that Sandbox's pod does. It tells such a Secret from one
-// of another Sandbox whose name begins with sandbox's and a dash (`…-1` and `…-1-8`), whose
-// name slotOfSecret reads as a slot of sandbox's pod.
+// A name alone can match the prefix of another Sandbox's name, such as "issue-1" and "issue-1-8".
 func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
 	meta, _ := object["metadata"].(map[string]any)
 	refs, _ := meta["ownerReferences"].([]any)
@@ -360,8 +342,6 @@ func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
 	return false
 }
 
-// secretData is a Secret's data with each value decoded from the base64 the API carries it in; a
-// value that does not decode is left out.
 func secretData(secret map[string]any) map[string][]byte {
 	encoded, _ := secret["data"].(map[string]any)
 	data := make(map[string][]byte, len(encoded))
@@ -529,6 +509,32 @@ func (a *issueSandboxAPI) sandbox(name string) map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.objects["sandboxes"][name]
+}
+
+// editTemplateMetadata applies edit to the metadata of the pod template the Sandbox name stores and
+// stores the Sandbox again, as a daemon of another release wrote that template; the Sandbox keeps
+// its operatingMode. runSandboxAgain edits the template's spec.
+func (a *issueSandboxAPI) editTemplateMetadata(t *testing.T, name string, edit func(metadata map[string]any)) {
+	t.Helper()
+	held := a.sandbox(name)
+	if held == nil {
+		t.Fatalf("the API holds no Sandbox %s whose template to edit", name)
+	}
+	object := kubeClone(held)
+	spec, _ := object["spec"].(map[string]any)
+	template, _ := spec["podTemplate"].(map[string]any)
+	if template == nil {
+		t.Fatalf("the Sandbox %s holds no pod template, so no launch wrote one", name)
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	edit(metadata)
+	a.mu.Lock()
+	a.putLocked("sandboxes", name, object)
+	a.mu.Unlock()
 }
 
 // pod is whether a pod of name exists.
@@ -833,7 +839,7 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 }
 
 // patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, each with its
-// `test` preconditions) or a JSON merge patch (a slot's address record, a suspension naming a
+// `test` preconditions) or a JSON merge patch (a role's address record, a suspension naming a
 // displaced pod), as outbox_issue_suspend_test.go's stand-in does.
 func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kubeResource, name string) {
 	body, err := io.ReadAll(r.Body)

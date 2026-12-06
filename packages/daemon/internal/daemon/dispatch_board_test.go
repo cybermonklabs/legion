@@ -24,9 +24,10 @@ const liveRepo = "acme/widgets"
 // liveDispatch is workflowConfig's Dispatch stand-in — the calls every boot makes and an empty
 // issue list — grown into the board the daemon reads and writes: it holds each issue's status, parent and
 // labels, and the priorities of an issue a test gives them (prioritize), as Dispatch's own board does,
-// answers the issue reads the daemon makes (the outbox's
+// answers the read of one issue's row the daemon makes (dispatch.Client.IssueRow: the outbox's
 // before a status write, a release's walk up an issue's parent chain, an event's walk up its
-// Dispatch chain to the top) and 404s an issue it does not hold, records every status and message
+// Dispatch chain to the top) and Dispatch's /api/v1 detail of an issue, and 404s an issue it does
+// not hold, records every status and message
 // the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, and takes the record of each step the daemon
@@ -58,6 +59,55 @@ type liveDispatch struct {
 	stepOrder []string
 	// plans is each plan the daemon wrote, by its id, its fields as the first write set them.
 	plans map[string]map[string]any
+	// approvals is the approval of each document a test showed (shownApprovals.approve).
+	approvals shownApprovals
+}
+
+// approve shows Dispatch's approval of version approved of artifact at its latest version latest.
+func (b *liveDispatch) approve(artifact string, approved, latest int) {
+	b.approvals.approve(artifact, approved, latest)
+}
+
+// shownApprovals is the approval a test shows Dispatch holding of each document, as Dispatch
+// answers GET /api/v1/artifacts/{id} with no hash-gate field: the answer the read before each
+// start the design gate holds (the outbox's designGateStandsInDispatch), and the gate seed, read.
+// A test that opens or closes a gate by writing its row shows the same approval here, as Dispatch
+// would hold it, so the read finds what the record says and a seed changes nothing.
+type shownApprovals struct {
+	mu     sync.Mutex
+	bodies map[string]string
+}
+
+// approve shows the approval of version approved of artifact at its latest version latest: it
+// stands only where approved is latest (dispatch.Approval.Stands).
+func (s *shownApprovals) approve(artifact string, approved, latest int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bodies == nil {
+		s.bodies = map[string]string{}
+	}
+	s.bodies[artifact] = fmt.Sprintf(`{"approval":{"state":"approved","version":%d,"latest_version":%d}}`, approved, latest)
+}
+
+// body is the GET body of artifact the test showed, "" for none.
+func (s *shownApprovals) body(artifact string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bodies[artifact]
+}
+
+// serve answers req with the body of the document it reads where it is a GET of a document the
+// test showed (approve), as Dispatch answers GET /api/v1/artifacts/{id}, and says whether it did;
+// every other request is the caller's. A board serves it ahead of servedBootCall, whose answer for
+// a document is one nobody has asked to approve.
+func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
+	shown := s.body(strings.TrimPrefix(req.URL.Path, "/api/v1/artifacts/"))
+	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") || shown == "" {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, shown)
+	return true
 }
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
@@ -160,6 +210,12 @@ func (b *liveDispatch) handoff(key, word, session string) string {
 }
 
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// A document's approval the test showed (approve), as Dispatch answers it with no hash-gate
+	// field: the read before each start the design gate holds (the outbox's
+	// designGateStandsInDispatch), the boot's gate seed and the catch-up read it.
+	if b.approvals.serve(w, req) {
+		return
+	}
 	if servedBootCall(b.t, w, req, b.project) {
 		return
 	}
@@ -180,7 +236,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// answered with an issue body the caller would read as an empty field and carry on with. A
 	// broad arm answering a narrow route is worse than no arm at all, which at least fails here.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key:
-		b.showIssue(key, req, w)
+		b.showIssue(key, "NOT_FOUND", req, w)
+	// The read of the issue's row alone, its path and its query exactly, for the reason above: any
+	// other read of /api/v2/issues/{key}, the issue's detail among them, is reported.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
@@ -236,14 +296,14 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	}
 }
 
-// showIssue answers Dispatch's issue read of key from the board, and 404 for an issue it does not
-// hold.
-func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseWriter) {
+// showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
+// the code the read's route answers with, for an issue it does not hold.
+func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.issues[key]; !ok {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"NOT_FOUND","error":"no such issue"}`)
+		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
 		return
 	}
 	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
@@ -251,9 +311,9 @@ func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseW
 	}
 }
 
-// issueBody is one issue as Dispatch answers it, the listing's row and the detail read alike, with
-// its three priority keys only where the test gave it priorities (prioritize). The caller holds the
-// lock.
+// issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
+// read alike, with its three priority keys only where the test gave it priorities (prioritize).
+// The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
@@ -533,9 +593,12 @@ func (b *liveDispatch) wrote(issue, status string) bool {
 	return false
 }
 
-// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...].
+// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...] or /api/v2/issues/<key>[/...].
 func issueOfDispatchPath(path string) string {
-	rest := strings.TrimPrefix(path, "/api/v1/issues/")
+	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
+	if !ok {
+		rest = strings.TrimPrefix(path, "/api/v2/issues/")
+	}
 	key, _, _ := strings.Cut(rest, "/")
 	return key
 }

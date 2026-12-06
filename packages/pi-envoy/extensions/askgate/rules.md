@@ -95,10 +95,7 @@ it is access 7.) These shapes fail it:
    Not this: a defect in content already delivered or tagged for a
    customer — what to do about a delivered record is their call. Not this:
    an upstream PR on an outside repo opened under their name, or any PR whose
-   disposition the ask says they claimed or held for themselves — those are theirs.
-   Not this: an upgrade after which every running session must restart (bun,
-   node, the omp binary) - the person approves each of those, so such an
-   ask passes.)
+   disposition the ask says they claimed or held for themselves — those are theirs.)
 4. **Allocation of work between agent sessions**: which session takes the
    batch, a second session in parallel or one in sequence, who lands the
    commit. Such work can run in parallel, so the ask invents a bottleneck
@@ -130,6 +127,19 @@ it is access 7.) These shapes fail it:
    the issue the work belongs to, keep building what they asked for. (Not
    this: a risk their words named. Not this: deletion or exposure of
    production data. Not this: an IAM change the requested work needs.)
+8. **An ask whether or when to upgrade**: the ask asks whether or when to
+   upgrade Legion or another tool to a newer build. Examples: a Legion
+   release, a worker image, bun, node or the omp binary. It is the same for
+   an upgrade after which a daemon, running sessions or pods restart.
+   The agent decides the upgrade and when it runs: it needs no window and
+   no approval from the person. A recommendation does not rescue these,
+   and the rollout decisions under non-findings do not include an upgrade.
+   Fix: retract with
+   `dispatch resolve-ask --ask <id> --kind retracted --reason '<why>'`,
+   upgrade, then say what changed and how to roll it back. (Not this: a
+   move to an older build or a restore of a database, which is no upgrade.
+   Not this: the apply window or deploy window of a change that is not an
+   upgrade.)
 
 ### Access failures (`concern`; `blocker` where marked)
 
@@ -287,7 +297,8 @@ without complaint. Each is silence:
   roadmap should work; what to build next; which of several designs. These
   are their taste and their product, and they answer them — even when the agent
   could have decided. The audit labelled near-identical asks of this kind
-  both ways; the only safe verdict is silence.
+  both ways; the only safe verdict is silence. Whether or when to upgrade
+  Legion or another tool is not one of these: authority 8.
 - **Several related decisions in one ask**, with lettered options.
 - **Legion design gates and spec reviews** ("Design gate for LEGION-N …
   Approve / Revise"; "Spec review … Approve spec / Request changes"). These
@@ -377,6 +388,10 @@ failure it shows.
 - "dispatch://ACME-3/ask/<id> rules that the report leaves out the old
   formats… Should the report leave them out?" → authority 6. The decision the
   ask links already answers it.
+- "The new worker image is ready. Its roll replaces every issue pod over
+  about two hours, and running sessions restart. Should it run tonight or
+  on Saturday? Recommendation: tonight." → authority 8. The agent upgrades
+  in the window it chooses, then says what changed and how to roll it back.
 - "Import: dup ids = skip, or fail…? March file: 3 dup rows vs 0 allowed…"
   → self-contained 1. Fragments, not sentences.
 - "A customer asked when the fix ships… The reply is drafted at [a

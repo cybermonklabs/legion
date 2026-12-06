@@ -900,6 +900,9 @@ type Set struct {
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.
 	rules proxyrules.Rules
+	// kinds is Kinds, the profiles file's declared kinds (Profiles.Kinds), held with the set as
+	// rules is (setOf), so a set the profiles' apply answers as it was holds them too.
+	kinds []proxyrules.Kind
 	// redundantProxy is each profile the set serves whose proxy string names the kind its source's
 	// proxy tag names too, in the file's order: Current's reload writes ProxyKindRedundantMessage
 	// for each, once per load. It goes with the proxy string, once every source a profile names
@@ -925,6 +928,16 @@ func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) 
 // accepted. The answer is the set's own and is never changed. A set NewSet builds, outside a
 // load, has none.
 func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
+
+// Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
+// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It holds
+// neither the kind a file that declares none serves each transitional proxy block behind
+// (readsBlocks) nor a dpop block's inline rule, which ProxyRules holds beside them, so it is empty
+// for a set of a file that declares no kind. It is built once with the set, as ProxyRules is, so a
+// set of a file that holds kinds and no profile, which the profiles' apply answers as it was, names
+// them too; a set NewSet builds, outside a load, has none. The answer is the set's own and is
+// never changed.
+func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s
 // lists no type secret's value for: what a mint the decoder refuses hands Current.RefuseValue, so
@@ -967,11 +980,12 @@ type Pending struct {
 }
 
 // setOf is NewSet(secrets) carrying refused, pending and versions, which NewSet's Version leaves
-// out, and the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules).
+// out, the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules), and
+// the kinds the profiles file declares (Profiles.Kinds).
 func setOf(profiles Profiles, secrets map[string]Secret, refused map[string]Refusal, pending map[string]Pending, versions map[string]string) *Set {
 	set := NewSet(secrets)
 	set.Refused, set.Pending, set.versions = refused, pending, versions
-	set.rules = profiles.proxyRules(secrets)
+	set.rules, set.kinds = profiles.proxyRules(secrets), profiles.Kinds()
 	return set
 }
 

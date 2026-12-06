@@ -1,16 +1,3 @@
-# operator-token-minters/broker-fence.jq: the broker's pod fence (broker-fence.sh says what it is and
-# what a credit rests on). A program reads this module with `include "broker-fence";` and jq's -L at
-# this directory.
-#
-# fence_read($contract) reads an array of objects (a render's, or a cluster's admission policies and
-# their bindings) against broker-fence.json ($contract): each of its policies and bindings must be
-# there once, and its spec, less what the API server fills in by default (fence_canon), must equal
-# the contract's or, for one the contract holds by its digest alone, be in the fence's shape (each
-# binding binding its own policy Deny to the contract's namespace alone, each policy failing
-# closed) and hash to the digest, which broker-fence.sh checks. fence_pods reads the namespace's
-# pods for the account's shape. fence_fields($fence; $r) gives a right's verdict: the policy of a
-# credited fence that refuses its use on the broker's pods, and whether its use on the namespace's
-# other pods carries the fence's residual.
 include "rec";
 
 # A field the API server fills in by default reads as one left out: null, [] and {} alike.
@@ -65,12 +52,6 @@ def fence_shape($kind; $ns; $name):
       elif $beside != [] then "takes \($beside | join(", "))"
       else "" end
   end;
-# fence_read($contract): {state: read, absent or mismatch, objects: [{kind, name, state, why, spec,
-# digest, generation, resourceVersion}]}, each object of the contract in its order; absent when none
-# of them is there, read when each is there once with the contract's spec (fence_shape, or the keys
-# that differ, saying why one is not) or, for one the contract holds by its digest (`digest`, which
-# broker-fence.sh compares), with any spec in the fence's shape. Each spec the contract holds
-# decides alone: the shape only explains a spec that differs from it.
 def fence_read($contract):
   . as $objects
   | [$contract.objects[] as $want
@@ -89,9 +70,6 @@ def fence_read($contract):
               generation: ($found[0].metadata.generation // ""), resourceVersion: ($found[0].metadata.resourceVersion // "")}
          end]
   | {state: (if all(.[]; .state == "read") then "read" elif all(.[]; .state == "absent") then "absent" else "mismatch" end), objects: .};
-# fence_digest: the canonical text broker-fence.sh hashes for the report's declared and live
-# versions, from fence_read's answer: each object's kind, name and canonical spec, in the contract's
-# order, its keys sorted (jq -S).
 def fence_digest: [.objects[] | {kind, name, spec}];
 # fence_secrets: the Secrets a pod takes, by a volume (a secret or a projected one) or by an env or
 # envFrom of any of its containers, ephemeral ones included; an image pull Secret gives no container

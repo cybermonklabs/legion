@@ -111,7 +111,7 @@ beforeAll(async () => {
 
 // The rm of every copy and tarball takes seconds on a loaded host (619 to 3,251 ms at a load of
 // 1,298), past Bun's 5 s default for a hook when this file runs alone. Its verdict is the rm's own
-// success; 60 s is the package script's --timeout, here a hang guard that decides no verdict.
+// success; 60 s is this hook's own hang guard, which decides no verdict.
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)

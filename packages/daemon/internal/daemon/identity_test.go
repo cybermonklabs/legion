@@ -177,9 +177,36 @@ func TestEveryLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	}
 }
 
-// A launch's table of every role's identity holds each role the deployment defines too, by the App
-// the role acts as (its `github_app`), so the push step sets a commit whose trailer names such a
-// role to that App's identity: the checker on the implement App, the critic on the review App.
+// A launch of a role the deployment defines carries the identity of Legion's roles and each role
+// of the deployment, its own App read over the deployment's roles the daemon hands its specs
+// (specs.deployed, the plan's one map): the checker, set to implement, takes its own identity for
+// the implementer, the merger and itself, and asks the review App's once for the other four.
+func TestADeploymentRolesLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
+	t.Parallel()
+	var asked []claim.Role
+	s := specs{deployed: appauth.DeploymentApps{"checker": appauth.Implement},
+		identity: func(_ context.Context, role claim.Role, _ ghrepo.Repository) (runtime.GitIdentity, error) {
+			asked = append(asked, role)
+			return appIdentities[appOf(role)], nil
+		}}
+	token, err := claim.NewToken("s1", "S1-2", "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.roleIdentities(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-2", Role: "checker"},
+		ghrepo.MustParse("zeta/tools"), appIdentities[appauth.Implement])
+	want := map[claim.Role]runtime.GitIdentity{"checker": appIdentities[appauth.Implement]}
+	for _, role := range claim.Roles {
+		want[role] = appIdentities[appOf(role)]
+	}
+	if err != nil || !maps.Equal(got, want) || len(asked) != 1 || appOf(asked[0]) != appauth.Review {
+		t.Errorf("the checker's role identities = %v, %v, asking %q; want each role's own App's identity, %v, asking the review App once", got, err, asked, want)
+	}
+}
+
+// A launch under a deployment that defines roles of its own carries each role of the deployment in
+// LEGION_ROLE_IDENTITIES beside Legion's six, each under the identity of the App its github_app
+// names (deploymentApps, roleIdentities).
 func TestALaunchCarriesTheIdentityOfEachRoleOfTheDeployment(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -188,10 +215,10 @@ func TestALaunchCarriesTheIdentityOfEachRoleOfTheDeployment(t *testing.T) {
 	}
 	repository := ghrepo.MustParse("zeta/tools")
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-		roles: []config.Role{
+		deployed: deploymentApps([]config.Role{
 			{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement},
 			{Name: "critic", Type: "review", GitHubApp: config.RoleAppReview},
-		},
+		}),
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repository, DefaultBranch: "main"}, nil
 		},

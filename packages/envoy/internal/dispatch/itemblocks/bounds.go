@@ -110,7 +110,6 @@ func Check(field, body string) error {
 			}
 		}
 	}
-	// A body of only whitespace has no blocks and no tree, and holds nothing to draw.
 	if doc == nil && len(blocks) == 0 {
 		return nil
 	}
@@ -131,10 +130,6 @@ func Check(field, body string) error {
 	return nil
 }
 
-// decisionCard is where the browser reader draws the first decision card in body, and whether it
-// draws one at all: doc is the tree the parser read body as, which the `ask` is looked for in
-// where the parser read the body, and nil where the parser refused it, which is read from the
-// tree that refusal left behind instead (pmdoc.FindDecisionCard).
 func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	if doc == nil {
 		// The parse refused the body, which says nothing about the card: the browser reader draws
@@ -167,9 +162,6 @@ func readerCopy(body string) (string, bool) {
 	return pmdoc.LineFeeds(withoutTheMark), true
 }
 
-// firstLoneCarriageReturn is where body's first carriage return that no line feed follows stands,
-// and -1 where every carriage return body holds is half of a CR LF pair, the body's end counting
-// as no line feed.
 func firstLoneCarriageReturn(body string) int {
 	for from := 0; from < len(body); {
 		index := strings.IndexByte(body[from:], '\r')

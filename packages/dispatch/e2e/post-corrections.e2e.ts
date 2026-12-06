@@ -140,18 +140,18 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(replies.getByText("I will read the replay window.")).toBeVisible();
     await expect(page.getByText("The ledger replays twice at 02:00.")).toHaveCount(0);
 
-    // A link to a corrected post prints it as the post's own turn does: the deleted comment's
-    // link says it is deleted, where its emptied body's headline drew a link with no text and no
-    // size, and the edited message's carries ` · edited` after its words.
+    // A link to a corrected post prints it as the post's own turn does, after its citation: the
+    // deleted comment's link says it is deleted, where its emptied body's headline drew a link
+    // with no text and no size, and the edited message's carries ` · edited` after its citation.
     const citingTurn = page.locator(`[data-turn="message:${citing.id}"]`);
     const deletedLink = citingTurn.locator(
       `a[data-dispatch-ref="dispatch://${issue.key}/comment/${comment.id}"]`
     );
-    await expect(deletedLink).toHaveText("Deleted by alice");
+    await expect(deletedLink).toHaveText(`${issue.key} · comment by alice · Deleted by alice`);
     await expect(deletedLink).toBeVisible();
     await expect(
       citingTurn.locator(`a[data-dispatch-ref="dispatch://${issue.key}/message/${message.id}"]`)
-    ).toHaveText("Corrected: the export runs at 02:00 UTC. · edited");
+    ).toHaveText(`${issue.key} · message by ${planner.title} · edited`);
 
     // The margin card draws the comment row's own body, so this row holds two layers at once:
     // the delete clears that body on the server, and the card draws the deleted line in place

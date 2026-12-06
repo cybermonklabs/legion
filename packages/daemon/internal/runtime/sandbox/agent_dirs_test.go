@@ -8,18 +8,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// reroledSpec is a launch of the implementer's agent on a step of the role tester, as a claim whose
-// key names both steps starts its tester generation.
+// reroledSpec starts the implementer's agent on a tester step.
 func reroledSpec(t *testing.T) runtime.SpawnSpec {
 	return testSpec(t, implementerToken, claim.RoleTester, testTree)
 }
 
-// A generation of an agent on its second role is its agent's: its Claude Code directory and its
-// state home are the ones of the slot it runs in, its agent's name, never the step's role. So the
-// transcript its first role's generation left under the agent's directory is the one its tester
-// generation resumes, and the start frame names that session.
+// A generation on a second role uses its slot's Claude Code directory and resumes the transcript
+// its first generation left there.
 func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -29,17 +27,17 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	spec := reroledSpec(t)
 	spec.Backend = runtime.BackendClaude
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-implementer-g2", claudeTranscript(claim.RoleImplementer)
-	if _, err := r.prepare(spec); err != nil {
+	l, err := r.prepare(spec)
+	if err != nil {
 		t.Fatalf("prepare the tester generation of %s resuming %s: %v", implementerToken, spec.ResumeSessionFile, err)
 	}
-	l := launchOf(t, r, spec)
 	argv := l.agentArgv(r.agent)
 	if want := []string{"--resume", claudeTranscriptID, "--append-system-prompt-file", systemPromptPath(spec.Generation)}; !slices.Equal(argv[max(len(argv)-4, 0):], want) {
 		t.Errorf("the agent command ends %q, want %q", argv[max(len(argv)-4, 0):], want)
 	}
 	home := scratchRoot + "/state/implementer"
 	if claude := claudeCodeBinary(home, spec.Generation); !slices.Contains(argv, claude) {
-		t.Errorf("the agent command %q does not run the Claude Code its agent's state home installs, %s", argv, claude)
+		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
 	}
 	start := launcherCommand(l, r)
 	if start.ResumeFile != spec.ResumeSessionFile {
@@ -53,17 +51,14 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	}
 }
 
-// Two claims on one role, the implementer's agent on its tester step and the tester's own, are two
-// agents in two slots: each keeps its own state home and its own plugin generation, so neither
-// reads or replaces the other's.
+// Two claims on one role keep separate state homes and install and load their own plugins.
 func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-	extensions := map[claim.Token]string{}
+	plugins := testPlugins()
 	for _, tc := range []struct {
 		spec runtime.SpawnSpec
 		home string
@@ -73,8 +68,15 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 	} {
 		tc.spec.Plugins = plugins
 		l := launchOf(t, r, tc.spec)
-		if got := startEnv(launcherCommand(l, r))["XDG_STATE_HOME"]; got != tc.home {
+		start := launcherCommand(l, r)
+		if got := startEnv(start)["XDG_STATE_HOME"]; got != tc.home {
 			t.Errorf("%s on the role %s is told XDG_STATE_HOME=%q, want %q", tc.spec.Claim, tc.spec.Role, got, tc.home)
+		}
+		genDir := pluginGenDir(tc.home, tc.spec.Generation)
+		if !slices.ContainsFunc(start.Argv, func(arg string) bool {
+			return strings.Contains(arg, "mkdir -p -- "+shellprefix.Literal(genDir))
+		}) {
+			t.Errorf("%s's start wrapper does not install plugins at %s", tc.spec.Claim, genDir)
 		}
 		argv := l.agentArgv(r.agent)
 		at := slices.Index(argv, "--extension")
@@ -84,17 +86,11 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 		if extension := argv[at+1]; !strings.HasPrefix(extension, tc.home+"/") {
 			t.Errorf("%s's extension %s is not under its state home %s", tc.spec.Claim, extension, tc.home)
 		}
-		extensions[tc.spec.Claim] = argv[at+1]
-	}
-	if extensions[implementerToken] == extensions[workerToken] {
-		t.Errorf("the two claims of the role tester load one plugin directory, %s", extensions[workerToken])
 	}
 }
 
-// A generation's address record is kept under its slot: a re-roled claim's generation is recorded
-// under its agent's name, the slot its observation reads, and the record of the claim named for the
-// role it now runs stays that claim's own. So an address that moved since the re-roled
-// generation started is observed, and the other claim's generation is not read as this one.
+// A launch on a second role writes the agent's address record and leaves the other agent's
+// generation alone. A restarted runtime reads that record when it checks for moved addresses.
 func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -113,7 +109,7 @@ func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 		t.Helper()
 		raw, ok := s.Annotations[addressesAnnotation(slot)]
 		if !ok {
-			t.Fatalf("the slot %s holds no address record; the Sandbox holds %v", slot, s.Annotations)
+			t.Fatalf("the slot %s holds no address record", slot)
 		}
 		var record addressRecord
 		if err := json.Unmarshal([]byte(raw), &record); err != nil {

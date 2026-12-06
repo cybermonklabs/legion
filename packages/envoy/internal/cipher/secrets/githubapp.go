@@ -615,6 +615,8 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 			m.revokeUnreleased(ctx, mint, minted, "app", secret.AppID)
 		}
 	}()
+	// accounts is every account minted for so far, and leftOut what each one's cut left out.
+	var accounts []string
 	var leftOut map[string][]string
 	// expires is the earliest expiry of the installations minted so far, zero until the first.
 	var expires time.Time
@@ -651,6 +653,7 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 			Token:          token.Token,
 			ExpiresAt:      token.ExpiresAt,
 		}
+		accounts = append(accounts, one.account)
 		if len(one.leftOut) > 0 {
 			if leftOut == nil {
 				leftOut = map[string][]string{}
@@ -670,16 +673,19 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 		// below holds no verdict a check could miss by returning here.
 		return Minted{}, nil
 	}
+	// Installations whose logins differ only in case are of one account.
+	slices.Sort(accounts)
+	accounts = slices.Compact(accounts)
 	if scope.Value == githubname.ValueToken {
 		// The check above has refused a value-token scope of more than one installation, so the
 		// one installation minted is the release.
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, LeftOut: leftOut}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
 	}
 	encoded, err := json.Marshal(minted)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: string(encoded), Expires: expires, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
 }
 
 func (m GitHubApp) base() string {
