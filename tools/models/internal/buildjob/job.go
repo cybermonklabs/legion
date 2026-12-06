@@ -26,6 +26,7 @@ func Instructions(model, depth string) string {
 
 type Options struct {
 	Depth, Image, Commit, RuntimeClass string
+	ServiceAccount, EphemeralStorage   string
 	NodeSelector, Labels               map[string]string
 	// CheckpointBucket is the bucket each row keeps its outcome and checkpoints in, under
 	// CheckpointPrefix, mounted with CheckpointMountOptions besides the row's own directory.
@@ -141,6 +142,9 @@ type checkpoints struct {
 func job(model manifest.Model, o Options, heap string, deadline int64, script string, args []string, store *checkpoints) object {
 	bounds := model.Depths[o.Depth].Exhaustive
 	resources := map[string]string{"cpu": bounds.Workers.String(), "memory": memory(heap)}
+	if o.EphemeralStorage != "" {
+		resources["ephemeral-storage"] = o.EphemeralStorage
+	}
 	mounts := []object{{"name": "scratch", "mountPath": "/scratch"}}
 	volumes := []object{{"name": "scratch", "emptyDir": object{}}}
 	if store != nil {
@@ -165,6 +169,9 @@ func job(model manifest.Model, o Options, heap string, deadline int64, script st
 	}
 	if o.RuntimeClass != "" {
 		pod["runtimeClassName"] = o.RuntimeClass
+	}
+	if o.ServiceAccount != "" {
+		pod["serviceAccountName"] = o.ServiceAccount
 	}
 	labels := map[string]string{"app.kubernetes.io/name": "formal-model"}
 	maps.Copy(labels, o.Labels)

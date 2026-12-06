@@ -34,6 +34,8 @@ func newJob(dir string, stdout io.Writer) *cobra.Command {
 	flags.StringVar(&opts.Commit, "commit", "", "full commit SHA (defaults to HEAD)")
 	flags.StringArrayVar(&selectors, "node-selector", nil, "pod node selector KEY=VALUE (repeatable)")
 	flags.StringVar(&opts.RuntimeClass, "runtime-class", "", "pod runtime class")
+	flags.StringVar(&opts.ServiceAccount, "service-account", "", "pod service account")
+	flags.StringVar(&opts.EphemeralStorage, "ephemeral-storage", "", "models container ephemeral-storage request and limit")
 	flags.StringArrayVar(&labels, "label", nil, "pod template label KEY=VALUE (repeatable)")
 	flags.StringVar(&opts.CheckpointBucket, "checkpoint-bucket", "", "bucket where every row keeps its outcome and checkpoints")
 	flags.StringVar(&opts.CheckpointPrefix, "checkpoint-prefix", "", "directory of the checkpoint bucket that holds each model's outcomes and checkpoints")

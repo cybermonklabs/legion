@@ -494,6 +494,12 @@ This gives the caller a durable row outcome as well as any checkpoints (see [Con
 A short row keeps its script and its own deadline, with no `--deadline` flag; without a bucket, it keeps its existing scratch-only Job.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
+Use `--service-account NAME` to choose the pod's service account.
+Use `--ephemeral-storage QUANTITY` to reserve measured scratch space.
+The models container uses that quantity for both its request and limit.
+The caller supplies both values.
+Omit either option to leave its fields unset.
+These options do not change checker memory, CPU or deadlines.
 Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
 If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
 
