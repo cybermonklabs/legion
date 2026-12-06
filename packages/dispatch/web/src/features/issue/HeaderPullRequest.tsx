@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { ExternalLink, IssueDetails } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
+import { CODE_GROUP_ID } from "./IssueSidebar";
 
 /** A GitHub pull request link's number, read from its address (`/pull/<n>`), or 0. */
 function pullNumber(link: ExternalLink): number {
@@ -43,7 +44,7 @@ export function HeaderPullRequest({ issue }: { issue: IssueDetails }): ReactNode
     <span className="flex min-w-0 max-w-full items-center gap-2" data-header-pull-request="">
       <GitHubLink link={shown} />
       {more === 0 ? null : (
-        <a className={`shrink-0 text-xs ${linkText} ${linkHoverText}`} href="#issue-sidebar-code">
+        <a className={`shrink-0 text-xs ${linkText} ${linkHoverText}`} href={`#${CODE_GROUP_ID}`}>
           +{more} more
         </a>
       )}

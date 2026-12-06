@@ -4,7 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { dsGhostControlStart } from "../../components/design-controls";
+import { ChevronDownIcon, dsGhostControlStart } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { pageRowAct, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -361,9 +361,11 @@ function Excerpt({
  *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
  *  nothing references the node. `controls` names the panel the host renders when expanded.
  *
- *  It reads "Referenced by N", with no brackets, and it is a quiet control of the design
+ *  It reads "Referenced by (N)", the count in brackets, and it is a quiet control of the design
  *  language - one control height, in the ink - not a link (CR-6 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22).
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). Its
+ *  chevron says it opens, and turns over while the panel stands open: without one it read as a
+ *  heading.
  *
  *  A block of a document has no such count - no listing the tabs read carries one - so `count`
  *  is left out there and the control offers itself without one, the panel's own read being the
@@ -401,6 +403,7 @@ export function ReferencedByToggle({
       type="button"
     >
       {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+      <ChevronDownIcon className={expanded ? "rotate-180" : undefined} />
     </button>
   );
 }

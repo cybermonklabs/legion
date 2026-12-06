@@ -12,10 +12,10 @@ import { CONTROL, type ControlSize } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import {
   FIELD_CHOICE,
-  FIELD_NOTE,
   FIELD_STILL_ROW,
   FieldGroup,
   FieldMark,
+  FieldNote,
   FieldRowFace,
   FieldValue,
   fieldRowClass,
@@ -345,10 +345,7 @@ export function DisplayFields({
                     />
                   </div>
                   {reasonHere ? (
-                    <p className={`${FIELD_NOTE} ${textMutedOnSurfaceMuted}`}>
-                      <span />
-                      {reason}
-                    </p>
+                    <FieldNote className={textMutedOnSurfaceMuted}>{reason}</FieldNote>
                   ) : null}
                 </div>
               );

@@ -873,10 +873,7 @@ func (s *server) readMyReplyRows(
 		if issueKey != nil {
 			// The issue's status, which the Reply row draws as an icon beside the key, as the
 			// Inbox's ask rows do (`inboxIssue.Status`).
-			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
-			if issueStatus != nil {
-				row.Issue.Status = *issueStatus
-			}
+			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle, Status: deref(issueStatus)}
 		} else if project != nil {
 			row.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}

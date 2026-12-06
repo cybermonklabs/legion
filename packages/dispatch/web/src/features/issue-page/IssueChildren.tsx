@@ -2,9 +2,9 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { StatusIcon } from "../issue/StatusIcon";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -30,7 +30,7 @@ import { issueStatusWord } from "./page-words";
 /** The key of a child issue, which stands before its title in `ChildIssueLead`
  *  (`[data-child-lead]`): the child's own page, in the child kind's colour (the prototype's
  *  `tagH`). */
-export function ChildIssueTag({
+function ChildIssueTag({
   child,
   tabStops = false,
 }: {
@@ -69,7 +69,7 @@ export function ChildIssueLead({
 }): ReactNode {
   return (
     <span data-child-lead="">
-      <StatusIcon className="mr-1 inline-block align-[-3px]" status={child.status} />
+      <StatusGlyph className="mr-1 inline-block align-[-3px]" set="chosen" status={child.status} />
       <ChildIssueTag child={child} tabStops={tabStops} />
       <span className="whitespace-nowrap" {...pageChrome}>
         {` · ${issueStatusWord(child.status)} · `}

@@ -64,6 +64,13 @@ const DESIGN: readonly DesignRow[] = [
   // design's Part 5, 21.2 rule 7, and 22.1 row 3; the triage's item 35; INFRA-6758's
   // architect, 2026-12-04).
   ["--color-page-in-progress", "#a16207", "#ffb900"],
+  // A held send's ground and words, and an author's tile and its letters: the light scheme's
+  // hairline grey and muted words, and its ink and paper, unchanged; the dark scheme's own, a
+  // ground one step off the card with quiet words and a slate tile with light letters.
+  ["--color-page-held", "#ddd8cf", "#1d293d"],
+  ["--color-page-held-text", "#57534e", "#90a1b9"],
+  ["--color-page-avatar", "#1c1917", "#314158"],
+  ["--color-page-avatar-text", "#ffffff", "#e2e8f0"],
   ["--color-icon-rail", "#0b1324"],
   ["--color-icon-rail-text", "#cbd5e1"],
   ["--color-icon-rail-accent", "#38bdf8"],

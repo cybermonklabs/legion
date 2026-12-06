@@ -15,7 +15,6 @@ import {
   createProject,
   patchIssue,
 } from "./api";
-import { literal } from "./dashboard-support";
 import {
   control,
   controlRow,
@@ -37,7 +36,7 @@ import {
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { hasReadingPane } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { expandedState, settledState, settledValue } from "./settled";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -589,7 +588,7 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneHeight(strip, `${where}: the reading strip`);
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
   // The urgency stands in the card's own frame head over the question, in the one place the card
-  // names it (`AskFrameHead`'s `UrgencyWord`; `AskCard`'s doc: the head replaces the urgency tab
+  // names it (`UrgencyWord`'s `card` place; `AskCard`'s doc: the head replaces the urgency tab
   // the card hung over its edge, which the strip carried). The strip carries Back and the issue.
   await expect(card.locator("[data-ask-urgency]")).toHaveText("High");
   // The strip's own controls. More stands only where its panel holds something: this part's
@@ -2344,12 +2343,13 @@ async function expectNarrowingsListed(
         held,
         `${at}: the panel's fields hold no ${field} that "${chip}" names`
       ).toBeVisible();
-      // The field's title lists its ticked values, ", " between each two: the value is one of
-      // them whole, read again until the panel's field holds it.
-      await expect(
-        held,
+      const values = await settledValue(`${at}: the panel's ${field} field's values`, () =>
+        held.getAttribute("title")
+      );
+      expect(
+        values?.split(", "),
         `${at}: the panel's ${field} field does not hold the value "${chip}" names`
-      ).toHaveAttribute("title", new RegExp(`(?:^|, )${literal(value)}(?:, |$)`));
+      ).toContain(value);
     }
     await expect(
       panel.getByRole("button", { exact: true, name: "Clear filters" }),

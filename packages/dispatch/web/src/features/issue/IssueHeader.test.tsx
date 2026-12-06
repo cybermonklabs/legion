@@ -3,7 +3,7 @@ import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/r
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
@@ -14,7 +14,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { answerWaitingReads } from "../../__tests__/waiting-reads";
@@ -29,12 +29,13 @@ import type {
   UserState,
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { dueDateControlName } from "./DueDateControl";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
+import { mockHeaderReads } from "./header-fixture";
+import { HeaderWithSidebar } from "./header-host-fixture";
 import { stateForIssue } from "./pins";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -112,22 +113,8 @@ type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) 
 /** The header of the issue the cache holds, drawn again from each answer a write of it merges
  *  there, as `IssuePage` draws it. */
 function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
-  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
-  if (issue === undefined) return null;
-  return (
-    <>
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={isClosed}
-        issue={issue}
-        priorityWrite={idlePriorityWrite}
-        sidebar={sidebar}
-        state={stateForIssue(undefined, issue.key)}
-      />
-      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
-    </>
-  );
+  return issue === undefined ? null : <HeaderWithSidebar isClosed={isClosed} issue={issue} />;
 }
 
 /** The header of `drawn`, `details` unless a row about another state of the issue hands it, in
@@ -376,7 +363,7 @@ test.each([
     const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
       patchAnswer(issue, input)
     );
-    const view = renderHeader(client, <Header state={unpinnedState} />);
+    const view = renderHeader(client, <HeaderWithSidebar issue={issue} state={unpinnedState} />);
     try {
       // The title's editor opens from its Edit title button (`IssueHeader`'s title control).
       await view.user.click(view.q.getByRole("button", { name: "Edit title" }));
@@ -523,31 +510,11 @@ const unpinned: UserState = { [issue.key]: unpinnedState };
 /** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
 const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
 
-/** The header given the viewer's state of `issue`, with the box its sidebar's groups are drawn
- *  into, as the page hands it one (`IssuePage`): every property Details held stands in the
- *  sidebar now (the design's Part 2, 11.2), so a header drawn with no slot draws none of them. */
-function Header({ state }: { state: UserIssueState }): ReactNode {
-  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
-  return (
-    <>
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={false}
-        issue={issue}
-        priorityWrite={idlePriorityWrite}
-        sidebar={sidebar}
-        state={state}
-      />
-      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
-    </>
-  );
-}
-
 /** The header as the issue page draws it: given the viewer's state of the issue from the page's
  *  one read of that state (`useIssueDetail`). */
 function PageHeader(): ReactNode {
   const userState = useQuery(userStateQuery());
-  return <Header state={stateForIssue(userState.data, issue.key)} />;
+  return <HeaderWithSidebar issue={issue} state={stateForIssue(userState.data, issue.key)} />;
 }
 
 /** `ui` on `client`, signed in as alice, with every read of the viewer's state (`getMyState`) and
@@ -605,7 +572,7 @@ test("a read of the state asked while the header's pin is out does not put back 
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const view = renderHeader(client, <Header state={unpinnedState} />);
+  const view = renderHeader(client, <HeaderWithSidebar issue={issue} state={unpinnedState} />);
   try {
     const first = client.fetchQuery(userStateQuery());
     await act(async () => {
@@ -770,14 +737,15 @@ test.each(["click", "Enter"] as const)(
 
 // A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
 // input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
-// end, as Safari sends it (WebKit bug 165004). In the route's and the parent's boxes, which
-// Details holds (`HeaderDetails`), it drops nothing and closes nothing; a plain Escape after it
-// drops the draft and closes the box. The title's box takes the same keys in the rows above.
+// end, as Safari sends it (WebKit bug 165004). In the route's and the parent's boxes, which the
+// page's sidebar holds (`openIssueDetails`), it drops nothing and closes nothing; a plain Escape
+// after it drops the draft and closes the box. The title's box takes the same keys in the rows
+// above.
 test("an input method's Escape in the route's or the parent's box keeps the edit, and a plain Escape ends it", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const view = renderHeader(client, <Header state={unpinnedState} />);
+  const view = renderHeader(client, <HeaderWithSidebar issue={issue} state={unpinnedState} />);
   try {
     await openIssueDetails(view.user);
     for (const [opener, name] of [
@@ -803,7 +771,6 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
     }
   } finally {
     view.unmount();
-    window.localStorage.removeItem(ALICE_DETAILS_KEY);
   }
 });
 
@@ -864,26 +831,6 @@ test.each([
   }
 );
 
-/** The header with the box its sidebar's groups are drawn into, on `dated`: `main` drew the due
- *  date in the header's Details panel, and the sidebar the header draws into the page's slot
- *  holds it now (the design's 11.2). */
-function DatedHeader({ dated, isClosed }: { dated: IssueDetails; isClosed: boolean }): ReactNode {
-  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
-  return (
-    <>
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={isClosed}
-        issue={dated}
-        priorityWrite={idlePriorityWrite}
-        sidebar={sidebar}
-        state={unpinnedState}
-      />
-      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
-    </>
-  );
-}
-
 // The sidebar holds the issue's due date in Where it sits, beside the children's progress, its
 // box holding the day the issue is due. Dispatch refuses the due date of a closed issue as it
 // refuses its repository (`ISSUE_CLOSED`), so a closed issue's box and clear control are
@@ -898,7 +845,10 @@ test("the sidebar draws Due date after All under it, and a closed issue's is dis
       due_date: "2026-12-03",
       ...(isClosed ? { closed_at: "2026-11-30T00:00:00Z", status: "done" as const } : {}),
     };
-    const view = renderHeader(client, <DatedHeader dated={dated} isClosed={isClosed} />);
+    const view = renderHeader(
+      client,
+      <HeaderWithSidebar isClosed={isClosed} issue={dated} state={unpinnedState} />
+    );
     try {
       const row = await waitFor(() => {
         const found = document.querySelector<HTMLElement>('[data-sidebar-row="Due date"]');
@@ -925,5 +875,85 @@ test("the sidebar draws Due date after All under it, and a closed issue's is dis
     } finally {
       view.unmount();
     }
+  }
+});
+
+// A status Dispatch does not know - one a newer server sends, or a free-text status an older one
+// kept - reads as its own word, as `main`'s header read it (`statusText`): the status's tooltip
+// read nothing for it.
+test("a status Dispatch does not know reads as its own word on the header's status", async () => {
+  const { unmount } = header({ ...details, status: "archived" });
+  try {
+    await screen.findByRole("heading", { level: 1, name: base.title });
+    expect(document.querySelector("[data-header-status]")).toHaveAttribute("title", "archived");
+  } finally {
+    unmount();
+  }
+});
+
+/** `HEADER_SCROLLS_QUERY` answered as a window of 760 px or less answers it, and every other
+ *  query as happy-dom's own 1024 px window answers it. Answers what puts the window back. */
+function narrowWindow(): () => void {
+  const original = window.matchMedia;
+  const narrow = {
+    addEventListener: () => {},
+    addListener: () => {},
+    dispatchEvent: () => true,
+    matches: true,
+    media: HEADER_SCROLLS_QUERY,
+    onchange: null,
+    removeEventListener: () => {},
+    removeListener: () => {},
+  } as MediaQueryList;
+  window.matchMedia = (query: string) =>
+    query === HEADER_SCROLLS_QUERY ? narrow : original.call(window, query);
+  return () => {
+    window.matchMedia = original;
+  };
+}
+
+// At 760 px and below the pull request stands under the title and nowhere else (the design's
+// 11.1, "Order"). The header mounted a second copy in the state line, hidden by its class, which
+// read the pull request's state and checks a second time; and on an issue with no pull request
+// it drew an empty item under the title, which the column's 12 px gap stood beside.
+test("at 760 px and below the header draws its pull request once, under the title, and no empty item without one", async () => {
+  const widen = narrowWindow();
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(JSON.stringify({ state: "open", title: "Ship the widgets" }), {
+        headers: { "Content-Type": "application/json" },
+      })
+  );
+  try {
+    const bare = header(details);
+    try {
+      const state = await screen.findByTestId("issue-state");
+      const column = state.parentElement;
+      if (column === null) throw new Error("the header's state line stands in no column");
+      expect(
+        [...column.children].filter((item) => item.childNodes.length === 0).length,
+        "the column under the title holds an empty item"
+      ).toBe(0);
+      expect(document.querySelector("[data-header-pull-request]")).toBeNull();
+    } finally {
+      bare.unmount();
+    }
+    const linked = header({
+      ...details,
+      external_links: [{ kind: "url", url: "https://github.com/acme/widgets/pull/7" }],
+    });
+    try {
+      const state = await screen.findByTestId("issue-state");
+      await waitFor(() =>
+        expect(document.querySelectorAll("[data-header-pull-request]")).toHaveLength(1)
+      );
+      const pull = document.querySelector("[data-header-pull-request]");
+      expect(state.contains(pull), "the pull request stands in the state line").toBe(false);
+    } finally {
+      linked.unmount();
+    }
+  } finally {
+    githubRest.mockRestore();
+    widen();
   }
 });

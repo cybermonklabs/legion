@@ -52,6 +52,7 @@ import {
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
 import { nextFrames } from "./frames";
+import { issueReferencedBy } from "./issue-details";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -5038,7 +5039,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     // box the reader writes in (the design's 11.3: "'Referenced by (N)' at the foot of the
     // page"), so it is the first tab stop after the row's box, and the box is the next.
     await expect(
-      page.locator("[data-issue-references]").getByRole("button"),
+      issueReferencedBy(page).getByRole("button"),
       `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
     ).toBeFocused();
     await page.keyboard.press("Tab");
@@ -5145,7 +5146,7 @@ test("Tab from a row's editor stops at the references button of the node's own b
       // What references the issue is the stop between the body and the box at the foot (the
       // design's 11.3), so the box is one Tab further on.
       await expect(
-        page.locator("[data-issue-references]").getByRole("button"),
+        issueReferencedBy(page).getByRole("button"),
         "Tab from the statement's references button did not go past every other block's to what references the issue"
       ).toBeFocused();
       await page.keyboard.press("Tab");

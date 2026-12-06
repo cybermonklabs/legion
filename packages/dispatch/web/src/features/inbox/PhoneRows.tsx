@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { Actor, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
+import { UrgencyWord } from "../../components/UrgencyWord";
 import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -18,7 +19,6 @@ import { isUrgent } from "./ask-urgency";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
 import { type AnsweredAsk, rowId, rowLastActivityAt, rowUrgency, threadOwner } from "./list-row";
 import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { RowUrgencyMark } from "./RowMarks";
 import { threadWordsTone } from "./ThreadTitle";
 
 /** Where a phone row's item is, as the row's key names it: an issue's key, which is never cut,
@@ -46,7 +46,6 @@ interface PhonePlace {
  * start right under the page's one bar.
  */
 function PhoneRowFrame({
-  age,
   author,
   check,
   group: groupKey,
@@ -59,9 +58,6 @@ function PhoneRowFrame({
   text,
 }: Pick<InboxRowProps, "group" | "onRelease" | "row" | "section"> &
   ShortRowProps & {
-    /** When the row was last written in, in the list's one short form ("1h"): reply rows said
-     *  "2 hours ago" beside the asks' "1h" (the Inbox list's item 5). */
-    age: string;
     /** Who wrote what the row shows; null where the reader wrote it, who reads as "You": an
      *  answered ask's row in Done. */
     author: Actor | null;
@@ -113,19 +109,24 @@ function PhoneRowFrame({
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
+          {/* When the row was last written in, in the list's one short form ("1h"): reply rows
+              said "2 hours ago" beside the asks' "1h" (the Inbox list's item 5). */}
           <time
             className={`w-20 shrink-0 text-right text-xs ${textMutedOnSurfaceMuted}`}
             data-inbox-row-age=""
             dateTime={rowLastActivityAt(row)}
           >
-            {age}
+            {formatAskAge(rowLastActivityAt(row))}
           </time>
           {/* The urgency's column is as wide as its widest entry, "Blocking", as the list's own
               row draws it (`Inbox.tsx`'s `ShortRowFrame`; the design's Part 2, 10.1 row 2): a
               16 px column drew the "High" pill 14 px past its own box at 390 px, which the
               audit of boxes reads. The name beside it is what gives way. */}
           <span className="flex w-20 shrink-0 justify-center" data-inbox-row-urgency="">
-            <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
+            <UrgencyWord
+              place="row"
+              urgency={urgency !== null && isUrgent(urgency) ? urgency : null}
+            />
           </span>
         </div>
         <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
@@ -198,7 +199,6 @@ export function PhoneAskRow({
   const owner = inboxAskOwner(ask);
   return (
     <PhoneRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
       author={ask.author}
       check={<AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />}
       group={groupKey}
@@ -245,7 +245,6 @@ export function PhoneThreadRow({
   const place = ownerPlace(threadOwner(thread), thread.ref);
   return (
     <PhoneRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
       author={thread.reply.author}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
@@ -293,7 +292,6 @@ export function PhoneAnsweredRow({
   const to = askOwnerPath(newest.owner, answered.id);
   return (
     <PhoneRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
       author={null}
       check={<AnsweredMarkCheckbox answered={answered} marked={marked} onMark={onMark} />}
       group={groupKey}

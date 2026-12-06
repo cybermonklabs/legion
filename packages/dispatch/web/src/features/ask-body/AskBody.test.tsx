@@ -397,7 +397,7 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
   }
 });
 
-test("a settled ask draws its record, with its badge, inside the element its test id names", async () => {
+test("a settled ask draws its record, with no badge, inside the element its test id names", async () => {
   const declined = draw(
     <Body
       ask={openAsk({

@@ -455,26 +455,36 @@ export function OutlineWriterProvider({
       selected: [],
     };
   }, []);
-  const answerNode = useCallback(
-    (node: TreeNode) => {
-      // As a Reply is, every press that sets the line to something else is refused while a send
-      // of the line's own is out: the reply it was sent with stays the one the line shows.
-      if (store.sendingNow(sendKey)) return;
+  // Aims the line at `node`'s answer, an open question's, and gives the question's own target, or
+  // undefined where the aim is refused. As a Reply is, every press that sets the line to
+  // something else is refused while a send of the line's own is out: the reply it was sent with
+  // stays the one the line shows. A send Dispatch refused keeps the line on its target, and the
+  // caret stays where it is. Every other target of the line ends; the caller sets the answer.
+  const aimAnswer = useCallback(
+    (node: TreeNode): AnswerTarget | undefined => {
+      if (store.sendingNow(sendKey)) return undefined;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
-      // A send Dispatch refused keeps the line on its target, and the caret stays where it is.
+      if (target === undefined) return undefined;
       const line = { setAnswer, setEditing, setReply, setStatement };
-      if (keptOnTarget(store.get(sendKey)?.request, line)) return;
+      if (keptOnTarget(store.get(sendKey)?.request, line)) return undefined;
       setReply(null);
       setEditing(undefined);
       setStatement(undefined);
+      return target;
+    },
+    [answering, sendKey, setReply, store]
+  );
+  const answerNode = useCallback(
+    (node: TreeNode) => {
+      const target = aimAnswer(node);
+      if (target === undefined) return;
       // The row opens its card over its options, keeping the picks made on them, so that a
       // press on an option and then Answer answers with that option.
       setAnswer((held) =>
         held?.askId === target.askId ? { ...held, opened: true } : { ...target, opened: true }
       );
     },
-    [answering, sendKey, setReply, store]
+    [aimAnswer]
   );
   const changeAnswer = useCallback(
     (node: TreeNode) => {
@@ -499,17 +509,11 @@ export function OutlineWriterProvider({
   );
   const pick = useCallback(
     (node: TreeNode, label: string) => {
-      if (store.sendingNow(sendKey)) return;
-      const target = takesAnswer(node) ? answering(node) : undefined;
+      const target = aimAnswer(node);
       if (target === undefined) return;
-      const line = { setAnswer, setEditing, setReply, setStatement };
-      if (keptOnTarget(store.get(sendKey)?.request, line)) return;
-      setReply(null);
-      setEditing(undefined);
-      setStatement(undefined);
       setAnswer((held) => picked(held?.askId === target.askId ? held : target, label));
     },
-    [answering, sendKey, setReply, store]
+    [aimAnswer]
   );
   const clear = useCallback(() => {
     if (store.sendingNow(sendKey)) return;

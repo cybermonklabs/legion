@@ -547,7 +547,6 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       const retry = await refusalLine();
-      expect(retry).toHaveClass("ds-control", "h-7", "pointer-coarse:h-9", "text-sm");
       expect(messageField().value, "the refusal took the reader's words").toBe(WORDS);
       expect(sendButton(), "Send is live beside the refusal").toBeDisabled();
       expect(create.mock.calls[0]?.[1]).toEqual({

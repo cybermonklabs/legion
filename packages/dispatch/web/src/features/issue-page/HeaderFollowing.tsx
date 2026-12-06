@@ -3,7 +3,8 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
-import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";
+import { ANSWER_LINES, STATE_LINES } from "./page-words";
 import type { IssueSubscribers } from "./useIssueSubscribers";
 
 /**
@@ -44,9 +45,7 @@ export function HeaderFollowing({
   const list = useRef<HTMLDivElement>(null);
   const pages = useListPages();
   const actionsControl = () =>
-    header.current?.querySelector<HTMLElement>(
-      `button[aria-label="${CONTROL_LABELS.issue_actions}"]`
-    ) ?? null;
+    header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
   // Each agent's Unsubscribe as the page draws it now, in the list's order: `SubscribedAgents`
   // draws one row per agent, the first of `rows` the list's pages draw, its Unsubscribe its
   // button.

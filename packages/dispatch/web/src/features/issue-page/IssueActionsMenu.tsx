@@ -11,21 +11,22 @@ import { pageInkText, secondaryButtonDisabledText } from "../../theme/shell-clas
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
+/** The menu's own control, "Issue actions", as the header finds it: the control its keeper and
+ *  the agents' list fall back on, since the header draws it in every state. */
+export const ISSUE_ACTIONS_BUTTON = `button[aria-label="${CONTROL_LABELS.issue_actions}"]`;
+
 /**
- * The header's one overflow menu: the pin, close, reopen, and the control that gives the issue a
- * parent. It holds actions, never a property: every property with a value is drawn, and a
- * property with none is reached from Details' one add control, since a "more" that hides a
- * property is not allowed. It is the prototype's `#more-btn` and `#menu`.
+ * The header's one overflow menu: the control that gives the issue a parent and the agents that
+ * follow it (the design's 11.1 row 9, 11.3). It holds actions, never a property: every property
+ * stands in the sidebar. Pin and Close issue are the header's own controls, at the right of the
+ * tree. It is the prototype's `#more-btn` and `#menu`.
  *
  * Each action is a plain `button`, in a group rather than a `role="menu"` of `menuitem`s: these
  * are the controls the old header drew as buttons, and a reader - or the check that reads every
- * control the old page offered - finds them under the same role. The words are not all the old
- * ones: reopening now reads "Reopen into Backlog" (`CONTROL_LABELS.reopen_into_backlog`),
- * because a control says what it does where a tooltip used to and its words are its name
- * (`IssueHeader.tsx`, WCAG 2.5.3).
+ * control the old page offered - finds them under the same role. A control says what it does
+ * where a tooltip used to, and its words are its name (`IssueHeader.tsx`, WCAG 2.5.3).
  *
- * The group is drawn while it is shut too, hidden, so the keys that act on one of its controls -
- * `Shift+P`, the pin (`useHeaderKeys.ts`) - press the same control a reader presses.
+ * The group is drawn while it is shut too, hidden.
  *
  * The open group closes in these ways:
  * - a second press on its control, 'Issue actions';
@@ -43,8 +44,6 @@ import { CONTROL_LABELS } from "./page-words";
  * A focus that goes to no element leaves the group open: a focus that falls to the page's body,
  * or the window losing the focus as the reader switches to another window, is not the reader
  * moving on in the page, and a press outside has already closed the group as the press went down.
- * `Shift+P`, which presses the hidden pin while the group is shut, leaves the focus where it
- * was.
  *
  * `ISSUE_ACTION_ROW` is the row's own classes, so what the menu holds under its actions
  * (`extra`) is drawn as a row of it rather than in a second shape.
@@ -153,14 +152,11 @@ export function IssueActionsMenu({
         >
           {actions.map((action) => (
             <button
-              aria-pressed={action.pressed}
               data-issue-action={action.id}
               className={`${ISSUE_ACTION_ROW} ${pageRowHoverBg} ${pageInkText} ${secondaryButtonDisabledText}`}
               disabled={action.disabled}
               key={action.id}
               onClick={() => {
-                // `Shift+P` presses the hidden pin while the group is shut (`useHeaderKeys.ts`):
-                // that press moves no focus.
                 const fromTheMenu = open;
                 setOpen(false);
                 action.run();
@@ -189,16 +185,12 @@ export const ISSUE_ACTION_ROW =
 
 /** One action of the issue: the words the control shows a reader, and what it does. The words
  *  are its name too - the control carries no `aria-label` - so a voice user who says what it
- *  reads presses it (WCAG 2.5.3, axe's `label-content-name-mismatch`). Reopening says which
- *  status it reopens into, where a tooltip used to, and that whole sentence is the name. A
- *  toggle - the pin - says what is so with `pressed`. */
+ *  reads presses it (WCAG 2.5.3, axe's `label-content-name-mismatch`). */
 export interface IssueAction {
   readonly disabled?: boolean;
-  /** Which action this is, apart from the words it shows, which change as it saves. It is the
-   *  control's `data-issue-action`, which a key finds the control by (`Shift+P` presses
-   *  `button[data-issue-action="pin"]`, `useHeaderKeys.ts`), so the four ids are a contract. */
-  readonly id: "pin" | "close" | "reopen" | "parent" | "agents";
-  readonly pressed?: boolean;
+  /** Which action this is, apart from the words it shows, which change as it counts the agents
+   *  that follow the issue. It is the control's `data-issue-action`. */
+  readonly id: "agents" | "parent";
   readonly run: () => void;
   readonly text: string;
 }

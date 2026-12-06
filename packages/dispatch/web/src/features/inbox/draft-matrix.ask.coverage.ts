@@ -171,25 +171,25 @@ export const coverage: readonly CoverageEntry[] = [
   }),
 
   // The answer the card pins at the foot of its column while its document scrolls.
-  ...answers(`${INLINE_COMPOSER} | conditional | !(pinned && replies.length === 0) ? …`, {
+  ...answers(`${INLINE_COMPOSER} | conditional | !(pinsWhole) ? …`, {
     reason: REASONS[13],
   }),
-  ...answers(`${INLINE_COMPOSER} | conditional | if (pinned && replies.length === 0)`, {
+  ...answers(`${INLINE_COMPOSER} | conditional | if (pinsWhole)`, {
     reason: REASONS[13],
   }),
-  ...answers(`${INLINE_COMPOSER} | early return | if (pinned && replies.length === 0) return …`, {
+  ...answers(`${INLINE_COMPOSER} | early return | if (pinsWhole) return …`, {
     reason: REASONS[13],
   }),
   ...answers(`${INLINE_COMPOSER} | conditional | (pinned && !threadOnScreen) ? …`, {
     reason: REASONS[13],
   }),
-  ...answers(`${BOX_IN_THREAD} | conditional | !(pinned && replies.length === 0) ? …`, {
+  ...answers(`${BOX_IN_THREAD} | conditional | !(pinsWhole) ? …`, {
     reason: REASONS[13],
   }),
-  ...answers(`${BOX_IN_THREAD} | conditional | if (pinned && replies.length === 0)`, {
+  ...answers(`${BOX_IN_THREAD} | conditional | if (pinsWhole)`, {
     reason: REASONS[13],
   }),
-  ...answers(`${BOX_IN_THREAD} | early return | if (pinned && replies.length === 0) return …`, {
+  ...answers(`${BOX_IN_THREAD} | early return | if (pinsWhole) return …`, {
     reason: REASONS[13],
   }),
   ...answers(`${BOX_IN_THREAD} | conditional | (pinned && !threadOnScreen) ? …`, {

@@ -340,23 +340,6 @@ function readTo(seq: number): UserState {
   return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
 }
 
-// The People rows these cases read are gone with `DetailsPeople`: the sidebar's People group
-// draws Assignee, Claimed by, Messages go to and Collaborators and no Subscribers row (the
-// design's 11.2), the agents that follow the issue are the header's "⋯" (11.1 row 9), and its
-// Collaborators is a value with "Count them" (`issue/IssueSidebar.tsx`'s `CollaboratorsValue`),
-// not a list an address opens. The cases: "a failed read of the subscribed agents says so, with
-// Retry"; "a failed Unsubscribe says so, with Retry"; "Unsubscribe's Retry takes no press while
-// the write it sent again is out"; "a refresh that fails over the subscribed agents held draws
-// no line, and their Retry pressed by keyboard keeps the focus when its read fails again"; "two
-// presses of the subscribers' Retry before a render send one read"; "a first read of the
-// subscribers that failed keeps its line and its Retry, with the focus, while Retry reads
-// again"; "an Unsubscribe that goes with its agent hands the focus on only where the reader
-// pressed it"; "the subscribed agents draw 20 at a time under Show more, and an agent read
-// after them joins its pages and its count"; "Unsubscribe of the last agent drawn gives the
-// focus to the Unsubscribe of the agent drawn in its place"; "the subscribers' Retry taken away
-// by a read the reader did not press for leaves the focus on the page's body"; "each following
-// of the collaborators' address opens their list, though the reader closed it".
-
 // Under "The row you are on", the facts of the row the reader is on: its kind, its state where
 // its kind has one, and who wrote it. They draw no line of its text, since the row beside them
 // draws it whole.

@@ -14,9 +14,11 @@ import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
-  AROUND_THE_TITLE_AT_390,
   expectHeaderDrawn,
   TWENTY_LABELS as HEADER_LABELS,
+  type HeaderReading,
+  headerLimit,
+  headerReading,
   IPHONE_13,
   issueHeader,
   lineOrder,
@@ -44,158 +46,6 @@ const test = dispatchTest.extend({
   },
 });
 
-const SELECTORS = {
-  /** The whole filter row: the five controls or the one control, Outline, and the small
-   *  controls at its right end (`IssuePresets.tsx`). */
-  filterRow: "[data-filter-row]",
-  /** The part of the identity block that stays at the top of the screen from 761 px up: the
-   *  key's row and the title (`IssueHeader.tsx`). */
-  identityBand: "[data-identity-block]",
-  identityBlock: "header[data-issue-header]",
-  issuePage: "[data-issue-page]",
-} as const;
-
-/** The header's size: the height from the top of the identity block to the top of the filter
- *  row, the lines of text and control values drawn between the two, each as the words it holds,
- *  left to right, and the title's own box among them. */
-interface HeaderSize {
-  readonly height: number;
-  readonly lines: readonly string[];
-  /** The title's height and the lines it wraps to, which the limit at 390 px leaves out: the
-   *  header draws the title whole there, however long it is (the design's 11.1 row 2). */
-  readonly title: { readonly height: number; readonly lines: number };
-  /** Whether the header draws the pull request under the title, as it does at 760 px and below
-   *  while the issue has one (the design's 11.1, "Order"). */
-  readonly pull: boolean;
-}
-
-/** The limit on the header at `width`: root R13's 3 lines and 130 px at 1440 px (R22 repeats it
- *  for the pull request's link), and at 390 px what the design draws around the whole title,
- *  `AROUND_THE_TITLE_AT_390`, with `PULL_REQUEST_AT_390` besides where the issue draws a pull
- *  request under it, since 11.7 rewrites R13's bound there ("the header holds the tree, the
- *  whole title and one line of state, so a long title makes it taller"). None at any other
- *  width. */
-function headerLimit(
-  width: number,
-  pull: boolean
-): { readonly height: number; readonly lines: number } | undefined {
-  if (width === 1440) return { height: 130, lines: 3 };
-  if (width !== 390) return undefined;
-  if (!pull) return AROUND_THE_TITLE_AT_390;
-  return {
-    height: AROUND_THE_TITLE_AT_390.height + PULL_REQUEST_AT_390.height,
-    lines: AROUND_THE_TITLE_AT_390.lines + PULL_REQUEST_AT_390.lines,
-  };
-}
-
-/**
- * The header as it is drawn now, with the page at its top: the lines are those of the text nodes
- * and the controls' values that stand between the top of the identity block and the top of the
- * filter row, each text that wraps counted line by line, and a line is every piece whose top
- * lies above the lowest bottom of the pieces gathered into it. Text laid out unseen (hidden,
- * transparent, or a clipped box a pixel wide or high) is left out, as are the options of a
- * select, which stand in the list and are drawn as its value. Null where the page draws no
- * header or no filter row.
- */
-function headerSize(page: Page): Promise<HeaderSize | null> {
-  return page.evaluate((selectors) => {
-    window.scrollTo(0, 0);
-    const header = document.querySelector(`${selectors.issuePage} ${selectors.identityBlock}`);
-    const band = header?.querySelector(selectors.identityBand) ?? null;
-    const row = document.querySelector(`${selectors.issuePage} ${selectors.filterRow}`);
-    if (header === null || band === null || row === null) return null;
-    const top = band.getBoundingClientRect().top;
-    const bottom = row.getBoundingClientRect().top;
-    const inBand = (box: DOMRect): boolean =>
-      box.width > 0 && box.height > 0 && box.bottom > top && box.top < bottom;
-    const drawn = (element: Element): boolean => {
-      for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        const style = getComputedStyle(at);
-        if (style.visibility !== "visible" || style.opacity === "0") return false;
-        const box = at.getBoundingClientRect();
-        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
-      }
-      return true;
-    };
-    const pieces: { bottom: number; left: number; text: string; top: number }[] = [];
-    const range = document.createRange();
-    const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const content = node.textContent ?? "";
-      const element = node.parentElement;
-      if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
-      range.selectNodeContents(node);
-      const boxes = [...range.getClientRects()].filter(inBand);
-      if (boxes.length === 0 || !drawn(element)) continue;
-      // A text that wraps is one box per line: each line is given the characters drawn in it.
-      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
-      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
-        range.setStart(node, at);
-        range.setEnd(node, at + 1);
-        const glyph = range.getClientRects()[0];
-        if (glyph === undefined) continue;
-        const line = boxes.findIndex(
-          (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
-        );
-        if (line >= 0) words[line] += content[at];
-      }
-      boxes.forEach((box, line) => {
-        const text = (words[line] ?? "").replace(/\s+/g, " ").trim();
-        pieces.push({ bottom: box.bottom, left: box.left, text, top: box.top });
-      });
-    }
-    for (const control of header.querySelectorAll("select, input:not([type='hidden']), textarea")) {
-      const box = control.getBoundingClientRect();
-      if (!inBand(box) || !drawn(control)) continue;
-      const size = Number.parseFloat(getComputedStyle(control).fontSize);
-      const middle = (box.top + box.bottom) / 2;
-      const text =
-        control instanceof HTMLSelectElement
-          ? (control.selectedOptions[0]?.textContent ?? "").trim()
-          : (control as HTMLInputElement).value;
-      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
-    }
-    pieces.sort((a, b) => a.top - b.top);
-    const lines: (typeof pieces)[] = [];
-    let lineBottom = Number.NEGATIVE_INFINITY;
-    for (const piece of pieces) {
-      const line = lines.at(-1);
-      if (line !== undefined && piece.top < lineBottom - 1) {
-        line.push(piece);
-        lineBottom = Math.max(lineBottom, piece.bottom);
-      } else {
-        lines.push([piece]);
-        lineBottom = piece.bottom;
-      }
-    }
-    // The title's own box, and the lines it wraps to: a range over the heading's words gives
-    // one rectangle per line. The pull request's own line under the title is drawn only while
-    // the issue has one.
-    const heading = header.querySelector("h1");
-    const headingRange = document.createRange();
-    if (heading !== null) headingRange.selectNodeContents(heading);
-    const pullLine = header.querySelector('[data-testid="issue-pull-line"]');
-    return {
-      height: bottom - top,
-      pull: pullLine !== null && pullLine.getBoundingClientRect().height > 0,
-      lines: lines.map((line) =>
-        line
-          .sort((a, b) => a.left - b.left)
-          .map((piece) => piece.text)
-          .join(" ")
-      ),
-      title: {
-        height: heading?.getBoundingClientRect().height ?? 0,
-        lines:
-          heading === null
-            ? 0
-            : [...headingRange.getClientRects()].filter((box) => box.width > 1 && box.height > 1)
-                .length,
-      },
-    };
-  }, SELECTORS);
-}
-
 // c-header-labels (R21, decision 500 (3), the plan's g24) read the header's own labels: how long
 // its reading of which chips its line holds took on a cold load, and that a box the fit moves on
 // to the count's line draws no chip it hides. The design takes the labels out of the header -
@@ -205,14 +55,16 @@ function headerSize(page: Page): Promise<HeaderSize | null> {
 // them and then "+N", is read in `issue-page-h.e2e.ts`'s "every property with a value is
 // visible in Details at every width".
 
-/** The header as it is drawn at `width`, read with the page at its top, and what it took, in the
- *  run's annotations and its output. `where` names the seed. At 390 px the title is drawn whole,
- *  so the reading counts all of it. */
-async function readHeader(page: Page, width: number, where: string): Promise<HeaderSize> {
+/** The header as it is drawn at `width`, read with the page at its top by `headerReading` of
+ *  `e2e/issue-page-p.ts`, the reader part P's header rows hold the same limits with, and what it
+ *  took, in the run's annotations and its output. `where` names the seed. At 390 px the title is
+ *  drawn whole, so the reading counts all of it. */
+async function readHeader(page: Page, width: number, where: string): Promise<HeaderReading> {
   await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
   // The view row waited for above is drawn after the header and under it, so both are in the page
   // by now and a null reading only throws.
-  const reading = await headerSize(page);
+  const reading = await headerReading(page);
   if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
   const description = `${where} at ${width} px: ${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   console.log(`header ${description}: ${JSON.stringify(reading.lines)}`);
@@ -223,15 +75,16 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-/** `reading` against the limit on the header at `width`, soft so that one run reports every
- *  width and seed, with the lines it counted in the message. At 390 px the limit is on what the
- *  header draws around the title (`AROUND_THE_TITLE_AT_390` of `e2e/issue-page-p.ts`), so the
- *  title's own lines and height are taken off the reading: the design draws the title whole
- *  there however long it is, and the 115-character title's four lines are no part of the bound
- *  (the design's 11.7, which rewrites root R13's 6 lines and 180 px: "the header holds the tree,
- *  the whole title and one line of state, so a long title makes it taller"). */
-function expectHeaderWithinItsLimit(reading: HeaderSize, width: number, where: string): void {
-  const limit = headerLimit(width, reading.pull);
+/** `reading` against the limit on the header at `width` (`headerLimit` of
+ *  `e2e/issue-page-p.ts`, for the seed's project, which gates one step), soft so that one run
+ *  reports every width and seed, with the lines it counted in the message. At 390 px the limit is
+ *  on what the header draws around the title (`AROUND_THE_TITLE_AT_390`), so the title's own
+ *  lines and height are taken off the reading: the design draws the title whole there however
+ *  long it is, and the 115-character title's four lines are no part of the bound (the design's
+ *  11.7, which rewrites root R13's 6 lines and 180 px: "the header holds the tree, the whole
+ *  title and one line of state, so a long title makes it taller"). */
+function expectHeaderWithinItsLimit(reading: HeaderReading, width: number, where: string): void {
+  const limit = headerLimit(width, 1, reading.pull);
   if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const aroundTheTitle = width === IPHONE_13.width;
   const height = reading.height - (aroundTheTitle ? reading.title.height : 0);
@@ -255,8 +108,8 @@ function expectHeaderWithinItsLimit(reading: HeaderSize, width: number, where: s
  *  so there it takes that line and no more than `PULL_REQUEST_AT_390`, the room the design
  *  leaves for it. */
 function expectLinkAddsNothing(
-  reading: HeaderSize,
-  without: HeaderSize,
+  reading: HeaderReading,
+  without: HeaderReading,
   width: number,
   where: string
 ): void {
@@ -279,23 +132,20 @@ function expectLinkAddsNothing(
 // 11.7). The title, the state and the checks come from the live GitHub read, which this
 // harness serves for no repository, so the link draws the repository and the number and says
 // the rest is unreadable (`STATE_LINES.github_unreadable`), the design's own state "a pull
-// request whose state GitHub has not sent yet" (18.1). The assignee it once stood after is in
-// the sidebar's People group now (11.7), so the line's order is read against the priority
-// before it and the count after it; at 760 px and below the link stands in the line under the
-// title, with the status, the priority and the count before it (11.1, "Order").
-// The harness runs with NATS off and serves no
-// webhook, so
+// request whose state GitHub has not sent yet" (18.1). From 761 px up the link stands in the
+// state line, and the row reads it there between the status before it and the count after it;
+// at 760 px and below it stands in the line under the title, with the status, the priority and
+// the count before it (11.1, "Order"). The harness runs with NATS off and serves no webhook, so
 // the row writes the `pull_request_heads` rows an issue's pull requests would have left, an open
 // one and a newer merged one, and reads the answer of `GET /api/v1/issues/{key}` as the server
 // gives it. An issue with none carries no `pull_request` and draws no link. The row reads the
 // plain seed at each width without the link and with it. Then it reads the header with the
 // 115-character title and 20 labels without the link and with it, twice: with only the two
-// questions waiting on the reader, where the line of the count has the
-// least room left, and with an approval request waiting too, the worst header. Each is at 1440 px
-// inside R13's sizes and at 390 px inside `AROUND_THE_TITLE_AT_390`, and the link takes no line
-// and
-// no pixel of the header the issue draws without it. A pass does not show a state change while
-// the page stays open (the field comes with the issue's read).
+// questions waiting on the reader, and with an approval request waiting too, the worst header.
+// Each is at 1440 px inside R13's sizes and at 390 px inside `AROUND_THE_TITLE_AT_390`. From
+// 761 px up the link takes no line and no pixel of the header the issue draws without it; at
+// 760 px and below it takes no more than `PULL_REQUEST_AT_390`. A pass does not show a state
+// change while the page stays open (the field comes with the issue's read).
 // SLOW(>=2s): 14.1 s on chromium and 8.2 s on iphone (one worker, the pod): a project and
 // the header's seed, four pull request rows written and deleted, a title, 20 labels and an
 // approval request written, and six loads at each width: the plain seed and both long-title
@@ -329,7 +179,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
      *  each width, and hands the header's size to `judge`. */
     const expectOpenLinked = async (
       where: string,
-      judge: (reading: HeaderSize, width: number) => void
+      judge: (reading: HeaderReading, width: number) => void
     ) => {
       for (const width of widths) {
         await loadAt(width);
@@ -365,10 +215,11 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       }
     };
     /** Reads the header of `where`, which has the 115-character title, at each width with no pull
-     *  request and then with the open one: each inside its limit, and the link taking no line
-     *  and no pixel of the header drawn without it. The pull request is deleted after. */
+     *  request and then with the open one: each inside its limit, and the link taking no more of
+     *  the header drawn without it than `expectLinkAddsNothing` allows. The pull request is
+     *  deleted after. */
     const expectLinkAddsNothingOn = async (where: string) => {
-      const without = new Map<number, HeaderSize>();
+      const without = new Map<number, HeaderReading>();
       for (const width of widths) {
         await loadAt(width);
         await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
@@ -399,7 +250,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       Object.hasOwn(await getIssue(seeded.key), "pull_request"),
       "an issue with no pull request carries a pull_request"
     ).toBe(false);
-    const without = new Map<number, HeaderSize>();
+    const without = new Map<number, HeaderReading>();
     for (const width of widths) {
       await loadAt(width);
       await expect(link(), "an issue with no pull request draws a link").toHaveCount(0);
@@ -444,9 +295,8 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       "the issue still carries a pull_request"
     ).toBe(false);
 
-    // The 115-character title and 20 labels, with only the two questions waiting on the reader:
-    // the line that holds the count holds the labels and their count too, with the least room
-    // left of any line of the header.
+    // The 115-character title and 20 labels, with only the two questions waiting on the reader.
+    // The labels stand in the sidebar (the design's 11.7), so the header draws none of them.
     await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
     await expectLinkAddsNothingOn("with the longest title and 20 labels, no request");
     // The worst header: the same, and an approval request waiting on the reader.
@@ -515,11 +365,10 @@ test("the title block draws its lower line from the first pixel scrolled", async
         return colour;
       });
       if (stays) {
-        // What passes under the block as the page scrolls. On `main` this line held the labels
-        // and the assignee's photo; the design puts both in the sidebar (11.7: "R13 holds the
-        // labels in the header's one properties line. Here they are in the sidebar"), so what
-        // passes under the block is the state line of 11.1 rows 3 to 7 - here the status and
-        // the count of what waits on the reader.
+        // What passes under the block as the page scrolls: the design puts the labels and the
+        // assignee in the sidebar (11.7: "R13 holds the labels in the header's one properties
+        // line. Here they are in the sidebar"), so what passes under the block is the state line
+        // of 11.1 rows 3 to 7 - here the status and the count of what waits on the reader.
         await expect(
           propertiesLine(page).locator("[data-header-status]"),
           "the properties line holds no status"

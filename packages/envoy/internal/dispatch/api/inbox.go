@@ -205,10 +205,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			ask.SnoozedUntil = &stamp
 		}
 		if issueKey != nil {
-			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
-			if issueStatus != nil {
-				ask.Issue.Status = *issueStatus
-			}
+			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee, Status: deref(issueStatus)}
 		}
 		if documentProject != nil {
 			ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}

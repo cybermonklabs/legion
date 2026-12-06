@@ -53,6 +53,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import { REQUEST_CHANGES } from "./ask-approval-answer";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -261,15 +262,13 @@ export interface AskAnswerForm {
  * (`stoppedWriteNote`'s `anew`). Any other failure may pass on a retry. The Inbox's short row says
  * the same words of a refused answer (`AskShortRow`).
  */
-export function answerFailure(
-  answer: {
-    readonly error: Error;
-    readonly method: WriteMethod | undefined;
-  },
+export function answerFailure(answer: {
   /** Whether the ask is an approval request, whose refusals name its documents. */
-  approval: boolean
-): AskAnswerFailure {
-  if (approval && endedStopped(answer)) {
+  readonly approval: boolean;
+  readonly error: Error;
+  readonly method: WriteMethod | undefined;
+}): AskAnswerFailure {
+  if (answer.approval && endedStopped(answer)) {
     return {
       message: stoppedWriteNote("your approval", "recorded", {
         anew: "Pressing Approve again sends a new approval.",
@@ -311,7 +310,7 @@ export function answerFailure(
           // An approval says which versions the reader must read now; every other ask says the
           // question changed (`ASK_APPROVAL_WORDS.edited`, the words the request's own state
           // said before the card answered approvals).
-          message: approval
+          message: answer.approval
             ? ASK_APPROVAL_WORDS.edited
             : "Your answer was not saved, because the question changed.",
           retryable: false,
@@ -597,7 +596,7 @@ export function useAskAnswerForm({
   const [pickedFor, setPickedFor] = useState<ApiError | undefined>(undefined);
   if (formRefusal !== pickedFor) {
     setPickedFor(formRefusal);
-    if (formRefusal !== undefined) setSelected(["Request changes"]);
+    if (formRefusal !== undefined) setSelected([REQUEST_CHANGES]);
   }
   // The kept refusal puts its reason before the note in the request's draft, once for each
   // refusal, also when the press was in the document's header or in another card.
@@ -652,7 +651,7 @@ export function useAskAnswerForm({
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
-  const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
+  const requiresReason = (label: string): boolean => isApproval && label === REQUEST_CHANGES;
   const reasonRequired = selected.some(requiresReason);
   // The four submit rules: an approval needs a choice (and a reason when the choice demands
   // one); free text needs text; "Other" needs text; options need a choice or a question typed.
@@ -849,14 +848,14 @@ export function useAskAnswerForm({
   const pressFailure =
     mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method }, isApproval);
+      : answerFailure({ approval: isApproval, error: mutation.error, method: mutation.method });
 
   return {
     answerFailure:
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({ error: formRefusal, method: undefined }, isApproval)),
+        : answerFailure({ approval: isApproval, error: formRefusal, method: undefined })),
     answerFieldId,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,

@@ -583,7 +583,7 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
  *  each ask it lists, holds every answer and every reply on an ask, and Done prints each reply's
  *  body with its edit and delete marks, so the two events that write one refresh it, and so do
  *  the edit and the delete of a reply on an ask. The query exists only while Done is open. */
-function appendAnswersPage(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
   if (
     event.type === "ask.answered" ||
     ((event.type === "comment.created" ||
@@ -1359,7 +1359,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
   }
-  appendAnswersPage(targets, event);
+  appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
   if (event.type === "subscription.removed") {
@@ -1721,7 +1721,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (document !== undefined) {
       targets.push({ queryKey: ["artifact", document] });
     }
-    appendAnswersPage(targets, event);
+    appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
     return targets;
@@ -1748,7 +1748,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", document] });
     }
     appendCommentReads(targets, event);
-    appendAnswersPage(targets, event);
+    appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
     return targets;

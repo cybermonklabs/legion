@@ -473,21 +473,29 @@ export function NodeRow({
               writer={writer}
             />
           ) : null}
-          {report === undefined ? null : (
-            <p
-              className={`text-xs leading-5 ${pageMutedText}`}
-              data-row-report=""
-              role="status"
-              {...pageChrome}
-            >
-              {report}
-            </p>
-          )}
+          <RowReport line={report} />
         </div>
         <RowMargin author={author} context={context} node={node} tone={tone} />
         {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
       </div>
     </div>
+  );
+}
+
+/** What a key pressed on a row reported when it had nowhere to go, under the row's words, in the
+ *  words the outline says it in (the tester's F16, `NodeRow`'s `report`), as every row of the
+ *  outline and of a filter's body draws it; nothing where it reported nothing. */
+export function RowReport({ line }: { line: string | undefined }): ReactNode {
+  if (line === undefined) return null;
+  return (
+    <p
+      className={`text-xs leading-5 ${pageMutedText}`}
+      data-row-report=""
+      role="status"
+      {...pageChrome}
+    >
+      {line}
+    </p>
   );
 }
 
@@ -548,6 +556,17 @@ export const NODE_ROW_LAYOUT = {
     "inline-flex flex-wrap items-center justify-start gap-x-1.5 leading-4 font-semibold",
 } as const;
 
+/** Whether a row whose height changed still stands where the reader can see it, so placing it
+ *  again pulls the page nowhere they are not looking (`useRowOnScreen`, its rule's placing and a
+ *  view's `placeAfter`): part of it stands in the band the page places content in (`overlaps`).
+ *  A row with no height of its own, and a page whose band has no height to be outside of, are
+ *  measured by nothing, and the row is placed as it always was. */
+function stillInView(element: Element): boolean {
+  const box = element.getBoundingClientRect();
+  const port = placingPort(null);
+  return box.height === 0 || port.bottom <= port.top || overlaps(box, port);
+}
+
 /**
  * Brings the focused row inside the viewport and clear of the sticky identity block after every
  * move, by the one rule the whole page places a target with (R9, `identity-block.ts`), then below
@@ -568,6 +587,11 @@ export const NODE_ROW_LAYOUT = {
  * lay under it is placed, `BELOW_WHAT_STAYS` unless a view places its rows by a step of its own,
  * as a view whose sticky heads stand taller than the outline's does.
  *
+ * `placeAfter` is a view's own placing of the row after the rule's, where it gives one: the spec
+ * view's, below its column heads (`SpecFilterBody.tsx`). It runs each time the rule places the
+ * row, right after it and under the same holds, so the one observer and the one press here
+ * serve both.
+ *
  * Not while `placesItself` is false: then a focused row is placed neither as it takes the focus
  * nor as it grows. The outline's first row the page opens on is one, and its body opens with the
  * focus, so a row taller than the screen would be put at its top under the band and the
@@ -587,7 +611,8 @@ export function useRowOnScreen(
   row: RefObject<HTMLElement | null>,
   focused: boolean,
   below: number = BELOW_WHAT_STAYS,
-  placesItself = true
+  placesItself = true,
+  placeAfter?: (element: HTMLElement) => void
 ): () => void {
   const pressed = useRef(false);
   const placing = useRef(placesItself);
@@ -610,20 +635,16 @@ export function useRowOnScreen(
       if (pressed.current) return;
       bringOnScreen(element);
       belowWhatStays(element, below);
+      placeAfter?.(element);
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(() => {
-      const box = element.getBoundingClientRect();
-      const port = placingPort(null);
-      // A row with no height of its own, and a page whose band has no height to be outside of,
-      // are nothing the reader can be looking elsewhere than: nothing is measured, so the row
-      // is placed as it always was.
-      if (box.height === 0 || port.bottom <= port.top || overlaps(box, port)) place();
+      if (stillInView(element)) place();
     });
     grown.observe(element);
     return () => grown.disconnect();
-  }, [below, focused, row]);
+  }, [below, focused, placeAfter, row]);
   return press;
 }
 
@@ -965,8 +986,7 @@ export function NodeOptions({
   useOutOfTabOrder(list, !tabStops);
   const chosen = new Set(node.answer?.selected ?? []);
   const answering = writer !== undefined && takesAnswer(node);
-  const picks =
-    writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
+  const picks = answerOf(writer, node.id)?.selected ?? [];
   return (
     <ul className="my-0.5 text-sm leading-[21px]" data-node-options="" ref={list}>
       {(node.options ?? []).map((option) => {

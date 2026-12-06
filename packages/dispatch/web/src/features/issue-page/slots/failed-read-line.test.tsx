@@ -12,28 +12,6 @@ import { useIssueKeymap } from "../useIssueKeymap";
 import { FAILED_READ_RETRY, FailedReadLine } from "./failed-read-line";
 import { ViewStage } from "./stage";
 
-test("a host can replace Retry's control box while other views keep the page's box", () => {
-  const props = {
-    message: "Could not load the thread.",
-    onRetry: () => undefined,
-    retrying: false,
-  };
-  const view = render(<FailedReadLine {...props} />);
-  try {
-    const retry = view.getByRole("button", { name: CONTROL_LABELS.retry });
-    const own = retry.className;
-    expect(retry).toHaveClass("text-xs");
-    view.rerender(
-      <FailedReadLine {...props} controlClassName="ds-control h-7 pointer-coarse:h-9 text-sm" />
-    );
-    expect(retry.className).toBe("ds-control h-7 pointer-coarse:h-9 text-sm aria-busy:opacity-50");
-    view.rerender(<FailedReadLine {...props} />);
-    expect(retry.className).toBe(own);
-  } finally {
-    view.unmount();
-  }
-});
-
 // A failed read's line, as each view drawn in the stage is to draw it. The views here are
 // stand-ins that draw the lines over a tree the way a view is to: each view's own slot is to be
 // filled by that view's own code.

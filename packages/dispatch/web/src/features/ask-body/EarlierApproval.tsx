@@ -144,31 +144,19 @@ export function EarlierApproval({
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
-      {palette === "page" ? (
-        <button
-          aria-expanded={diffOpen}
-          className={`flex min-h-11 items-center gap-1 text-sm font-medium ${tones.quiet}`}
-          onClick={() => setDiffOpen((open) => !open)}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {label}
-          <ChevronIcon expanded={diffOpen} />
-        </button>
-      ) : (
-        // A ghost control of the design language's one height (its Part 5, 21.2 rule 3), which
-        // starts its line: its words stand at the card's content edge (fix 18).
-        <button
-          aria-expanded={diffOpen}
-          className={`${dsGhostControlStart} ${tones.quiet}`}
-          onClick={() => setDiffOpen((open) => !open)}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {label}
-          <ChevronIcon expanded={diffOpen} />
-        </button>
-      )}
+      <button
+        aria-expanded={diffOpen}
+        // Outside the page, a ghost control of the design language's one height (its Part 5,
+        // 21.2 rule 3), which starts its line: its words stand at the card's content edge (fix
+        // 18).
+        className={`${palette === "page" ? "flex min-h-11 items-center gap-1 text-sm font-medium" : dsGhostControlStart} ${tones.quiet}`}
+        onClick={() => setDiffOpen((open) => !open)}
+        type="button"
+        {...marks?.pageChrome}
+      >
+        {label}
+        <ChevronIcon expanded={diffOpen} />
+      </button>
       {diffOpen ? (
         <ApprovedChangeView
           approvedVersion={approved.version}

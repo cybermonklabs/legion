@@ -32,6 +32,10 @@ export const ASK_CARD_WORDS = Object.freeze({
    *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it
    *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3). */
   answered: "Answered",
+  /** An answered approval's state. The head adds its reviewed version, "Approved v19", or says
+   *  "Changes requested", consistently with its row. */
+  approved_version: "Approved",
+  changes_requested: "Changes requested",
   copy_id: "ID",
   copy_id_what: "session ID",
   copy_title: "title",
@@ -280,10 +284,11 @@ export const ASK_SNOOZE_WORDS = Object.freeze({
   refusal: Object.freeze({ after: ".", before: "Could not snooze" } as const),
   /** The control that opens the presets, and its own name, before the row's: "Snooze HAC-1". */
   snooze: "Snooze",
-  /** The empty pick of the presets. */
-  snooze_more: "Snooze…",
   /** While the write that starts a snooze is out. */
   starting: "Snoozing…",
+  /** Where a phone's head holds Snooze's clock alone, the snooze in words before its moment:
+   *  "Snoozed: back in 13 hours" (the design's Part 2, 9.2 row 3). */
+  snoozed_back: "Snoozed: back",
   /** A snooze with no moment, which only the reader ends. */
   until_cleared: "Snoozed until you clear it",
   /** The control that ends a snooze, and its own name, before the row's. */

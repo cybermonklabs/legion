@@ -12,14 +12,7 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
-import type {
-  Ask,
-  AskUrgency,
-  InboxRow,
-  MyAnswerRow,
-  MyReplyRow,
-  OpenAskOwner,
-} from "../../api/types";
+import type { AskUrgency, InboxRow, MyAnswerRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
@@ -136,7 +129,7 @@ export function askProject(ask: InboxRow): string | null {
  * takes any ask, not just a row of the Inbox list, because the ask card asks the same question
  * of the asks the other reads answer with.
  */
-export function askWaitingOnPerson(ask: Ask): string | null {
+export function askWaitingOnPerson(ask: { readonly waiting_on_person?: string }): string | null {
   const person = ask.waiting_on_person;
   return person === undefined || person === "" ? null : person;
 }
@@ -170,8 +163,7 @@ export function rowAssignee(row: InboxListRow, viewer: string): string | null {
 export function rowAssignees(row: InboxListRow, viewer: string): readonly (string | null)[] {
   const holder = rowAssignee(row, viewer);
   if (row.kind !== "answered") return [holder];
-  const person = row.answered.entries[0].waiting_on_person;
-  const waitsOn = person === undefined || person === "" ? null : person;
+  const waitsOn = askWaitingOnPerson(row.answered.entries[0]);
   return waitsOn === holder ? [holder] : [holder, waitsOn];
 }
 

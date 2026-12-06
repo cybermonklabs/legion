@@ -58,12 +58,6 @@ for (const q of ["", "ship"]) {
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(screen.getAllByText(message)).toHaveLength(1);
       expect(screen.getAllByRole("button", { name: CONTROL_LABELS.retry })).toHaveLength(1);
-      expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toHaveClass(
-        "ds-control",
-        "h-7",
-        "pointer-coarse:h-9",
-        "text-sm"
-      );
       const before = new Map(requests);
       failed = false;
       await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));

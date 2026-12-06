@@ -102,17 +102,21 @@ const pageChipColours: Record<ChipLook, string> = {
   med: "border-page-question bg-page-question text-page-paper",
 };
 
+/** The type, room, focus ring and forced-colours mark the page's pill and its ghost switch
+ *  share. */
+const PAGE_PILL_TYPE = `px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+
 /** The page's pill (the prototype's chip): its shape, type, focus ring and forced-colours mark.
  *  Its colours are the page's colours of the chip's look, as `Chip`'s own shape takes them inside
  *  `NoTooltips`: at rest the page's hairline, paper and muted words, the words in its failed red
  *  where the chip warns; selected, its ink, or the page's colour of its tone. */
-const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+const pagePillShape = `max-w-full rounded-full border ${PAGE_PILL_TYPE}`;
 
 /** The page's ghost switch: the pill's shape and type with no border, so a row of these draws
  *  one look rather than an outlined chip beside a filled one. Its words are the page's muted
  *  grey, which fills with the row's hover grey under the pointer; the one that is on draws the
  *  page's own mark ground under its ink. */
-const pageGhostShape = `max-w-full rounded-full px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
 
 /** Threads' ghost choice at the pointer's control height (content U8 and NEW-3).
  * The other shapes keep their sizes. `ds-control` supplies the invisible 44 px press target. */

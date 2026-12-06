@@ -14,10 +14,6 @@ export type UserPreference =
   | "inbox.folded-groups"
   | "inbox.list-width"
   | "inbox.thread-order"
-  /** Whether this reader keeps today's issue header's Details open. */
-  | "issue.details"
-  /** Which of the new issue page's Details sections this reader has closed. */
-  | "issue.margin-sections"
   | "issue.page"
   /** How wide Threads' list beside its opened record is (`PaneDivider`, dispatch://INFRA-6935). */
   | "issue.threads-list-width"

@@ -19,9 +19,7 @@ const REASONS = {
 
 export const coverage: readonly CoverageEntry[] = [
   ...answers("IssueDetail | ConversationTab | form | <div className>", { reason: REASONS[8] }),
-  ...answers("IssueDetail | - | form | (!desktopLayout && !phoneLayout) ? …", {
-    reason: REASONS[8],
-  }),
+  ...answers("IssueDetail | - | form | (foldsSidebar) ? …", { reason: REASONS[8] }),
   ...answers("IssueDetail | ConversationTab | conditional | (activatedTabs.conversation) ? …", {
     reason: REASONS[3],
   }),

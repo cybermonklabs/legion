@@ -23,6 +23,7 @@ import { listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { gotoIssue, issueSidebar, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { detailsRow, marginSection } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsMenuDrop,
@@ -123,14 +124,6 @@ function reviewActions(scope: Locator): Locator {
     .and(scope.locator(':not([role="dialog"] *)'));
 }
 
-/** The sidebar's Review group, where the issue's approval and its two actions stand now (the
- *  design's Part 2, 11.2; 11.7: "R13 puts the claim, the message route and the approval steps in
- *  Details. Here the claim, the route ('Messages go to') and the approval are in the sidebar").
- *  The header drew them before. */
-function reviewGroup(page: Page): Locator {
-  return issueSidebar(page).locator('[data-sidebar-group="Review"]');
-}
-
 /** What the Review group draws once a review has landed, which is today's page's rule kept here
  *  (Verification v62, row 34; root R13, "Every control the page offers today it keeps … and
  *  nothing becomes read-only"): both controls stand for every approval that is not a draft, and
@@ -149,23 +142,6 @@ async function expectActionsOf(
     scope.getByRole("button", { name: /^Approve\b/ }),
     `${what}: Approve on a document whose state is ${state}`
   ).toHaveCount(state === "approved" ? 0 : 1);
-}
-
-/** One row of the sidebar's groups, by the label it stands under (`SidebarRow`): the design puts
- *  every property the header's properties line held in one of them (the design's Part 2, 11.2). */
-function sidebarRow(page: Page, label: string): Locator {
-  return issueSidebar(page).locator(`[data-sidebar-row="${label}"]`);
-}
-
-/** The sidebar's Labels group, where the design draws the issue's labels: a group of its own,
- *  not a row under another (the design's Part 2, 11.2). */
-function labelsGroup(page: Page): Locator {
-  return issueSidebar(page).locator('[data-sidebar-group="Labels"]');
-}
-
-/** The words the labels' count reads with `left` labels it does not draw: `+3 labels`. */
-function _labelsLeftWords(left: number): string {
-  return `+${left} ${left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}`;
 }
 
 /** A pattern that matches `words` whole and nothing else, each character as itself: a status's
@@ -240,8 +216,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
       await openDetails(page);
-      await expect(reviewGroup(page)).toContainText(CONTROL_LABELS.not_requested);
-      await expect(reviewGroup(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
+      await expect(marginSection(page, "Review")).toContainText(CONTROL_LABELS.not_requested);
+      await expect(
+        marginSection(page, "Review").getByRole("button", { name: "Approve" })
+      ).toHaveCount(0);
       await expectHeaderWithinItsLimit(page, width, false, TYPEFACE);
     }
 
@@ -351,7 +329,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       // the header").
       await openDetails(page);
       const inTheSidebar: readonly (readonly [string, Locator, (string | RegExp)?])[] = [
-        ["the assignee", sidebarRow(page, PROPERTY_LABELS.assignee), /alice/],
+        ["the assignee", detailsRow(page, PROPERTY_LABELS.assignee), /alice/],
         [
           "the children's progress",
           issueSidebar(page).locator("[data-sidebar-children]"),
@@ -365,11 +343,17 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           issueSidebar(page).locator("[data-sidebar-under-it]"),
           "1 of 3 done",
         ],
-        ["the labels", labelsGroup(page), undefined],
-        ["Approve", reviewGroup(page).getByRole("button", { exact: true, name: "Approve" })],
+        ["the labels", marginSection(page, "Labels"), undefined],
+        [
+          "Approve",
+          marginSection(page, "Review").getByRole("button", { exact: true, name: "Approve" }),
+        ],
         [
           "Request changes",
-          reviewGroup(page).getByRole("button", { exact: true, name: "Request changes" }),
+          marginSection(page, "Review").getByRole("button", {
+            exact: true,
+            name: "Request changes",
+          }),
         ],
       ];
       for (const [name, at, words] of inTheSidebar) {
@@ -392,14 +376,14 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       // The labels stand in their own group, 10 of the twenty and then "+N" on a desktop and 3
       // and "+N" on a phone (the design's 11.2: "Up to 10, then '+N'"; "On a phone each list in
       // it shows 3 entries, then '+N'").
-      const labelChips = labelsGroup(page).locator(
+      const labelChips = marginSection(page, "Labels").locator(
         "[data-layout-group] > *:not([data-layout-more])"
       );
       expect(await labelChips.count(), `the sidebar draws every label at ${width} px`).toBeLessThan(
         TWENTY_LABELS.length
       );
       await expect(
-        labelsGroup(page).locator("[data-layout-more]"),
+        marginSection(page, "Labels").locator("[data-layout-more]"),
         `the labels end on no "+N" at ${width} px`
       ).toHaveCount(1);
 
@@ -410,7 +394,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         `the status reads otherwise at ${width} px`
       ).toHaveAttribute("data-header-status", "in_progress");
       // The status draws its shape as one compact icon, an svg that names the status it draws
-      // (R2, `StatusIcon`); it stood beside its word before.
+      // (R2, `StatusGlyph`'s `set`); it stood beside its word before.
       await expect(
         header.locator("[data-header-status] svg[data-status-icon]"),
         `the status draws another shape, or none, at ${width} px`
@@ -420,7 +404,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       // fill, and the page's muted ink (`--color-page-muted`). The filled ink of row 17 is the
       // compact chip's, which the header draws.
       expect(
-        await reviewGroup(page)
+        await marginSection(page, "Review")
           .getByRole("button", { exact: true, name: "Approve" })
           .evaluate((approve) => [
             getComputedStyle(approve).backgroundColor,
@@ -499,7 +483,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         // its fields and its buttons take the size their own classes give them: the design's
         // 14 px for what a reader types into (its Part 5, 21.2 rule 4; the triage's item 62). So
         // the iphone project reads the 16 px and the 44 px, and the chromium project the 14 px.
-        await reviewGroup(page)
+        await marginSection(page, "Review")
           .getByRole("button", { exact: true, name: "Request changes" })
           .click();
         const requestChanges = page.getByRole("dialog", { name: "Request changes" });
@@ -569,7 +553,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       }
       await header.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent }).click();
       await expect(
-        sidebarRow(page, PROPERTY_LABELS.parent).getByRole("textbox", { name: "Parent" }),
+        detailsRow(page, PROPERTY_LABELS.parent).getByRole("textbox", { name: "Parent" }),
         `the menu's parent action opened no editor of the sidebar's Parent row at ${width} px`
       ).toBeVisible();
       await page.keyboard.press("Escape");
@@ -601,7 +585,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     await expectHeaderDrawn(page);
     await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(1);
     await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
-    await expect(reviewGroup(page)).toContainText(CONTROL_LABELS.not_requested);
+    await expect(marginSection(page, "Review")).toContainText(CONTROL_LABELS.not_requested);
     await expect(
       issueHeader(page).getByTestId("issue-whose-turn"),
       "an issue nothing waits on draws a count"
@@ -645,7 +629,7 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
-    const steps = reviewGroup(page).getByTestId("issue-approval-steps");
+    const steps = marginSection(page, "Review").getByTestId("issue-approval-steps");
     await expect
       .poll(async () =>
         steps
@@ -739,7 +723,7 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     // Nothing waits again, so the list is left out and the primary document's entry carries its
     // Request changes alone; the Verification document's entry, which is no primary document of
     // the issue, carries none.
-    await expect(reviewActions(reviewGroup(page))).toHaveCount(1);
+    await expect(reviewActions(marginSection(page, "Review"))).toHaveCount(1);
     await expect(
       reviewActions(approvalEntry(page, "criteria")),
       "the Verification document's answered entry carries an action"
@@ -760,8 +744,8 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     const plain = await createIssue({ project: "PLAIN", spec: "The plan.", title: "Plain root" });
     await openInApp(plain.key);
     await expectHeaderDrawn(page);
-    await expect(reviewGroup(page).getByTestId("issue-approval-steps")).toHaveCount(0);
-    await expect(reviewGroup(page)).toContainText(CONTROL_LABELS.not_requested);
+    await expect(marginSection(page, "Review").getByTestId("issue-approval-steps")).toHaveCount(0);
+    await expect(marginSection(page, "Review")).toContainText(CONTROL_LABELS.not_requested);
 
     // Every child carries the one chip, and no list of steps: the child of the root that gates
     // steps, opened within the app with the projects read, the child of a parent not yet
@@ -772,9 +756,11 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     ) => {
       await open(key);
       await expectHeaderDrawn(page);
-      await expect(reviewGroup(page).getByTestId("issue-approval-steps")).toHaveCount(0);
+      await expect(marginSection(page, "Review").getByTestId("issue-approval-steps")).toHaveCount(
+        0
+      );
       await expect(
-        reviewGroup(page).getByText(CONTROL_LABELS.not_requested, { exact: true }),
+        marginSection(page, "Review").getByText(CONTROL_LABELS.not_requested, { exact: true }),
         `the child's Review group draws no "${CONTROL_LABELS.not_requested}"`
       ).toHaveCount(1);
     };
@@ -815,7 +801,9 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await requestApproval(child.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${child.key}/conversation`);
     await expectHeaderDrawn(page);
-    await reviewGroup(page).getByRole("button", { exact: true, name: "Approve" }).click();
+    await marginSection(page, "Review")
+      .getByRole("button", { exact: true, name: "Approve" })
+      .click();
     await expect
       .poll(async () => (await getArtifact(child.primary_artifact_id ?? "")).approval?.state)
       .toBe("approved");
@@ -832,13 +820,13 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await gotoIssue(page, `/issues/${plain.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(
-      reviewGroup(page).getByRole("button", { name: "Changes requested" }),
+      marginSection(page, "Review").getByRole("button", { name: "Changes requested" }),
       "the plain root's spec does not read its changes request"
     ).toBeVisible();
     // The approval is no draft, so both controls stand: a reviewer who asked for changes can
     // approve the document or ask again (Verification v62, row 34; root R13).
     await expect(
-      reviewActions(reviewGroup(page)),
+      reviewActions(marginSection(page, "Review")),
       "the Review group draws other than its two actions on a document with changes requested"
     ).toHaveCount(2);
   });
@@ -1847,7 +1835,9 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
             // design's 11.2, Review and "All under it"); the header keeps the tree, the title
             // and its one line of state (11.1).
             await openDetails(page);
-            await expect(reviewGroup(page).getByTestId("issue-approval-steps")).toBeVisible();
+            await expect(
+              marginSection(page, "Review").getByTestId("issue-approval-steps")
+            ).toBeVisible();
             await expect(
               issueSidebar(page).locator("[data-sidebar-under-it]"),
               "the sidebar draws nothing for what is done under the issue"
@@ -2336,9 +2326,7 @@ test("the header's menu gives the focus back to its control on Escape and after 
       await page.keyboard.press("Enter");
       await expect(trigger).toHaveAttribute("aria-expanded", "false");
       await framesDrawn(page, 2);
-      const parentEditor = issueSidebar(page)
-        .locator(`[data-sidebar-row="${PROPERTY_LABELS.parent}"]`)
-        .getByRole("textbox");
+      const parentEditor = detailsRow(page, PROPERTY_LABELS.parent).getByRole("textbox");
       await expect(
         parentEditor,
         `the menu's parent action by Enter opened no editor in the sidebar at ${width} px`
@@ -2607,16 +2595,23 @@ test("an answer elsewhere that removed Approve under the focus leaves the focus 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginSection(page, "Review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     await expect(
-      reviewActions(reviewGroup(page)),
+      reviewActions(marginSection(page, "Review")),
       "the group's Approve and Request changes are not found by their drawn words"
     ).toHaveCount(2);
     await approve.focus();
     await expect(approve, "the group's Approve took no focus").toBeFocused();
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
-    await expectActionsOf(reviewGroup(page), "approved", "once bob answered the request");
+    await expectActionsOf(
+      marginSection(page, "Review"),
+      "approved",
+      "once bob answered the request"
+    );
     const focus = await focusNow(page);
     await expect(
       approvalChip(page, seeded.specArtifactId),
@@ -2659,7 +2654,10 @@ test("the approval chip's a approves the document whose request waits, and a els
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginSection(page, "Review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
     const edit = editTitleButton(page);
@@ -2688,7 +2686,11 @@ test("the approval chip's a approves the document whose request waits, and a els
     ]);
     // The Review group takes the approval in - the approved document keeps Request changes and
     // draws no Approve - and the focus is still on the chip, not on the page's body.
-    await expectActionsOf(reviewGroup(page), "approved", "once a on the chip approved the spec");
+    await expectActionsOf(
+      marginSection(page, "Review"),
+      "approved",
+      "once a on the chip approved the spec"
+    );
     await framesDrawn(page, 2);
     await expect(chip, "the approval left the focus off the chip").toBeFocused();
     // The approved document's chip draws no Approve, so there `a` sends nothing more.
@@ -2716,7 +2718,10 @@ test("the approval chip's Shift+R opens Request changes, from the chip and from 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginSection(page, "Review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
 
@@ -2845,7 +2850,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     await expect(
-      reviewGroup(page).getByRole("button", { exact: true, name: "Approve" }),
+      marginSection(page, "Review").getByRole("button", { exact: true, name: "Approve" }),
       "the chip carries no Approve while its request waits"
     ).toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
@@ -3014,7 +3019,7 @@ test("a change request sent from the Review group leaves the focus in the group"
       [
         "its Request changes by Enter",
         async () => {
-          const button = reviewGroup(page).getByRole("button", {
+          const button = marginSection(page, "Review").getByRole("button", {
             exact: true,
             name: "Request changes",
           });
@@ -3025,7 +3030,10 @@ test("a change request sent from the Review group leaves the focus in the group"
       [
         "Shift+R from its Approve",
         async () => {
-          const button = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+          const button = marginSection(page, "Review").getByRole("button", {
+            exact: true,
+            name: "Approve",
+          });
           await button.focus();
           await page.keyboard.press("Shift+R");
         },
@@ -3037,7 +3045,7 @@ test("a change request sent from the Review group leaves the focus in the group"
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(
-        reviewGroup(page).getByRole("button", { exact: true, name: "Approve" }),
+        marginSection(page, "Review").getByRole("button", { exact: true, name: "Approve" }),
         "the chip carries no Approve while its request waits"
       ).toBeVisible();
       await open();
@@ -3063,7 +3071,7 @@ test("a change request sent from the Review group leaves the focus in the group"
         })
         .toBe("changes_requested");
       await expectActionsOf(
-        reviewGroup(page),
+        marginSection(page, "Review"),
         "changes_requested",
         `once the change request sent from ${from} landed`
       );
@@ -3095,7 +3103,10 @@ test("a key typed into Request changes in its first frame presses no Approve beh
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginSection(page, "Review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     await approve.focus();
     await expect(approve).toBeFocused();
@@ -3142,7 +3153,10 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginSection(page, "Review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
 
@@ -3169,7 +3183,11 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
-    await expectActionsOf(reviewGroup(page), "approved", "once Approve by Enter approved the spec");
+    await expectActionsOf(
+      marginSection(page, "Review"),
+      "approved",
+      "once Approve by Enter approved the spec"
+    );
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
@@ -3196,7 +3214,7 @@ test("a change request sent from the Review group's Request changes leaves the f
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const requestChanges = reviewGroup(page).getByRole("button", {
+    const requestChanges = marginSection(page, "Review").getByRole("button", {
       exact: true,
       name: "Request changes",
     });
@@ -3222,7 +3240,7 @@ test("a change request sent from the Review group's Request changes leaves the f
       })
       .toBe("changes_requested");
     await expectActionsOf(
-      reviewGroup(page),
+      marginSection(page, "Review"),
       "changes_requested",
       "once the change request from the header's Request changes landed"
     );
@@ -3253,7 +3271,7 @@ test("a change request sent after another reviewer answered leaves the focus on 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const requestChanges = reviewGroup(page).getByRole("button", {
+    const requestChanges = marginSection(page, "Review").getByRole("button", {
       exact: true,
       name: "Request changes",
     });
@@ -3274,7 +3292,11 @@ test("a change request sent after another reviewer answered leaves the focus on 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     // The dialog stands inside the header, so its own Request changes is one of the header's
     // buttons, but no action of the chip: `reviewActions` leaves out every button of a dialog.
-    await expectActionsOf(reviewGroup(page), "approved", "once bob answered the request");
+    await expectActionsOf(
+      marginSection(page, "Review"),
+      "approved",
+      "once bob answered the request"
+    );
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();
 
     const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
@@ -3288,14 +3310,14 @@ test("a change request sent after another reviewer answered leaves the focus on 
       })
       .toBe("changes_requested");
     await expectActionsOf(
-      reviewGroup(page),
+      marginSection(page, "Review"),
       "changes_requested",
       "once the change request landed after bob's answer"
     );
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
-      reviewGroup(page).getByRole("button", { exact: true, name: "Request changes" }),
+      marginSection(page, "Review").getByRole("button", { exact: true, name: "Request changes" }),
       `the change request left the focus on ${focus.what}, not on Request changes`
     ).toBeFocused();
   });
@@ -3327,7 +3349,10 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginSection(page, "Review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
     await approve.focus();
@@ -3364,7 +3389,7 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     ).toBe(false);
 
     reads.release();
-    await expectActionsOf(reviewGroup(page), "approved", "once the approval was drawn");
+    await expectActionsOf(marginSection(page, "Review"), "approved", "once the approval was drawn");
     await framesDrawn(page, 2);
     const drawn = await focusNow(page);
     expect(
@@ -3398,7 +3423,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const requestChanges = reviewGroup(page).getByRole("button", {
+    const requestChanges = marginSection(page, "Review").getByRole("button", {
       exact: true,
       name: "Request changes",
     });
@@ -3433,7 +3458,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
       })
       .toBeGreaterThan(0);
     await expect(
-      reviewGroup(page).getByRole("button", { exact: true, name: "Approve" }),
+      marginSection(page, "Review").getByRole("button", { exact: true, name: "Approve" }),
       "the header drew the change request while its reads were held"
     ).toBeVisible();
     await framesDrawn(page, 2);
@@ -3458,7 +3483,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
       `the dialog is open once the change request was drawn: the Enter in the gap was on ${where}`
     ).toHaveCount(0);
     await expectActionsOf(
-      reviewGroup(page),
+      marginSection(page, "Review"),
       "changes_requested",
       "once the change request was drawn"
     );

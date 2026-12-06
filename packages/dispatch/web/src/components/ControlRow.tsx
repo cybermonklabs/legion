@@ -1121,6 +1121,12 @@ export function ControlRow<TData = unknown>({
   const own = inPhone
     ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
     : "flex min-w-0 flex-nowrap items-center gap-2";
+  // A choice in the phone's options panel that closes a panel closes this one, with the focus
+  // back on the bar's control that opened it.
+  const closeOptions = () => {
+    setOptionsOpen(false);
+    optionsRef.current?.focus();
+  };
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
@@ -1159,10 +1165,7 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead?.(() => {
-            setOptionsOpen(false);
-            optionsRef.current?.focus();
-          })}
+          {phone.lead?.(closeOptions)}
           {phoneFields ? (
             // The page's fields as one field list (the panels design, 9): the switch, then the
             // trigger's fields under its label's heading, then the display menu's groups, then
@@ -1182,10 +1185,7 @@ export function ControlRow<TData = unknown>({
                   id={`${optionsId}-fields`}
                   rule={phone.lead !== undefined || switchSlot !== null}
                 >
-                  {trigger.children(() => {
-                    setOptionsOpen(false);
-                    optionsRef.current?.focus();
-                  })}
+                  {trigger.children(closeOptions)}
                 </FieldGroup>
               )}
               {display === undefined ? null : (

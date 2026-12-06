@@ -1,16 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
-import { labelsControlName } from "../../issue/IssueLabels";
-import { SidebarGroup, SidebarRefusals } from "../../issue/IssueSidebar";
+import { EDIT_LABELS_NAME, labelsControlName } from "../../issue/IssueLabels";
+import {
+  ISSUE_SIDEBAR_SELECTOR,
+  type ReportRowRefusal,
+  SidebarGroup,
+  SidebarRefusals,
+} from "../../issue/IssueSidebar";
 import { IssueSidebarGroups } from "../../issue/IssueSidebarGroups";
 import { stateForIssue } from "../../issue/pins";
 import { RouteReachUnknownMarker, UnresponsiveRouteMarker } from "../../issue/RouteReach";
-import { useIssueBlockedBy } from "../../issue/useIssueBlockedBy";
+import { useSidebarBlockedBy } from "../../issue/useIssueBlockedBy";
 import { useMargin } from "../../margin/margin-context";
 import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction } from "../approval-chip-box";
@@ -25,15 +30,6 @@ import type { SlotProps } from "../slot-props";
 import { firstUsableControlIn, usableControl } from "../usable-control";
 import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
 
-/** The key `l`'s name in the list of keys. */
-const LABELS_CONTROL_NAME = "Edit labels";
-
-/** Where the sidebar's keeper puts the focus once a write takes away the control that held it:
- *  the document's approval chip, when the lost control was one of that chip's two actions or a
- *  control of the Request changes dialog it opened (`chipOfLostAction`). Both actions go as soon
- *  as the request is answered, here or by another reviewer, and the reader stays on the document
- *  they reviewed. The chip stands in this sidebar now (the design's 11.2), so the keeper is the
- *  sidebar's; the header keeps its own for the controls it still draws (`IssueHeader.tsx`). */
 /** Where the focus goes when no nearer fallback holds it: the first control the lost one's own
  *  row or group still offers, else the first of the sidebar's own. A write that closes the issue
  *  disables the controls it refuses - the assignee, the repository, the due date - and a
@@ -44,6 +40,13 @@ const nearestControlInTheSidebar: FocusFallback = ({ lost, place, root }) =>
   firstUsableControlIn((place ?? lost).closest("[data-sidebar-row], [data-sidebar-group]")) ??
   firstUsableControlIn(root);
 
+/** Where the sidebar's keeper puts the focus once a write takes away the control that held it:
+ *  first the document's approval chip, when the lost control was one of that chip's two actions
+ *  or a control of the Request changes dialog it opened (`chipOfLostAction`). Both actions go as
+ *  soon as the request is answered, here or by another reviewer, and the reader stays on the
+ *  document they reviewed. The chip stands in this sidebar now (the design's 11.2), so the keeper
+ *  is the sidebar's; the header keeps its own for the controls it still draws
+ *  (`IssueHeader.tsx`). Then the nearest control (`nearestControlInTheSidebar`). */
 const SIDEBAR_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
   nearestControlInTheSidebar,
@@ -53,9 +56,10 @@ const SIDEBAR_FOCUS_FALLBACKS: readonly FocusFallback[] = [
 export interface SidebarPlace {
   /** The box the page draws the groups into, or null until it is mounted. */
   readonly box: HTMLElement | null;
-  /** Whether the page has folded the groups away, so a refusal one of their rows holds is said
-   *  under the header's state line instead (`IssueHeader`). */
-  readonly folded: boolean;
+  /** Takes a refusal a row of the groups holds, named by its row: the page keeps them, and its
+   *  header says them under its state line while the page has folded the groups away
+   *  (`IssueOutlinePage`, `useRowRefusals`). Null where nothing says them there. */
+  readonly report: ReportRowRefusal | null;
 }
 
 /**
@@ -79,6 +83,14 @@ export interface SidebarPlace {
  */
 export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace }): ReactNode {
   const state = useQuery(userStateQuery()).data;
+  // A portal remounts its children when its container changes. Keep one container, as
+  // DocumentStage does for an editor, and move it between the page's sidebar boxes instead.
+  // Otherwise crossing the fold's breakpoint resets History's visit mark and its open list.
+  const [groupsBox] = useState(() => document.createElement("div"));
+  useLayoutEffect(() => {
+    place.box?.append(groupsBox);
+    return () => groupsBox.remove();
+  }, [groupsBox, place.box]);
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   // The one editor open in a row of the sidebar - the parent's, the route's or the issues this
   // one waits on - which the rows' own controls and the header's "⋯" open. The blocked-by
@@ -86,9 +98,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
   // reader typed and the refusal that landed while it was away (`BlockedByControl`).
   const [parentEditing, setParentEditing] = useState(false);
   const [routeEditing, setRouteEditing] = useState(false);
-  const [blockedByEditing, setBlockedByEditing] = useState(false);
-  const [blockedByDraft, setBlockedByDraft] = useState("");
-  const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
+  const blockedBy = useSidebarBlockedBy(issue.key);
   // The document each approval request that waits on the reader is on (`requestedDocument`),
   // which the Review group's gated steps draw their own two actions for. A stale approval is no
   // request and moves no control. The read is Dashboard's own, under its own key, so the header,
@@ -117,7 +127,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
       effect: "moves the reader",
       id: "labels",
       keys: "l",
-      label: LABELS_CONTROL_NAME,
+      label: EDIT_LABELS_NAME,
       run: () => labelsControl(issue.key, writes.labels.isPending, issue.labels ?? [])?.click(),
       when: () =>
         usableControl(labelsControl(issue.key, writes.labels.isPending, issue.labels ?? [])),
@@ -127,7 +137,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
     writes.updateIssue.isPending && writes.updateIssue.variables?.input.route !== undefined;
   const groups = (
     <NoTooltips>
-      <SidebarRefusals.Provider value={null}>
+      <SidebarRefusals.Provider value={place.report}>
         <IssueSidebarGroups
           after={
             <>
@@ -159,13 +169,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
           // (`IssuePropertiesRow.tsx`, `actionsOn={requested}`): the steps stand in this group
           // now (the design's 11.2), and the list stands with them.
           approvalActionsOn={requestedOfTheReader}
-          blockedBy={{
-            draft: blockedByDraft,
-            editing: blockedByEditing,
-            onDraft: setBlockedByDraft,
-            onEditing: setBlockedByEditing,
-            write: blockedByWrite,
-          }}
+          blockedBy={blockedBy}
           claim={{
             release: () => writes.releaseClaim.mutate(issue.key),
             releasing: writes.releaseClaim.isPending,
@@ -200,7 +204,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
   );
   return (
     <>
-      {place.box === null ? null : createPortal(groups, place.box)}
+      {createPortal(groups, groupsBox)}
       <MarginFill />
     </>
   );
@@ -220,7 +224,7 @@ function labelsControl(
     words: { ANSWER_LINES, CONTROL_LABELS },
   });
   return document.querySelector<HTMLElement>(
-    `[data-issue-sidebar] button[aria-label="${CSS.escape(name)}"]`
+    `${ISSUE_SIDEBAR_SELECTOR} button[aria-label="${CSS.escape(name)}"]`
   );
 }
 

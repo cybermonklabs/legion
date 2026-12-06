@@ -181,10 +181,10 @@ a count. Clear the field to see **Everyone**.
 In **Done**, **You** keeps every ask you answered or replied to, whoever it waits on now.
 Picking another person narrows those asks to the ones waiting on that person.
 
-The **Assign to me** button is on an ask Dispatch names no person for, so no ask carries it while
-every project names a default assignee. Choosing it makes the issue yours, so the ask is in your
-own list, and your counts, from then on. An ask on a project document belongs to no issue and
-never has one.
+The **Assign to me** button is on an ask whose issue nobody holds: the issue has no assignee,
+whoever the question itself waits on. The card's head offers it. Choosing it makes the issue
+yours, so an ask nobody handed on is in your own list, and your counts, from then on. An ask on a
+project document belongs to no issue and never has one.
 
 Every open ask carries **Asked of**, a badge naming the person it waits on and a picker that hands
 it to somebody else. The badge names a person on every ask: an ask nobody was handed shows the
@@ -198,7 +198,8 @@ The filter is part of the page's address: one `?assignee=` value per person, eac
 word `unassigned`, so a link carries the list you are looking at. `?assignee=everyone` is the
 cleared filter, and an address with no `assignee` is your own asks.
 
-The header line between **Inbox** and **Done** holds the **Search asks** box. Type into
+The header line between **Inbox** and **Done** holds the **Search asks** box. From 1024 to
+1279 px wide the page draws no header line, and the box stands in the bar, with **Done**. Type into
 it and the list keeps the asks that hold every word you typed, wherever each word sits: in the
 issue key, in the issue's title, in the question itself, or in who asked it — a person's login,
 and for an agent the session it wrote from, the title that session started under and the person
@@ -297,10 +298,10 @@ server refuses the press the marks come back and the line under the bar says
 wrote in after the list was read stays unread.
 
 **Dismiss** is what takes a thread out of the Inbox. It is on the row itself — while your pointer
-is on the row, and always on the row you are reading — in the right column's head, and on the
-card where there is no second column. The key `e` dismisses the row you are on, and with rows
-selected the selection bar dismisses all of them at once. A question has no **Dismiss**: you
-answer or snooze an ask instead.
+is on the row, and always on the row you are reading — in the head of the card the right column
+shows, beside its **⋯**, and on the card where there is no second column. The key `e` dismisses
+the row you are on, and with rows selected the selection bar dismisses all of them at once. A
+question has no **Dismiss**: you answer or snooze an ask instead.
 
 What you dismissed is in **Done**, newest first, where the same control reads **Move to Inbox**
 and one press puts the thread back. Somebody else writing in a thread you dismissed brings it
@@ -534,7 +535,9 @@ whatever page you're on, and so does a header button, which differs by screen wi
   its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
   instead.
 
-The drawer holds no second column at any width: every row is a card. The actions are the same:
+The drawer holds no second column at any width. It opens one row at a time, as a card, and every
+other row is the short row with its checkbox, as the list's rows are. A press on a closed row
+opens it, and a press on the open row closes it again. The actions are the same:
 answer, ask back, snooze, read a thread or open a row
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
@@ -567,21 +570,22 @@ load, the Dispatch bar and its **Menu** stay at the top.
 
 Each row holds, on its first line, who wrote, the issue's key (the document's name for a question
 on a project document), how long ago, and the urgency mark of an urgent question; under that, the
-first two lines of what they wrote: the question, or the reply. A row holds no button: **Copy
-reference** and **Dismiss** are under the opened item's **⋯**. A thread you have not read shows
-its words in bold. Tap a row's key to open the row, as anywhere else on it; a middle click or a
-click with a modifier key follows the key's link in its own tab: a question to its issue or
-document, a reply to its thread.
+first two lines of what they wrote: the question, or the reply. A row holds no button: in the
+opened item's card head, **Copy reference** is under the **⋯** and **Dismiss** stands beside it.
+A thread you have not read shows its words in bold. Tap a row's key to open the row, as anywhere
+else on it; a middle click or a click with a modifier key follows the key's link in its own tab:
+a question to its issue or document, a reply to its thread.
 
 Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
-list, the item's title on one line, the question's urgency, **‹** and **›** to the previous and
-the next item, and **⋯** (More), which opens the item's controls over it: **Open page**,
-**Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and
-**Request changes** for an approval. The strip slides away as
-you scroll the item down and comes back as you scroll up, or as you move the focus into it; it
-stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
-is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
-search box.
+list, a question's kind with its mark and its word, which document of an approval awaits you, the
+item's issue on one line — its status, its key and its title — and **‹** and **›** to the
+previous and the next item. The strip holds no **⋯**: the item's controls are in its card's own
+head under the strip — **Priority**, **Assign to me**, **Snooze**, **Dismiss**, and the **⋯** with
+**Open page** and the copy button — and an approval's **Approve** and **Request changes** stand
+under its document. The strip slides away as you scroll the item down and comes back as you
+scroll up, or as you move the focus into it. The item's words start right under the strip, also
+while the keyboard is up. The keys reach the controls in the card's head: `h` opens **Snooze**,
+`y` copies the reference, and `f` opens the search box.
 
 Under the question of an opened approval, the item shows the name and version of the one
 document known to await you, or a count if several documents wait.
@@ -589,12 +593,11 @@ A request for one document shows its approval chip there; once every document in
 request is approved at its listed version, the item shows the lead document's chip instead.
 
 The strip's controls always fit on the screen, down to 320 px, and no letter is drawn cut.
-Where the line has no room for everything, the item's issue gives way: its title, then
-its key, each ending in an ellipsis, down to the key's first three characters, as in "INF…".
-A key of five characters or fewer, such as "TSK-4", stays whole at this step.
-Where the line still has no room, even a short key ends in an ellipsis after fewer characters,
-down to its first character, as in "W…". No part of the strip covers another part or a control.
-A screen reader still reads every word in full.
+Where the line has no room for everything, the issue's title ends in an ellipsis, and the marks
+beside it give way before the issue's key does: the key always stays whole. A question on a
+project document has no issue, so its project and the document's name each shorten to their first
+three characters and an ellipsis, as in "INF…", before the line gives way. No part of the strip
+covers another part or a control. A screen reader still reads every word in full.
 
 While rows are ticked, the 44 px selection bar replaces the Inbox's bar or the opened item's
 strip at the top of the window, not at the foot.

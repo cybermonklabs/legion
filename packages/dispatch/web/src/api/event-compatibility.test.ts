@@ -18,6 +18,7 @@ import { unknownEventTargets } from "./event-refresh";
 import {
   artifactBlocksQuery,
   handoffsQuery,
+  issueAsksQuery,
   issueCollaboratorsQuery,
   issueCoverageQuery,
   issueQuery,
@@ -261,8 +262,7 @@ const issueReaders = (key: string): QueryKey[] => [
   issueStepsQuery(key).queryKey,
   ["issue", key, "references"],
   issueSummaryQuery(key).queryKey,
-  ["asks", key],
-  ["asks", key, "open"],
+  issueAsksQuery(key).queryKey,
   ["asks", key, "thread"],
   ["comments", key],
   ["events", key],

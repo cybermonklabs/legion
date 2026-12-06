@@ -92,7 +92,13 @@ export function useInboxThreadRows({
         : (threads.data.rows ?? NO_THREADS);
   // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adopted = useMotionHold(read, listRef);
-  const listed = asksOnly ? [] : (adopted ?? []);
+  // The same rows until the threads they wrap change, so what the Inbox works out from them
+  // (Done's list) is worked out once per change rather than on every render.
+  const rows = useMemo(
+    () =>
+      (asksOnly ? [] : (adopted ?? [])).map((thread): InboxListRow => ({ kind: "thread", thread })),
+    [adopted, asksOnly]
+  );
   const reads = human && !asksOnly;
   const shownRead = show === "done" ? dismissed : threads;
   return {
@@ -108,7 +114,7 @@ export function useInboxThreadRows({
       !reads ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
     retry: () => void shownRead.refetch(),
-    rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
+    rows,
     showMore:
       show === "done" && dismissed.hasNextPage ? () => void dismissed.fetchNextPage() : undefined,
     showingMore: dismissed.isFetchingNextPage,

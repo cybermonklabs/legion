@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 
 import type { LegionIssueResponse } from "../../api/types";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
+import { DashboardPartHeading } from "./DashboardPartHeading";
 import { legionRuns } from "./phase-track";
 import { agentsAtWork } from "./role-words";
 
@@ -18,15 +19,7 @@ export function Agents({ legion }: { legion: LegionIssueResponse | undefined }):
   const lines = agentsAtWork(legion.state.roles);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.agents} className="space-y-2">
-      <h2
-        // Sentence case: the design language draws no word in capitals (the design's Part 3,
-        // 15.1; the triage's item 46).
-        className={`text-xs font-semibold ${pageQuietText}`}
-        data-dashboard-heading=""
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.parts.agents}
-      </h2>
+      <DashboardPartHeading>{DASHBOARD_WORDS.parts.agents}</DashboardPartHeading>
       <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
         {lines.map((line, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: nothing holds a state to one line per role

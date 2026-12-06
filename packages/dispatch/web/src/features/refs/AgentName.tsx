@@ -80,6 +80,9 @@ type AgentNameProps = AgentSubject &
      *  Part 5, 21.2 rule 4: a cut line gives back what it cut): the Inbox's phone rows pass it.
      *  Off by default, so every surface of `main` keeps the titles `main` sets. */
     oneLineTitle?: boolean;
+    /** Whether the run a one-line host cuts ends after a whole word (`SessionName`'s
+     *  `wholeWords`): the ask card's byline passes it. */
+    wholeWords?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -147,29 +150,26 @@ export function AgentUnresponsiveNote({
  */
 export function AgentName(props: AgentNameProps): ReactNode {
   const page = usePageWords();
+  // The session `SessionAgentName` draws: the bare id the host gave, or its session actor.
+  let subject: Parameters<typeof SessionAgentName>[0]["subject"];
   if (props.sessionId !== undefined) {
-    return (
-      <SessionAgentName
-        className={props.className}
-        inline={props.inline}
-        markAfterName={props.markAfterName}
-        oneLine={props.oneLine}
-        oneLineTitle={props.oneLineTitle}
-        stateWords={props.stateWords}
-        subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
-        unnamedAs={props.unnamedAs}
-        variant={props}
-      />
-    );
-  }
-  const { actor } = props;
-  if (!isSessionActor(actor)) {
-    // An act an agent made for its person is recorded as the person's, so the person's name
-    // carries the agent beside it, by the one rule every reader of an act follows.
-    const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
-    const name = page === null ? text : markedPersonName(actor, props.author === true, text, page);
-    const named = props.kind === "control" ? props.control(name) : name;
-    return props.className === undefined ? named : <span className={props.className}>{named}</span>;
+    subject = { sessionId: props.sessionId, storedTitle: props.storedTitle };
+  } else {
+    const { actor } = props;
+    if (!isSessionActor(actor)) {
+      // An act an agent made for its person is recorded as the person's, so the person's name
+      // carries the agent beside it, by the one rule every reader of an act follows.
+      const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
+      const name =
+        page === null ? text : markedPersonName(actor, props.author === true, text, page);
+      const named = props.kind === "control" ? props.control(name) : name;
+      return props.className === undefined ? (
+        named
+      ) : (
+        <span className={props.className}>{named}</span>
+      );
+    }
+    subject = { actor };
   }
   return (
     <SessionAgentName
@@ -179,8 +179,9 @@ export function AgentName(props: AgentNameProps): ReactNode {
       oneLine={props.oneLine}
       oneLineTitle={props.oneLineTitle}
       stateWords={props.stateWords}
-      subject={{ actor }}
+      subject={subject}
       unnamedAs={props.unnamedAs}
+      wholeWords={props.wholeWords}
       variant={props}
     />
   );
@@ -334,6 +335,14 @@ export function useAgentText(): AgentText {
   const page = usePageWords();
   return useMemo(() => {
     const label = (ref: AgentRef) => labelText(ref, registry);
+    // `label`'s name, or `unnamedAs` for a session that name leaves named by nothing but its
+    // short address.
+    const named = (actor: Actor, unnamedAs?: string) => {
+      const text = label({ actor });
+      return unnamedAs !== undefined && isSessionActor(actor) && namesNobody(actor.id, text)
+        ? unnamedAs
+        : text;
+    };
     return {
       // Outside `NoTooltips` an author is `label`'s name, with one rule over it: a session
       // nothing names is the one word for it, never its short address, which names nobody
@@ -344,16 +353,9 @@ export function useAgentText(): AgentText {
           ? authorName(actor, registry, page)
           : actor === undefined
             ? ""
-            : isSessionActor(actor) && namesNobody(actor.id, label({ actor }))
-              ? UNNAMED_AGENT
-              : label({ actor }),
+            : named(actor, UNNAMED_AGENT),
       initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
-      label: (actor: Actor, unnamedAs?: string) => {
-        const text = label({ actor });
-        return unnamedAs !== undefined && isSessionActor(actor) && namesNobody(actor.id, text)
-          ? unnamedAs
-          : text;
-      },
+      label: named,
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
       sessionShown: (sessionId: string, storedTitle: string | undefined) =>
         drawnSessionName({ sessionId, storedTitle }, registry, page).name,

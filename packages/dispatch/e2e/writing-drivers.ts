@@ -25,6 +25,7 @@ import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
+import { marginSection } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
@@ -222,9 +223,8 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // (`doc/ApprovalChip.tsx`). The card in the body answers an open request with two
       // controls of its own and no dialog (`ask-body/AskBody.tsx`'s `approvalActions`), so the
       // reason box is reached through the group's control.
-      const sidebar = await openIssueDetails(page);
-      await sidebar
-        .locator('[data-sidebar-group="Review"]')
+      await openIssueDetails(page);
+      await marginSection(page, "Review")
         .getByRole("button", { exact: true, name: "Request changes" })
         .click();
       const dialog = page.getByRole("dialog", { name: "Request changes" });

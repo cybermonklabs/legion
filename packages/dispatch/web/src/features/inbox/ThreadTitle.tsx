@@ -138,13 +138,20 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {thread.unread ? (
-        <span
-          aria-label="Unread"
-          className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-          role="img"
-        />
-      ) : null}
+      {thread.unread ? <UnreadMark /> : null}
     </>
+  );
+}
+
+/** The blue dot that says a thread, or a reply in it, holds what the reader has not read: the
+ *  design's one unread mark. It is an image with its own name, so a reader who cannot see it is
+ *  told just the same. */
+export function UnreadMark(): ReactNode {
+  return (
+    <span
+      aria-label="Unread"
+      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+      role="img"
+    />
   );
 }

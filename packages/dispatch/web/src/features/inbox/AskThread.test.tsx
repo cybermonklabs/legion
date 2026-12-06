@@ -1,11 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { recordCommits } from "../../__tests__/commits";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { api } from "../../api/client";
@@ -15,6 +16,7 @@ import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../
 import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { setReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -390,5 +392,69 @@ test("a reply's run of pictures stands each under the last, and in rows where th
       view.unmount();
       client.clear();
     }
+  }
+});
+
+/** The thread's Reply as the commit drew it: held (`aria-disabled`) or free, and its label. */
+function drawnReply(): string {
+  const button = [...document.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === "Reply" || candidate.textContent === "Replying…"
+  );
+  if (button === undefined) return "(no Reply)";
+  return `${button.getAttribute("aria-disabled") === "true" ? "held" : "free"} ${button.textContent}`;
+}
+
+// Reply is held while its send is out and through the commit after its answer
+// (`useHeldThroughAnswer`), so the button the reader pressed takes no second press in the commit
+// that draws the landing. The draft gains words while the send is out, as a picture's upload
+// landing then adds its reference, so the landing leaves the box with words in it and Reply has
+// no empty draft to refuse: the hold alone keeps it held in that commit.
+test("Reply stays held in the commit after its send lands", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<Comment>();
+  const createReply: CreateReply = () => answer.promise;
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const commits = recordCommits<null>(drawnReply);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <commits.Recorded host={null}>
+          <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
+        </commits.Recorded>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(view.getByRole("textbox", { name: "Reply" }));
+    await user.paste("Worth a second look.");
+    const button = view.getByRole("button", { name: "Reply" });
+    const fromPress = commits.markAt(button, "click");
+    await user.click(button);
+    await waitFor(() => expect(drawnReply()).toBe("held Replying…"));
+    act(() =>
+      setReplyDraft(answeredAsk.id, (current) => ({
+        ...current,
+        text: `${current.text} See the attached log.`,
+      }))
+    );
+    await act(async () => {
+      answer.resolve({ ...reply, body: "Worth a second look.", id: "reply-held" });
+      await answer.promise;
+    });
+    await waitFor(() => expect(drawnReply()).toBe("free Reply"));
+
+    const changes = fromPress()
+      .map(({ drawn }) => drawn)
+      .filter((drawn, at, all) => at === 0 || all[at - 1] !== drawn);
+    expect(changes.slice(changes.lastIndexOf("held Replying…"))).toEqual([
+      "held Replying…",
+      "held Reply",
+      "free Reply",
+    ]);
+  } finally {
+    view.unmount();
   }
 });

@@ -38,7 +38,7 @@ import { settledState } from "./settled";
  * The DOM a row reads, all of it inside the sidebar (`[data-issue-sidebar]`), which holds every
  * property the Details panel held (the design's Part 2, 11.2). Its History group draws the three
  * newest events and "Show the history"; the whole list below is what that control, or an address
- * of the history, draws in their place (`openHistory` of `e2e/issue-page.ts`):
+ * of the history, draws in their place (`showWholeHistory` of `e2e/issue-page.ts`):
  *
  * - **The history** `[data-testid="issue-history"]`, a `section` named "History"
  *   (`IssueHistory.tsx`). Each day is `[data-history-day="<YYYY-MM-DD>"]`, drawn open under its

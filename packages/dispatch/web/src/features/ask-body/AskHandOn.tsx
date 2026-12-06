@@ -39,6 +39,17 @@ import { authored, ownWords, type TextMarks } from "./ask-text";
  *  nobody. */
 const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
 
+/** What the hand-on is drawn from: the ask, who holds its issue, and the card's form. */
+interface HandOnProps {
+  ask: Ask;
+  assignee: string | null;
+  /** The ask card's form of the line, above. */
+  framed?: boolean;
+  marks?: TextMarks;
+  /** In the card's form, "Waiting on ‹agent›" where an agent holds the turn. */
+  waitingOnAgent?: ReactNode;
+}
+
 /**
  * Who an open ask waits on, and the one control that hands it to somebody else. It sits in the
  * card rather than in the Inbox, so every surface that draws an open ask has it: the Inbox row
@@ -96,66 +107,18 @@ const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
  * stands first in words (`waitingOnAgent`) and the trigger reads "Asked of you" or
  * "Asked of ‹login›"; asked of nobody, "Waiting on a person" stands before "Asked of nobody".
  */
-export function AskHandOn({
-  ask,
-  assignee,
-  framed = false,
-  marks,
-  waitingOnAgent,
-}: {
-  ask: Ask;
-  assignee: string | null;
-  /** The ask card's form of the line, above. */
-  framed?: boolean;
-  marks?: TextMarks;
-  /** In the card's form, "Waiting on ‹agent›" where an agent holds the turn. */
-  waitingOnAgent?: ReactNode;
-}): ReactNode {
+export function AskHandOn(props: HandOnProps): ReactNode {
   const writes = useContext(AskHandOnWritesContext);
   return writes === undefined ? (
-    <OwnAskHandOn
-      ask={ask}
-      assignee={assignee}
-      framed={framed}
-      marks={marks}
-      waitingOnAgent={waitingOnAgent}
-    />
+    <OwnAskHandOn {...props} />
   ) : (
-    <HandOnControl
-      ask={ask}
-      assignee={assignee}
-      framed={framed}
-      marks={marks}
-      waitingOnAgent={waitingOnAgent}
-      write={writes.of(ask)}
-    />
+    <HandOnControl {...props} write={writes.of(props.ask)} />
   );
 }
 
 /** The hand-on of a card drawn outside an Inbox, as the card's own write (`useAskHandOn`). */
-function OwnAskHandOn({
-  ask,
-  assignee,
-  framed,
-  marks,
-  waitingOnAgent,
-}: {
-  ask: Ask;
-  assignee: string | null;
-  framed: boolean;
-  marks: TextMarks | undefined;
-  waitingOnAgent: ReactNode;
-}): ReactNode {
-  return (
-    <HandOnControl
-      ask={ask}
-      assignee={assignee}
-      framed={framed}
-      marks={marks}
-      waitingOnAgent={waitingOnAgent}
-      write={useAskHandOn(ask)}
-    />
-  );
+function OwnAskHandOn(props: HandOnProps): ReactNode {
+  return <HandOnControl {...props} write={useAskHandOn(props.ask)} />;
 }
 
 /** The badge, the list it opens and the refusal under them, drawn from `write`: the Inbox's
@@ -163,18 +126,11 @@ function OwnAskHandOn({
 function HandOnControl({
   ask,
   assignee,
-  framed,
+  framed = false,
   marks,
   waitingOnAgent,
   write,
-}: {
-  ask: Ask;
-  assignee: string | null;
-  framed: boolean;
-  marks: TextMarks | undefined;
-  waitingOnAgent: ReactNode;
-  write: AskHandOnWrite;
-}): ReactNode {
+}: HandOnProps & { write: AskHandOnWrite }): ReactNode {
   // Who reads the card, which the card's form names "you": read once for the session, as the
   // shell reads it before any page draws.
   const viewer = useQuery({ ...whoAmIQuery(), enabled: framed }).data?.login;

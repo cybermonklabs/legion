@@ -52,17 +52,74 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
 }
 
 /**
+ * The landing a key or a pick owes a row it opens: held until the commit that has the row open
+ * (`openId`) and drawn under `root`, then done once (`find`). A decision block or an approval
+ * draws a skeleton first, so the landing waits for the first commit or DOM change that draws
+ * what it names. A reader who has put the focus somewhere of their own meanwhile keeps it there,
+ * and a row opened over the one the landing waits for drops it. The returned function holds a
+ * landing for the row `id`; its caller opens the row after it.
+ */
+export function usePendingLanding<T>({
+  find,
+  openId,
+  rootRef,
+}: {
+  /** What the landing does once `root` draws what `want` names, or null while it does not. */
+  find: (
+    root: HTMLElement,
+    want: { readonly id: string; readonly target: T }
+  ) => (() => void) | null;
+  /** The row open this commit. */
+  openId: string | undefined;
+  /** Where what the landing names is looked up. */
+  rootRef: RefObject<HTMLElement | null>;
+}): (id: string, target: T) => void {
+  const pending = useRef<{ id: string; target: T } | null>(null);
+  useLayoutEffect(() => {
+    const want = pending.current;
+    const root = rootRef.current;
+    if (want === null) return;
+    if (want.id !== openId) {
+      pending.current = null;
+      return;
+    }
+    if (root === null) return;
+    const land = (): boolean => {
+      const active = document.activeElement;
+      if (
+        active !== null &&
+        active !== document.body &&
+        closestMatching(active, ROW_SELECTOR) === null
+      ) {
+        pending.current = null;
+        return true;
+      }
+      const act = find(root, want);
+      if (act === null) return false;
+      pending.current = null;
+      act();
+      return true;
+    };
+    if (land()) return;
+    const observer = new MutationObserver(() => {
+      if (land()) observer.disconnect();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
+  return (id, target) => {
+    pending.current = { id, target };
+  };
+}
+
+/**
  * Below the split width, the reader's pick of a row by key or click: opens the row's reading view
- * (`open`) and, once it has drawn, takes the reader to `target` in it. The pick hid the row they
- * picked with the list, so the view takes the focus: its scroller by default, the focus stop `l`
- * moves to beside the list, where the next Enter reaches the answer box. A decision block or an
- * approval draws a skeleton first, so the reader lands in the first commit or DOM change that
- * draws the target, and never on the view's Back in its place, whose own Enter closes the view.
- * A reader who has put the focus somewhere of their own meanwhile keeps it there, and
- * a selection that moves to another row first drops the landing. Beside the list (`columns`) a
- * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight (a
- * phone's More holds the head's Snooze and Copy reference) is reached through `reach`, which
- * shows it before the landing acts on it.
+ * (`open`) and, once it has drawn, takes the reader to `target` in it (`usePendingLanding`). The
+ * pick hid the row they picked with the list, so the view takes the focus: its scroller by
+ * default, the focus stop `l` moves to beside the list, where the next Enter reaches the answer
+ * box, and never the view's Back, whose own Enter closes the view. Beside the list (`columns`) a
+ * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight is
+ * reached through `reach`, which shows it before the landing acts on it.
  */
 export function useReadingViewLanding({
   columns,
@@ -81,42 +138,19 @@ export function useReadingViewLanding({
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
-  const pending = useRef<{ id: string; target: ReadingViewTarget } | null>(null);
-  useLayoutEffect(() => {
-    const want = pending.current;
-    const view = viewRef.current;
-    if (want === null) return;
-    if (want.id !== openId) {
-      pending.current = null;
-      return;
-    }
-    if (view === null) return;
-    const land = (): boolean => {
-      const active = document.activeElement;
-      if (
-        active !== null &&
-        active !== document.body &&
-        closestMatching(active, ROW_SELECTOR) === null
-      ) {
-        pending.current = null;
-        return true;
-      }
+  const hold = usePendingLanding<ReadingViewTarget>({
+    find: (view, want) => {
       const landing = landingIn(view, want.id, want.target);
-      if (landing === null) return false;
-      pending.current = null;
-      if ("press" in landing) reach(landing.press, (control) => control.click());
-      else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
-      return true;
-    };
-    if (land()) return;
-    const observer = new MutationObserver(() => {
-      if (land()) observer.disconnect();
-    });
-    observer.observe(view, { childList: true, subtree: true });
-    return () => observer.disconnect();
+      if (landing === null) return null;
+      return "press" in landing
+        ? () => reach(landing.press, (control) => control.click())
+        : () => reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+    },
+    openId,
+    rootRef: viewRef,
   });
   return (id, target = READING_VIEW_SCROLLER) => {
-    if (!columns) pending.current = { id, target };
+    if (!columns) hold(id, target);
     open(id);
   };
 }

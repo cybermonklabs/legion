@@ -3,16 +3,15 @@ import type { Page } from "@playwright/test";
 /**
  * Where a reader is in the issue's history, and how a test moves them.
  *
- * The history is drawn in Details, which scrolls in a box of its own
- * at every width (`features/margin/MarginSheet.tsx`'s drawer box, `overflow-y-auto`), and in the
- * page's own column wherever no drawer holds the panel. So where the reader is is that box's
- * scroll, and scrolling the window instead moves the history not at all. The box is the nearest
- * ancestor of the history whose `overflow-y` is `auto` or `scroll` and whose content is taller
- * than it, searched up to the root, or the window where there is none. The page's own search
- * (`scrollingAncestor` in `features/issue-page/scroll-box.ts`, by which the history's
- * `ViewportAnchor` and Details' landing hold find the box they keep a place in) differs: it
- * takes the nearest such box whether or not its content is taller than it, and stops below
- * `body`. The two find the same box where that nearest box below `body` has content to scroll.
+ * The history is the sidebar's History group, drawn in the page's flow at every width (the
+ * design's 11.2), so where the reader is is the page's own scroll wherever no box of its own
+ * scrolls the history. The box is the nearest ancestor of the history whose `overflow-y` is
+ * `auto` or `scroll` and whose content is taller than it, searched up to the root, or the page
+ * itself where there is none. The page's own search (`scrollingAncestor` in
+ * `features/issue-page/scroll-box.ts`, by which the history's `ViewportAnchor` and the sidebar's
+ * landing hold find the box they keep a place in) differs: it takes the nearest such box whether
+ * or not its content is taller than it, and stops below `body`. The two find the same box where
+ * that nearest box below `body` has content to scroll.
  */
 const FIND_SCROLLPORT = `(() => {
   const history = document.querySelector('[data-testid="issue-history"]');

@@ -3,6 +3,7 @@
  * Inbox selection, and the server-rendered records behind each post surface. */
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { issuePagePhone } from "./issue-page";
 import {
   POST_TABLE,
   SPEC_TABLE_PLACE,
@@ -103,7 +104,7 @@ async function openSpecTables(page: Page, key: string): Promise<Locator> {
 
 async function openCommentTable(page: Page, key: string, id: string): Promise<Locator> {
   await page.goto(`/issues/${key}/conversation`);
-  if (!hasReadingPane(page)) {
+  if (issuePagePhone(page)) {
     const comment = conversationTurn(page, "comment", id);
     await comment.getByRole("button", { name: "Expand thread" }).click();
     return page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE);

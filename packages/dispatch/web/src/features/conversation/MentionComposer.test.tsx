@@ -5111,16 +5111,12 @@ const CARD_REPLY = {
  *  no post. */
 function CardReplyBox({
   card = true,
-  controlClassName,
   field,
   inline = true,
-  standing = inline,
 }: {
   card?: boolean;
-  controlClassName?: string;
   field?: string;
   inline?: boolean;
-  standing?: boolean;
 }): ReactNode {
   const [queryClient] = useState(
     () =>
@@ -5133,7 +5129,9 @@ function CardReplyBox({
       <QueryClientProvider client={queryClient}>
         <MentionComposer
           box="inbox-thread-reply"
-          cardReply={card ? { ...CARD_REPLY, controlClassName, field } : undefined}
+          cardReply={
+            card ? (field === undefined ? CARD_REPLY : { ...CARD_REPLY, field }) : undefined
+          }
           inline={inline}
           kind="comment"
           mutationKey={["thread-reply", "comment-9"]}
@@ -5145,7 +5143,7 @@ function CardReplyBox({
               ? { actor: plannerAuthor, excerpt: "", id: "comment-9", parentKind: "comment" }
               : null
           }
-          standing={standing}
+          standing={inline}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -5321,35 +5319,3 @@ test("in the card's reply look a host that names no field keeps the composer's o
     root.unmount();
   }
 });
-
-for (const controlClassName of [undefined, "ds-control h-7 pointer-coarse:h-9 text-sm"]) {
-  test(`the card reply look ${controlClassName === undefined ? "keeps the composer's own small controls by default" : "uses the host's box for Cancel reply, Retry and Discard draft"}`, async () => {
-    const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
-    const user = userEvent.setup();
-    const view = render(<CardReplyBox controlClassName={controlClassName} standing={false} />);
-    try {
-      const cancel = screen.getByRole("button", { name: "Cancel reply" });
-      if (controlClassName === undefined) {
-        expect(cancel).toHaveClass("min-h-11", "md:min-h-8", "text-lg");
-      } else {
-        expect(cancel).toHaveClass("ds-control", "h-7", "pointer-coarse:h-9", "text-sm");
-        expect(cancel).not.toHaveClass("min-h-11", "md:min-h-8", "text-lg");
-      }
-      await user.type(screen.getByRole("textbox", { name: "Reply" }), "Ship it.");
-      await user.click(sendOf(view.container));
-      const retry = await screen.findByRole("button", { name: "Retry" });
-      const discard = screen.getByRole("button", { name: "Discard draft" });
-      for (const control of [retry, discard]) {
-        expect(control).toHaveClass("font-medium", "underline");
-        if (controlClassName === undefined) {
-          expect(control).not.toHaveClass("ds-control");
-        } else {
-          expect(control).toHaveClass("ds-control", "h-7", "pointer-coarse:h-9", "text-sm");
-        }
-      }
-    } finally {
-      view.unmount();
-      createComment.mockRestore();
-    }
-  });
-}

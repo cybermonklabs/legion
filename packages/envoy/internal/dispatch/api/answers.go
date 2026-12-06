@@ -102,9 +102,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       i.priority, `+refs.IssuePriorityColumns+`, a.urgency, `+askedOfPersonExpression+`, a.block_id,
 		       count(*) over () as total
 		from mine m
-		join asks a on a.id = m.ask_id::uuid
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id`+ownerProjectJoin+`
+		join asks a on a.id = m.ask_id::uuid`+askedOfPersonJoins+`
 		`+refs.IssuePriorityJoin+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
@@ -126,7 +124,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var replyEditedAt, replyDeletedAt *time.Time
 		var replyDeletedBy []byte
 		var issueKey, issueTitle, project, slug, name *string
-		var urgency, waitingOn *string
+		var waitingOn *string
 		var total int64
 		if err := rows.Scan(
 			&row.At,
@@ -154,7 +152,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&row.Priority,
 			&row.ResolvedPriority,
 			&row.PriorityFrom,
-			&urgency,
+			&row.Urgency,
 			&waitingOn,
 			&row.BlockID,
 			&total,
@@ -162,12 +160,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			return model.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
 		row.EditedAt = timestampPtr(editedAt)
-		if urgency != nil {
-			row.Urgency = *urgency
-		}
-		if waitingOn != nil {
-			row.WaitingOnPerson = *waitingOn
-		}
+		row.WaitingOnPerson = deref(waitingOn)
 		if issueKey != nil {
 			row.Owner.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
 		} else {

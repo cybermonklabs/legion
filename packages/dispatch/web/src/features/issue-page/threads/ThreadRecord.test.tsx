@@ -533,12 +533,7 @@ describe("the boxes and the send (R9, R11)", () => {
       expect(send, "Reply is live beside the refusal").toHaveAttribute("aria-disabled", "true");
       await user.click(send);
       expect(create).toHaveBeenCalledTimes(1);
-      const retry = within(foot()).getByRole("button", { name: CONTROL_LABELS.retry });
-      const discard = within(foot()).getByRole("button", { name: "Discard draft" });
-      for (const control of [retry, discard]) {
-        expect(control).toHaveClass("ds-control", "h-7", "pointer-coarse:h-9", "text-sm");
-      }
-      await user.click(retry);
+      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
       expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
     } finally {

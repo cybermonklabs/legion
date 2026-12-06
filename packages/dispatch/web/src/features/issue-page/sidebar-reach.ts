@@ -1,8 +1,6 @@
 import { placeInView } from "../doc/readers-place";
+import { ISSUE_SIDEBAR_SELECTOR, sidebarRowSelector } from "../issue/IssueSidebar";
 import { firstUsableControlIn } from "./usable-control";
-
-/** The box the sidebar's groups stand in (`issue/IssueSidebar.tsx`). */
-const SIDEBAR = "[data-issue-sidebar]";
 
 /** The control that opens the folded sidebar, where the page folds it to one line of its group
  *  names (from 761 to 1279 px, `SidebarFold`). */
@@ -29,7 +27,9 @@ export function openSidebarRow(label: string): void {
   openSidebarFold();
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(`${SIDEBAR} [data-sidebar-row="${label}"]`);
+      const row = document.querySelector<HTMLElement>(
+        `${ISSUE_SIDEBAR_SELECTOR} ${sidebarRowSelector(label)}`
+      );
       if (row === null) return;
       placeInView(row, { block: "nearest" });
       firstUsableControlIn(row)?.click();

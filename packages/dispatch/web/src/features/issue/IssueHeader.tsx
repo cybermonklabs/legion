@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useCallback, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -15,13 +15,7 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import type { Artifact, IssueDetails, UserIssueState, UserState } from "../../api/types";
 import {
   ChevronDownIcon,
   CloseIssueIcon,
@@ -33,6 +27,7 @@ import { heldPress } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -40,7 +35,6 @@ import {
   borderStrongHover,
   dsOrangeText,
   focusBorder,
-  surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
@@ -48,30 +42,24 @@ import {
   borderDefault,
   borderTransparent,
   dangerText,
-  focusVisibleRing,
   secondaryButtonDisabledText,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { useWaitingItems } from "../dashboard/useWaitingItems";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import {
-  type IssueStatus,
-  issueStatuses,
-  openIssueStatuses,
-  statusLabel,
-} from "../project/board-model";
+import { EDIT_TITLE_CONTROL } from "../issue-page/IssueTitleRow";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { useAgentText } from "../refs/AgentName";
-import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
+import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { HeaderPullRequest } from "./HeaderPullRequest";
 import { HeaderTree } from "./HeaderTree";
 import { IssueHeaderMenu } from "./IssueHeaderMenu";
-import { SidebarRefusals } from "./IssueSidebar";
-import { IssueSidebarGroups } from "./IssueSidebarGroups";
+import { SidebarRefusals, useRowRefusals } from "./IssueSidebar";
+import { IssueSidebarGroups, PARENT_ERROR_ID } from "./IssueSidebarGroups";
 import { PriorityEditor } from "./PriorityControl";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
@@ -81,11 +69,11 @@ import {
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "./RouteReach";
-import { StatusIcon } from "./StatusIcon";
 import { SubscribedAgents } from "./SubscribedAgents";
-import { useIssueBlockedBy } from "./useIssueBlockedBy";
+import { useSidebarBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { useWhoseTurn } from "./useWhoseTurn";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
@@ -113,11 +101,6 @@ function statusPickOnly(input: IssueUpdateInput | undefined): boolean {
 function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
   const field = Object.keys(input)[0] ?? "field";
   return input.status === undefined ? `${key}: ${field} saved` : `${key} set to ${input.status}`;
-}
-
-/** A GitHub pull request link's number, read from its address (`/pull/<n>`), or 0. */
-function _pullNumber(link: ExternalLink): number {
-  return Number(link.url.match(/\/pull\/(\d+)/)?.[1] ?? 0);
 }
 
 /**
@@ -172,28 +155,15 @@ export function IssueHeader({
   // The issues this one waits on, which the sidebar's Blocked by row edits (root R13, "nothing
   // becomes read-only"): its draft and its write are held here with the other editors', so the
   // row keeps what the reader typed and the refusal that landed while the sidebar was folded.
-  const [blockedByEditing, setBlockedByEditing] = useState(false);
-  const [blockedByDraft, setBlockedByDraft] = useState("");
-  const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
-  /** What each row of the sidebar holds that Dispatch refused, by that row's label: said under
-   *  the state line below while the sidebar is folded out of sight, since a write refused there
-   *  would otherwise roll back with no word anywhere. */
-  const [refusals, setRefusals] = useState<Readonly<Record<string, string>>>({});
-  const reportRefusal = useCallback((label: string, refusal: string | null) => {
-    setRefusals((current) => {
-      if ((current[label] ?? null) === refusal) return current;
-      const { [label]: _gone, ...rest } = current;
-      return refusal === null ? rest : { ...rest, [label]: refusal };
-    });
-  }, []);
-  // In the order the rows reported them, which is the order the sidebar draws them.
-  const refusedRows = Object.entries(refusals);
+  const blockedBy = useSidebarBlockedBy(issue.key);
+  // What each row of the sidebar holds that Dispatch refused, by that row's label: said under
+  // the state line below while the sidebar is folded out of sight.
+  const sidebarRefusals = useRowRefusals();
   /** The route a save landed with when Dispatch kept no answer for it, and the issue's sequence
    *  then, until the issue is read again (`onSuccess`): the route's warnings would otherwise
    *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [_referencesOpen, _setReferencesOpen] = useState(false);
   const agentText = useAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
@@ -342,24 +312,19 @@ export function IssueHeader({
   // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
   // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
-  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  // The detail carries waiting_on on every open ask; a response without it cannot say whose
-  // turn it is, so the indicator stays off rather than shown wrong.
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const waitingOnAgents = openAsks.length - waitingOnHuman(openAsks).length;
   // What waits on the reader is the Dashboard's items - the open questions, the approval items,
   // the review decisions waiting on them and the unread threads
   // (`dashboard/useWaitingItems.ts`) - which is the new page's count and the approved one (the
   // design's 11.1 row 6; its section 5 recorded that the two pages counted this differently,
   // today's from the open asks waiting on a person alone). Both pages write it the same way
   // now, "Waiting on you · N", with the design language's middle dot where brackets stood.
-  const waitingOnYou = useWaitingItems(issue.key).items.length;
+  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue);
   const whoseTurn =
     waitingOnYou > 0
       ? `Waiting on you · ${waitingOnYou}`
-      : openAsks.length === 0 || !knowsWhoseTurn || waitingOnAgents === 0
-        ? null
-        : `Waiting on agents · ${waitingOnAgents}`;
+      : agentsTurn > 0
+        ? `Waiting on agents · ${agentsTurn}`
+        : null;
   const pinGuard = useSubmitGuard();
   const updateState = useKeyedWrite({
     // A read of the state asked while the pin is out could be answered before Dispatch takes it,
@@ -425,9 +390,11 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
-  const _issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  const _referencesPanelId = useId();
   const titleId = useId();
+  // The pull request is drawn once, where the width puts it (the design's 11.1, "Order"): in the
+  // state line from 761 px up, and under the title at 760 px and below, as the new page's header
+  // places it (`issue-page/IssueHeader.tsx`).
+  const narrow = useMediaQuery(HEADER_SCROLLS_QUERY);
   const pullRequestNode = <HeaderPullRequest issue={issue} />;
   const quietRouteMarkers =
     routeSaving || routeAwaitsRead ? null : (
@@ -448,7 +415,6 @@ export function IssueHeader({
         ) : null}
       </>
     );
-  const _quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
   // The sidebar (the design's Part 2, 11.2): every property Details held, in the groups both
   // issue pages draw (`IssueSidebarGroups`). The page places it (`IssuePage`): in the margin's
   // column above Comments and Pinned on a desktop, beside the body while that margin is
@@ -457,15 +423,9 @@ export function IssueHeader({
   // header's one write of the issue. Today's page keeps Referenced by in About; the new page
   // has the foot of its own page for it (the design's 11.4).
   const sidebarContent = (
-    <SidebarRefusals.Provider value={reportRefusal}>
+    <SidebarRefusals.Provider value={sidebarRefusals.report}>
       <IssueSidebarGroups
-        blockedBy={{
-          draft: blockedByDraft,
-          editing: blockedByEditing,
-          onDraft: setBlockedByDraft,
-          onEditing: setBlockedByEditing,
-          write: blockedByWrite,
-        }}
+        blockedBy={blockedBy}
         claim={{ release: () => releaseClaim.mutate(), releasing: releaseClaim.isPending }}
         documentArtifact={documentArtifact}
         drafts={drafts}
@@ -647,7 +607,7 @@ export function IssueHeader({
                 <button
                   aria-describedby={titleId}
                   aria-label="Edit title"
-                  className={`ds-control absolute! top-0 left-0 h-7 w-7 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`}
+                  className={EDIT_TITLE_CONTROL}
                   onClick={() => setEditingTitle(true)}
                   type="button"
                 />
@@ -669,11 +629,11 @@ export function IssueHeader({
             // design's Part 5, 21.2 rule 3; the triage's item 28). The pick is the shared list
             // (`MultiSelect`, #3729), whose trigger carries the status it shows
             // (`STATUS_TRIGGER_ATTRIBUTE`), which the page's `s` and Escape find it by. The
-            // mark speaks the word itself (`StatusIcon`'s `aria-label`), so the trigger's name
+            // mark speaks the word itself (`StatusGlyph`'s `aria-label`), so the trigger's name
             // reads "Status In progress" and a screen reader says the status once.
             className="inline-flex shrink-0"
             data-header-status={shownStatus}
-            title={statusLabel(shownStatus as IssueStatus)}
+            title={statusText(shownStatus)}
           >
             <MultiSelect
               ariaDisabled={statusHeld}
@@ -687,7 +647,7 @@ export function IssueHeader({
                 if (!statusHeld && picked !== shownStatus) requestStatus(picked);
               }}
               open={statusOpen}
-              optionLabel={(status) => statusLabel(status as IssueStatus)}
+              optionLabel={statusText}
               options={selectableStatuses}
               searchLabel="Search statuses"
               triggerClassName={dsGhostTrigger}
@@ -697,7 +657,7 @@ export function IssueHeader({
                   of its own, which lays them out inline, so a squeezed head wrapped the mark
                   and the chevron onto lines of their own. */}
               <span className="inline-flex items-center gap-1">
-                <StatusIcon status={shownStatus} />
+                <StatusGlyph set="chosen" status={shownStatus} />
                 {isClosed ? null : <ChevronDownIcon />}
               </span>
             </MultiSelect>
@@ -708,7 +668,7 @@ export function IssueHeader({
             variant="design"
             write={priorityWrite}
           />
-          <span className="contents max-[760px]:hidden">{pullRequestNode}</span>
+          {narrow ? null : pullRequestNode}
           {/* Whose turn it is: what waits on the reader in the one orange, as a dot and words
               with no fill, and what waits on agents in the quiet grey (the design's Part 5,
               21.2 rule 7, and 22.4 row 9). */}
@@ -729,17 +689,17 @@ export function IssueHeader({
             <UnreachableRouteMarker issue={issue} showRoute />
           )}
         </div>
-        {pullRequestNode === null ? null : (
-          <div className="min-w-0 min-[761px]:hidden">{pullRequestNode}</div>
-        )}
+        {/* The pull request's own line is its flex item here, so an issue with none draws no
+            empty item, which the column's gap would stand beside. */}
+        {narrow ? pullRequestNode : null}
       </div>
       {/* A refusal a sidebar row holds, while that sidebar is folded away: its words under the
           state line, in red, named by its row ("Repository: …"), with no Retry, which nothing
           here can press (the design's Part 2, 11.6). Opened again, the row says it itself. A
           failed read is no refusal and stays in its row. */}
-      {!sidebarFolded || refusedRows.length === 0 ? null : (
+      {!sidebarFolded || sidebarRefusals.rows.length === 0 ? null : (
         <div className="mt-2 min-w-0 space-y-1" data-testid="issue-sidebar-refusals">
-          {refusedRows.map(([label, refusal]) => (
+          {sidebarRefusals.rows.map(([label, refusal]) => (
             <p
               className={`text-sm [overflow-wrap:anywhere] ${dangerText}`}
               key={label}
@@ -807,7 +767,7 @@ export function IssueHeader({
           // The parent's editor stands in the sidebar, which the page may have folded away, so
           // its refusal is said here, named by its field as every refusal of a sidebar row is
           // ("Repository: …", the design's 11.6), with the field's own submit as its Retry.
-          <div id="issue-parent-error">
+          <div id={PARENT_ERROR_ID}>
             <QueryError
               message={`Parent: ${parentError}`}
               onRetry={drafts.retry}

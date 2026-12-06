@@ -44,15 +44,13 @@ declare global {
  *   own (`display: contents`), and in it the band that stays from 761 px up,
  *   `[data-identity-block]`, with `data-condensed` on the header once the page has scrolled more
  *   than 40 px (`IssueHeader.tsx`).
- * - **The properties line** `[data-testid="issue-state-actions"]`: the status
- *   (`select[aria-label="Status"]`), the priority and the assignee (each the shared list's single
- *   pick: a button named `Priority of <key>` or `Assignee of <key>` and then the value it draws,
- *   `priorityTrigger` and `assigneeTrigger`), the
- *   children's progress `[data-testid="issue-progress-children"]` and
- *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
- *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
- *   `[data-testid="issue-header-labels"] > [data-header-label]` and their count
- *   `[data-testid="issue-labels-left"]` (`IssuePropertiesRow.tsx`).
+ * - **The properties line** `[data-testid="issue-state-actions"]`: the status (the shared list's
+ *   single pick inside `[data-header-status]`, whose trigger is the button there), the priority
+ *   (the same pick: a button named `Priority of <key>` and then the value it draws,
+ *   `priorityTrigger`), the children's progress `[data-testid="issue-progress-children"]` and
+ *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]` and
+ *   the route's marker `[data-testid="issue-route-unreachable"]` (`IssuePropertiesRow.tsx`). The
+ *   assignee and the labels stand in the sidebar (the design's Part 2, 11.7).
  */
 
 /** The desktop the rows read at 1440 px. */
@@ -214,16 +212,6 @@ export async function expectHeaderDrawn(page: Page): Promise<void> {
   await expect(propertiesLine(page), "the new page draws no properties line").toBeVisible();
 }
 
-/** The labels the header's line draws, in order: the chips that fit whole. */
-export function headerLabels(page: Page): Locator {
-  return issueHeader(page).locator('[data-testid="issue-header-labels"] > [data-header-label]');
-}
-
-/** The count that ends the line with the labels left over, which opens Details at Labels. */
-export function labelsLeft(page: Page): Locator {
-  return issueHeader(page).getByTestId("issue-labels-left");
-}
-
 /** How many times `scope` draws `words`, read in its drawn text (`innerText`) with each run of
  *  white space one space, and counted only where the words stand whole, so a key such as
  *  `HDR-2` is not found inside `HDR-20`. A name a control carries for assistive technology is
@@ -275,56 +263,6 @@ export function lineOrder(page: Page, parts: readonly LinePart[]): Promise<strin
   }, parts);
 }
 
-/** The longest label Dispatch takes, 40 UTF-16 units (`maxIssueLabel16`,
- *  `packages/envoy/internal/dispatch/api/issue_queries.go`): wider than what the header's line
- *  at 1440 px leaves beside the labels it draws of the twenty, count or no count, so drawn after
- *  them it is the one label left out. */
-export const LONGEST_LABEL = "the-longest-label-the-header-never-holds";
-
-/**
- * A label whose chip just fits the room the properties line leaves after its last label chip,
- * read on a line that draws no count: at least `under` px narrower than that room, and less than
- * one letter more than that, so drawn after those chips it fits while no count is drawn, and not
- * once a count and its gap take their room out of the line. A copy of the last chip, laid out
- * unseen, takes the label's words one letter more at a time, and the label is the longest that
- * still fits; a room that holds all of its words, or not one letter, throws.
- */
-export async function labelFillingTheRoom(page: Page, under: number): Promise<string> {
-  // The one caller waits for the labels drawn and no count first, so the line has settled; an
-  // error only throws.
-  const filled = await propertiesLine(page).evaluate((line, under) => {
-    const box = line.querySelector('[data-testid="issue-header-labels"]');
-    const last = [...(box?.querySelectorAll<HTMLElement>("[data-header-label]") ?? [])].at(-1);
-    if (box === null || last === undefined) return { error: "the line draws no label", label: "" };
-    if (line.querySelector('[data-testid="issue-labels-left"]') !== null) {
-      return { error: "the line draws a count", label: "" };
-    }
-    const room =
-      box.getBoundingClientRect().right -
-      last.getBoundingClientRect().right -
-      Number.parseFloat(getComputedStyle(box).columnGap) -
-      under;
-    const probe = last.cloneNode() as HTMLElement;
-    probe.removeAttribute("data-header-label");
-    probe.style.position = "absolute";
-    probe.style.visibility = "hidden";
-    line.append(probe);
-    const words = "the-label-that-fits-only-with-no-count";
-    let label = "";
-    for (const letter of words) {
-      probe.textContent = label + letter;
-      if (probe.getBoundingClientRect().width > room) break;
-      label += letter;
-    }
-    probe.remove();
-    if (label === "") return { error: `${room.toFixed(1)} px holds no label`, label };
-    if (label === words) return { error: `${room.toFixed(1)} px holds all of "${words}"`, label };
-    return { error: null, label };
-  }, under);
-  if (filled.error !== null) throw new Error(`no label fills the line's room: ${filled.error}`);
-  return filled.label;
-}
-
 /** The count of what waits on the reader, or whose turn it is when nothing waits. */
 export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
@@ -340,11 +278,6 @@ export async function issueDecisions(key: string): Promise<IssueDecisions> {
     throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
   }
   return (await response.json()) as IssueDecisions;
-}
-
-/** Details, the drawer over the right of the page. */
-export function details(page: Page): Locator {
-  return page.locator("aside[data-details]");
 }
 
 /** How far below the bottom of the header's actions control its open menu starts, in px:
@@ -378,17 +311,10 @@ export function priorityTrigger(page: Page, key: string): Locator {
   return listTrigger(issueHeader(page), `Priority of ${key}`);
 }
 
-/** The header's assignee: the trigger of the shared list's single pick (`MultiSelect`), named
- *  `Assignee of <key>` and then the person it draws, and drawing that person's words as the
- *  value a reader reads (`listTrigger`). */
-export function assigneeTrigger(page: Page, key: string): Locator {
-  return listTrigger(issueHeader(page), `Assignee of ${key}`);
-}
-
-/** The same pick where the sidebar draws it: the assignee stands in the sidebar's People group
- *  now (the design's Part 2, 11.2), not in the header's properties line, and it is the shared
- *  list's single pick there too (`MultiSelect`), whose trigger draws the person a reader
- *  reads. */
+/** The assignee or another of the sidebar's picks by its trigger's name `label`: the assignee
+ *  stands in the sidebar's People group (the design's Part 2, 11.2), not in the header's
+ *  properties line, and it is the shared list's single pick there (`MultiSelect`), whose trigger
+ *  draws the person a reader reads. */
 export function sidebarBadgeValue(page: Page, label: string): Locator {
   return listTrigger(issueSidebar(page), label);
 }
@@ -547,13 +473,15 @@ export function undersizedTargets(page: Page): Promise<string[]> {
   });
 }
 
-/** The controls the header holds to 24 px tall at every width: the status, the priority's and
- *  the assignee's triggers, the count, Approve (`Approve v3` on a stale approval), Request
- *  changes, the labels' count and the control that copies the key, 24 by 24 px as row one's
- *  other controls are, each as `<name>: <height>` where it is drawn shorter. The two actions are
- *  the buttons whose words are an action's (`ACTION_WORDS`), the patterns the header itself
- *  finds them by. A list's trigger is the button whose `aria-labelledby` names first the hidden
- *  element that holds `Priority of <key>` or `Assignee of <key>` (`MultiSelect`). */
+/** The controls the header holds to 24 px tall at every width: the status's and the priority's
+ *  triggers, the count, Approve (`Approve v3` on a stale approval), Request changes and the
+ *  control that copies the key, 24 by 24 px as row one's other controls are, each as
+ *  `<name>: <height>` where it is drawn shorter. The status's trigger is the button inside
+ *  `[data-header-status]`, the control the page's `s` focuses (`useHeaderKeys.ts`'s
+ *  `STATUS_TRIGGER`). The two actions are the buttons whose words are an action's
+ *  (`ACTION_WORDS`), the patterns the header itself finds them by. The priority's trigger is the
+ *  button whose `aria-labelledby` names first the hidden element that holds `Priority of <key>`
+ *  (`MultiSelect`). */
 export function shortControls(page: Page, key: string): Promise<string[]> {
   const actionWords = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return issueHeader(page).evaluate(
@@ -566,11 +494,9 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
               ?.textContent === name
         ) ?? null;
       const named: [string, Element | null][] = [
-        ["the status", header.querySelector('select[aria-label="Status"]')],
+        ["the status", header.querySelector("[data-header-status] button")],
         ["the priority", trigger(`Priority of ${key}`)],
-        ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
-        ["the labels' count", header.querySelector('[data-testid="issue-labels-left"]')],
         ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
         ...[...header.querySelectorAll("button")]
           .map((button): [string, Element] => [(button.textContent ?? "").trim(), button])
@@ -594,7 +520,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
 
 /** The header as its height limit measures it: from the top of the header to the top of the
  *  view row. */
-interface HeaderReading {
+export interface HeaderReading {
   readonly height: number;
   /** The words of each line drawn between the two, top to bottom. */
   readonly lines: readonly string[];
@@ -616,7 +542,7 @@ interface HeaderReading {
  * box of at most a pixel clips away, or that is invisible or transparent, is not drawn. Null when
  * the page draws no header or no view row.
  */
-function headerReading(page: Page): Promise<HeaderReading | null> {
+export function headerReading(page: Page): Promise<HeaderReading | null> {
   return page.evaluate(() => {
     const root = document.querySelector("[data-issue-page]");
     const header = root?.querySelector("header[data-issue-header]") ?? null;
@@ -763,7 +689,7 @@ export const PULL_REQUEST_AT_390 = { height: 68, lines: 2 } as const;
  * stands around the title and not the title itself, with `PULL_REQUEST_AT_390` besides where the
  * issue draws a pull request under it. No other width has a limit.
  */
-function headerLimit(
+export function headerLimit(
   width: number,
   gatedSteps: number,
   pull: boolean
@@ -902,95 +828,11 @@ export function headerFamilies(page: Page): Promise<string[]> {
   );
 }
 
-/** The header's labels against their count, read off the drawn page: how many chips are drawn
- *  wholly inside the labels' box, each chip the box's edge cuts (`<label>: <its box> in <the
- *  labels' box>`), and the number the count names, 0 where no count is drawn. A chip wholly
- *  outside the box is not drawn. The count is a count of the rest where the chips drawn whole and
- *  its number make every label, and no chip is cut. */
-export interface LabelsAgainstTheCount {
-  readonly cut: readonly string[];
-  readonly left: number;
-  readonly whole: number;
-}
-
-/** Reads `LabelsAgainstTheCount` off the header's properties line `line`, inside the page.
- *  Playwright sends the page a page function's own source and nothing it closes over, so this
- *  closes over nothing, and a page function builds it there from `LABELS_READING`. */
-function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
-  const box = line.querySelector('[data-testid="issue-header-labels"]');
-  if (box === null) throw new Error("the header draws no labels' box");
-  const outer = box.getBoundingClientRect();
-  const edges = (rect: DOMRect) =>
-    `${rect.left.toFixed(1)}-${rect.right.toFixed(1)} x ${rect.top.toFixed(1)}-${rect.bottom.toFixed(1)}`;
-  const cut: string[] = [];
-  let whole = 0;
-  for (const chip of box.querySelectorAll("[data-header-label]")) {
-    const rect = chip.getBoundingClientRect();
-    const inside =
-      rect.left >= outer.left - 0.5 &&
-      rect.right <= outer.right + 0.5 &&
-      rect.top >= outer.top - 0.5 &&
-      rect.bottom <= outer.bottom + 0.5;
-    const outside =
-      rect.right <= outer.left + 0.5 ||
-      rect.left >= outer.right - 0.5 ||
-      rect.bottom <= outer.top + 0.5 ||
-      rect.top >= outer.bottom - 0.5;
-    if (inside) whole += 1;
-    else if (!outside)
-      cut.push(`${(chip.textContent ?? "").trim()}: ${edges(rect)} in ${edges(outer)}`);
-  }
-  const count = line.querySelector('[data-testid="issue-labels-left"]');
-  return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
-}
-
-/** The source of `readLabelsAgainstTheCount`, which a page function turns back into the reading
- *  with `new Function`, as `labelsAgainstTheCount` does. A row whose one page function reads the
- *  line at many widths reads with it too, so the two read a chip the same way. Dispatch sends no
- *  Content-Security-Policy, so the page may build a function from a string. */
-export const LABELS_READING = String(readLabelsAgainstTheCount);
-
-/**
- * Reads `LabelsAgainstTheCount` on the header's properties line. With `narrowBy`, it reads the
- * frame after the line narrows by that many px: in one task, so before any frame is drawn and
- * before the labels are read again on the next one, the line takes an inline `max-width` that
- * much under its width and the chips are then read. The line keeps the inline width; the row
- * takes it off.
- */
-export function labelsAgainstTheCount(
-  page: Page,
-  narrowBy?: number
-): Promise<LabelsAgainstTheCount> {
-  return propertiesLine(page).evaluate(
-    (line, { narrowBy, reading }) => {
-      if (narrowBy !== undefined) {
-        line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
-      }
-      const read = new Function(`return ${reading}`)() as (line: Element) => LabelsAgainstTheCount;
-      return read(line);
-    },
-    { narrowBy, reading: LABELS_READING }
-  );
-}
-
-/** Holds the header's labels' box at the width the chips it draws now fill, rounded up to a
- *  whole pixel, whatever the rest of the line does after: an inline `flex` of that basis that
- *  neither grows nor shrinks. */
-export function holdLabelsAtTheirChips(page: Page): Promise<void> {
-  return propertiesLine(page).evaluate((line) => {
-    const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
-    const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
-    if (box === null || last === undefined) throw new Error("the header draws no label");
-    const width = Math.ceil(last.getBoundingClientRect().right - box.getBoundingClientRect().left);
-    box.style.flex = `0 0 ${width}px`;
-  });
-}
-
 /** Makes the page tall enough to scroll 320 px at a 420 px viewport, and puts it back at its
  *  top. The band reads the window's own scroll (`features/issue-page/identity-block.ts`'s
- *  `whereTheReaderIs(null)`), and a minimum height on the page's own box left the document only
- *  294 px to scroll once this part drew the issue in its frame's column, so the room is made in
- *  the document itself. The spacer is named, and a second call takes the first one away, so a
+ *  `whereTheReaderIs(null)`), and a minimum height on the page's own box leaves the document
+ *  only 294 px to scroll with the issue drawn in its frame's column, so the room is made in the
+ *  document itself. The spacer is named, and a second call takes the first one away, so a
  *  row that opens the page again at another width makes the same room rather than twice it. */
 export async function makeThePageScroll(page: Page): Promise<void> {
   await page.evaluate(() => {

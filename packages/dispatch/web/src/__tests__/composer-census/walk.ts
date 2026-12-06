@@ -86,12 +86,15 @@ interface Walk {
 /** How many steps a walk follows from where it started: each slot followed into the component it
  *  is handed to, each registered function or render prop followed into the function a caller
  *  wrote for it, and each helper, local or parameter followed to where it is drawn, is one step.
- *  A place more steps away is unread, so the census fails closed there. Eight: the Inbox's thread
+ *  A place more steps away is unread, so the census fails closed there. Nine: the Inbox's thread
  *  column draws its document inside the ask's card (`inbox/ThreadPane.tsx` hands `DocumentPane`
  *  the card its host draws around it, which hands the document on to `AskBody`, and the card
- *  hands the box the reader answers in to the thread), which is eight steps from the margin
- *  composer of that document up to the routes. */
-const MAX_DEPTH = 8;
+ *  hands the box the reader answers in to the thread). From a comment thread that column draws
+ *  in its document's slot (`ThreadPane`'s `anchoredThread`), the walk steps through
+ *  `ThreadDocumentBody`, `DocumentPane` and its opened document into the card a host draws
+ *  around it (`ReadingPane`'s `DecisionBody`), then through `AskCard`'s props to
+ *  `AskCardContent`, the body's `documentPanel`, and the body's `held` and `rest`: nine steps. */
+const MAX_DEPTH = 9;
 
 export function containsReturn(node: ts.Node): boolean {
   let found = false;
@@ -450,20 +453,46 @@ function followRegistered(walk: Walk, hook: string, index: number, depth: number
       unreadAt(walk, call, `${name}(…) is called in no component the census reads`);
     }
     for (const owner of owners) {
-      const fn = registeredFunction(call.arguments[0], owner);
-      const uses = fn === undefined ? [] : paramUses(fn, index, owner);
-      if (fn === undefined || uses.length === 0) {
-        const why =
-          fn === undefined
-            ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
-            : "registers a function that draws what it is handed nowhere the census can see";
-        unreadAt(walk, call, `${name}(…) ${why}, so the call drawing what it registers is unread`);
-        continue;
-      }
-      walk.receivers.add(owner.id);
-      for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
+      followInto(
+        walk,
+        call,
+        call.arguments[0],
+        owner,
+        index,
+        depth,
+        "registers a function that draws what it is handed nowhere the census can see",
+        (why) => `${name}(…) ${why}, so the call drawing what it registers is unread`
+      );
     }
   }
+}
+
+/** Follows the function `candidate` that `owner` hands on (`registeredFunction`): from each place
+ *  it draws its argument `index`, the walk goes on as from where it stands. Where the census
+ *  reads no such function, or one that draws the argument nowhere it can see (`undrawn`), the
+ *  walk records `at` as unread, in the words `unread` makes of why. */
+function followInto(
+  walk: Walk,
+  at: ts.Node,
+  candidate: ts.Expression | undefined,
+  owner: Comp,
+  index: number,
+  depth: number,
+  undrawn: string,
+  unread: (why: string) => string
+): void {
+  const fn = registeredFunction(candidate, owner);
+  const uses = fn === undefined ? [] : paramUses(fn, index, owner);
+  if (fn === undefined || uses.length === 0) {
+    const why =
+      fn === undefined
+        ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
+        : undrawn;
+    unreadAt(walk, at, unread(why));
+    return;
+  }
+  walk.receivers.add(owner.id);
+  for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
 }
 
 /** Follows what a call of a render prop of `comp` is handed, its argument `index`, into each
@@ -529,18 +558,16 @@ function followSlotFunction(
             continue;
           }
         }
-        const fn = registeredFunction(candidate, owner);
-        const uses = fn === undefined ? [] : paramUses(fn, index, owner);
-        if (fn === undefined || uses.length === 0) {
-          const why =
-            fn === undefined
-              ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
-              : "is handed a function that draws what the call hands it nowhere the census can see";
-          unreadAt(walk, passed, `<${comp.name} ${prop}={…}> ${why}`);
-          continue;
-        }
-        walk.receivers.add(owner.id);
-        for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
+        followInto(
+          walk,
+          passed,
+          candidate,
+          owner,
+          index,
+          depth,
+          "is handed a function that draws what the call hands it nowhere the census can see",
+          (why) => `<${comp.name} ${prop}={…}> ${why}`
+        );
       }
     }
   }

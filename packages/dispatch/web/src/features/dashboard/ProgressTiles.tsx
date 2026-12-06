@@ -16,6 +16,7 @@ import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
+import { DashboardPartHeading } from "./DashboardPartHeading";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
 /** One of the four tiles, by its name in `DASHBOARD_WORDS.tiles`. */
@@ -253,15 +254,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
-      <h2
-        // The group's heading in its own words, in sentence case: the design language draws no
-        // word in capitals (the design's Part 3, 15.1; the triage's item 46).
-        className={`text-xs font-semibold ${pageQuietText}`}
-        data-dashboard-heading=""
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.parts.progress}
-      </h2>
+      <DashboardPartHeading>{DASHBOARD_WORDS.parts.progress}</DashboardPartHeading>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />

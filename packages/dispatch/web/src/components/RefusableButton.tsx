@@ -34,20 +34,34 @@ const LOOKS = {
   "secondary-compact": secondaryButtonCompact,
 } as const;
 
+/** The page's filled send, refused as the page refuses one: filled with the ink, and while it
+ *  refuses, held: the held send's words on its ground (`page-held-text` on `page-held`), which
+ *  are the muted words on the hairline grey in the light scheme and quiet words on a ground one
+ *  step off the card in the dark, so a held send reads as held in both, where the dark one was
+ *  a lit slate block that read as pressable. The card's send and the primary below wear it, and
+ *  so does the decline dialog's Decline to answer (`ask-body/DeclineControl.tsx`). */
+export const PAGE_FILLED = `${pageInkFill} refused:cursor-not-allowed refused:bg-page-held refused:text-page-held-text`;
+
 /** Each look inside `NoTooltips`, in the new issue page's colours, on the same shape as
  *  `LOOKS`: the primary and the card's filled send are filled with the page's ink, and refused
- *  is the page's own refused send, muted words on the hairline grey; each secondary is the
- *  page's header control, its rule and muted words on the paper, with quiet words while
- *  refused. The issue page's own send is drawn in its colours already, so it reads the same
- *  inside it. */
+ *  is the page's held send (`PAGE_FILLED`); each secondary is the page's header control, its
+ *  rule and muted words on the paper, with quiet words while refused. The issue page's own send
+ *  is drawn in its colours already, so it reads the same inside it. */
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
-  card: `${dsControlBox} font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  card: `${dsControlBox} font-semibold ${PAGE_FILLED}`,
   "card-secondary": `${dsControlBox} border font-medium ${pageLineBorder} ${pageMutedText} refused:text-page-quiet`,
   "page-send": pageSend,
-  primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  primary: `rounded-lg px-3 py-2 text-sm font-semibold ${PAGE_FILLED}`,
   secondary: `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
   "secondary-compact": `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
 };
+
+/** A look's classes in the palette the page draws: `LOOKS` outside `NoTooltips`, `PAGE_LOOKS`
+ *  inside it. The ask body's sends that cannot refuse draw the `card` look by it, so they stand
+ *  in the same box and colours as the ones that can (`ask-body/AskBody.tsx`). */
+export function refusableLook(look: keyof typeof LOOKS, tooltips: boolean): string {
+  return (tooltips ? LOOKS : PAGE_LOOKS)[look];
+}
 
 /**
  * A button that says why it cannot be pressed, in one of `LOOKS`. A refusal is `aria-disabled`
@@ -124,7 +138,7 @@ export function RefusableButton({
       <button
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
-        className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
+        className={`${refusableLook(look, tooltips)} ${className}`}
         form={form}
         onClick={(event) => {
           if (busy !== undefined) {

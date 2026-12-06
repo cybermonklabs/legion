@@ -1,13 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext } from "react";
 
-import { issueQuery } from "../../api/queries";
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { dsCardHead } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { StatusIcon } from "../issue/StatusIcon";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildDispatchReference, buildReferencePath, documentRoute } from "../refs/routes";
@@ -233,12 +230,6 @@ export function ThreadFrameHead({
 }): ReactNode {
   const reference = threadReferenceRoute(thread);
   const page = threadPagePath({ questionDocument, sectionBlockId, thread });
-  // The issue's status as its one compact icon before the key, as a question's head draws it
-  // (R2). A thread row carries the issue's key and title alone, so the status comes from the
-  // issue's own read, which the column's other bodies already hold (`ThreadBody`).
-  const issueKey = thread.kind === "agent" ? undefined : thread.issue?.key;
-  const status = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined }).data
-    ?.status;
   // Whether the head stands inside a phone's reading view, whose strip names the open item
   // (`reading-view-slots.tsx`: the context is that view's alone).
   const inStrip = useContext(ReadingViewSlotsContext) !== null;
@@ -257,7 +248,6 @@ export function ThreadFrameHead({
           head does. */}
       {inStrip ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2">
-          {status === undefined ? null : <StatusIcon status={status} />}
           {/* The head's own ink, as the issue unit of a question's frame head draws it: the
               head's ground is the card's (`dsCardHead`), not the page's canvas. */}
           <ThreadOwnerLine

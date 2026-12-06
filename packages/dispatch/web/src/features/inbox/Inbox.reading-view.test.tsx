@@ -441,16 +441,6 @@ async function dismissSelectedThreads(user: UserEvent): Promise<void> {
   await user.click(panel.getByRole("button", { name: "Dismiss selected threads" }));
 }
 
-/** The movable reading-column fixture does not match the phone media query. */
-function phoneViewport(): () => void {
-  const { happyDOM, innerWidth } = window as unknown as {
-    happyDOM: { setViewport: (size: { width: number }) => void };
-    innerWidth: number;
-  };
-  happyDOM.setViewport({ width: 390 });
-  return () => happyDOM.setViewport({ width: innerWidth });
-}
-
 /** Opens `ask-b` of `SNOOZED_ROWS`, marks it in its reading view, and picks the bar's Snooze,
  *  whose write `serveHeldSnoozes` holds: the bar stays up, and the row stays drawn in its view,
  *  while the write is out. The Snooze is the one in the bar's More panel, where #6908's bar keeps
@@ -549,7 +539,7 @@ async function markOpenThread(user: UserEvent): Promise<HTMLElement> {
 // replaces the reading strip, which comes back when the bar goes.
 test("at 390 px the bar's Dismiss of the open row lands on the next row's view's scroller, never in the hidden list", async () => {
   const user = userEvent.setup();
-  const restoreViewport = phoneViewport();
+  const restoreViewport = setWindowWidth(390);
   const threads = serveThreads();
   const { unmount } = renderInbox("/?group=none");
   const focus = recordFocus();
@@ -590,7 +580,7 @@ test.each([false, true])(
     // (`PHONE_LAYOUT_WIDTH`), where the bar stands in the reading strip's place just as it does
     // on a phone, with the selection's actions in its More.
     const restoreViewport = phone
-      ? phoneViewport()
+      ? setWindowWidth(390)
       : movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
     const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
     const { unmount } = renderInbox();
@@ -616,7 +606,7 @@ test.each([false, true])(
 
 test("at 390 px h focuses Snooze selected asks with More selection actions already open", async () => {
   const user = userEvent.setup();
-  const restoreViewport = phoneViewport();
+  const restoreViewport = setWindowWidth(390);
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
   const { unmount } = renderInbox();
   try {

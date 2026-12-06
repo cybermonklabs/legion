@@ -54,6 +54,7 @@ import {
   sentenceCase,
 } from "./page-words";
 import { useThreadsOpen } from "./threads-open";
+import { issueAskThreadsQuery } from "./useIssueTree";
 
 /**
  * The facts of whatever the reader's focus is on, in the panel: what it is, how it stands and
@@ -224,17 +225,10 @@ function AskThreadFacts({
   firstControl: () => HTMLElement | null | undefined;
   issueKey: string;
 }): ReactNode {
-  // The key and the read are those of `ConversationTab.tsx`'s read of the issue's questions with
-  // their threads (`["asks", key, "thread"]`): an observer that sends no read (`enabled: false`)
-  // shares that read only while the two keys are equal, and with any other key it holds nothing
-  // and every focused question reads its own thread. The factory `issueAskThreadsQuery` that the
-  // threaded asks read brings, in its `useIssueTree.ts`, takes the place of this key and this
-  // read when the second of the two changes, that read and this page, merges.
-  const threads = useQuery({
-    enabled: false,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-    queryKey: ["asks", issueKey, "thread"],
-  });
+  // The read of the issue's questions with their threads (`issueAskThreadsQuery`), which today's
+  // Conversation tab and the page's cards make: an observer that sends no read (`enabled:
+  // false`) shares it, so a focused question drawn there reads no thread of its own.
+  const threads = useQuery({ ...issueAskThreadsQuery(issueKey), enabled: false });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: held === undefined });
   const ask = held ?? own.data?.ask;

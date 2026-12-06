@@ -37,6 +37,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
+import { asksWithNoReplies } from "../../__tests__/waiting-reads";
 import { api } from "../../api/client";
 import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
@@ -96,7 +97,7 @@ function serveAsk(client: QueryClient, id: string, open: boolean): void {
   else askRows[held] = row;
   client.setQueryData(
     issueAskThreadsQuery(ISSUE.key).queryKey,
-    askRows.map((each) => ({ ...each, thread: { replies: [] } })) as never
+    asksWithNoReplies(askRows) as never
   );
   client.setQueryData(["ask-thread", id], askRead(row));
 }
@@ -162,7 +163,7 @@ function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
     // (`issue-page/AskRowCard.tsx`), which a question or an approval of the list is drawn from.
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => {
       await beforeRead?.();
-      return askRows.map((row) => ({ ...row, thread: { replies: [] } })) as never;
+      return asksWithNoReplies(askRows) as never;
     })
   );
 }
