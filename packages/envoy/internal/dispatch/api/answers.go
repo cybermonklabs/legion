@@ -64,9 +64,10 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 }
 
 // myAnswerScopeColumns are the two scopes readMyAnswers' statement selects last, for the reader
-// bound at $4: the document its row's ask's texts resolve against (askScopeColumn), and on a reply
-// the document its own body resolves against (refs.ScopeColumn). They are built once, not per read.
-var myAnswerScopeColumns = askScopeColumn(4) + `,
+// bound at $4: the document its row's ask's texts resolve against (askReaderScopeColumn), and on a
+// reply the document its own body resolves against (refs.ScopeColumn). They are built once, not
+// per read.
+var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
 // readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with

@@ -72,12 +72,12 @@ const (
 	scopeCommentsOnly = "a comment list answers comments alone (shapedComment); an ask's or a message's text reaches no comment list"
 )
 
-// scopeDependencies are every input of a text's scope walk for its reader (refs.ScopeOf,
-// commentScopeRow): the comment itself, its issue's spec, its anchored document, its owning
-// document, the document of the ask a reply answers and that ask's issue's spec, the parent of a
-// reply and an intermediate reply of a chain, each by its visibility to the reader; and for the
-// events, which also hold asks and messages, an ask's document, the ask itself, a message's spec
-// and the message itself.
+// scopeDependencies are every input of a text's scope walk for its reader (refs.ScopeOf, its
+// comment walk commentScope): the comment itself, its issue's spec, its anchored document, its
+// owning document, the document of the ask a reply answers and that ask's issue's spec, the parent
+// of a reply and an intermediate reply of a chain, each by its visibility to the reader; and for
+// the events, which also hold asks and messages, an ask's document, the ask itself, a message's
+// spec and the message itself.
 var scopeDependencies = []scopeDependency{
 	{name: "the comment itself", nodeKind: graphstore.KindComment, issueNode: "tO", artifactNode: "tP2",
 		issueText: "tO", artifactText: "tP2", itself: true},
@@ -219,11 +219,11 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	}
 	scope := func() string {
 		t.Helper()
-		document, err := refs.ScopeOf(context.Background(), database.Pool, bob, textKind, textID)
+		meta, err := refs.ScopeOf(context.Background(), database.Pool, bob, textKind, textID)
 		if err != nil {
 			t.Fatalf("read bob's scope of %s %s: %v", textKind, textID, err)
 		}
-		return document
+		return meta.Document
 	}
 	setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, privateNodeAuthor(), visibility(!toNamed))
 	defer setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, privateNodeAuthor(), graphstore.VisibilityProject)
@@ -270,7 +270,7 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 		if err != nil {
 			t.Fatalf("read bob's scope of %s %s: %v", primaryKind, primaryID, err)
 		}
-		requireScopeDependencyText(t, route, again.Body.Bytes(), scopeDependency{name: dependency.name}, primaryKind, primaryID, own,
+		requireScopeDependencyText(t, route, again.Body.Bytes(), scopeDependency{name: dependency.name}, primaryKind, primaryID, own.Document,
 			"the quoting reply's own document after the change")
 	}
 }

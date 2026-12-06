@@ -86,7 +86,8 @@ var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
 // commentStepJoins: whether the reader may see the document the comment names itself (own) and
 // the spec of its issue (spec), each a value of the step's select list, and whether the reader
 // may see the comment, a term of the step's where clause (comment). Both walks render their
-// reader's tests here: the one in Go (commentScopeRow) and the one in SQL (commentScopeWalk).
+// reader's tests here: the one ScopeOf sends (commentScope) and the one a list's column nests
+// (commentScopeWalk).
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
 }
@@ -95,9 +96,9 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 // written after `with recursive`, for the comment whose id is the SQL expression start:
 //
 //   - walk holds one row per comment the walk reads, the first at depth 1: what that comment
-//     says about its scope (commentScopeRow reads the same of one comment). A row is followed by
-//     its parent's while it names no document, replies to a comment, and that comment is not on
-//     the path already (a loop) and is one the reader may see;
+//     says about its scope (commentScope's walk reads the same of each comment). A row is
+//     followed by its parent's while it names no document, replies to a comment, and that
+//     comment is not on the path already (a loop) and is one the reader may see;
 //   - ending is the deepest row, selected by its unique depth so a list plans no per-row sort;
 //   - resolved is the scope that row decides, as doc_id, by scopeStep's rule: the document the
 //     comment names itself; else none where it replies to a comment, which the walk could not
@@ -106,8 +107,8 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 //     see does, so the walk never passes it for a document of an ancestor.
 //
 // resolved holds no row where walk holds none: a comment no row holds, or one the reader may not
-// see. It is commentScope's walk, one statement for the whole chain where that sends one for
-// each comment of it, and the two must agree on every shape and for every reader
+// see. It is commentScope's walk without the owner columns that statement reads beside it
+// (ScopeMeta), and the two must agree on every shape and for every reader
 // (TestScopesOfAgreesWithScopeOf).
 //
 // Only a row that can end the walk at its issue's spec - a thread's root that names no document

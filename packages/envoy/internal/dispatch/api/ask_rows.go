@@ -208,17 +208,19 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + askNodeAnswerColumn + ` as node_answer`
 
-// askScopeColumn is the document the texts of the ask aliased a resolve against for the reader
-// whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks that
-// answers its reader selects last, after askReadColumns and the columns of its own, and scans into
-// the ask's Scope. Each placeholder is rendered once (askScopeColumns), so a read renders none of
-// it.
-func askScopeColumn(n int) string {
-	return askScopeColumns.at(n)
+// askReaderScopeColumn is the document the texts of the ask aliased a resolve against for the
+// reader whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks
+// that answers its reader selects last, after askReadColumns and the columns of its own, and scans
+// into the ask's Scope. Each placeholder is rendered once (askReaderScopeColumns), so a read
+// renders none of it. It is not askScopeColumn, the scope for no reader an ask.* event and a
+// /api/v2 ask row name as scope_artifact_id.
+func askReaderScopeColumn(n int) string {
+	return askReaderScopeColumns.at(n)
 }
 
-// askScopeColumns is askScopeColumn at each placeholder a read binds its reader at (readerSQL).
-var askScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
+// askReaderScopeColumns is askReaderScopeColumn at each placeholder a read binds its reader at
+// (readerSQL).
+var askReaderScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
 
 // askNodeAnswerColumn is the answer state of the ask aliased a as its node holds it: each fact of
 // its answer that stands on the node (asks.NodeAnswerTuples), as a JSON list of nodeFact, as

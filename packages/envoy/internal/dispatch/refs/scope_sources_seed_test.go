@@ -300,8 +300,8 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the scope of comment %s: %v", source.ID, err)
 			}
-			if scope != document.id {
-				t.Errorf("the sources of %s hold comment %s, whose scope is %q", document.name, source.ID, scope)
+			if scope.Document != document.id {
+				t.Errorf("the sources of %s hold comment %s, whose scope is %q", document.name, source.ID, scope.Document)
 			}
 		}
 	}

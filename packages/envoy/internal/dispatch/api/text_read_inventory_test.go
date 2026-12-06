@@ -1296,9 +1296,9 @@ func requireScopedSeedDecides(t *testing.T, database *store.Store, f *scopedRead
 		if err != nil {
 			t.Fatalf("read the scope of %s as %s: %v", check.name, check.who.ID, err)
 		}
-		if got != check.want {
+		if got.Document != check.want {
 			t.Fatalf("the seed decides nothing: %s's scope of %s %s (%s) = %q, want %q", check.who.ID, f.kinds[check.name],
-				f.id(check.name), check.name, got, check.want)
+				f.id(check.name), check.name, got.Document, check.want)
 		}
 	}
 }

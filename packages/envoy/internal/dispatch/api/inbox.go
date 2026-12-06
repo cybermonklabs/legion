@@ -148,7 +148,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it. The caller's
-	// credential is bound last, for each row's scope (askScopeColumn): the document its texts
+	// credential is bound last, for each row's scope (askReaderScopeColumn): the document its texts
 	// resolve against for the caller.
 	_, atCut := asof.CutFrom(r.Context())
 	args := []any{project, assigneeMode, assigneeLogin}
@@ -159,7 +159,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
 	args = append(args, refs.VisibilityArg(caller))
-	scopeColumn := askScopeColumn(len(args))
+	scopeColumn := askReaderScopeColumn(len(args))
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with recursive subjects as (
 			select distinct i.key

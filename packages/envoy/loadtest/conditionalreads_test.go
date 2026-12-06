@@ -73,7 +73,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			if want := `"person-1 ` + path + `"`; res.status != http.StatusNotModified || !validated || s.ifNoneMatch != want || s.agent != "dispatch-loadgen-conditional" {
 				t.Fatalf("next read: status %d validated %t sent %+v; want 304 for If-None-Match %s and User-Agent dispatch-loadgen-conditional", res.status, validated, s, want)
 			}
-			sum := summarizeRequests([]reqRec{routeRecord(conditional, res)}, 0, 0, 1)
+			sum := summarizeRequests([]reqRec{routeRecord(conditional, res)}, 0, nil, 0, 1)
 			if rs := sum.Routes[conditional.Name]; sum.Answered != 1 || rs.Failures != 0 || rs.Tolerated != 1 || rs.Status["304"] != 1 {
 				t.Fatalf("the 304 of a GET-IF route is summarized %+v (answered %d), want an answer and no failure", rs, sum.Answered)
 			}

@@ -778,9 +778,9 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // reaches them through the issue's own index, asks_issue_key (20261101182426), keyed on the issue
 // the statement binds, and filters each by its node: the partial index asks_open (0001) is keyed
 // on the row's state, which this read no longer tests. The statement also names each ask's
-// document for the reader bound at $2 (askScopeColumn), which reads that one ask again by its
-// key; the plan is read for a reader who proves no author, a null credential. The test's name is
-// from when it read asks_open; what it holds is that no plan kind reads asks whole. The owner's
+// document for the reader bound at $2 (askReaderScopeColumn), which reads that one ask again by
+// its key; the plan is read for a reader who proves no author, a null credential. The test's name
+// is from when it read asks_open; what it holds is that no plan kind reads asks whole. The owner's
 // ask lists (readOwnerAsks) still write the state into the query text as a literal rather than a
 // bound parameter, so the statement's text, and with it every plan pgx caches for it, is one for
 // each state.

@@ -394,12 +394,12 @@ type askThreadPage struct {
 // round them and move the cursor away from the entry's time at microsecond precision.
 //
 // askThreadRowsQuery reads the selected asks as the list reads them, in page order, each with its
-// scope for the reader bound at $2 (askScopeColumn).
+// scope for the reader bound at $2 (askReaderScopeColumn).
 var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + askReadColumns + `, ` + askScopeColumn(2) + ` ` + askReadFrom + `
+	askThreadRowsQuery         = `select ` + askReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + askReadFrom + `
   join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
   order by picked.pos`
 )

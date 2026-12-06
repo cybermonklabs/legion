@@ -50,13 +50,14 @@ func writeReaderScopes(hash hash.Hash, who model.Actor, scopes string) {
 }
 
 // readerSQL is SQL of a read's statement that reads its reader's credential at one placeholder,
-// as render writes it for that placeholder ("$2"): the scope columns of an ask (askScopeColumn)
-// and an event log's select list with its events' scope columns (eventScopedSelect). Each
-// placeholder is rendered once, at the first read that binds its reader there, and every later
-// read takes the same text, so a read renders none of it and every statement that carries it is
-// one text from one read to the next, as pgx caches a prepared statement by its text. Any
-// placeholder renders: a read binds its reader after the arguments its own code chose (a /api/v2
-// page's filters among them), so the placeholders are few and the entries kept are as few.
+// as render writes it for that placeholder ("$2"): the scope columns of an ask
+// (askReaderScopeColumn) and an event log's select list with its events' scope columns
+// (eventScopedSelect). Each placeholder is rendered once, at the first read that binds its reader
+// there, and every later read takes the same text, so a read renders none of it and every
+// statement that carries it is one text from one read to the next, as pgx caches a prepared
+// statement by its text. Any placeholder renders: a read binds its reader after the arguments its
+// own code chose (a /api/v2 page's filters among them), so the placeholders are few and the
+// entries kept are as few.
 type readerSQL struct {
 	render func(param string) string
 	// rendered is the text at each placeholder rendered so far, by its number.

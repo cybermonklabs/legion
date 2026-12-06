@@ -219,8 +219,8 @@ func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id strin
 	if err != nil {
 		t.Fatalf("read the scope of %s %s as %s (at the cut: %t): %v", kind, id, who.ID, atCut, err)
 	}
-	s.cache[key] = scope
-	return scope
+	s.cache[key] = scope.Document
+	return scope.Document
 }
 
 // require proves reader's answer to read holds every text of kind read expects (but for another

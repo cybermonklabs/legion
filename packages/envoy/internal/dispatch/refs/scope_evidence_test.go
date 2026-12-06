@@ -210,7 +210,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 				if err != nil {
 					t.Fatalf("scope of %s as %s: %v", source.name, reader.name, err)
 				}
-				answered[index] = scope
+				answered[index] = scope.Document
 			}
 			now.scopes[source.Target] = answered
 		}

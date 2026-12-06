@@ -100,13 +100,17 @@ type RefusedStatement struct {
 }
 
 // SentStatement is a statement the server ran or an Execute, simple query or function call it
-// answered with an error. Code holds the SQLSTATE of a failure.
+// answered with an error. Code holds the SQLSTATE of a failure. ResultBytes is the bytes of the
+// data rows the server answered for it: the whole DataRow messages, each with its type byte and
+// length, as they crossed the wire, of every row it sent before the statement completed or
+// failed. A statement that answers no row, as a write without returning does, has none.
 type SentStatement struct {
 	SQL            string
 	Failed         bool
 	Code           string
 	Rows           int // Number of DataRow answers, even for a statement that later fails.
 	MaxColumnBytes int // Largest non-null column value in any of those rows, in wire bytes.
+	ResultBytes    int
 	oids           []uint32
 	formats        []int16
 	values         [][]byte
@@ -397,6 +401,7 @@ type sendingConn struct {
 	trip           RoundTrip
 	rows           int // DataRow answers to the statement at the head of waiting.
 	maxColumn      int
+	resultBytes    int // Those answers' bytes on the wire; record starts each statement from none.
 	nextPreparedID uint64
 	listedPrepared []uint64
 }
@@ -744,8 +749,11 @@ func (c *sendingConn) listPrepared(sql string, id uint64) {
 	c.listedPrepared = append(c.listedPrepared, id)
 }
 
-// dataRow measures the contents of a DataRow without retaining or copying column values.
+// dataRow measures the contents of a DataRow without retaining or copying column values: one
+// row more, its longest column, and its bytes as it crossed the wire with its type byte and
+// length.
 func (c *sendingConn) dataRow(body []byte) {
+	wire := messageHeaderBytes + len(body)
 	if len(body) >= 2 {
 		columns := int(binary.BigEndian.Uint16(body))
 		body = body[2:]
@@ -764,6 +772,7 @@ func (c *sendingConn) dataRow(body []byte) {
 		if columns == 0 && len(body) == 0 {
 			c.rows++
 			c.maxColumn = max(c.maxColumn, longest)
+			c.resultBytes += wire
 			return
 		}
 	}
@@ -771,8 +780,8 @@ func (c *sendingConn) dataRow(body []byte) {
 }
 
 func (c *sendingConn) record(statement SentStatement) {
-	statement.Rows, statement.MaxColumnBytes = c.rows, c.maxColumn
-	c.rows, c.maxColumn = 0, 0
+	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
+	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
 	c.recorder.record(statement)
 	c.trip.Statements = append(c.trip.Statements, statement)
 }

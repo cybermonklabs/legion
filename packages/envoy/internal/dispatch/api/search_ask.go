@@ -26,12 +26,12 @@ func nameSearchHitDocuments(results []model.SearchResult) {
 // attachAskStates sets Ask, in place, on every ask hit of a search page: the ask's state, its
 // answer and its resolution, read off its node (askNodeAnswerColumn, asks.NodeAnswer.ApplyTo), as
 // every read of an answer reads them (R3), Author, the ask's asker, from its row, and the document
-// its texts resolve against for who (askScopeColumn). A resolved ask's answer is the last one its
-// ask.answered events recorded (loadAskAnswersByAsk), since a resolved ask holds no answer in the
-// shape every ask read gives it, and one that document settlement retracted while it was answered
-// keeps its answer nowhere else; those events are read only when the page holds a resolved ask. One
-// query reads every ask hit's row and node, and a page with no ask hit reads nothing. An ask
-// removed after the search ran has no row left and keeps Ask and Author nil.
+// its texts resolve against for who (askReaderScopeColumn). A resolved ask's answer is the last
+// one its ask.answered events recorded (loadAskAnswersByAsk), since a resolved ask holds no answer
+// in the shape every ask read gives it, and one that document settlement retracted while it was
+// answered keeps its answer nowhere else; those events are read only when the page holds a
+// resolved ask. One query reads every ask hit's row and node, and a page with no ask hit reads
+// nothing. An ask removed after the search ran has no row left and keeps Ask and Author nil.
 func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor, results []model.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
@@ -139,8 +139,8 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 }
 
 // searchAskStatesQuery is attachAskStates' statement: the asks $1 names, each with its node's
-// answer and its scope for the reader bound at $2 (askScopeColumn).
-var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + askNodeAnswerColumn + `, ` + askScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
+// answer and its scope for the reader bound at $2 (askReaderScopeColumn).
+var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + askNodeAnswerColumn + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
 
 // searchHitAuthorsQuery is attachItemAuthors' statement: the author of each comment $1 names and
 // each message $2 names, each with its scope for the reader bound at $3 (refs.ScopeColumn).

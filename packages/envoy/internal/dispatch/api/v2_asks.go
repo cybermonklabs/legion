@@ -108,6 +108,13 @@ type askWriteV2 struct {
 	// of the source's document this row is the ask of: the block a #id in the source's text names,
 	// which a copy of an ask in another block holds under an id of its own.
 	QuestionBlockID string `json:"question_block_id,omitempty"`
+	// ScopeArtifactID is the document whose question map the ask is in, read with the row
+	// (askScopeColumn): the document its block is on, else the one its anchor names, else the one
+	// that owns it, else its issue's spec, as every ask.* event names it
+	// (model.AskEventPayload.ScopeArtifactID). Absent for an ask on no document. A keyed repeat of
+	// a write answers the bytes its key kept, so the repeat of a write made before the field
+	// carries none.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
@@ -231,8 +238,8 @@ type askV2Read struct {
 	order      string
 	// markOf is the login whose snooze each row carries (include=mark), "" for none.
 	markOf string
-	// scopeFor is the reader each row names the document of its texts for (askScopeColumn), nil
-	// on the read of a write's answer, which names none.
+	// scopeFor is the reader each row names the document of its texts for
+	// (askReaderScopeColumn), nil on the read of a write's answer, which names none.
 	scopeFor *model.Actor
 }
 
@@ -256,13 +263,13 @@ func (read askV2Read) clause() string {
 }
 
 // askV2Columns are what a /api/v2 read of asks selects beyond askReadColumns, off askReadFrom's
-// joins.
-const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name`
+// joins and askScopeJoin's. It is a var, as askScopeColumn is.
+var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
 // adds, the caller's snooze where read carries a mark, and the ask's scope for read.scopeFor where
-// it names a reader; completeAsksV2 fills in the rest.
+// it names a reader (askReaderScopeColumn); completeAsksV2 fills in the rest.
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
 	snooze, snoozeJoin := `null::timestamptz`, ``
@@ -274,10 +281,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	scope := ``
 	if read.scopeFor != nil {
 		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
-		scope = `, ` + askScopeColumn(len(read.arguments))
+		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
 	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + scope + `
-		` + askReadFrom + snoozeJoin + `
+		` + askReadFrom + askScopeJoin + snoozeJoin + `
 		where ` + read.clause() + `
 		order by ` + read.order
 	if page != nil {
@@ -292,10 +299,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	// Every target is set at each scan, a pointer to nil for a null, so one list serves every
 	// row; the row itself starts from zero, since a field below is set only where it applies.
 	var row askV2
-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, askScope *string
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
 	var snoozedUntil *time.Time
 	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
-		&documentProject, &documentSlug, &documentName, &snoozedUntil}
+		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
 	if read.scopeFor != nil {
 		extra = append(extra, &askScope)
 	}
@@ -308,7 +315,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if read.scopeFor != nil {
 			ask.Scope = model.ScopeNamed(askScope)
 		}
-		row.Ask, row.LastReply = ask, reply
+		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}

@@ -3,7 +3,88 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.css
 +++ b/src/lib.css
-@@ -64,6 +64,7 @@
+@@ -50,6 +50,80 @@
+   position: relative;
+ }
+ 
++.proof-editor-menu-trigger,
++.proof-editor-menu {
++  position: absolute;
++  color: inherit;
++  background: var(--code-bg);
++  border: 1px solid var(--blockquote-border);
++  border-radius: 6px;
++}
++
++.proof-editor-menu-trigger {
++  z-index: 5;
++  display: grid;
++  place-items: center;
++  width: 28px;
++  height: 28px;
++  padding: 0;
++  transform: translateY(-50%);
++  cursor: pointer;
++}
++
++.proof-editor-menu-trigger[hidden] {
++  display: none;
++}
++
++.proof-editor-menu-trigger svg {
++  width: 18px;
++  height: 18px;
++  fill: none;
++  stroke: currentColor;
++  stroke-width: 1.5px;
++  stroke-linecap: round;
++  stroke-linejoin: round;
++  pointer-events: none;
++}
++
++.proof-editor-menu {
++  z-index: 6;
++  width: max-content;
++  max-width: 100%;
++  padding: 4px;
++  box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
++}
++
++.proof-editor-menu [role="menuitem"] {
++  display: block;
++  width: 100%;
++  padding: 6px 12px;
++  border: 0;
++  border-radius: 4px;
++  background: transparent;
++  color: inherit;
++  font: inherit;
++  font-size: 0.875em;
++  text-align: start;
++  cursor: pointer;
++}
++
++.proof-editor-menu-trigger:hover,
++.proof-editor-menu [role="menuitem"]:hover,
++.proof-editor-menu [role="menuitem"][data-active] {
++  background: color-mix(in srgb, var(--text-color) 12%, var(--code-bg));
++}
++
++@media (any-pointer: coarse) {
++  .proof-editor-menu-trigger {
++    width: 36px;
++    height: 36px;
++  }
++
++  .proof-editor-menu [role="menuitem"] {
++    min-height: 44px;
++  }
++}
++
+ .milkdown .editor {
+   outline: none;
+   min-height: 400px;
+@@ -64,6 +138,7 @@
    position: relative;
    word-wrap: break-word;
    white-space: pre-wrap;
@@ -11,7 +92,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -671,12 +672,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +746,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -24,7 +105,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +713,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +787,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -34,7 +115,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -948,3 +940,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +1014,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

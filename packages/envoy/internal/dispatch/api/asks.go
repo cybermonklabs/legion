@@ -257,9 +257,13 @@ func (s *server) openAsk(
 	// The ask's id and its created_at, drawn before anything is written: the node goes in before
 	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
 	// transaction's now(), its column default, which the insert below writes explicitly, so the
-	// ask this route answers and its event carry the time the row will hold.
+	// ask this route answers and its event carry the time the row will hold. Beside them, in the
+	// same statement, the spec of the owning issue, the document an ask that names no other is in
+	// (refs.AskScopeOf), which the ask.opened names as its question map's (scopeArtifactID below).
 	var ask model.Ask
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now()`).Scan(&ask.ID, &ask.CreatedAt); err != nil {
+	var issueSpec *string
+	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
+		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -404,7 +408,7 @@ func (s *server) openAsk(
 	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
 	// user_threads trigger it fires.
 	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
+		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -586,7 +590,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
+	ask, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -715,7 +719,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.edited",
 		actor,
-		model.NewAskEditEventPayload(ask, previous, actor, askChanges),
+		model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope),
 	), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1258,9 +1262,9 @@ var loadAskQuery = `
 	`
 
 // scopedLoadAskQuery is loadAskQuery with the ask's scope for the reader bound at $2 as its last
-// column (askScopeColumn).
+// column (askReaderScopeColumn).
 var scopedLoadAskQuery = `
-		select ` + askReadColumns + `, ` + askScopeColumn(2) + `
+		select ` + askReadColumns + `, ` + askReaderScopeColumn(2) + `
 		` + askReadFrom + `
 		where a.id = $1
 	`
@@ -1305,8 +1309,8 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 // of the node from graphstore.CurrentTupleRead.
 //
 // The lists every read of an owner's asks runs (readOwnerAsks) select the ask's scope for the
-// reader bound at $2 after askReadColumns (askScopeColumn), through the same from, where and order
-// (ownerAsksStatement).
+// reader bound at $2 after askReadColumns (askReaderScopeColumn), through the same from, where and
+// order (ownerAsksStatement).
 var (
 	readerIssueAsksQueryAll         = ownerAsksStatement(`a.issue_key = $1`)
 	readerIssueAsksQueryOpen        = ownerAsksStatement(`a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'open'`)
@@ -1317,9 +1321,9 @@ var (
 )
 
 // ownerAsksStatement is the asks where holds, oldest first, each as askReadColumns reads it with
-// its scope for the reader bound at $2 after them (askScopeColumn).
+// its scope for the reader bound at $2 after them (askReaderScopeColumn).
 func ownerAsksStatement(where string) string {
-	return `select ` + askReadColumns + `, ` + askScopeColumn(2) + ` ` + askReadFrom + `
+	return `select ` + askReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + askReadFrom + `
 		where ` + where + ` order by a.created_at, a.id`
 }
 
@@ -1360,7 +1364,7 @@ func (s *server) readOwnerAsks(ctx context.Context, q queryer, who model.Actor, 
 }
 
 // queryAskReads runs statement, an askReadColumns query that selects the ask's scope for who last
-// (askScopeColumn), at the placeholder after args, which this binds to who's credential, and
+// (askReaderScopeColumn), at the placeholder after args, which this binds to who's credential, and
 // answers its asks in the order it lists them, each with its details (loadAskDetails) and its
 // Scope, and the newest reply in each ask's thread keyed by ask id (scanAskReads). An owner's asks
 // (readOwnerAsks) and an issue's ask page (readAskThreadPage) read through it.
@@ -1383,9 +1387,9 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 
 // scanAskReads reads the rows an askReadColumns query returns, in the order it listed them, with
 // the newest reply in each ask's thread keyed by ask id; an ask nobody has replied to has no
-// entry. Each row ends with the ask's scope (askScopeColumn), which becomes its Scope. The issue
-// read queues one of those queries in a batch (getIssue) and reads its rows with this, so the two
-// paths decode an ask the same way.
+// entry. Each row ends with the ask's scope (askReaderScopeColumn), which becomes its Scope. The
+// issue read queues one of those queries in a batch (getIssue) and reads its rows with this, so
+// the two paths decode an ask the same way.
 func scanAskReads(rows pgx.Rows) ([]model.Ask, map[string]model.AskLastReply, error) {
 	asks := []model.Ask{}
 	replies := map[string]model.AskLastReply{}
@@ -1418,26 +1422,37 @@ func askReadPointers(asks []model.Ask) []*model.Ask {
 	return pointers
 }
 
+// askScopeColumn and askScopeJoin are the scope of the ask aliased a (refs.AskScopeColumn), as
+// text, and the join of its issue's spec that scope reads, for a statement over askRowFrom: an
+// ask.* event names the scope of the row its write holds, read in the read of that row the write
+// already makes, and every /api/v2 ask row carries it (askV2Rows). "" is an ask on no document.
+var (
+	askScopeColumn = refs.AskScopeColumn("a", "sp") + `::text`
+	askScopeJoin   = "\n\t" + refs.AskScopeJoin("a", "sp")
+)
+
 // readAskForTransition reads one ask for the transition about to be applied, after the caller took
-// its owner's lock (requireOpenOwner). It takes no row lock: every writer of an ask while requests
+// its owner's lock (requireOpenOwner), and the ask's scope beside it (askScopeColumn), which the
+// transition's event names. It takes no row lock: every writer of an ask while requests
 // are served - a transition, an edit, an approval request, move or carry, a settlement, an anchor
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
 // server serves anything.)
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, error) {
+func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
+	var scope *string
 	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`
-		`+askRowFrom+`
+		select `+askRowColumns+`, `+askScopeColumn+`
+		`+askRowFrom+askScopeJoin+`
 		where a.id = $1
-	`, id))
+	`, id), &scope)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
-	return ask, nil
+	return ask, deref(scope), nil
 }
 
 func (s *server) attachOpenedEventIDs(

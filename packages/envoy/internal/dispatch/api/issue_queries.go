@@ -1763,8 +1763,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.openAsks {
-		// Each open ask names the document its texts resolve against for who (askScopeColumn),
-		// in the statement the batch already sends.
+		// Each open ask names the document its texts resolve against for who
+		// (askReaderScopeColumn), in the statement the batch already sends.
 		first.Queue(readerIssueAsksQueryOpen, key, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
 			read.asks, read.replies = scannedAsks, scannedReplies

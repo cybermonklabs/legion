@@ -195,19 +195,19 @@ func artifactMissing(err error) bool {
 // specOpenQuestionsQuery is specOpenQuestions' statement: the asks of the issue $1 whose block is
 // in the document $2, oldest first, each with its scope for the reader bound at $3.
 var specOpenQuestionsQuery = `
-		select ` + askReadColumns + `, ` + askScopeColumn(3) + ` ` + askReadFrom + `
+		select ` + askReadColumns + `, ` + askReaderScopeColumn(3) + ` ` + askReadFrom + `
 		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
 		order by a.created_at, a.id
 	`
 
 // specOpenQuestions are the issue's open asks whose block is in its spec, oldest first, in the
 // shape every ask read has (askReadColumns, with the newest reply beside the row), each naming
-// the document its texts resolve against for who (askScopeColumn). An ask is open as its node
-// holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the statement
-// reads each of the spec's asks and the scan keeps the open ones. reader is the answer's own, and
-// each row registers its texts with it once the slice has stopped growing: a shaping registers a
-// pointer into the row, and an append that moved the backing array would leave the reader filling
-// trees into memory the answer no longer holds.
+// the document its texts resolve against for who (askReaderScopeColumn). An ask is open as its
+// node holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the
+// statement reads each of the spec's asks and the scan keeps the open ones. reader is the answer's
+// own, and each row registers its texts with it once the slice has stopped growing: a shaping
+// registers a pointer into the row, and an append that moved the backing array would leave the
+// reader filling trees into memory the answer no longer holds.
 func (s *server) specOpenQuestions(
 	ctx context.Context, who model.Actor, key, specID string, reader *displayTreeReader,
 ) ([]issueAskRow, error) {
