@@ -96,6 +96,13 @@ const (
 	// does. No recorded release read it: each gated a tree on the deployment's steps alone
 	// (record.RequiredSteps at its tag).
 	alwaysCriteriaJoinsGate = true
+	// alwaysReadmissionReleasesTree: the re-admission of a tree's own root gives back every slot
+	// an issue of its tree holds and clears the mark of each release for a wait of it (admit's
+	// releaseTreeSlots, from readmit, since #5303). That finds something only where a pause of the
+	// project held the passes that would have given those slots back while the tree stood
+	// stopped. No recorded release did: release 22.14.1 paused a project and left such a tree
+	// holding its old slots (run.releaseReadmittedTree).
+	alwaysReadmissionReleasesTree = true
 )
 
 // priorityP0 is the priority an issue admission starts outside the cap stands at, the one
@@ -163,6 +170,10 @@ type slotRule struct {
 	// work the record shows, so each says which choice that record was written under.
 	retroAfterClose        bool
 	conflictDefersForRound bool
+	// readmissionReleasesTree says whether the re-admission of a tree's own root while the
+	// project is paused gives back every slot of its tree at once, rather than leaving the tree
+	// to come back holding them (run.releaseReadmittedTree).
+	readmissionReleasesTree bool
 	// cap is the most slots the rule gives below P0 and p0Bound the most P0 issues that hold one
 	// outside the cap at once, each nil where the rule reads the window's own in force at the
 	// pass.
@@ -410,8 +421,9 @@ func beforeTheStepPhase() []phase.Phase {
 // started parent's phase or holds its acceptance, as in every release before #4592's; no P0
 // issue starts outside the cap, as before #5488's; no close opens a retro after it, as before
 // #5630's; a conflict in testing or reviewing is acted on there as in any earlier phase, as
-// before #6233's; and a tree's design gate waits on the steps the deployment gates alone, with no
-// criteria row joining them, as before #3995's.
+// before #6233's; a tree's design gate waits on the steps the deployment gates alone, with no
+// criteria row joining them, as before #3995's; and a root admitted again while its project is
+// paused leaves its tree holding its old slots, as before #5303's.
 func windowTwoRule() slotRule {
 	return slotRule{
 		name:                     "legion-v19.57.3",
@@ -427,6 +439,7 @@ func windowTwoRule() slotRule {
 		startsNow:                false,
 		retroAfterClose:          false,
 		conflictDefersForRound:   false,
+		readmissionReleasesTree:  false,
 	}
 }
 
@@ -434,7 +447,7 @@ func windowTwoRule() slotRule {
 // makes — no slot past the review and none during a wait on another issue — and a head that
 // conflicts with its base moving back to implementing, where the daemon now keeps the phase and
 // merges the base forward. Its other choices are those of every release before #3995's, #4592's,
-// #5488's, #5630's and #6233's.
+// #5303's, #5488's, #5630's and #6233's.
 func windowOneRule() slotRule {
 	return slotRule{
 		name:                     "legion-v20.42.5",
@@ -450,6 +463,7 @@ func windowOneRule() slotRule {
 		startsNow:                false,
 		retroAfterClose:          false,
 		conflictDefersForRound:   false,
+		readmissionReleasesTree:  false,
 	}
 }
 
@@ -457,8 +471,8 @@ func windowOneRule() slotRule {
 // path of #4464 without #4979's — a conflicting head keeps its phase in every phase, accepting,
 // retro and merging included, and the implementer is asked at once to merge the base forward,
 // where the daemon now leaves a conflict past the review to wait for merging and asks the merger
-// there. Its other choices are those of every release before #3995's, #4592's, #5488's, #5630's
-// and #6233's.
+// there. Its other choices are those of every release before #3995's, #4592's, #5303's, #5488's,
+// #5630's and #6233's.
 func windowThreeRule() slotRule {
 	return slotRule{
 		name:                     "legion-v22.14.1",
@@ -474,6 +488,7 @@ func windowThreeRule() slotRule {
 		startsNow:                false,
 		retroAfterClose:          false,
 		conflictDefersForRound:   false,
+		readmissionReleasesTree:  false,
 	}
 }
 
@@ -504,6 +519,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		startsNow:                main.StartsNow,
 		retroAfterClose:          alwaysRetroAfterClose,
 		conflictDefersForRound:   alwaysDefersConflictForRound,
+		readmissionReleasesTree:  alwaysReadmissionReleasesTree,
 		signals:                  main.Signals,
 	}
 }

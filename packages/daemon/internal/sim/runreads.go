@@ -83,11 +83,11 @@ func (q *wakeQueue) pop() readingTurn {
 // the order the run walks its issues in, the height of the chain of waiters below each issue
 // (readHeights), the readers of each issue that keeps its readings (readsOf), every moment of
 // the window at which a reading of an issue that has readers turns, in time order, the moments
-// of each issue's own work at which one does, and the ends of the window's down spans
-// (downNow). An issue keeps its readings where the run runs work of it, which a pass and the
-// record read, where it waits on another issue, which the state of that issue reads in its
-// chain of waiters (stateIn), and where a pull request of it stands in a delivery order a merge
-// rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
+// of each issue's own work at which one does, and the ends of the window's down spans and of its
+// pauses (readControls). An issue keeps its readings where the run runs work of it, which a pass
+// and the record read, where it waits on another issue, which the state of that issue reads in
+// its chain of waiters (stateIn), and where a pull request of it stands in a delivery order a
+// merge rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
 // taken.
 func (r *run) readReaders() {
 	r.order = make([]*issueRun, len(r.keys))
@@ -134,9 +134,12 @@ func (r *run) readReaders() {
 	}
 	slices.SortFunc(r.facts, func(a, b readingTurn) int { return a.at.Compare(b.at) })
 	for _, span := range r.w.DownSpans {
-		r.downEdges = append(r.downEdges, span.From, span.To)
+		r.controlEdges = append(r.controlEdges, span.From, span.To)
 	}
-	slices.SortFunc(r.downEdges, time.Time.Compare)
+	for _, pause := range r.w.Pauses {
+		r.controlEdges = append(r.controlEdges, pause.From, pause.To)
+	}
+	slices.SortFunc(r.controlEdges, time.Time.Compare)
 }
 
 // endless is the height of a chain of waiters that comes back on itself: taller than any chain

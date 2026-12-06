@@ -26,7 +26,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 31 the ones the simulator adds of its own.
+	// order, and 19 to 32 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -44,7 +44,7 @@ type Assumption struct {
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the thirteen the simulator adds of its own. A run names
+// the spec's Design in its order, then the fourteen the simulator adds of its own. A run names
 // the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -239,6 +239,7 @@ var Assumptions = []Assumption{
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could."},
 			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans of the record under every rule."},
+			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it."},
 		},
 		Reading: "Read the daemon's boots and stops against the first start after each of them.",
 		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 },
@@ -373,6 +374,19 @@ var Assumptions = []Assumption{
 		},
 		Reading: "Read GitHub's own group runs for each stay of another project's pull request that the window holds no group of, against the time that stay stood in the queue.",
 		applies: hasOtherProjectStay,
+	},
+	{
+		Number:   32,
+		Text:     "A pause of the project holds every pass at its recorded time under every rule, with each start and each slot release the pass would make, the resume runs one pass of its own, and a piece of work under way keeps its recorded length through the pause.",
+		Evidence: "The log of a recorded window gives each pause of the project and its resume (window.Window.Pauses); while one stands, the daemon's pass promotes nothing and gives back no slot, and each worker is stopped once its turn under way ends. A recorded work segment runs by the wall clock from one phase move to the next, so the part of a pause that falls inside it is already in its length.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "The run models neither the stop of each worker at a pause nor the pacing of the launches at its resume, so work a rule moves into a pause is too short, by the part of the pause it would have waited, and work a rule moves out of one is too long, by the part of the pause its recorded length holds."},
+			{Measure: "lineWait", Moves: "The waits in the admission line hold the pauses of the record under every rule."},
+			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a pause counts until the first pass after the resume, as the daemon held it."},
+			{Measure: "done", Moves: "An issue whose work a rule moves into a pause is done too early, and one whose work it moves out of a pause too late."},
+		},
+		Reading: "Read the work segments that hold a pause against the same phase's segments that hold none, and the first start after each resume, over a window with pauses.",
+		applies: func(w window.Window) bool { return len(w.Pauses) > 0 },
 	},
 }
 

@@ -19,6 +19,9 @@ type PassKind string
 const (
 	// PassBoot is the daemon coming up, at the end of a down span or at a boot of the record.
 	PassBoot PassKind = "boot"
+	// PassResume is the end of a pause of the project: the one admission pass the resume applies
+	// of its own (daemon's applyResumePass), whether or not a boot or a tick falls then.
+	PassResume PassKind = "resume"
 	// PassArrival is an issue reaching the line: its arrival, or its reopen.
 	PassArrival PassKind = "arrival"
 	// PassLink is a blocked_by link of an issue taken up or taken off.
@@ -67,7 +70,7 @@ const (
 // rule asked for, then the tick. The order decides nothing but which fact of an instant the
 // loop takes first, and it never changes, so one window and one seed give one run.
 var PassKinds = []PassKind{
-	PassBoot, PassArrival, PassLink, PassGate, PassHold, PassTree, PassPriority,
+	PassBoot, PassResume, PassArrival, PassLink, PassGate, PassHold, PassTree, PassPriority,
 	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassReady, PassMerge, PassMergeState,
 	PassDeadline, PassTick,
 }

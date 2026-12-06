@@ -26,7 +26,7 @@ to: given apart from the slots (assumption 11).
   That obligation is the end of the last work segment or the exit of the last queue stay, whichever is later.
   A workflow leave is not always a successful close.
   A leave at `backlog`, `triage` or `icebox` is no `done`.
-  It releases the slot and ends flight, and a later reopen can start the next stage.
+  It ends flight and releases the slot, which a down span of the daemon or a pause of the project holds until the first pass after it (assumptions 19 and 32), and a later reopen can start the next stage.
   A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it.
   Exhausting an unfinished segment does not make a close.
   This applies to a finite segment that ends with `implementation_ready`, and to an edge-cut segment that a rule moves earlier.
@@ -58,6 +58,7 @@ to: given apart from the slots (assumption 11).
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
   A recorded slot counts from its take until its release.
   This includes any interval between a workflow leave and the later release.
+  A run counts its own slots the same way, so a slot a down span or a pause holds past the exit of its issue counts until the first pass after the boot or the resume (assumptions 19 and 32).
   A slot still counts when no work segment overlaps the window.
 
 - **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
@@ -69,7 +70,7 @@ to: given apart from the slots (assumption 11).
 - **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
 
 from: **1.** A work segment takes the length
-to: against the time that stay stood in the queue.
+to: over a window with pauses.
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
   If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
@@ -187,6 +188,7 @@ to: against the time that stay stood in the queue.
   Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
   If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
   If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
+  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it.
   The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
 
 - **20.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
@@ -263,3 +265,12 @@ to: against the time that stay stood in the queue.
   If it is wrong, `queue`: This project's queue waits run long, to its merges and to its removals, by the time such a stay holds a slot GitHub did not hold.
   If it is wrong, `done`: An issue whose merge waits on such a slot is done later, so the issues done are understated.
   The reading that would test it: Read GitHub's own group runs for each stay of another project's pull request that the window holds no group of, against the time that stay stood in the queue.
+
+- **32.** A pause of the project holds every pass at its recorded time under every rule, with each start and each slot release the pass would make, the resume runs one pass of its own, and a piece of work under way keeps its recorded length through the pause.
+  Evidence: The log of a recorded window gives each pause of the project and its resume (`window.Window.Pauses`); while one stands, the daemon's pass promotes nothing and gives back no slot, and each worker is stopped once its turn under way ends.
+  A recorded work segment runs by the wall clock from one phase move to the next, so the part of a pause that falls inside it is already in its length.
+  If it is wrong, every measure: The run models neither the stop of each worker at a pause nor the pacing of the launches at its resume, so work a rule moves into a pause is too short, by the part of the pause it would have waited, and work a rule moves out of one is too long, by the part of the pause its recorded length holds.
+  If it is wrong, `lineWait`: The waits in the admission line hold the pauses of the record under every rule.
+  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a pause counts until the first pass after the resume, as the daemon held it.
+  If it is wrong, `done`: An issue whose work a rule moves into a pause is done too early, and one whose work it moves out of a pause too late.
+  The reading that would test it: Read the work segments that hold a pause against the same phase's segments that hold none, and the first start after each resume, over a window with pauses.

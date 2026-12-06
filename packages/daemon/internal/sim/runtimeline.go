@@ -166,7 +166,8 @@ func (r *run) distributions() []Distribution {
 // measures of R4 read (Timeline): the stretch it stood in since the moment before, the wait
 // standing over it, and, for a holder and for an issue that waits for a slot, its place in the
 // line. An issue the run has not started, and one it has taken out of the workflow, stands in
-// no stand at all.
+// no stand at all, but for the slot a down span or a pause holds past the exit of its issue
+// (recordStand).
 func (r *run) record() {
 	// An issue stands anywhere new only while it is active, and one whose course holds where
 	// it stands has nothing to add to it (runreads.go): with no reading taken back since the
@@ -198,7 +199,15 @@ func (r *run) recordStand(iss *issueRun) {
 	}
 	r.recordWait(iss, kind, since)
 	if !iss.flight.flying {
-		iss.course.add(r.now, Stand{})
+		// An issue out of flight holds a slot only where a down span of the daemon or a pause
+		// of its project holds the pass that gives back the slot of an issue that has left
+		// (run.leaveIfOver): the slot-hours count it until that pass, as a record's slot counts
+		// from its take to its release.
+		stand := Stand{Holds: iss.slot}
+		if stand.Holds {
+			stand.Place = r.placeOf(iss, stand)
+		}
+		iss.course.add(r.now, stand)
 		return
 	}
 	inTurn := iss.running && iss.turn

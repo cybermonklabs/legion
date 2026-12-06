@@ -105,6 +105,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, childrenWaitStopsPhase: true,
 				criteriaJoinsGate: true, openChildHoldsAcceptance: true, conflict: conflictMergeForward,
 				startsNow: true, retroAfterClose: true, conflictDefersForRound: true,
+				readmissionReleasesTree: true,
 			},
 		},
 	} {
