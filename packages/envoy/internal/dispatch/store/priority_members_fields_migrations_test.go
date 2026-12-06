@@ -94,7 +94,7 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 // Both writes must commit their effects. FillPriorityMembersFields then runs and checks each
 // row's exact status, including the status move written before 20261206010101's trigger exists.
 //
-// Negative control (#7266): move 20261206010101's trigger into the columns migration 20261206010100.
+// Negative control: move 20261206010101's trigger into the columns migration 20261206010100.
 // The two-table check rejects this independently of scheduling.
 // The cycle check alone rejects it only when the cycle forms and is observed before the first
 // attempt's 500 ms lock_timeout. If that timeout ends the attempt first, the runner retries after
@@ -103,7 +103,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 
-	const wantMigrations = 3
+	wantMigrations := len(priorityMembersFieldsMigrationFiles)
 	migrations := shippedMigrations(t)
 	var set []pgmigrate.Migration
 	for _, migration := range migrations {
