@@ -77,11 +77,11 @@ type compiledManifest struct {
 	// attributes' names, sorted.
 	linkKinds         []string
 	pointerAttributes map[string][]string
-	// serverAttributes holds each type's server-owned attributes in declaration order.
-	serverAttributes map[string][]string
-	// markdownServerAttributes maps each typed block declaring a server attribute its markdown
-	// carries (BlockAttributeSchema.InMarkdown) to those attributes' names, in declaration order
-	// (ServerAttributesInMarkdown).
+	// serverAttributes maps each typed block declaring a server attribute to those attributes'
+	// names, in declaration order (ServerAttributes), and markdownServerAttributes maps it to the
+	// ones among them its markdown carries (BlockAttributeSchema.InMarkdown,
+	// ServerAttributesInMarkdown).
+	serverAttributes         map[string][]string
 	markdownServerAttributes map[string][]string
 	// admitted maps each typed block a type's parents name to the types it admits after its own
 	// content (BlockTypeSchema.Parents), and placed holds each type that names parents: such a

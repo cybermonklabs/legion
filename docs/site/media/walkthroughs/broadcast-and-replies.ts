@@ -1,10 +1,10 @@
 // Broadcasting one message to several agents from the Agents page, and watching their replies
 // arrive on the broadcast's page. Rebuild it with the command in docs/site/media/README.md. Each
 // narration line was written to its measured clip and starts at the cue it names.
+import { listOf, listTrigger } from "@legion/dispatch-e2e/filters";
+import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
-import { listOf, listTrigger } from "../../../../packages/dispatch/e2e/filters";
-import { sessionIds } from "../../../../packages/dispatch/e2e/session-ids";
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "../harness";
 import { linger, pointTo, type Walkthrough } from "../recording";
 

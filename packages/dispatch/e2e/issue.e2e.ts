@@ -1,3 +1,5 @@
+/** @stack real asserts the fake Envoy's state across resets; status writes re-read; writes
+ *  persisted and re-read */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
@@ -994,7 +996,7 @@ test("issue header delivers the click that ends a title edit to the control unde
 // page's own `blur()`, a click on the page's text by the engine - and the blur saves the title and
 // closes the editor, whose commit takes the box away and draws Edit title in its place. So the row
 // rests on each engine firing that blur, and on the order in which it fires it and lets React
-// commit the save (`playwright.config.ts`).
+// commit the save (e2e/README.md, "The Playwright configuration").
 test("Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit", async ({
   browser,
 }) => {

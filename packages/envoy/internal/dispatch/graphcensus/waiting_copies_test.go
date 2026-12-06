@@ -66,7 +66,7 @@ func TestTheAskCopyCensusCountsTheStoresWaitingTypes(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("write source asks and their three copies: %v", err)
 	}
-	report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), true, declining())
 	if err != nil {
 		t.Fatalf("take the sizing census: %v", err)
 	}

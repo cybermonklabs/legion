@@ -1,3 +1,4 @@
+/** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
 import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
