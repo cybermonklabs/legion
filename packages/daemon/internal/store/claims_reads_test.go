@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -22,17 +23,43 @@ import (
 // claims.retired and the indexes of the daemon's reads of claims.
 const claimsReadsVersion = 20261205105245
 
-// beforeClaimsReads is a database migrated up to the migration before claims_reads, and a store on
-// it: the database a daemon of the release before this one leaves.
+// beforeClaimsReads is a database that records every embedded migration but claims_reads, each
+// applied in version order and recorded as it ran, and a store on it: the database main's daemon
+// leaves, the release before this change. main holds every embedded migration but claims_reads,
+// those whose versions are above claims_reads' among them, such as
+// 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
+// writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
+// file was written, not the time it merged: main merged those later versions while this change
+// was open, so a deployed database has run them before it meets claims_reads, and Migrate then
+// applies claims_reads after them, since it applies each version a database has not recorded
+// wherever that version stands in the order (Store.migrate). A database migrated only through the
+// version before claims_reads' would lack main's later migrations: a database no deployment has.
+// A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
+// version below it recorded and runs claims_reads alone.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
 	t.Helper()
+	ctx := context.Background()
 	dsn := emptyDatabase(t)
-	st, err := Open(context.Background(), dsn)
+	st, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	migrateThrough(t, st, claimsReadsVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == claimsReadsVersion }) {
+		t.Fatalf("no embedded migration has the version %d", claimsReadsVersion)
+	}
+	for _, migration := range all {
+		if migration.Version == claimsReadsVersion {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s as main's daemon did: %v", migration.Name, err)
+		}
+	}
 	return dsn, st
 }
 
