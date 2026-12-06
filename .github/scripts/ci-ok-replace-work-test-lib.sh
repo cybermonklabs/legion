@@ -565,6 +565,23 @@ wk_changes_dispatched() {
   wk_verdict success
 }
 
+# wk_caller_skipped_whole [<output>=<value>...]: changes and test / test both lost their runners;
+# the replacement completed with its caller test listed once, skipped whole, and those outputs.
+# The stated mutations are those of "work: WK13 a recovered changes that skips a caller whole
+# replaces its lost leaf"; the caller's selection decides whether that skip replaces its leaf.
+wk_caller_skipped_whole() {
+  wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc '.name = "test / test"')"
+  wk_serve $wk_fc
+  wk_answer 1 200 $wk_r1
+  wk_verdict
+  wk_verdict success
+  wk_run $wk_r1 changes 1 completed success "$wk_always"' | (map(select(.name == "test / test")) | map(.name = "test" | .id = 474000000019)) as $t
+  | map(select(.name | startswith("test / ") | not)) + $t'
+  wk_run_artifact $wk_r1 900101 "$@"
+  wk_tick
+  wk_verdict success
+}
+
 # wk_owed_all: every job of the run before the verdict judges, sorted: what the work changes owes.
 wk_owed_all() { jq -r '[.[] | select(.name != "ci-ok" and .name != "pr-title") | .name] | sort[]' "$wk_jobs"; }
 

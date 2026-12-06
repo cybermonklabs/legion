@@ -609,7 +609,7 @@ replace_producer() {
 # _replace_markers <job JSON>: prints yes when a failure marker stands before the cancel of a job
 # concluded `cancelled` (CL6c), or its log shows no proof that nothing failed; no otherwise.
 _replace_markers() {
-  local job=$1 answer id log step status=0
+  local job=$1 answer id log status=0
   answer=$(replace_failed_before_cancel "$job") || return 1
   if [ "$answer" = true ]; then
     echo yes
@@ -632,31 +632,35 @@ _replace_markers() {
   esac
   # The first step that concluded `cancelled`, the one the cancel ended, whose cancel line the log
   # must hold in its seconds; null where no step did.
-  step=$(jq -c 'first((.steps // []) | sort_by(.number)[] | select(.conclusion == "cancelled")) // null' <<<"$job") || return 1
-  answer=$(jq -R -n --argjson step "$step" "$_runner_shutdown_jq"'
+  answer=$(jq -R -n --argjson job "$job" "$_runner_shutdown_jq"'
     def allowed($wait):
       runner_shutdown_form_line
       or ($wait and (test("^was still waiting for a slot when the wait was stopped, and never ran$")
         or test("^ended after ([0-9]+(\\.[0-9]+)?|\\?) s, but its recorder had not yet written its status when the wait was stopped; ")
         or test("^was still running after ([0-9]+(\\.[0-9]+)?|\\?) s when the wait was stopped; ")));
-    reduce (inputs | ltrimstr("\ufeff") | rtrimstr("\r")) as $raw (
-        {text: false, before: true, wait: false, marker: false, cancel: false};
-        ($raw | runner_shutdown_line) as $line
-        | $line.text as $t
-        | .text = (.text or ($raw | test("\\S")))
-        | (if ($t | startswith("##[group]Run ")) then .wait = false
-           elif ($t | test("^harness-pool: (waiting for the harnesses still running of [0-9]+ queued|the job was cancelled; judging the [0-9]+ harnesses queued as they are now)$")) then .wait = true
-           else . end)
-        | .wait as $wait
-        | (if $t == "##[error]The operation was canceled." and $step != null and ($line | runner_shutdown_tied($step))
-           then .cancel = true else . end)
-        | if ($t | runner_shutdown_pool_failure) then .marker = true
-          elif .before | not then .
-          elif $t == "##[error]The operation was canceled." then .before = false
-          elif ($t | startswith("##[error]")) and ($t | ltrimstr("##[error]") | allowed($wait) | not) then .marker = true
-          elif ($t | runner_shutdown_test_failure) then .marker = true
-          else . end)
-    | .marker or (.text | not) or ($step != null and (.cancel | not))' "$log") || return 1
+    (first(($job.steps // []) | sort_by(.number)[] | select(.conclusion == "cancelled")) // null) as $step
+    | first(foreach ((inputs | runner_shutdown_line), null) as $line (
+        {text: false, before: true, wait: false, marker: false, cancel: false, end: false};
+        if $line == null then .end = true
+        else
+          $line.text as $t
+          | .text = (.text or $line.time != null or ($t | test("\\S")))
+          | (if ($t | startswith("##[group]Run ")) then .wait = false
+             elif ($t | test("^harness-pool: (waiting for the harnesses still running of [0-9]+ queued|the job was cancelled; judging the [0-9]+ harnesses queued as they are now)$")) then .wait = true
+             else . end)
+          | .wait as $wait
+          | (if $t == "##[error]The operation was canceled." and $step != null and ($line | runner_shutdown_tied($step))
+             then .cancel = true else . end)
+          | if ($t | runner_shutdown_pool_failure) then .marker = true
+            elif .before | not then .
+            elif $t == "##[error]The operation was canceled." then .before = false
+            elif ($t | startswith("##[error]")) and ($t | ltrimstr("##[error]") | allowed($wait) | not) then .marker = true
+            elif ($t | runner_shutdown_test_failure) then .marker = true
+            else . end
+        end;
+        if .marker then true
+        elif .end then (.text | not) or ($step != null and (.cancel | not))
+        else empty end))' "$log") || return 1
   if [ "$answer" = true ]; then
     echo yes
   else

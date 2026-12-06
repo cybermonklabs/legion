@@ -672,17 +672,24 @@ annotate $fs "${shutdown_lines[@]}"
 log_lines $fs "NR == 291 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[0]}\"; next } NR == 292 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[1]}\"; next } { print }"
 expect 'tool-fallback / tool-fallback' CL10 failure
 
+# form1_killed [<log line>]: F-s as the case "CL8 form 1 with both lines in the killed step is
+# outside" states it. When given a line, put it into the killed step 3 before form 1's two lines,
+# at the time of line 291 (a stated mutation).
+form1_killed() {
+  fresh
+  jobs "$(record $fs '.name = "tool-fallback / tool-fallback"
+    | .steps |= map(if .number > 3 and .name != "Complete job" then .conclusion = "skipped" else . end)')"
+  serve $fs
+  annotate $fs "${shutdown_lines[@]}"
+  log_lines $fs "NR == 291 { ${1+print substr(\$0, 1, 29) \"$1\"; }print substr(\$0, 1, 29) \"##[error]${shutdown_lines[0]}\"; next } NR == 292 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[1]}\"; next } NR >= 293 && NR <= 329 { next } { print }"
+}
+
 echo "case: class: CL8 form 1 with both lines in the killed step is outside"
 # The same, with the stated mutations of a shutdown that leaves the steps after it undone, as F-q
 # records one: steps 4 to 8 and the post step 16 `skipped`, "Complete job" as recorded, and in the
 # log their lines, 293 to 329, taken out, the job's last line (330, "Cleaning up orphan processes")
 # kept. Every line keeps its captured time.
-fresh
-jobs "$(record $fs '.name = "tool-fallback / tool-fallback"
-  | .steps |= map(if .number > 3 and .name != "Complete job" then .conclusion = "skipped" else . end)')"
-serve $fs
-annotate $fs "${shutdown_lines[@]}"
-log_lines $fs "NR == 291 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[0]}\"; next } NR == 292 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[1]}\"; next } NR >= 293 && NR <= 329 { next } { print }"
+form1_killed
 expect 'tool-fallback / tool-fallback' CL8 outside
 
 echo "case: class: a form-1 log read refused at every attempt is no class"
@@ -759,23 +766,20 @@ serve 143030674554
 touch "$stand_in/logs/143030674554.refused"
 expect_none 'dispatch-browser / shard (3)' 'GitHub refused the log of job 143030674554 at every attempt'
 
-echo "case: class: CL8 form 2 of the probe's capture F-q"
-# F-q as corrected, job 145804728034 of run 47561861623: the runner the probe ended on a hosted
-# runner, its step 3 `cancelled`, the step after it `skipped`, the cancel's own line its one
-# annotation, and its log's shutdown line, which runner-shutdown.sh reads as form 2.
-fresh
-jobs "$(jq -c . "$fixtures/f-q-job-145804728034.json")"
-cp "$fixtures/f-q-annotations-145804728034.json" "$stand_in/annotations/145804728034.json"
-cp "$fixtures/f-q-job-145804728034.log" "$stand_in/logs/145804728034"
-expect probe CL8 outside
-
-# fq_served: the case's jobs file and GitHub's answers are F-q's, as the case above serves them.
+# fq_served: the case's jobs file and GitHub's answers are F-q's, as the cases below serve them.
 fq_served() {
   fresh
   jobs "$(jq -c . "$fixtures/f-q-job-145804728034.json")"
   cp "$fixtures/f-q-annotations-145804728034.json" "$stand_in/annotations/145804728034.json"
   cp "$fixtures/f-q-job-145804728034.log" "$stand_in/logs/145804728034"
 }
+
+echo "case: class: CL8 form 2 of the probe's capture F-q"
+# F-q as corrected, job 145804728034 of run 47561861623: the runner the probe ended on a hosted
+# runner, its step 3 `cancelled`, the step after it `skipped`, the cancel's own line its one
+# annotation, and its log's shutdown line, which runner-shutdown.sh reads as form 2.
+fq_served
+expect probe CL8 outside
 
 echo "case: class: a form-2 lost runner after a failing Bun summary is a failure"
 # Stated mutation: a Bun summary ` 1 fail` in F-q's step 3 before its shutdown line (194): a test
@@ -790,18 +794,6 @@ echo "case: class: a form-2 lost runner with a failing Bun summary after its shu
 fq_served
 put_before 145804728034 195 '2026-12-05T20:04:52.0000000Z  1 fail'
 expect probe CL8 outside
-
-# form1_killed <log line>: F-s as the case "CL8 form 1 with both lines in the killed step is
-# outside" states it, with that line put into the killed step 3 before form 1's two lines, at the
-# time of line 291 (a stated mutation).
-form1_killed() {
-  fresh
-  jobs "$(record $fs '.name = "tool-fallback / tool-fallback"
-    | .steps |= map(if .number > 3 and .name != "Complete job" then .conclusion = "skipped" else . end)')"
-  serve $fs
-  annotate $fs "${shutdown_lines[@]}"
-  log_lines $fs "NR == 291 { print substr(\$0, 1, 29) \"$1\"; print substr(\$0, 1, 29) \"##[error]${shutdown_lines[0]}\"; next } NR == 292 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[1]}\"; next } NR >= 293 && NR <= 329 { next } { print }"
-}
 
 echo "case: class: a form-1 lost runner after a failing Bun summary in the killed step is a failure"
 form1_killed ' 1 fail'

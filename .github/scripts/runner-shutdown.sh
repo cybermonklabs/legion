@@ -147,9 +147,9 @@
 #   harness-pool.sh's two count lines with 1 or more failed: `harness-pool: <n> harnesses, <f>
 #                failed, ...` and `harness-pool: <f> of <n> harnesses had failed when the report
 #                began`.
-# No captured log holds a gotestsum, pytest or vitest failure, so those formats are the runners'
-# own documented ones. A test runner that a later change adds to a required job needs its own
-# marker here: until it has one, its failure before a cancel or a shutdown is read as no failure.
+# No captured log holds a go test, gotestsum, pytest or vitest failure, so those formats are the
+# runners' own documented ones. A test runner that a later change adds to a required job needs its
+# own marker here: until it has one, its failure before a cancel or a shutdown is read as no failure.
 #
 # The cutter. A job's log is cut into the segments of the steps that ended on their exit status,
 # by the order of its lines: each `run:` step's output starts with a line `##[group]Run <command>`,
@@ -305,6 +305,34 @@ _runner_shutdown_cached() {
   return "$status"
 }
 
+# _runner_shutdown_write <file> <command>...: the command's standard output becomes the file, whole
+# or not at all. It is written under a name of its own in the file's directory (mktemp), never a
+# fixed one, then moved into place, so a reader that shares the directory sees the whole file or
+# the one before it; that name is removed when the command or the move fails.
+# _runner_shutdown_write <file> --from-file <part>: publish a mktemp file already written in that
+# directory. The log read writes its bytes directly there, since gh_read captures stdout in a
+# shell variable; publishing that file avoids a copy and keeps every byte and trailing newline.
+_runner_shutdown_write() {
+  local file=$1 part
+  local -a move_flags=(-f)
+  shift
+  if [ "${1:-}" = --from-file ]; then
+    part=$2
+    move_flags=()
+  else
+    part=$(mktemp "$file.XXXXXX") || return 1
+    if ! "$@" > "$part"; then
+      rm -f "$part"
+      return 1
+    fi
+  fi
+  if mv "${move_flags[@]}" "$part" "$file"; then
+    return 0
+  fi
+  rm -f "$part"
+  return 1
+}
+
 runner_shutdown_kills() {
   [ "$#" -gt 0 ] || return 0
   _runner_shutdown_cached _runner_shutdown_kills "$@"
@@ -350,7 +378,7 @@ runner_shutdown_step_segments() {
 
 # _runner_shutdown_annotations <job id>: runner_shutdown_annotations, the cache set.
 _runner_shutdown_annotations() {
-  local id=$1 file=$RUNNER_SHUTDOWN_CACHE/$1.annotations.json answer part=''
+  local id=$1 file=$RUNNER_SHUTDOWN_CACHE/$1.annotations.json answer
   if [ ! -e "$file" ]; then
     _runner_shutdown_need GH_TOKEN GITHUB_REPOSITORY || return 1
     if ! answer=$(gh_read gh api --paginate \
@@ -358,12 +386,10 @@ _runner_shutdown_annotations() {
       echo "::warning::GitHub refused the annotations of job $id at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    # Written under a name of its own and moved into place, so a caller that shares the cache at
-    # the same moment reads the whole file or none.
-    if ! { mkdir -p "$RUNNER_SHUTDOWN_CACHE" && part=$(mktemp "$file.XXXXXX") &&
-      jq -c -s '[.[] | select(.annotation_level == "failure") | .message]' <<<"$answer" > "$part" &&
-      mv "$part" "$file"; }; then
-      [ -z "$part" ] || rm -f "$part"
+    # Written as every file of the cache is, so a caller that shares the cache at the same moment
+    # reads the whole file or none.
+    if ! { mkdir -p "$RUNNER_SHUTDOWN_CACHE" &&
+      _runner_shutdown_write "$file" jq -c -s '[.[] | select(.annotation_level == "failure") | .message]' <<<"$answer"; }; then
       echo "::warning::runner-shutdown.sh could not keep the annotations of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
@@ -409,8 +435,7 @@ _runner_shutdown_log_file() {
       target=$file.404
       : > "$part"
     fi
-    if ! mv "$part" "$target"; then
-      rm -f "$part"
+    if ! _runner_shutdown_write "$target" --from-file "$part"; then
       echo "::warning::runner-shutdown.sh could not keep the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi

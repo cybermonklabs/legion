@@ -231,7 +231,8 @@ ask() {
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
 # those two lists to each other; no job here runs Bun, so that manifest is nothing the app gate
 # reads. The changes job has the scope step, and every output but ref_is_main opens with the
-# every-job term that reads it, as ci.yaml's do and rule 19 requires. Echoes the fixture root.
+# every-job term that reads it, as rule 19 requires of every output but ref_is_main and base (the
+# fixture has no base output). Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then

@@ -1354,12 +1354,12 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         if output == REF_OUTPUT:
             continue
         if output == BASE_OUTPUT:
-            if " ".join(str(expression).split()) != BASE_OUTPUT_VALUE:
-                problems.append(error(WORKFLOW, f"the changes job's output {BASE_OUTPUT} is "
-                                                f"{' '.join(str(expression).split())}, and it must be exactly "
-                                                f"{BASE_OUTPUT_VALUE}: the commit the base step finds, which a merge "
-                                                f"group's verdict keeps as the base_sha of the record of the group's "
-                                                f"work, and no filter's verdict"))
+            value = " ".join(str(expression).split())
+            if value != BASE_OUTPUT_VALUE:
+                problems.append(error(WORKFLOW, f"the changes job's output {BASE_OUTPUT} is {value}, and it must be "
+                                                f"exactly {BASE_OUTPUT_VALUE}: the commit the base step finds, which a "
+                                                f"merge group's verdict keeps as the base_sha of the record of the "
+                                                f"group's work, and no filter's verdict"))
             continue
         text = str(expression).strip()
         if not text.startswith(EVERY_JOB_TERM):

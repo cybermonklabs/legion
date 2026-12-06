@@ -138,13 +138,20 @@ wk_verdict
 check "the cause names replaces-run, job and attempt" \
   "$(is "$(wk_line 'test / test')" "no-replacement	the group's ci.yaml declares no workflow_dispatch input replaces-run, job, attempt, which a replacement run needs")"
 
+# wk_failed_original <job name>: F-h's failed record under that name in the run before's small
+# list, its annotations and log served beside F-a's, and an artifact and dispatch answer ready.
+wk_failed_original() {
+  wk_before 'small | map(if .name == $name then ($fh | .name = $name) else . end)' \
+    --arg name "$1" --argjson fh "$(wk_record $wk_fh)"
+  wk_serve $wk_fa
+  wk_serve $wk_fh
+  wk_before_artifact
+  wk_answer 1 200 $wk_r1
+}
+
 wk_case "work: WK2"
 # F-h's failed record as `typecheck / typecheck`, a stated mutation: a test failure of the group.
-wk_before 'small | map(if .name == "typecheck / typecheck" then $fh else . end)' --argjson fh "$(wk_record $wk_fh '.name = "typecheck / typecheck"')"
-wk_serve $wk_fa
-wk_serve $wk_fh
-wk_before_artifact
-wk_answer 1 200 $wk_r1
+wk_failed_original 'typecheck / typecheck'
 for read in 1 2 3; do
   wk_verdict "$([ "$read" = 1 ] || echo success)"
   check "read $read: no-replacement naming the failed job for each job of the work, and no dispatch" \
@@ -157,11 +164,7 @@ check "its class line names CL10" "$(contains "$wk_err" '^ci-ok-replace: typeche
 wk_case "work: WK2 a failed pr-title stops the dispatch"
 # F-h's failed record as pr-title, a stated mutation: a check the ruleset of main requires failed,
 # so the group fails whatever a replacement would give, and none is dispatched.
-wk_before 'small | map(if .name == "pr-title" then $fh else . end)' --argjson fh "$(wk_record $wk_fh '.name = "pr-title"')"
-wk_serve $wk_fa
-wk_serve $wk_fh
-wk_before_artifact
-wk_answer 1 200 $wk_r1
+wk_failed_original pr-title
 for read in 1 2; do
   wk_verdict "$([ "$read" = 1 ] || echo success)"
   check "read $read: no-replacement naming pr-title for each job of the work, and no dispatch" \
@@ -175,10 +178,7 @@ wk_case "work: WK2 a pr-title still running stops no dispatch"
 # Stated mutation: pr-title of the run before still runs.
 wk_before 'small | job("pr-title"; "in_progress")'
 wk_serve $wk_fa
-wk_before_artifact
-wk_answer 1 200 $wk_r1
-wk_verdict
-wk_verdict success
+wk_dispatched
 check "the work test is dispatched: replacing replacement 1, one dispatch" \
   "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|replacing	$wk_r1")"
 
@@ -409,7 +409,7 @@ wk_case "work: two verdicts at one moment on one state make one dispatch"
 # of one state would make them. The stand-in git answers the WK3 read of the branch 5 seconds late
 # (WK_GIT_SECONDS), and that read comes after a call's decision and before its dispatch is written
 # to the state: two calls that both read the state before either wrote its dispatch would both
-# dispatch, as they did before the state had its lock. A slower dispatch would widen nothing, since
+# dispatch. A slower dispatch would widen nothing, since
 # the dispatch is written to the state before its request goes. GitHub answers a second dispatch
 # too, so one shows as a second POST, and replacement 1 is listed running, so the call that waited
 # reads the dispatch the first made.
@@ -440,11 +440,11 @@ check "each call says test / test is replacing replacement 1" \
   "$(is "$(cat "$wk_root/runner-temp/out-1" "$wk_root/runner-temp/out-2" | awk -F '\t' '$1 == "test / test" { print $2, $3 }' | tr '\n' '|')" \
     "replacing $wk_r1|replacing $wk_r1|")"
 
-wk_case "work: a verdict that cannot take the lock of its state within its step's limit reads nothing"
+wk_case "work: another verdict holds the lock and the step has less than a minute left"
 # The harness holds the lock of the state (flock on replace/lock), as a call still at work would.
 # The verdict runs under a stand-in Runner.Worker, bash under that name, as gh-read.test.sh starts
-# one, with a step limit of 1 minute: gh-read.sh reads the step's end off that process, and the
-# lock's wait ends a minute before it, so at once. The call must end as a read GitHub refused does.
+# one, with a step limit of 1 minute: gh-read.sh reads the step's end off that process. The lock
+# is held and the wait would end a minute before the step's limit, so this call must not wait.
 wk_before small
 wk_serve $wk_fa
 wk_before_artifact
@@ -462,8 +462,8 @@ set -e
 wk_err=$(<"$wk_root/err")
 exec {wk_lock}>&-
 check "it exits 1 with nothing on stdout" "$(is "$wk_status|$wk_out" '1|')"
-check "naming the lock it waited for" \
-  "$(contains "$wk_err" "::warning::another verdict held the lock of $wk_root/state until a minute before this step's limit")"
+check "naming the held lock and the step's limit too near to wait for it" \
+  "$(contains "$wk_err" "::warning::another verdict holds the lock of $wk_root/state, and this step's limit is a minute away or less, too near to wait for it")"
 check "and leaves the state as it was, with no dispatch" \
   "$(is "$(cmp -s "$wk_root/runner-temp/state-before.json" "$wk_root/state/replace/state.json" && echo same)|$(wk_posts)" 'same|0')"
 wk_verdict success
@@ -487,10 +487,11 @@ check "no-replacement, replacement run <id> was cancelled, for each job of the w
 
 # wk_cancelled_not_whole <jq program>: replacement 1 of the work test completed with its
 # conclusion `cancelled`, its test / test passed and one job of it that the work does not owe,
-# which the program names, cancelled from outside before it started (F-o's record shape, F-a's
-# annotations: stated mutations). GitHub concludes such a run `cancelled`, as it concluded run
-# 41869007039, whose two jobs their own limits cut and which nothing cancelled whole. A second
-# dispatch is answered, so a read that took that cancel for a lost owed job would make it.
+# which the program names, cancelled before it started (F-o's record shape, a stated mutation).
+# A classed job gets F-a's annotations in the case that names it: a cancel from outside.
+# GitHub concludes such a run `cancelled`, as it concluded run 41869007039, whose two jobs their
+# own limits cut and which nothing cancelled whole. A second dispatch is answered, so a read that
+# took that cancel for a lost owed job would make it.
 wk_cancelled_not_whole() {
   wk_test_dispatched
   wk_answer 2 200 $wk_r2
@@ -508,9 +509,8 @@ check "the owed jobs decide: replaced with their conclusions, and no second disp
   "$(is "$(wk_states)|$(wk_line 'test / test')|$(wk_line 'test / tooling-checks')|$(wk_posts)" \
     "replaced|replaced	success	$wk_r1|replaced	skipped	$wk_r1|1")"
 
-wk_case "work: WK12d an outside cancel of the replacement's own ci-ok is no cancel of the run, and the owed jobs decide"
+wk_case "work: WK12d a cancelled ci-ok of the replacement, which the verdict never classes, is no cancel of the run"
 wk_cancelled_not_whole 'set("ci-ok"; never_ran)'
-wk_annotate "$(wk_id $wk_r1 ci-ok)" $wk_fa
 wk_tick
 wk_verdict success
 check "the owed jobs decide: replaced with their conclusions, and no second dispatch" \
@@ -798,16 +798,7 @@ wk_case "work: WK13 a lost leaf whose caller the recovered changes selects and s
 # The run before and the replacement's list of "work: WK13 a recovered changes that skips a caller
 # whole replaces its lost leaf" (the same stated mutations), but the replacement's changes-outputs
 # select test: the caller it lists skipped whole then did not run, and its lost leaf takes no skip.
-wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc '.name = "test / test"')"
-wk_serve $wk_fc
-wk_answer 1 200 $wk_r1
-wk_verdict
-wk_verdict success
-wk_run $wk_r1 changes 1 completed success "$wk_always"' | (map(select(.name == "test / test")) | map(.name = "test" | .id = 474000000019)) as $t
-  | map(select(.name | startswith("test / ") | not)) + $t'
-wk_run_artifact $wk_r1 900101 test=true
-wk_tick
-wk_verdict success
+wk_caller_skipped_whole test=true
 check "no-replacement, replacement run <id> did not run test, for the lost leaf and for changes" \
   "$(is "$(wk_line 'test / test')|$(wk_line changes)" "no-replacement	replacement run $wk_r1 did not run test|no-replacement	replacement run $wk_r1 did not run test")"
 

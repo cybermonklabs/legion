@@ -28,9 +28,9 @@ workspace). The job uploads the filters as computed (`ci-filters.computed.yaml`)
 `ci-filters` artifact: the lint job holds them to the tsc programs and the image builds
 (check-ts-filters.sh, check-image-trigger-paths.sh), and the test job's filter-check and
 router-outputs harnesses read them. A script run by hand computes them with
-`.github/scripts/check-ci-filters.sh generate <file>`. Each output of the job but ref_is_main
-reads its one paths-filter step, and rule 19 of .github/scripts/check-ci-filters.sh refuses an
-output naming a filter no gate declares. On pull_request
+`.github/scripts/check-ci-filters.sh generate <file>`.
+Each output of the job but ref_is_main and base reads its one paths-filter step, and rule 19 of .github/scripts/check-ci-filters.sh refuses an output naming a filter no gate declares.
+On pull_request
 dorny/paths-filter reads the file list from the API, a rename read as the delete of the old name
 and the add of the new one; on a merge group it diffs, with git, main's commit under the group to
 the group's head_sha (#the-commit-a-change-is-measured-against). A dispatched run
@@ -4890,7 +4890,8 @@ The folded run must still finish, and its failure still fails the group.
 
 A replacement's conclusion `cancelled` alone is no whole cancel: GitHub concludes a run `cancelled` when one job of it was cancelled and none failed.
 A CL7 or CL8 job of the replacement that the work owes is one more outside cancel of that work, under WK14 and WK15.
-One that the work does not owe, such as the replacement's own `pr-title (dispatch)` or `ci-ok`, counts nothing, and the owed jobs' results decide.
+One that the work does not owe, such as the replacement's own `pr-title (dispatch)`, counts nothing, and the owed jobs' results decide.
+The replacement's own `ci-ok` is never classed and counts nothing: it is in `CI_OK_EXEMPT`, of which the verdict classes `pr-title` alone (WK18).
 
 An owed job's original run must end before a line can claim that job ended.
 A caller skipped whole can be represented by its replacement's concrete leaves.
@@ -4915,7 +4916,9 @@ Exit 0 means the script could classify every ended job it read; any other status
 The caller does not parse stderr.
 The state directory lasts for the whole verdict job and records requests so another call cannot repeat them.
 One call works on it at a time: each holds a `flock` lock on its file `replace/lock` from its first read of the state to the write of its last record, so two calls made at once make one dispatch, and the second reads what the first wrote.
-A call that cannot take the lock within its step's limit exits 1, as a refused read does, and leaves the state as it is.
+A call takes a free lock at once.
+It waits for a lock another call holds until a minute before the earlier of the job's and the step's limits (`JOB_TIMEOUT_MINUTES` and `STEP_TIMEOUT_MINUTES`, read as `.github/scripts/gh-read.sh#_gh_read_deadline` reads them), and as long as the other call holds it where it can read no limit: none named, a value that is no whole number, or no Runner.Worker among its parents.
+A call that has not taken the lock by then, or whose `flock` fails, exits 1, as a refused read does, and leaves the state as it is.
 Every file under the state directory is written under a unique temporary name in its own directory and then moved into place, so no reader sees part of one.
 A pending dispatch is matched by workflow, branch, head, original actor and exact replacement title, never by `triggering_actor`.
 Each replacement read uses `actions/runs/<id>/attempts/1` and its jobs, so a later re-run cannot erase its first result.

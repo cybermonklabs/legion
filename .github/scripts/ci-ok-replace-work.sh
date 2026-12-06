@@ -47,8 +47,10 @@
 #   the one request of a dispatch. One verdict at a time works on one state: each holds the lock
 #   replace/lock (flock(1), of util-linux) from its first read of the state to its last write, so
 #   two calls made at once never make two dispatches, and the second reads what the first wrote.
-#   It waits for the lock within the step's limit (JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES,
-#   read as gh-read.sh reads them), and exits 1 when that ends first.
+#   It takes a free lock at once, waits for one another call holds until a minute before the
+#   earlier of the job's and the step's limits (JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES, read
+#   as gh-read.sh reads them), and exits 1 when that comes first; with no limit it can read, it
+#   waits as long as the other call holds the lock.
 #
 # wait
 #   The first step of the ci-ok job's action .github/actions/ci-ok-replace, called once before
@@ -230,7 +232,7 @@ def rw_plan($inv; $classes; $out; $stored):
        | select(.value.dispatches != null and $into != null and $into != $name and ($name | IN($order[]) | not))
        | .value = $into)),
      stored_owed: ($stored | with_entries(.value = rw_owed(.key; ((.value.ids // []) + [.key]); $judged_ids; $inv; $cl9))),
-     failures: [$jobs[] | select((.judged or .cid == "pr-title") and rw_failure) | .name],
+     failures: [$jobs[] | select(.classed and rw_failure) | .name],
      changes: ([$jobs[] | select(.name == "changes")] | first)};
 # How the jobs of a replacement run stand for an owed job of the run before ($b): the job of the
 # same name; for a caller listed under its own id, its leaves, whose result is ended over them, and
@@ -244,15 +246,14 @@ def rw_match($b; $r; $inv):
   ($b | rw_def($inv)) as $d
   | (reduce $r[] as $j ({}; .[$j.name] //= $j)) as $by
   | [$inv.defs[] | select(.caller == $b.cid and (.left_out | not))] as $cdefs
-  | if $b.name == $b.cid and ($cdefs | length) > 0 and ([$r[] | select(.name | startswith($b.cid + " / "))] | length) > 0 then
-      [$r[] | select(.name | startswith($b.cid + " / "))] as $leaves
-      | ([$leaves[].conclusion] | ended) as $c
+  | [$r[] | select(.name | startswith($b.cid + " / "))] as $leaves
+  | if $b.name == $b.cid and ($cdefs | length) > 0 and ($leaves | length) > 0 then
+      ([$leaves[].conclusion] | ended) as $c
       | {listed: true, conclusion: $c, lines: ([$leaves[] | [.name, .conclusion]] + [[$b.name, $c]]),
          missing: rw_missing($cdefs; $by)}
     elif $by[$b.name] != null then
       {listed: true, conclusion: $by[$b.name].conclusion, lines: [[$b.name, $by[$b.name].conclusion]], missing: []}
-    elif $b.name != $b.cid and ($by[$b.cid].conclusion // "") == "skipped"
-      and ([$r[] | select(.name | startswith($b.cid + " / "))] | length) == 0 then
+    elif $b.name != $b.cid and ($by[$b.cid].conclusion // "") == "skipped" and ($leaves | length) == 0 then
       {listed: true, conclusion: "skipped", lines: [[$b.name, "skipped"]], missing: []}
     elif $d != null and ($d.instances | type) == "array" and ($b.name | IN(($d.extra // [])[])) then
       [$d.instances[] | {names: .names, job: ([.names[] | $by[.] // empty] | first)}] as $legs
@@ -380,45 +381,45 @@ replace_work_two_producers() {
     | select(length > 1) | "\($x): \(join(", "))"' -r --slurpfile inv "$inv" -n
 }
 
-# _replace_work_write <file> <command>...: the command's standard output becomes the file, whole
-# or not at all. It is written under a name of its own in the file's directory (mktemp), never a
-# fixed one, then moved into place, so a reader sees the whole file or the one before it. Every
-# file the verdict writes under CI_OK_REPLACE_STATE is written so.
-_replace_work_write() {
-  local file=$1 part
-  shift
-  part=$(mktemp "$file.XXXXXX") || return 1
-  if "$@" > "$part" && mv -f "$part" "$file"; then
-    return 0
-  fi
-  rm -f "$part"
-  return 1
-}
+# Every file the verdict writes under CI_OK_REPLACE_STATE goes through
+# `.github/scripts/runner-shutdown.sh#_runner_shutdown_write`, sourced before this module.
 
 # _replace_work_put <jq argument>... <program>: one change of the state file, whole or not at all.
-_replace_work_put() { _replace_work_write "$_rw_state" jq -c "$@" "$_rw_state"; }
+_replace_work_put() { _runner_shutdown_write "$_rw_state" jq -c "$@" "$_rw_state"; }
 
 # _replace_work_lock <lock file>: takes the lock of the state, flock(1) on that file, on a
 # descriptor (_rw_lock) that the verdict keeps open until it returns. So one verdict at a time
 # reads the state, decides, dispatches and records what it did: a call made beside another waits
-# for it and then reads what it wrote, and two calls never make two dispatches. The wait ends
-# within the step's limit, as `.github/scripts/gh-read.sh#_gh_read_deadline` reads it from
-# JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES, a minute before it, so that the caller can still
-# write what it read; it is measured on the real clock ($EPOCHSECONDS), as flock waits. With no
-# limit named it waits while the other call holds the lock. Returns 1, having said why, when it
-# could not take the lock in that time: as after a read GitHub refused, the call then reads and
+# for it and then reads what it wrote, and two calls never make two dispatches. A free lock is
+# taken at once. A lock another call holds is waited for until a minute before the earlier of the
+# job's and the step's limits, as `.github/scripts/gh-read.sh#_gh_read_deadline` reads them from
+# JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES, so that the caller can still write what it read;
+# the wait is measured on the real clock ($EPOCHSECONDS), as flock waits. With no limit it can read
+# (none named, a value that is no whole number, or no Runner.Worker among its parents), it waits as
+# long as the other call holds the lock. flock exits 1 where another call holds the lock (-n) or
+# held it to the end of the wait (-w), and 64 or more where it fails itself. Returns 1, having said
+# which, when it did not take the lock: as after a read GitHub refused, the call then reads and
 # writes nothing, and it never goes on unlocked.
 _replace_work_lock() {
-  local limit left
+  local limit left status why
   exec {_rw_lock}>> "$1" || return 1
-  if limit=$(_gh_read_deadline); then
-    left=$((${limit%% *} - EPOCHSECONDS - 60))
-    [ "$left" -gt 0 ] && flock -w "$left" "$_rw_lock" && return 0
-    echo "::warning::another verdict held the lock of $CI_OK_REPLACE_STATE until a minute before this ${limit#* }'s limit, so this verdict reads nothing and leaves the state as it is" >&2
-  else
+  flock -n "$_rw_lock" && return 0
+  status=$?
+  why="flock could not take the lock of $CI_OK_REPLACE_STATE"
+  if [ "$status" -eq 1 ] && ! limit=$(_gh_read_deadline); then
     flock "$_rw_lock" && return 0
-    echo "::warning::flock could not take the lock of $CI_OK_REPLACE_STATE, so this verdict reads nothing and leaves the state as it is" >&2
+  elif [ "$status" -eq 1 ]; then
+    left=$((${limit%% *} - EPOCHSECONDS - 60))
+    if [ "$left" -le 0 ]; then
+      why="another verdict holds the lock of $CI_OK_REPLACE_STATE, and this ${limit#* }'s limit is a minute away or less, too near to wait for it"
+    else
+      status=0
+      flock -w "$left" "$_rw_lock" || status=$?
+      [ "$status" -ne 0 ] || return 0
+      [ "$status" -ne 1 ] || why="another verdict held the lock of $CI_OK_REPLACE_STATE until a minute before this ${limit#* }'s limit"
+    fi
   fi
+  echo "::warning::$why, so this verdict reads nothing and leaves the state as it is" >&2
   exec {_rw_lock}>&-
   return 1
 }
@@ -452,7 +453,7 @@ _replace_work_classes() {
           job=${objects[$i]}
           class=$(replace_class "$job") || return 1
           [ "${class%% *}" != CL9 ] || producer=$(replace_producer "$job") || return 1
-          _replace_work_write "$memo" printf '%s\t%s\n' "$class" "$producer" || return 1
+          _runner_shutdown_write "$memo" printf '%s\t%s\n' "$class" "$producer" || return 1
         fi
         ;;
     esac
@@ -538,10 +539,10 @@ _replace_work_run() {
     echo "::warning::GitHub refused replacement run $id at attempt 1, or its jobs, at every attempt gh-read.sh made" >&2
     return 1
   fi
-  _replace_work_write "$_rw_dir/runs/$id.run.json" jq -c . <<<"$run" || return 1
-  _replace_work_write "$_rw_dir/runs/$id.jobs.json" jq -s -c . <<<"$jobs" || return 1
+  _runner_shutdown_write "$_rw_dir/runs/$id.run.json" jq -c . <<<"$run" || return 1
+  _runner_shutdown_write "$_rw_dir/runs/$id.jobs.json" jq -s -c . <<<"$jobs" || return 1
   if [ "$(jq -r .status "$_rw_dir/runs/$id.run.json")" = completed ]; then
-    _replace_work_write "$_rw_dir/runs/$id.done" true || return 1
+    _runner_shutdown_write "$_rw_dir/runs/$id.done" true || return 1
   fi
 }
 
@@ -643,7 +644,7 @@ _replace_work_first() {
       # `base`, where changes succeeded; null where it did not, or where that output is empty, as
       # no base is known then. The script finds no base of its own. event_base_sha is the event's
       # own base (the header says why the two differ).
-      _replace_work_write "$record_dir/merge-group-work.json" jq -n -c --arg event "$BASE_SHA" --arg head "$HEAD_SHA" \
+      _runner_shutdown_write "$record_dir/merge-group-work.json" jq -n -c --arg event "$BASE_SHA" --arg head "$HEAD_SHA" \
         --arg result "$changes_result" --argjson out "$outputs" '
         (if $result == "success" and $out != null then $out else null end) as $out
         | {base_sha: (($out.base // "") | if . == "" then null else . end), event_base_sha: $event, head_sha: $head,
@@ -703,7 +704,7 @@ replace_verdict() {
 # lock: every read and write of the state, the decision and the dispatch.
 _replace_work_verdict() {
   local jobs_file=$1
-  [ -s "$_rw_state" ] || _replace_work_write "$_rw_state" echo '{"works": {}}' || return 1
+  [ -s "$_rw_state" ] || _runner_shutdown_write "$_rw_state" echo '{"works": {}}' || return 1
   _rw_tmp=$(mktemp -d "$replace_scratch/verdict.XXXXXX") || return 1
   # What the group's tree says does not change during the verdict job, so it is read once for the
   # whole job and kept in replace/tree beside the path of the ci.yaml it was read from: the
@@ -723,11 +724,11 @@ _replace_work_verdict() {
       return 1
     fi
     inputs=$(yq -o=json '.on.workflow_dispatch.inputs // {} | keys' "$_rw_workflow") || return 1
-    { _replace_work_write "$tree/inventory.json" cat "$_rw_inv" &&
-      _replace_work_write "$tree/slim.json" jq -c 'del(.defs[].steps)' "$_rw_inv" &&
-      _replace_work_write "$tree/classes.json" printf '%s\n' "$classes" &&
-      _replace_work_write "$tree/missing" jq -r '["replaces-run", "job", "attempt"] - . | join(", ")' <<<"$inputs" &&
-      _replace_work_write "$tree/for" printf '%s\n' "$tree_key"; } || return 1
+    { _runner_shutdown_write "$tree/inventory.json" cat "$_rw_inv" &&
+      _runner_shutdown_write "$tree/slim.json" jq -c 'del(.defs[].steps)' "$_rw_inv" &&
+      _runner_shutdown_write "$tree/classes.json" printf '%s\n' "$classes" &&
+      _runner_shutdown_write "$tree/missing" jq -r '["replaces-run", "job", "attempt"] - . | join(", ")' <<<"$inputs" &&
+      _runner_shutdown_write "$tree/for" printf '%s\n' "$tree_key"; } || return 1
   fi
   _rw_inv=$tree/slim.json
   classes=$(<"$tree/classes.json")
@@ -949,7 +950,7 @@ _replace_work_decide() {
   if [ -z "$cause" ] && [ "$work" = changes ]; then
     if [ ! -e "$_rw_dir/runs/$run.outputs.json" ]; then
       out_r=$(_replace_work_outputs "$run" "$changes") || return 1
-      _replace_work_write "$_rw_dir/runs/$run.outputs.json" printf '%s\n' "$out_r" || return 1
+      _runner_shutdown_write "$_rw_dir/runs/$run.outputs.json" printf '%s\n' "$out_r" || return 1
     fi
     out_r=$(<"$_rw_dir/runs/$run.outputs.json")
     [ "$out_r" != null ] || cause=$(replace_work_cause no-artifact "$run")
@@ -1060,7 +1061,7 @@ _replace_work_render() {
   # replacement: else ci-ok.sh would judge the group by a changes WK22 has just failed.
   if [ -z "$group" ] && ! jq -e -s 'any(.[]; .state == "no")' "$_rw_tmp/results" > /dev/null &&
     jq -e -s 'any(.[]; .work == "changes" and .state == "replaced" and .replaced_changes != null)' "$_rw_tmp/results" > /dev/null; then
-    _replace_work_write "$_rw_dir/replaced-changes.json" jq -s -c '[.[] | select(.work == "changes")][0].replaced_changes' "$_rw_tmp/results" || return 1
+    _runner_shutdown_write "$_rw_dir/replaced-changes.json" jq -s -c '[.[] | select(.work == "changes")][0].replaced_changes' "$_rw_tmp/results" || return 1
   else
     rm -f "$_rw_dir/replaced-changes.json"
   fi
