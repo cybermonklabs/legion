@@ -41,9 +41,17 @@ const RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
  * draws its selected card, the label is the ink and the description the muted grey. A row draws
  * no rule of its own: the fill says what it is, and the mark and the words say what was chosen
  * (the design's Part 5, 22.4 fault 7 and rule 8). A recorded choice takes no fill at all: its
- * ✓ is the one mark on it, in the passed green, which is the only colour a settled ask's
- * options carry (CR-3). Each pair is one `theme/classes.ts` registers for the page (the ink and
- * the muted grey on the paper and on the mark grey).
+ * ✓ is the one mark on it, in the ink (`tick`), and in the passed green only where the choice
+ * approved (`passed`): green is for done, approved and checks passed alone, and a picked
+ * "Request changes" or a question's picked option drew it too (the design's Part 5, 21.2 rule
+ * 7). Each pair is
+ * one `theme/classes.ts` registers for the page (the ink and the muted grey on the paper and
+ * on the mark grey).
+ *
+ * `ring` is a radio's own ring while it is not picked: the muted grey, around the ground the row
+ * stands on. A picked radio is the browser's own. A radio drawn by the browser in the dark
+ * scheme is a filled grey disc, which read as picked beside the picked one, where the light
+ * scheme's is an empty ring.
  */
 const TONES = {
   main: {
@@ -51,14 +59,18 @@ const TONES = {
     chosen: `cursor-pointer ${selectedCardBg}`,
     description: textOptionDescription,
     label: textPrimaryOnSurface,
-    tick: successText,
+    passed: successText,
+    ring: "border-ink-muted",
+    tick: textPrimaryOnSurface,
   },
   page: {
     choice: `cursor-pointer ${pageRowHoverBg}`,
     chosen: `cursor-pointer ${pageMarkBg}`,
     description: pageMutedText,
     label: pageInkText,
-    tick: pageStateText.passed,
+    passed: pageStateText.passed,
+    ring: "border-page-quiet",
+    tick: pageInkText,
   },
 } as const;
 
@@ -151,10 +163,12 @@ export function AskChoiceRow({
   return (
     <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
       {/* The design language's 16 px mark, 2 px down so it stands beside the first 20 px line
-          of the option's words (the design's Part 5, 21.2 rules 2 and 3). */}
+          of the option's words (the design's Part 5, 21.2 rules 2 and 3). A radio not picked is
+          an empty ring of the palette's muted grey (`ring`) in both schemes; once picked it is
+          the browser's own, as it always was. */}
       <input
         checked={checked}
-        className="mt-0.5 size-4 shrink-0"
+        className={`mt-0.5 size-4 shrink-0 ${multiple ? "" : `appearance-none rounded-full border-[1.5px] ${tones.ring} checked:appearance-auto checked:border-0`}`}
         data-ask-option={hotkey ? "" : undefined}
         form={form}
         name={name}
@@ -182,6 +196,7 @@ export function AskChoiceRow({
 export function AskRecordRow({
   option,
   palette = "main",
+  passed = false,
   renderText,
   selected,
   source,
@@ -189,6 +204,9 @@ export function AskRecordRow({
   option: AskOptionWithTrees;
   /** The palette the row draws in (`TONES`), as `AskChoiceRow`'s. */
   palette?: AskPalette;
+  /** Whether the choice approved: its ✓ takes the passed green. Every other choice's is the
+   *  ink. */
+  passed?: boolean;
   renderText: AskTextRenderer;
   selected: boolean;
   /** The ask whose option this is (`TextSource`); see `AskChoiceRow`. */
@@ -205,7 +223,7 @@ export function AskRecordRow({
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`w-5 shrink-0 text-center font-semibold ${tones.tick}`}
+          className={`w-5 shrink-0 text-center font-semibold ${passed ? tones.passed : tones.tick}`}
           role="img"
         >
           ✓

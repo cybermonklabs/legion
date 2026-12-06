@@ -33,9 +33,30 @@ has since marked newer entries read. Markdown tables scroll inside their own fra
 the whole final column.
 
 The new issue page (`?issue_page=new`) keeps its properties beside the body from 1280 px.
-That column stays below the sticky header and scrolls independently when its groups exceed the available height; scrolling the body still scrolls the page.
+That column stays below the sticky header and scrolls independently when its groups exceed the available height.
+Scrolling the body still scrolls the page.
 From 761 to 1279 px the properties remain in the expandable group line under the header, and at 760 px and below they remain after the body.
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
+
+Ask cards use the same structure on each page.
+An answered approval request uses its own recorded answer.
+Its head shows "Approved vN" for the reviewed version, or "Changes requested".
+A later document review does not change that result.
+Only an approved choice has a green tick.
+Other recorded choices use the ink.
+
+The priority control uses its page header's P0 mark.
+Today's issue page and the Inbox use the square.
+The new issue page uses the bars.
+A settled card shows no priority chevron.
+
+One rule separates the question from its thread.
+"Referenced by (N)" follows the controls.
+The thread order control appears when there are at least two replies.
+
+On a phone, a byline's agent name truncates only between whole words.
+A trailing issue key remains whole.
+Ages and reference separators stay with their neighbouring words.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.

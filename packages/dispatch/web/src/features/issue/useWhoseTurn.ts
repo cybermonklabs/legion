@@ -10,7 +10,7 @@ export interface WhoseTurn {
   readonly agentsTurn: number;
   /** What waits on the reader: Dashboard's items, from the one rule and the reads Dashboard reads
    *  (`dashboard/useWaitingItems.ts`), so the count is the number of Dashboard's items on every
-   *  view (dispatch://INFRA-5702/spec#b-r-header-count), one item for each approval request
+   *  view, one item for each approval request
    *  however many documents it covers (root R13). */
   readonly waitingOnYou: number;
 }

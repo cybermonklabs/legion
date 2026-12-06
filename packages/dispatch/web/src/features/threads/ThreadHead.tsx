@@ -14,7 +14,8 @@ import { THREAD_ORDER_LABELS, type ThreadOrder } from "./thread-order";
  *
  * The order control stands beside "N replies", not at the far end of the head: at 3840 px the two
  * stood 2,282 px apart (CR-9). A thread with no replies draws no head: there is nothing to count
- * and no order to turn over.
+ * and no order to turn over. A thread of one reply draws its count alone: one reply has no order
+ * to turn over, so the control stands from two replies.
  *
  * Each label carries the page's mark itself, not the line around them: a mark on a box that holds
  * two labels runs their words together into one the page's list does not declare
@@ -43,17 +44,19 @@ export function ThreadHead({
         <span {...page?.authorText}>{count}</span>
         {` ${repliesWord(count)}`}
       </span>
-      <button
-        aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-        className={`${dsGhostControl} ${pageQuietText}`}
-        data-thread-order={order}
-        onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
-        type="button"
-        {...page?.pageChrome}
-      >
-        <OrderIcon />
-        {THREAD_ORDER_LABELS[order]}
-      </button>
+      {count < 2 ? null : (
+        <button
+          aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
+          className={`${dsGhostControl} ${pageQuietText}`}
+          data-thread-order={order}
+          onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
+          type="button"
+          {...page?.pageChrome}
+        >
+          <OrderIcon />
+          {THREAD_ORDER_LABELS[order]}
+        </button>
+      )}
     </div>
   );
 }

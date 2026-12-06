@@ -80,6 +80,9 @@ type AgentNameProps = AgentSubject &
      *  Part 5, 21.2 rule 4: a cut line gives back what it cut): the Inbox's phone rows pass it.
      *  Off by default, so every surface of `main` keeps the titles `main` sets. */
     oneLineTitle?: boolean;
+    /** Whether the run a one-line host cuts ends after a whole word (`SessionName`'s
+     *  `wholeWords`): the ask card's byline passes it. */
+    wholeWords?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -178,6 +181,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       stateWords={props.stateWords}
       subject={subject}
       unnamedAs={props.unnamedAs}
+      wholeWords={props.wholeWords}
       variant={props}
     />
   );

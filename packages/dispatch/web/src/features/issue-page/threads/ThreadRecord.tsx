@@ -320,6 +320,8 @@ export function OpenedRecord({
                   resolved_priority: issue.resolved_priority,
                 },
                 snoozes: true,
+                // Threads is a view of the new issue page alone, whose header draws P0 as bars.
+                urgentMark: "bars",
               }}
               initialThread={{ ask: cardRead.ask, ...cardRead.ask.thread }}
               initialThreadUpdatedAt={cardRead.updatedAt}

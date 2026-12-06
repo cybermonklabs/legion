@@ -21,6 +21,7 @@ import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import type { PriorityUrgentMark } from "../issue/PriorityControl";
 import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
 import { useSetFocusedNode } from "../issue-page/focused-node";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -46,6 +47,13 @@ export type DashboardPage = "today" | "new";
  *  colours on the new page (dispatch://INFRA-3940 R13), and on today's page the classes they
  *  always drew there. */
 const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
+
+/** P0's mark in a card's head on each page: the bars the new page's header draws, and on today's
+ *  page the square its header draws, so a card and the header above it say P0 one way. */
+const URGENT_MARKS: Readonly<Record<DashboardPage, PriorityUrgentMark>> = {
+  new: "bars",
+  today: "square",
+};
 
 /** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
@@ -76,7 +84,14 @@ function AskItem({
   // The ask with its thread, from the one read every host of the card on the page shares, so
   // the card reads no thread of its own; until it answers the item draws nothing.
   const read = useIssueRowAsk(issue.key, ask.id);
-  const body = <AskRowCard priority={issue} read={read} unassigned={issue.assignee === null} />;
+  const body = (
+    <AskRowCard
+      priority={issue}
+      read={read}
+      unassigned={issue.assignee === null}
+      urgentMark={URGENT_MARKS[page]}
+    />
+  );
   if (page === "today") return body;
   // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
   // who asked it and how it stands, which is open for every ask the list holds.
@@ -238,6 +253,7 @@ function ItemBody({
           priority={issue}
           row={item.row}
           unassigned={issue.assignee === null}
+          urgentMark={URGENT_MARKS[page]}
           viewer={viewer}
         />
       );

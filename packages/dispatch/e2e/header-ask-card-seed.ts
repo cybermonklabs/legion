@@ -355,8 +355,18 @@ export async function seedClosedIssue(): Promise<{ issueKey: string; status: "do
   return { issueKey: issue.key, status: "done" };
 }
 
+/** The root's own repository: a name near GitHub's 100-character limit with no space to break
+ *  at, so the sidebar's Repository row has to wrap the whole name and still hold its control to
+ *  the design's control height. */
+const ROOT_REPOSITORY =
+  "acme/the-issue-page-redesign-with-an-ordered-body-and-a-header-that-fits-with-nothing-lost";
+
+/** The root's labels: more than the sidebar's Labels group shows while it is closed (10 from
+ *  768 px up, 3 on a phone), so the group draws its "+N" pill, which the height audit reads. */
+const ROOT_LABELS = Array.from({ length: 12 }, (_, index) => `area-${index + 1}`);
+
 /** An issue shaped as INFRA-1196, the root of a tree: a long title, P0, in progress, with two
- *  children. */
+ *  children, a long repository of its own and more labels than its sidebar group shows. */
 export async function seedRootIssue(): Promise<string> {
   const key = await project();
   const issue = await createIssue({
@@ -367,6 +377,7 @@ export async function seedRootIssue(): Promise<string> {
   });
   await patchIssue(issue.key, { priority: 0 });
   await patchIssue(issue.key, { status: "in_progress" });
+  await patchIssue(issue.key, { labels: ROOT_LABELS, repo: ROOT_REPOSITORY });
   for (const title of ["The header and the ask card", "The ask body's first line"]) {
     await createIssue({ parent: issue.key, project: key, title });
   }
@@ -834,7 +845,11 @@ export async function seedR1Shapes(): Promise<R1Seeds> {
   const root = await seedRootIssue();
   const [question, approval, approvalOfTwo, decision, anchored, longDashboard, threads] =
     await Promise.all([
-      seedOpenAsk({ options: R1_OPTIONS, replies: 2 }),
+      seedOpenAsk({
+        options: R1_OPTIONS,
+        question: `${QUESTION} Read \`ledger-us-west-2-vcpu-quota-request-details.md\` before the renewal.`,
+        replies: 2,
+      }),
       seedApprovalWithReplies(3),
       seedApprovalOfTwo(),
       seedDecisionBlock({ replies: 2 }),
@@ -2616,8 +2631,8 @@ export async function seedLongIssueTitle(): Promise<{
   return { issueKey: issue.key, parent: parent.key, title: issue.title };
 }
 
-/** Makes the project whose key is as wide as the pictures' - "HEADERS-1" against "INFRA-222",
- *  nine characters each - and gives its key. */
+/** Makes the project whose key is as wide as the pictures' - "HEADERS-1" against a key such as
+ *  "ABCDE-123", nine characters each - and gives its key. */
 async function headersProject(): Promise<string> {
   await createProject({ key: "HEADERS", name: "The header's own widths" });
   return "HEADERS";

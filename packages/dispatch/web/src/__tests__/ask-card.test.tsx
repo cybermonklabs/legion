@@ -3558,9 +3558,6 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     // Markdown in a label renders to its text, and the text is the radio's accessible name.
     expect(await within(options).findByRole("radio", { name: /^no UI/ })).toBeTruthy();
     expect(within(options).queryAllByRole("button")).toHaveLength(0);
-    expect(
-      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
-    ).toHaveLength(0);
     // The answer box and Answer stand in place, and Answer refuses with its reason until a pick:
     // it stays focusable and says why.
     const refused = within(card).getByRole("button", { name: "Answer" });

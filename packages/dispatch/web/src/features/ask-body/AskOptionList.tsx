@@ -7,12 +7,16 @@ import { ASK_RECORD_WORDS } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, markdownText } from "./ask-text";
 
 export function AskOptionList({
+  approved = [],
   options,
   palette = "main",
   renderText = markdownText,
   selected,
   source,
 }: {
+  /** The picked options that approved, whose ✓ takes the passed green (`AskRecordRow`'s
+   *  `passed`): an approval request's Approve. Every other pick's ✓ is the ink. */
+  approved?: readonly string[];
   options: AskOptionWithTrees[];
   /** The palette each row draws in (`AskRecordRow`): `main`'s, unless the ask body's host hands
    *  the page's. */
@@ -36,6 +40,7 @@ export function AskOptionList({
           key={option.label}
           option={option}
           palette={palette}
+          passed={approved.includes(option.label)}
           renderText={renderText}
           selected={selected.includes(option.label)}
           source={source}

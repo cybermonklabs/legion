@@ -558,6 +558,14 @@ a {
   --color-page-failed: #b91c1c; /* page-failed */
   --color-page-not-run: #6b7280; /* page-not-run */
   --color-page-in-progress: #a16207; /* page-in-progress */
+  /* A held send's ground and words (`RefusableButton`'s refused filled send), and an author's
+     tile and its letters (`pageAvatar`): the hairline grey and the muted words, and the ink
+     and the paper, as the page draws them in the light scheme. Each is a role of its own so
+     the dark scheme can give it a value of its own below. */
+  --color-page-held: #ddd8cf; /* page-hair */
+  --color-page-held-text: #57534e; /* page-muted */
+  --color-page-avatar: #1c1917; /* page-ink */
+  --color-page-avatar-text: #ffffff; /* page-paper */
 
   /* The icon rail the issue page draws in place of the navigation column, dark in both
      schemes as the shell's own rail is. */
@@ -610,6 +618,14 @@ a {
     --color-page-failed: #ff6467; /* red-400 */
     --color-page-not-run: #99a1af; /* gray-400 */
     --color-page-in-progress: #ffb900; /* amber-400 */
+    /* A held send reads as held, as the light one does: a ground one step off the card and
+       quiet words, at about the light pair's contrast, where the hairline grey and the muted
+       words drew a lit slate block. An author's tile is a slate tile with light letters, where
+       the ink and the paper drew a white one. */
+    --color-page-held: #1d293d; /* slate-800 */
+    --color-page-held-text: #90a1b9; /* slate-400 */
+    --color-page-avatar: #314158; /* slate-700 */
+    --color-page-avatar-text: #e2e8f0; /* slate-200 */
   }
 }
 
@@ -2128,6 +2144,14 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
+}
+
+/* Count an inline code chip's side padding on every wrapped fragment, so a long chip stays
+   inside the card's content edge (12 px on a phone), rather than painting its last padding
+   into that inset. Code blocks keep their own scrolling box. */
+[data-ask-card] .dispatch-markdown :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* A document drawn inside an ask card is read beside the question it is about, not as a page of

@@ -378,6 +378,7 @@ function AskThreadItem({
   priority,
   row,
   unassigned,
+  urgentMark,
 }: {
   issueKey: string;
   /** The issue's priority, which the card's head draws beside the kind: the asks read carries
@@ -386,6 +387,8 @@ function AskThreadItem({
   row: MyReplyRow;
   /** Whether nobody holds the issue, for the head's Assign to me. */
   unassigned: boolean | undefined;
+  /** P0's mark in the head's priority, which the list names for its page. */
+  urgentMark: AskCardHead["urgentMark"];
 }): ReactNode {
   const read = useIssueRowAsk(issueKey, row.thread_id);
   return (
@@ -393,6 +396,7 @@ function AskThreadItem({
       {...(priority === undefined ? {} : { priority })}
       read={read}
       {...(unassigned === undefined ? {} : { unassigned })}
+      urgentMark={urgentMark}
     />
   );
 }
@@ -405,6 +409,7 @@ export function ThreadItem({
   priority,
   row,
   unassigned,
+  urgentMark,
   viewer,
 }: {
   /** The issue is closed, which takes replies all the same; the composer says so itself. */
@@ -419,12 +424,21 @@ export function ThreadItem({
   row: MyReplyRow;
   /** Whether nobody holds the issue, for the card's Assign to me under an ask row. */
   unassigned?: boolean;
+  /** P0's mark in the card's head under an ask row (`AskCardHead.urgentMark`): the list's
+   *  page's, as `palette` is. */
+  urgentMark?: AskCardHead["urgentMark"];
   viewer: string | undefined;
 }): ReactNode {
   switch (row.kind) {
     case "ask":
       return (
-        <AskThreadItem issueKey={issueKey} priority={priority} row={row} unassigned={unassigned} />
+        <AskThreadItem
+          issueKey={issueKey}
+          priority={priority}
+          row={row}
+          unassigned={unassigned}
+          urgentMark={urgentMark}
+        />
       );
     case "comment":
       return (

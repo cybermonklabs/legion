@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -14,7 +22,7 @@ import { dsCardHead, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/c
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS, ASK_KIND_WORDS, ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { PriorityControl, type PriorityUrgentMark } from "../issue/PriorityControl";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
@@ -22,6 +30,7 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { Timestamp } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
+import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -49,7 +58,9 @@ function HeadAssign({
 }): ReactNode {
   const assign = useAskAssign(askId);
   return unassigned || assign.pending || assign.failed ? (
-    <AssignToMe askId={askId} issueKey={issueKey} look="design" viewer={viewer} />
+    <span className="ml-auto flex shrink-0">
+      <AssignToMe askId={askId} issueKey={issueKey} look="design" viewer={viewer} />
+    </span>
   ) : null;
 }
 
@@ -92,6 +103,9 @@ export interface AskCardHead {
    *  issue and its priority (`ThreadBody`). An Inbox row carries both itself. */
   issue?: { readonly key: string; readonly status?: string; readonly title: string };
   priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">;
+  /** P0's mark in the head's priority, as the page the card stands on draws it in its header
+   *  (`PriorityUrgentMark`): the bars on the new issue page, else today's square. */
+  urgentMark?: PriorityUrgentMark;
 }
 
 export type AskKind = "approval" | "decision" | "question";
@@ -119,16 +133,26 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
 /** The kind with its mark and its word, in 14 px weight 600: the head's first item, and on a
  *  phone the reading view's strip's, beside the item's title (`StripMark`). Inside
  *  `NoTooltips` the word is the page's own (R21), as every word the head draws is. */
-export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
+export function KindLabel({
+  kind,
+  compact = false,
+}: {
+  kind: AskKind;
+  compact?: boolean;
+}): ReactNode {
   const page = usePageWords();
+  const tooltips = useTooltips();
   return (
     <span
       className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${pageInkText}`}
       data-ask-kind={kind}
+      title={compact && tooltips ? ASK_KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
     >
       <KindMark kind={kind} />
-      {ASK_KIND_WORDS[kind]}
+      <span className={compact ? "sr-only" : undefined} data-ask-kind-word="">
+        {ASK_KIND_WORDS[kind]}
+      </span>
     </span>
   );
 }
@@ -146,8 +170,16 @@ export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | u
 
 /** The state of a settled ask, 12 px weight 600 in the ink, where the urgency word stands while
  *  it is open: the one place the card names it (CR-1), so the record under it draws no badge
- *  (CR-3). */
-function StateWord({ state, word }: { state: string; word: string }): ReactNode {
+ *  (CR-3). `version` follows the words, a value of its own: "Approved v19". */
+function StateWord({
+  state,
+  version,
+  word,
+}: {
+  state: string;
+  version?: number;
+  word: string;
+}): ReactNode {
   const page = usePageWords();
   return (
     <span
@@ -155,7 +187,14 @@ function StateWord({ state, word }: { state: string; word: string }): ReactNode 
       data-ask-state={state}
       {...page?.pageChrome}
     >
-      {word}
+      {version === undefined ? (
+        word
+      ) : (
+        <>
+          <span className="whitespace-pre">{`${word} `}</span>
+          <span {...page?.authorText}>{`v${version}`}</span>
+        </>
+      )}
     </span>
   );
 }
@@ -428,6 +467,71 @@ export function AskFrameHead({
   reference: DispatchReferenceRoute | undefined;
 }): ReactNode {
   const kind = askKind(ask);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [compactKind, setCompactKind] = useState(false);
+  // Apply the design's phone rule to the head's actual available width: a kind label that
+  // cannot fit becomes its existing mark, with its full name still accessible. Measure the
+  // original word even while it is visually hidden, so the switch has no guessed breakpoint
+  // or feedback loop, and the word returns as soon as the full row fits again.
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    if (kind !== "approval" || frame === null) return;
+    const label = frame.querySelector("[data-ask-kind]");
+    const word = label?.querySelector("[data-ask-kind-word]");
+    const mark = label?.querySelector("[data-ask-glyph]");
+    const labels = label?.parentElement;
+    const controls = frame.querySelector("[data-ask-head-controls]");
+    if (
+      label === null ||
+      label === undefined ||
+      word === null ||
+      word === undefined ||
+      mark === null ||
+      mark === undefined ||
+      labels === null ||
+      labels === undefined ||
+      controls === null
+    )
+      return;
+    const range = document.createRange();
+    const read = () => {
+      if (frame.clientWidth === 0) return;
+      range.selectNodeContents(word);
+      const fullLabel =
+        mark.getBoundingClientRect().width +
+        (Number.parseFloat(getComputedStyle(label).columnGap) || 0) +
+        range.getBoundingClientRect().width;
+      const children = [...labels.children].filter(
+        (part) => part.getBoundingClientRect().width > 0
+      );
+      const labelsWidth =
+        children.reduce(
+          (width, part) =>
+            width + (part === label ? fullLabel : part.getBoundingClientRect().width),
+          0
+        ) +
+        Math.max(0, children.length - 1) *
+          (Number.parseFloat(getComputedStyle(labels).columnGap) || 0);
+      const style = getComputedStyle(frame);
+      const room =
+        frame.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      const needed =
+        labelsWidth +
+        controls.getBoundingClientRect().width +
+        (Number.parseFloat(style.columnGap) || 0);
+      setCompactKind(needed > room + 0.5);
+    };
+    read();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
+    for (const part of [frame, labels, controls, word]) observer?.observe(part);
+    document.fonts?.addEventListener("loadingdone", read);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener("loadingdone", read);
+    };
+  }, [kind]);
   // The Inbox's phone reading view: the strip over the card carries the item's issue, and the
   // head's one 36 px line has room for the kind, the urgency, the priority, Snooze and "⋯" and
   // no more, so the issue is left to the strip and Assign to me stands in the "⋯" menu (the
@@ -467,10 +571,13 @@ export function AskFrameHead({
     priority === undefined || issueKey === null ? null : (
       <span className="inline-flex shrink-0" data-ask-priority="">
         <PriorityControl
+          // A settled card's priority draws no chevron: the card is done asking.
+          chevron={ask.state === "open"}
           compact
           disabled={issueClosed}
           issueKey={issueKey}
           priority={priority}
+          urgentMark={head.urgentMark}
           variant="design"
         />
       </span>
@@ -490,6 +597,23 @@ export function AskFrameHead({
   // Snooze defers a question the reader still owes an answer: a settled ask has none, so the
   // head draws neither it nor the urgency once the ask is answered or closed (CR-5).
   const state = askStateWord(ask);
+  // The answer belongs to this request, not to the document's latest review.
+  // Only open requests move with document versions (docs/approval_ask.go's MoveApprovalAsk).
+  // A settled request's approval.version is therefore the version this answer reviewed;
+  // requested_version is the earlier hand-back checkpoint, not the reviewed version.
+  const result = approvalAnswer(ask);
+  const stateWord =
+    state === undefined ? null : result === "approved" ? (
+      <StateWord
+        state={ask.state}
+        version={ask.approval?.version}
+        word={ASK_CARD_WORDS.approved_version}
+      />
+    ) : result === "changes_requested" ? (
+      <StateWord state={ask.state} word={ASK_CARD_WORDS.changes_requested} />
+    ) : (
+      <StateWord state={ask.state} word={state} />
+    );
   const snooze =
     head.snoozes !== true || state !== undefined ? null : (
       <SnoozeControl askId={ask.id} label={label} look="design" snoozedUntil={snoozedUntil} />
@@ -546,6 +670,7 @@ export function AskFrameHead({
       data-ask-card-actions=""
       data-ask-card-head=""
       data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
+      ref={frameRef}
     >
       {/* The kind, the urgency or the state and the priority wrap within their own box, so a
           head as narrow as a document's margin card (352 px) keeps the controls at its right
@@ -553,21 +678,23 @@ export function AskFrameHead({
           line of its own (the design's Part 5, 21.2 rules 1 and 2; the triage's item 50). */}
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {head.lead}
-        <KindLabel kind={kind} />
+        <KindLabel kind={kind} compact={kind === "approval" && compactKind} />
         {/* The urgency of an open question, or the state of a settled one, in the one place the
             card names either (CR-1, CR-5). */}
         {state === undefined ? (
           <UrgencyWord place="card" urgency={askUrgency(ask.urgency)} />
         ) : (
-          <StateWord state={ask.state} word={state} />
+          stateWord
         )}
         {priorityControl}
       </span>
       {issueLine === null && head.trail === undefined && headAssign === null ? null : (
-        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[44rem]/askhead:order-last @max-[44rem]/askhead:basis-full">
+        // HeadAssign may render nothing when the issue already has an assignee. Keep no empty
+        // full-width row in that case; it made an approval head take a second row.
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 empty:hidden @max-[44rem]/askhead:order-last @max-[44rem]/askhead:basis-full">
           {issueLine}
           {head.trail}
-          {headAssign === null ? null : <span className="ml-auto flex shrink-0">{headAssign}</span>}
+          {headAssign}
         </span>
       )}
       {/* The controls stand 8 px apart from 768 px up and 12 px apart below it, so the centres
@@ -575,7 +702,7 @@ export function AskFrameHead({
       {/* Each control inside keeps its own width (`dsGhostControl`, `dsGhostTrigger`), so the
           group holds none: the "⋯" menu's values - a session's id, its title, its tmux target -
           wrap inside the menu rather than being held on one line by a group above them. */}
-      <span className="ml-auto flex items-center gap-2 max-md:gap-3">
+      <span className="ml-auto flex items-center gap-2 max-md:gap-3" data-ask-head-controls="">
         {snooze}
         {more}
         {head.acts}

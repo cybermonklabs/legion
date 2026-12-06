@@ -18,12 +18,10 @@
 
 import type { MyAnswerRow, MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { REQUEST_CHANGES } from "./ask-approval-answer";
 import { DONE_WORDS } from "./done-words";
 import type { AnsweredAsk, InboxListRow } from "./list-row";
 import { rowId } from "./list-row";
-
-/** The words an approval's answer picks for a request of changes (`useAskAnswerForm`). */
-export const REQUEST_CHANGES = "Request changes";
 
 /** Whether an approval's answer requests changes rather than approving. */
 export function requestsChanges(entry: MyAnswerRow): boolean {

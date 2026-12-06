@@ -28,7 +28,6 @@ interface AskThreadDisclosureProps {
    *  c-fixes row 12). */
   answerControls?: ReactNode;
   createReply?: CreateReply;
-  embedded?: boolean;
   /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
   uploadOwner?: ArtifactOwner;
   /** The shared thread read mark for the ask (`useMarkThreadRead`), placed on its newest reply
@@ -55,7 +54,6 @@ export function AskThreadDisclosure({
   answerBox,
   answerControls,
   createReply,
-  embedded = false,
   uploadOwner,
   markNewest,
   currentReplyId,
@@ -110,7 +108,6 @@ export function AskThreadDisclosure({
         onOrderChange={onOrderChange}
         ask={ask}
         currentReplyId={currentReplyId}
-        embedded={embedded}
         markNewest={markNewest}
         order={order}
         owner={owner}
