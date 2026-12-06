@@ -91,11 +91,7 @@ function branchName(basis: CheckBasis): string {
 function basisText(basis: CheckBasis): string {
   const learned = basis.learned_at === undefined ? "" : ` (${learnedText(basis.learned_at)})`;
   if (basis.kind === "pull_request") {
-    const pullRequest =
-      basis.pull_request === undefined
-        ? "pull request "
-        : `${pullRequestName(basis, basis.pull_request)} `;
-    return `the head of ${pullRequest}at ${basis.commit ?? "an unnamed commit"}${learned}`;
+    return `${basisPlace(basis)} at ${basis.commit ?? "an unnamed commit"}${learned}`;
   }
   if (basis.kind === "branch") {
     if (basis.merge_commit === undefined) return `branch ${branchName(basis)}${learned}`;
@@ -107,12 +103,15 @@ function basisText(basis: CheckBasis): string {
 }
 
 /** Where a result's commit stands, as the basis it matched names that place. The head line has
- *  already printed each basis whole, so this names it short. */
+ *  already printed each basis whole, so this names it short. A merged pull request's head is named
+ *  as its final head. */
 function basisPlace(basis: CheckBasis): string {
   if (basis.kind === "pull_request") {
+    const head = basis.merged === true ? "the final head of" : "the head of";
+    const merged = basis.merged === true ? "merged " : "";
     return basis.pull_request === undefined
-      ? "the head of a pull request"
-      : `the head of ${pullRequestName(basis, basis.pull_request)}`;
+      ? `${head} a ${merged}pull request`
+      : `${head} ${merged}${pullRequestName(basis, basis.pull_request)}`;
   }
   if (basis.kind === "branch") return `on branch ${branchName(basis)}`;
   return "the commit you named";
@@ -300,13 +299,16 @@ function resultLines(
 }
 
 /** A head a check CI proves was read at, as GitHub names its pull request (`owner/repo#8`) where
- *  Dispatch names the repository of the read, and as a result's line names the place otherwise. */
+ *  Dispatch names the repository of the read, and as a result's line names the place otherwise.
+ *  A merged pull request is marked `merged` so it reads apart from an open one. */
 function headName(subject: PassStandsSubject): string {
   const { basis, ci } = subject;
   if (basis.kind !== "pull_request" || basis.pull_request === undefined) return basisPlace(basis);
-  return ci?.repo === undefined
-    ? pullRequestName(basis, basis.pull_request)
-    : `${ci.repo}#${basis.pull_request}`;
+  const name =
+    ci?.repo === undefined
+      ? pullRequestName(basis, basis.pull_request)
+      : `${ci.repo}#${basis.pull_request}`;
+  return basis.merged === true ? `merged ${name}` : name;
 }
 
 /** One compared head of a check CI proves, as its run's case there, its own commit and its pull

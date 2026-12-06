@@ -136,6 +136,22 @@ test("each head with no pass is named with its own case, commit and pull request
   );
 });
 
+test("a head with no pass whose pull request merged is named as merged", () => {
+  const mergedNewer: CheckBasis = { ...newerHead, merged: true };
+  expect(
+    render({
+      compared_with: [mergedNewer],
+      pass_stands: {
+        answer: "no",
+        subjects: [{ basis: mergedNewer, answer: "no", reason: "no_result", ci: absentAtNewer }],
+      },
+      results: [],
+    })
+  ).toContain(
+    `  A pass stands: no, as this head has no pass: absent at ${newer} (merged ${repo}#8).`
+  );
+});
+
 test("a head that is not known is named apart from a head with no pass", () => {
   const unreadAtOlder: CheckCI = {
     ...absentAtNewer,
