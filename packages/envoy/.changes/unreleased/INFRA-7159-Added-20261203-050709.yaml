@@ -15,6 +15,10 @@ body: |-
   Cluster runs assemble judge input from the staged mix, keep tenfold's write-target census on
   the mix's saved window after a later restore, and stage validated reused copy records before
   starting Dispatch.
+  Copy preparation drops every embeddings HNSW index before shifting timestamps and writing
+  replicas. `seed-finish` also waits for the issue-resolved and priority-member field fills before
+  measurement, refusing unfinished fills at its timeout. `seed-polls` progress uses the standard
+  command prefix and UTC timestamps with microseconds.
 time: 2026-12-03T05:07:09Z
 custom:
     Issue: INFRA-7159

@@ -74,14 +74,19 @@ const (
 	// (a missing or null done counts as not done, so the wait keeps waiting). It is 0 only once the
 	// fill is finished and the queue is drained, which is when every searchable item has its row.
 	sqlSearchItemsOwed = "select (select count(*) from public.search_items_queue) + (case when (select done from public.search_items_fill) then 0 else 1 end)"
-	// priority_members_fill (migration 20261203101734) holds the single progress row for the
-	// server's boot fill of priority_members (store.FillPriorityMembers). A build older than that
-	// migration has no such table.
-	sqlPriorityMembersFillTable = "select to_regclass('public.priority_members_fill') is not null"
-	// Owed is 0 once the fill has recorded itself done, and 1 otherwise (a missing row or null done
-	// counts as not done, so the wait keeps waiting).
-	sqlPriorityMembersFillOwed = "select case when (select done from public.priority_members_fill) then 0::bigint else 1::bigint end"
 )
+
+// seedProjectionFill describes one singleton progress table. The server keeps reading fallback
+// paths and filling these projections under priority_members_lock until each records done.
+type seedProjectionFill struct {
+	table, name, migration string
+}
+
+var seedProjectionFills = [...]seedProjectionFill{
+	{"priority_members_fill", "priority-members", "20261203101734"},
+	{"issue_resolved_fill", "issue-resolved", "20261205103102"},
+	{"priority_members_fields_fill", "priority-members fields", "20261206010102"},
+}
 
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.
 type pgSession interface {
@@ -236,7 +241,7 @@ func runSeedFinish(args []string) error {
 // block-index tables, until Dispatch's block-index backfill owes nothing: a seed that still owed
 // it would hand every step about 100 s of that backfill inside its window, and production in
 // steady state owes none. Then it waits for Dispatch's search-items fill (waitSearchItems) and
-// priority-members fill (waitPriorityMembers). Then, with a deployment to read (-url), it waits
+// singleton projection fills (waitProjectionFill). Then, with a deployment to read (-url), it waits
 // until meaning search has embedded the seed (waitEmbedded). Then, when the build has request_keys,
 // it deletes the seed's idempotency keys and checks that none is left; then it runs vacuum analyze
 // and installs the commit-time trigger (commitTriggerSQL). The vacuum comes last so it reads the
@@ -261,8 +266,10 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitSearchItems(ctx, db); err != nil {
 		return err
 	}
-	if err := f.waitPriorityMembers(ctx, db); err != nil {
-		return err
+	for _, fill := range seedProjectionFills {
+		if err := f.waitProjectionFill(ctx, db, fill); err != nil {
+			return err
+		}
 	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
@@ -337,21 +344,22 @@ func (f seedFinisher) waitSearchItems(ctx context.Context, db pgSession) error {
 	return f.waitZero(ctx, db, sqlSearchItemsOwed, "Dispatch's search-items fill is unfinished or its queue holds %d owed writes")
 }
 
-// waitPriorityMembers waits until Dispatch's priority-members fill has recorded itself done
-// (sqlPriorityMembersFillOwed). A build older than migration 20261203101734 has no
-// priority_members_fill table and nothing to wait for (sqlPriorityMembersFillTable). It is bounded
-// by f.timeout and refuses by name, like the outbox, block-index and search-items waits.
-func (f seedFinisher) waitPriorityMembers(ctx context.Context, db pgSession) error {
+// waitProjectionFill waits until a singleton fill has recorded done. An older build without its
+// table owes no fill. An existing table with no progress row or null done still owes one, so it
+// waits to the same bound as false done and refuses with the fill's table named.
+func (f seedFinisher) waitProjectionFill(ctx context.Context, db pgSession, fill seedProjectionFill) error {
+	tableQuery := "select to_regclass('public." + fill.table + "') is not null"
 	var present bool
-	if err := db.QueryRow(ctx, sqlPriorityMembersFillTable).Scan(&present); err != nil {
-		return fmt.Errorf("%s: %w", sqlPriorityMembersFillTable, err)
+	if err := db.QueryRow(ctx, tableQuery).Scan(&present); err != nil {
+		return fmt.Errorf("%s: %w", tableQuery, err)
 	}
 	if !present {
-		f.lg.Print("no priority_members_fill table (a build older than migration 20261203101734): no fill to wait for")
+		f.lg.Printf("no %s table (a build older than migration %s): no fill to wait for", fill.table, fill.migration)
 		return nil
 	}
-	f.lg.Print("waiting for Dispatch's priority-members fill to finish")
-	return f.waitZero(ctx, db, sqlPriorityMembersFillOwed, "Dispatch's priority-members fill is still unfinished (%d owed)")
+	f.lg.Printf("waiting for Dispatch's %s fill (%s) to finish", fill.name, fill.table)
+	owedQuery := "select case when (select done from public." + fill.table + ") then 0::bigint else 1::bigint end"
+	return f.waitZero(ctx, db, owedQuery, "Dispatch's "+fill.name+" fill ("+fill.table+") is still unfinished (%d owed)")
 }
 
 // seconds is d as whole seconds, "900 s".

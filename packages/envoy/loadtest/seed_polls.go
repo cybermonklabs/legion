@@ -327,7 +327,7 @@ func runSeedPolls(args []string) error {
 	if err != nil {
 		return err
 	}
-	ps, err := seedPolls(ctx, a, sf)
+	ps, err := seedPolls(ctx, a, sf, newLogger("seed-polls"))
 	if err != nil {
 		return err
 	}
@@ -342,20 +342,20 @@ func runSeedPolls(args []string) error {
 	return os.Rename(tmp, *out)
 }
 
-func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
+func seedPolls(ctx context.Context, a *api, sf seedFile, lg *log.Logger) (pollsSeed, error) {
 	plan, err := makePollsPlan(sf)
 	if err != nil {
 		return pollsSeed{}, err
 	}
 	start := time.Now()
-	log.Printf("seed-polls: writing %d block specs, %d copy docs, %d reply chains, %d asks, %d messages, %d full answer windows",
+	lg.Printf("writing %d block specs, %d copy docs, %d reply chains, %d asks, %d messages, %d full answer windows",
 		len(plan.blockSpecs), len(plan.copies), len(plan.chains), len(plan.asks), len(plan.messages), len(plan.fullWindows))
 
 	// Phase 1: append question blocks to 300 seeded specs.
-	if err := writePollsBlockSpecs(ctx, a, plan.blockSpecs); err != nil {
+	if err := writePollsBlockSpecs(ctx, a, plan.blockSpecs, lg); err != nil {
 		return pollsSeed{}, err
 	}
-	log.Printf("seed-polls: uploaded %d specs with question blocks in %s; waiting for ask-block settlement",
+	lg.Printf("uploaded %d specs with question blocks in %s; waiting for ask-block settlement",
 		len(plan.blockSpecs), time.Since(start).Round(time.Second))
 
 	// Phase 2: wait for settlement to index every block ask on those 300 specs.
@@ -363,7 +363,7 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 	if err != nil {
 		return pollsSeed{}, err
 	}
-	log.Printf("seed-polls: %d block asks settled in %s; uploading %d copy documents",
+	lg.Printf("%d block asks settled in %s; uploading %d copy documents",
 		len(blockAskIDs), time.Since(start).Round(time.Second), len(plan.copies))
 
 	// Phase 3: upload 60 copy documents on the same issues with exact matching q1 blocks.
@@ -376,7 +376,7 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 	if err := awaitPollsCopyTuples(ctx, a, copyDocs); err != nil {
 		return pollsSeed{}, err
 	}
-	log.Printf("seed-polls: %d copy documents settled with copied_from tuples in %s",
+	lg.Printf("%d copy documents settled with copied_from tuples in %s",
 		len(copyDocs), time.Since(start).Round(time.Second))
 
 	// Phase 5: write 100 reply chains through the API (replies to root; stack.sh seed --polls
@@ -385,7 +385,7 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 	if err != nil {
 		return pollsSeed{}, err
 	}
-	log.Printf("seed-polls: wrote %d reply chains in %s", len(chains), time.Since(start).Round(time.Second))
+	lg.Printf("wrote %d reply chains in %s", len(chains), time.Since(start).Round(time.Second))
 
 	// Phase 6: write 100 unanchored asks, 100 spec-anchored asks, and 100 issue messages.
 	unanchoredAsks, anchoredAsks, err := writePollsAsks(ctx, a, plan.asks)
@@ -396,14 +396,14 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 	if err != nil {
 		return pollsSeed{}, err
 	}
-	log.Printf("seed-polls: wrote %d asks (%d unanchored, %d anchored) and %d messages in %s",
+	lg.Printf("wrote %d asks (%d unanchored, %d anchored) and %d messages in %s",
 		len(unanchoredAsks)+len(anchoredAsks), len(unanchoredAsks), len(anchoredAsks), len(messages), time.Since(start).Round(time.Second))
 
 	// Phase 7: write person comments for 200 polled sessions' answer windows.
-	if err := writePollsAnswerComments(ctx, a, plan.fullWindows); err != nil {
+	if err := writePollsAnswerComments(ctx, a, plan.fullWindows, lg); err != nil {
 		return pollsSeed{}, err
 	}
-	log.Printf("seed-polls: wrote person comments for %d sessions in %s; verifying read-back through API",
+	lg.Printf("wrote person comments for %d sessions in %s; verifying read-back through API",
 		len(plan.fullWindows), time.Since(start).Round(time.Second))
 
 	// Phase 8: assemble pollsSeed and read back every count through Dispatch's API.
@@ -440,11 +440,11 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 		ps.AnswersSessionFull[i] = w.sessionID
 	}
 
-	windows, err := verifyPollsReadBack(ctx, a, plan, ps)
+	windows, err := verifyPollsReadBack(ctx, a, plan, ps, lg)
 	if err != nil {
 		return pollsSeed{}, err
 	}
 	ps.AnswersWindows = windows
-	log.Printf("seed-polls: done and verified in %s", time.Since(start).Round(time.Second))
+	lg.Printf("done and verified in %s", time.Since(start).Round(time.Second))
 	return ps, nil
 }

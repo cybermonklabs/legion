@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -852,15 +853,40 @@ func requireHNSWIndexesRebuilt(t *testing.T, ctx context.Context, pool *store.Po
 // TestCopyRebuildsTheEmbeddingsIndex copies a small source and finds every HNSW index of
 // embeddings the migrated database held before the copy - embeddings_cosine and the partial
 // indexes of the issue, ask and message windows - present after it with the same definition, and
-// checkCopyComplete refusing a copy whose buildindex step is missing. The copy drops every HNSW
-// index of embeddings before writing the embeddings' replicas and rebuilds each after, so a
-// replica's vectors are not inserted one at a time into a live index.
+// checkCopyComplete refusing a copy whose buildindex step is missing. A check constraint refuses
+// timestamp updates and replica writes while any HNSW index remains live, so the copy must drop
+// every index before the shift, not merely before writing replicas.
 func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "HNSW", 2)
 	before := migratedHNSWIndexes(t, ctx, database.Pool)
-	opts := copyOptions{CopyID: "hnsw-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true}
+	if _, err := database.Pool.Exec(ctx, `
+		create function public.loadtest_hnsw_dropped() returns boolean language sql stable as $$
+			select not exists (
+				select 1 from pg_index x
+				join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+				where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'
+			)
+		$$;
+		alter table public.issues add constraint loadtest_hnsw_dropped
+			check (public.loadtest_hnsw_dropped()) not valid
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, "update public.issues set updated_at = updated_at + interval '1 second'"); err == nil {
+		t.Fatal("the timestamp-update control passed with live HNSW indexes")
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "loadtest_hnsw_dropped" {
+			t.Fatalf("the timestamp-update control returned %v, want the live-index constraint refusal", err)
+		}
+		t.Log("control: a timestamp update with live HNSW indexes was refused by loadtest_hnsw_dropped (23514)")
+	}
+	opts := copyOptions{
+		CopyID: "hnsw-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC(),
+	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}

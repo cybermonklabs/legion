@@ -447,10 +447,10 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
 	}
-	if err := mp.shiftTimes(ctx); err != nil {
+	if err := mp.dropEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
-	if err := mp.dropEmbeddingsIndexes(ctx); err != nil {
+	if err := mp.shiftTimes(ctx); err != nil {
 		return err
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
@@ -514,18 +514,19 @@ const copyHNSWIndexesSQL = `create table loadtest_copy.hnsw_indexes as
 	join pg_am a on a.oid = i.relam
 	where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`
 
-// dropEmbeddingsIndexes drops every HNSW index of embeddings before the embeddings' replicas are
-// written, and buildEmbeddingsIndexes rebuilds each once every replica is written. A vector goes
-// into each HNSW index whose predicate it meets - embeddings_cosine, which holds every kind's
-// vectors, and since migrations 20261206023335 to 20261206023337 the partial index of the issue,
-// ask or message windows' vectors alone - and writing each replica's embeddings under a live
-// index puts pgvector back on the per-row on-disk insertions that dominate the copy's run time at
-// ten times production, the same reason cmd/dispatch-seed's writeEmbeddings drops the index around
-// its own vector writes. The drop names no index by hand: it reads every HNSW index of embeddings
-// from the catalog, so one a later migration adds is dropped and rebuilt too, and records each
-// one's name and definition in loadtest_copy.hnsw_indexes in the transaction that drops them. Both
-// steps are resumable rows of public.loadtest_copy_progress, so a copy resumed between them reads
-// the recorded definitions and rebuilds what the drop dropped, once, and checkCopyComplete refuses
+// dropEmbeddingsIndexes drops every HNSW index of embeddings before the time shift and replica
+// writes, and buildEmbeddingsIndexes rebuilds each once every replica is written. The shift updates
+// next_attempt_at, indexed by embeddings_pending, so it cannot use HOT updates and would maintain
+// every live HNSW index row by row too. A vector goes into each HNSW index whose predicate it meets:
+// embeddings_cosine holds every kind's vectors, and migrations 20261206023335 to 20261206023337 add
+// partial indexes for issue, ask and message windows. Dropping them avoids per-row HNSW insertions
+// during both the shift and replication. The separate cmd/dispatch-seed writer drops only its
+// original embeddings_cosine index around its own vector writes.
+//
+// The drop reads every HNSW index of embeddings from the catalog, so one a later migration adds is
+// dropped and rebuilt too. It records each name and definition in loadtest_copy.hnsw_indexes in the
+// transaction that drops them. Both steps are resumable rows of public.loadtest_copy_progress, so a
+// copy resumed between them rebuilds the recorded definitions once, and checkCopyComplete refuses
 // a copy whose buildindex row is missing.
 func (mp *copyMultiplier) dropEmbeddingsIndexes(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepDropIndex, "", 0, func(tx pgx.Tx) error {

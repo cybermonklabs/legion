@@ -132,7 +132,7 @@ type pollsAnswersResp struct {
 	} `json:"items"`
 }
 
-func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSeed) ([]pollsSessionWindow, error) {
+func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSeed, lg *log.Logger) ([]pollsSessionWindow, error) {
 	// 1. Block asks across all 300 block specs.
 	wantBlockAsks := 0
 	for _, bs := range plan.blockSpecs {
@@ -396,7 +396,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		return nil, err
 	}
 
-	log.Printf("seed-polls: verified %d block asks, %d copy docs, %d chain comments, %d asks, %d messages, %d full windows (%d passing max_chars=%d, body %d..%d B), %d empty windows (body at least %d B)",
+	lg.Printf("verified %d block asks, %d copy docs, %d chain comments, %d asks, %d messages, %d full windows (%d passing max_chars=%d, body %d..%d B), %d empty windows (body at least %d B)",
 		gotBlockAsks.Load(), len(ps.CopiedDocs), gotChainComments.Load(), len(ps.QmapAsk), len(ps.QmapMessage),
 		len(windows), passingCount, pollsAnswersMaxChars, minFullBody, maxFullBody, len(plan.emptySessions), minEmptyBody)
 	return windows, nil

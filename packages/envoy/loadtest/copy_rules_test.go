@@ -618,7 +618,7 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 		t.Fatalf("FillPriorityMembers after copy: %v", err)
 	}
 	fin, _ := fakeFinisher(15*time.Minute, &bytes.Buffer{})
-	if err := fin.waitPriorityMembers(ctx, database.Pool); err != nil {
+	if err := fin.waitProjectionFill(ctx, database.Pool, seedProjectionFills[0]); err != nil {
 		t.Fatalf("seed-finish's priority-members wait: %v", err)
 	}
 }
