@@ -1,5 +1,5 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type RefObject, useMemo } from "react";
+import { type FetchStatus, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { type RefObject, useMemo, useRef } from "react";
 
 import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
@@ -27,18 +27,19 @@ export interface InboxThreadRows {
    *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
   readonly answered: boolean;
   /** Whether the list draws every thread row it will draw from this read: the read of the list
-   *  showing was refused (`refused`), or has settled with rows the pointer hold has handed on
-   *  (`rows`), or this list reads none - asks only, or a principal that is no person. A read that
-   *  lands while a pointer travels over the list is not drawn until the pointer settles, and until
-   *  then the list holds none of its rows. */
+   *  showing has settled with an error, or with rows the pointer hold has handed on (`rows`), or
+   *  this list reads none - asks only, or a principal that is no person. A read that lands while
+   *  a pointer travels over the list is not drawn until the pointer settles, and until then the
+   *  list holds none of its rows. */
   readonly ready: boolean;
   /** Whether the read of the list showing - the Inbox read, or the Dismissed view's paged read -
-   *  was refused: the last of its fetches to settle failed after its retries, so the list cannot
-   *  say which of the reader's threads it holds, and `rows` are what an earlier read answered (in
-   *  the Dismissed view, the pages before a refused **Show more**), or none. False while that read
-   *  has not failed, once a later read answers (a refetch after the refusal keeps it true until
-   *  its answer lands), and where this list reads none: asks only, or a principal that is no
-   *  person. */
+   *  stands refused: the newest of its fetches to settle failed after its retries, so the list
+   *  cannot say which of the reader's threads it holds, and `rows` are what an earlier read
+   *  answered (in the Dismissed view, the pages before a refused **Show more**), or none. A write
+   *  by hand into the read's answer - a dismiss or **Mark all read**, either one's rollback, a
+   *  post's correction - changes no fetch's outcome and leaves the refusal standing, and so does
+   *  each fetch that starts after it, until one answers. False where this list reads none: asks
+   *  only, or a principal that is no person. */
   readonly refused: boolean;
   readonly rows: readonly InboxListRow[];
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
@@ -46,6 +47,38 @@ export interface InboxThreadRows {
   readonly showMore: (() => void) | undefined;
   /** Whether the page **Show more** asks for is already on its way. */
   readonly showingMore: boolean;
+}
+
+/**
+ * Whether `read` stands refused, from how its fetches ended, which a write by hand into its
+ * answer does not change. Such a write (`setQueryData`: a dismiss, Mark all read, either one's
+ * rollback, a post's correction) marks the query a success and empties its error, but leaves its
+ * `failureReason`, the error the newest fetch to settle ended in, as it was. A fetch that answers
+ * empties it, one refused after its retries sets it, and one given up puts back the state from
+ * before it.
+ *
+ * While a fetch is out, `failureReason` is that fetch's own: TanStack empties it as the fetch
+ * starts and sets it at each try that fails before a retry. So the outcome seen while the read was
+ * last idle stands until the fetch settles. It is written in render: one state writes one outcome,
+ * so a render React repeats or throws away writes nothing another would not. Each read keeps its
+ * own, and an observer of a read that is not asked still sees its state, so a write by hand into
+ * the read of the view that is not showing leaves its refusal standing for the reader's way back.
+ *
+ * Where no idle state of the read was seen - the list mounted with a fetch of it out - the
+ * query's own state says it: a fetched read that holds an error, or holds no data, which only a
+ * refusal leaves. TanStack keeps the `error` status of a query that holds an answer while its next
+ * fetch is out, and puts one that holds none back to `pending` (`fetchState`).
+ */
+function useStandingRefusal(read: {
+  readonly data: unknown;
+  readonly failureReason: unknown;
+  readonly fetchStatus: FetchStatus;
+  readonly isError: boolean;
+  readonly isFetched: boolean;
+}): boolean {
+  const settled = useRef<boolean | undefined>(undefined);
+  if (read.fetchStatus === "idle") settled.current = read.failureReason !== null;
+  return settled.current ?? (read.isFetched && (read.isError || read.data === undefined));
 }
 
 /**
@@ -81,6 +114,8 @@ export function useInboxThreadRows({
     ...dismissedThreadsQuery(),
     enabled: human && !asksOnly && show === "dismissed",
   });
+  const threadsRefused = useStandingRefusal(threads);
+  const dismissedRefused = useStandingRefusal(dismissed);
   const pages = dismissed.data?.pages;
   // One array per set of pages, and the same array until they change: the motion hold adopts what
   // it is given by identity (`motion-hold.ts`), so a fresh `flatMap` on every render would have it
@@ -98,12 +133,7 @@ export function useInboxThreadRows({
   const listed = asksOnly ? [] : (adopted ?? []);
   const reads = human && !asksOnly;
   const shownRead = show === "dismissed" ? dismissed : threads;
-  // A query that holds an earlier answer keeps its `error` status through the refetch after a
-  // refusal, and drops it once a fetch answers. One that holds none does not: TanStack puts it
-  // back to `pending` when its next fetch starts (`fetchState`), so a fetched read that holds no
-  // data, which only a refusal leaves, counts as refused too. Either way the refusal stands while
-  // a later read is out and goes only when one answers.
-  const refused = reads && shownRead.isFetched && (shownRead.isError || read === undefined);
+  const refused = reads && (show === "dismissed" ? dismissedRefused : threadsRefused);
   return {
     answered: asksOnly || adopted !== undefined,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
@@ -112,7 +142,9 @@ export function useInboxThreadRows({
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
     // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
     // null`) has nothing to keep back.
-    ready: !reads || refused || (shownRead.isFetched && adopted !== undefined),
+    ready:
+      !reads ||
+      (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
     refused,
     rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
     showMore:

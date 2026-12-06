@@ -17,12 +17,10 @@ import { drawnIds } from "./inbox-view";
 import { expect, type Page, test } from "./test";
 
 /**
- * LINUX-2803's R1 (check c-thread-error): in each Inbox view whose rows include threads, a thread
- * read (`GET /api/v1/me/replies?state=inbox`) that the server refuses after its retries makes the
- * list say that the replies could not be loaded, never draw the empty state, and keep the ask
- * rows the asks read gave. Once a later thread read answers, the thread rows draw and the line
- * goes. Before the fix the list drew "Nothing needs you" over a refused read, as if no thread
- * waited on the reader.
+ * In each Inbox view whose rows include threads, a thread read
+ * (`GET /api/v1/me/replies?state=inbox`) that the server refuses after its retries makes the list
+ * say that the replies could not be loaded, never draw the empty state, and keep the ask rows the
+ * asks read gave. Once a later thread read answers, the thread rows draw and the line goes.
  *
  * Run it alone from `packages/dispatch`:
  *
@@ -152,7 +150,6 @@ for (const view of VIEWS) {
         }
       );
       await page.goto(view);
-      // With the fix reverted the list draws "Nothing needs you" in place of the line.
       await expect
         .poll(() => listState(page), {
           message: `${view}: a refused thread read says so, draws no empty state, keeps the asks`,
