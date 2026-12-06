@@ -18,6 +18,10 @@ type Hidden struct {
 	Issues, Asks, Artifacts map[string]bool
 	// Priorities hides priority-node entries. Their policy passes only open viewers.
 	Priorities bool
+	// AdvancesAt holds the inherited ids each event's walk reached at its time, under present sight.
+	// An event whose payload's NeedsAdvancesWalk holds needs an entry, and Mask fails without one.
+	// An empty slice means that the walk reached no inherited id.
+	AdvancesAt map[int64][]string
 }
 
 // issueKey reports whether key names an issue the reader cannot see.
@@ -53,6 +57,9 @@ type IssuePayload struct {
 	parent, priorityFrom      *string
 	ancestors, blockedBy      []string
 	hasAncestors, hasBlockers bool
+	advances                  []model.IssueAdvance
+	advancesRaw               []json.RawMessage
+	hasInherited              bool
 }
 
 func issueState(eventType string) bool {
@@ -125,8 +132,17 @@ func ReadIssues(eventType string, payload []byte) (IssuePayload, error) {
 			return IssuePayload{}, err
 		}
 		if raw, held := read.members["advances"]; held {
-			list := bytes.TrimSpace(raw)
-			read.HasAdvances = len(list) >= 2 && list[0] == '[' && len(bytes.TrimSpace(list[1:len(list)-1])) > 0
+			if err := json.Unmarshal(raw, &read.advancesRaw); err != nil {
+				return IssuePayload{}, fmt.Errorf("read advances: %w", err)
+			}
+			read.advances = make([]model.IssueAdvance, len(read.advancesRaw))
+			for index, raw := range read.advancesRaw {
+				if err := json.Unmarshal(raw, &read.advances[index]); err != nil {
+					return IssuePayload{}, fmt.Errorf("read advances: %w", err)
+				}
+				read.hasInherited = read.hasInherited || read.advances[index].Inherited
+			}
+			read.HasAdvances = len(read.advances) > 0
 		}
 	case child(eventType):
 		_, err = key("child_key")
@@ -171,15 +187,21 @@ func ReadIssues(eventType string, payload []byte) (IssuePayload, error) {
 // A hidden parent reads null. The ancestor chain ends before its first hidden issue.
 // The priority source and value read null when the source is outside that chain.
 // Hidden blockers and changed references are absent. Hidden child and result events are absent too.
-// Advances follow priority_nodes' policy: only open readers keep entries.
+// Only open readers keep advances. Where an inherited entry may cross a hidden issue (NeedsAdvancesWalk),
+// each one stays only where the walk of event eventID reached it (hidden.AdvancesAt); a missing walk fails Mask.
 // components.inherited_from and forced.past name issues in the event's own project.
 // Every reader of the event sees that project, so Mask leaves these fields unchanged.
 // A shared bus copy names each shortened or removed field in withheld.
 // Existing withheld entries stay, including when a kept copy reaches a known holder.
 // A rewritten payload uses jsonb's key order (deliverymask.CanonicalObject), as a stored payload does.
 // An unchanged payload returns nil and rewritten false. A stored payload is never changed.
-func (read IssuePayload) Mask(eventType string, hidden Hidden, withhold bool) (payload json.RawMessage, rewritten, drop bool, err error) {
-	if read.members == nil || (len(hidden.Issues)+len(hidden.Asks)+len(hidden.Artifacts) == 0 && (!hidden.Priorities || !read.HasAdvances)) {
+func (read IssuePayload) Mask(eventType string, eventID int64, hidden Hidden, withhold bool) (payload json.RawMessage, rewritten, drop bool, err error) {
+	if read.NeedsAdvancesWalk(hidden) {
+		if _, held := hidden.AdvancesAt[eventID]; !held {
+			return nil, false, false, fmt.Errorf("no event-time advances walk for event %d", eventID)
+		}
+	}
+	if read.members == nil || (len(hidden.Issues)+len(hidden.Asks)+len(hidden.Artifacts) == 0 && (!hidden.Priorities || !read.HasAdvances) && hidden.AdvancesAt[eventID] == nil) {
 		return nil, false, false, nil
 	}
 	set := map[string]json.RawMessage{}
@@ -211,6 +233,22 @@ func (read IssuePayload) Mask(eventType string, hidden Hidden, withhold bool) (p
 	case issueState(eventType):
 		if hidden.Priorities && read.HasAdvances {
 			set["advances"] = json.RawMessage("[]")
+		} else if reached := hidden.AdvancesAt[eventID]; reached != nil {
+			first := slices.IndexFunc(read.advances, func(entry model.IssueAdvance) bool {
+				return entry.Inherited && !slices.Contains(reached, entry.ID)
+			})
+			if first >= 0 {
+				kept := append(make([]json.RawMessage, 0, len(read.advancesRaw)-1), read.advancesRaw[:first]...)
+				for index := first + 1; index < len(read.advances); index++ {
+					entry := read.advances[index]
+					if !entry.Inherited || slices.Contains(reached, entry.ID) {
+						kept = append(kept, read.advancesRaw[index])
+					}
+				}
+				if set["advances"], err = json.Marshal(kept); err != nil {
+					return nil, false, false, err
+				}
+			}
 		}
 		if hidden.issue(read.parent) {
 			set["parent"] = null

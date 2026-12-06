@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/eventmask"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // issueCopyScope holds each event's references and the projects their rows belong to.
@@ -149,15 +150,20 @@ func copyEventID(item contracts.Envelope) int64 {
 	return id
 }
 
+// issueCopyReaders writes the readers term that issueCopyVisible and issueCopyAdvancesAtEvents share.
+// viewers, sees and session name the statement's parameters.
+func issueCopyReaders(viewers, sees, session string) string {
+	return `with readers as (
+		select case when ` + session + `::text = '' then viewer else viewer || jsonb_build_object(
+			'session', ` + session + `::text, 'sees', to_jsonb(` + sees + `::text[]), 'lists', to_jsonb(` + sees + `::text[])) end as viewer
+		from jsonb_array_elements(` + viewers + `::jsonb) as v(viewer)
+	) `
+}
+
 // issueCopyVisible reads the same row rules as the API's issue, ask and document reads.
 // A session reader's project list is the verdict of the outbox's existing session-sight read.
 // Projectless references retain each tied person's party and session-content rules too.
-var issueCopyVisible = `
-	with readers as (
-		select case when $6::text = '' then viewer else viewer || jsonb_build_object(
-			'session', $6::text, 'sees', to_jsonb($5::text[]), 'lists', to_jsonb($5::text[])) end as viewer
-		from jsonb_array_elements($4::jsonb) as v(viewer)
-	)
+var issueCopyVisible = issueCopyReaders("$4", "$5", "$6") + `
 	select 'issue', i.key from issues i where i.key = any($1::text[])
 		and not exists (select 1 from readers r where not ` + access.ProjectClause("i.project_key", "r.viewer") + `)
 	union all
@@ -169,7 +175,15 @@ var issueCopyVisible = `
 	union all
 	select 'priority', '' where not exists (select 1 from readers r where not ` + access.OpenClause("r.viewer") + `)`
 
+// issueCopyAdvancesAtEvents walks each event of $1 at its own time (eventmask.AdvancesAtEventsSQL).
+// Each issue above the subject must pass every reader's present project sight.
+var issueCopyAdvancesAtEvents = issueCopyReaders("$2", "$3", "$4") + eventmask.AdvancesAtEventsSQL("$1",
+	"not exists (select 1 from readers r where not "+access.ProjectClause("i.project_key", "r.viewer")+")", refs.IssueDepthCap)
+
 // hidden reads which references reader cannot see, in one statement (issueCopyVisible).
+// Where an inherited entry may cross a hidden issue, a second statement walks each such event
+// (issueCopyAdvancesAtEvents). It walks every such event of the scope, not only reader's copies:
+// prepareIssues keeps the answer for the pass, so a later fallback copy of reader sends no statement.
 // Session readers use the projects that the pass's session-sight read allowed.
 func (scope *issueCopyScope) hidden(ctx context.Context, deps Deps, readers *deliverymask.Readers, reader deliverymask.Reader, sees []string) (eventmask.Hidden, error) {
 	viewers, err := readers.ReferenceViewers(ctx, reader)
@@ -210,10 +224,25 @@ func (scope *issueCopyScope) hidden(ctx context.Context, deps Deps, readers *del
 		}
 		return marked
 	}
-	return eventmask.Hidden{
+	hidden := eventmask.Hidden{
 		Issues: unseen("issue", scope.issues, nil), Asks: unseen("ask", scope.asks, scope.askOf), Artifacts: unseen("artifact", scope.artifacts, scope.artifactOf),
 		Priorities: !visible[[2]string{"priority", ""}],
-	}, nil
+	}
+	rows.Close()
+	var walks []int64
+	for id, read := range scope.reads {
+		if read.NeedsAdvancesWalk(hidden) {
+			walks = append(walks, id)
+		}
+	}
+	if len(walks) > 0 {
+		hidden.AdvancesAt, err = eventmask.ReadAdvancesAtEvents(ctx, deps.Store.Pool, issueCopyAdvancesAtEvents,
+			walks, viewers, sees, reader.Session)
+		if err != nil {
+			return eventmask.Hidden{}, err
+		}
+	}
+	return hidden, nil
 }
 
 // prepareIssues reads reference sight once for each reader that needs it.
@@ -278,7 +307,7 @@ func (m *copyMasks) masksIssues(item contracts.Envelope, reader deliverymask.Rea
 	if !judged {
 		return true
 	}
-	return len(hidden.Issues)+len(hidden.Asks)+len(hidden.Artifacts) > 0 || (hidden.Priorities && read.HasAdvances)
+	return len(hidden.Issues)+len(hidden.Asks)+len(hidden.Artifacts) > 0 || (hidden.Priorities && read.HasAdvances) || read.NeedsAdvancesWalk(hidden)
 }
 
 // maskIssues applies the sight that prepareIssues read.
@@ -302,7 +331,7 @@ func (m *copyMasks) maskIssues(event envelopeEvent, reader deliverymask.Reader, 
 			return nil, false, false, err
 		}
 	}
-	return read.Mask(event.Type, hidden, reader.Shared)
+	return read.Mask(event.Type, event.ID, hidden, reader.Shared)
 }
 
 func scopeProjects(scope *issueCopyScope, projects map[string]struct{}) {

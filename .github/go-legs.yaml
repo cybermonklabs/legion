@@ -359,6 +359,7 @@ packages/envoy:
       - internal/dispatch/testlimits
       - internal/dispatch/model
       - internal/dispatch/deliverymask
+      - internal/dispatch/eventmask
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/searchorigin

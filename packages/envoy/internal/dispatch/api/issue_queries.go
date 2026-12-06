@@ -284,7 +284,7 @@ const (
 	// values as listingWalk does.
 	listingStored
 	// listingAtCut walks as listingWalk does, for a read at a cut: it reads which priorities were
-	// live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the
+	// live at the cut (prioritystore.PrioritiesLiveAtCut) in place of priority_nodes, which keeps only the
 	// present state, reads no component member (issueComponentsTermsAtCutOn), and filters in one
 	// term (issueListFilteredAtCut).
 	listingAtCut
@@ -374,8 +374,8 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
 		values, valueTerms = listingValuesResolved, issueComponentsTermsResolved
 	case listingAtCut:
-		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
+		filterTerms = prioritystore.PrioritiesLiveAtCut + `, ` + issueAdvancesFilterTermsAtCut
+		advancesTerms = issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveAtCut)
 		filtered = issueListFilteredAtCut
 		walk, valueTerms = walked(issueComponentsTermsAtCutOn)
 	default:
@@ -629,24 +629,13 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 var issueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
 
 // issueAdvancesTermsAtCut are issueAdvancesTerms for a read at a cut (asof): the priority of a
-// relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the statement
-// defines before these terms.
-var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
-
-// issueAdvancesLiveAtCut joins the priority a relation names (cu.to_id) to the one live at the
-// cut, in place of prioritystore.AdvancesLiveJoin.
-const issueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
+// relation is live when it was live at the cut (prioritystore.PrioritiesLiveAtCut), which the
+// statement defines before these terms.
+var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveAtCut)
 
 // issueAdvancesWalk is advances_chain as a walk of its own, which the issue read and the
 // priorities read climb.
-var issueAdvancesWalk = `advances_chain as (
-		select s.key as start, s.key as issue_key, 0 as depth
-		from subjects s
-		union all
-		select c.start, p.parent_key, c.depth + 1
-		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
-	)`
+var issueAdvancesWalk = prioritystore.AdvancesWalk(parentDepthCap)
 
 // issueAdvancesTermsOn are issueAdvancesTerms over chain, the name of a refs.IssueChainTerm the
 // statement defines before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing
@@ -693,22 +682,6 @@ var issueAdvancesTermsStored = `advances_held as materialized (
 const priorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`
 
-// prioritiesLiveAtCutTerm is the term priorities_live_at_cut: each priority that was live at the
-// cut, for a read at a cut. priority_nodes keeps only the state that a priority has now, so a
-// priority deleted or restored after the cut would read in its present state. The state of a
-// priority is its newest state tuple (prioritystore.Create, prioritystore.SetState), and the
-// shadow of priority_tuples holds the tuples at the cut.
-const prioritiesLiveAtCutTerm = `priorities_live_at_cut as (
-		select stated.id from (
-			select distinct on (t.from_id) t.from_id as id, t.to_id as state
-			from priority_tuples t
-			where t.from_kind = '` + prioritystore.KindPriority + `' and t.kind = '` + prioritystore.AttributeState + `'
-				and t.to_kind = '` + prioritystore.KindValue + `'
-			order by t.from_id, t.seq desc
-		) stated
-		where stated.state = '` + prioritystore.StateLive + `'
-	)`
-
 // issueAdvancesJoin attaches issueAdvancesTerms' answer to the issue aliased `i`, one row per
 // subject.
 const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
@@ -752,7 +725,7 @@ var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n
 			and n.state = '` + prioritystore.StateLive + `'`)
 
 // issueAdvancesFilterTermsAtCut are issueAdvancesFilterTerms for a read at a cut (asof): the
-// priority of a relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the
+// priority of a relation is live when it was live at the cut (prioritystore.PrioritiesLiveAtCut), which the
 // statement defines before these terms.
 var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_live_at_cut n on n.id = newest.to_id`)
 
@@ -1943,9 +1916,9 @@ func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[
 var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
 
 // issueRowStatementAtCut is issueRowStatement for a read at a cut (asof): it reads which
-// priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
+// priorities were live at the cut (prioritystore.PrioritiesLiveAtCut) in place of priority_nodes, which
 // keeps only the present state, and reads no component member (issueComponentsTermsAtCut).
-var issueRowStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
+var issueRowStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritystore.PrioritiesLiveAtCut+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut)
 
 // issueRowStatementAt is the issue row's statement for a read under ctx: issueRowStatementAtCut

@@ -183,9 +183,15 @@ A new session copy carries no `withheld`.
 A handover preserves a kept copy's `withheld`, since it cannot restore fields that the earlier mask removed.
 The expiry pass applies the current reader's mask before it forwards or keeps a copy again.
 The same mask reads `advances` by `priority_nodes`' open-viewer rule.
-A topic reader remains open and keeps every entry.
 A session tied to a limited member loses the entries, with no `withheld`.
 A shared reader that includes a listed limited member loses them and lists `advances` in `withheld`.
+An open reader keeps an inherited entry only if its visible chain reached that live priority at the event's stored `created_at`.
+The walk uses the issue read's past-time shadows and advances terms, under that copy's reader's present sight.
+The walk starts at the event's own issue, which the copy's reader already sees, since a session reader's sight list holds only the projects of the issues the payload names.
+A retry after a back-off, a held fallback, a kept-role copy, a handover and an expiry copy use that same event time.
+The pass batches the event cuts that need a walk for each reader in one statement.
+A topic or kept copy lists `advances` in `withheld` when the mask removes or shortens the list.
+A handover masks again and restores no entry.
 
 The batch, fallback and expiry reads also report whether any project is private or any member is limited (`access.AnySightMayWithholdSQL`).
 Each role forward carries that fact to its holder check.

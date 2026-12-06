@@ -24,9 +24,13 @@ Each field reads as for an issue that does not exist.
 It leaves `components.inherited_from` and `forced.past` alone: each names an issue of the event's own project, which every reader of the event sees.
 A child or result event whose issue the reader cannot see is absent.
 API answers carry no `withheld`.
-The same mask holds `advances` to the existing open-viewer rule of `priority_nodes`.
+The same mask holds `advances` to the open-viewer rule of `priority_nodes`.
 A viewer that is not open reads `advances` as `[]`, as in the issue read.
-An open viewer keeps every stored entry.
+For an open viewer, an inherited entry also needs a live source on that reader's visible parent chain at the event's own time.
+The mask uses the issue read's past-time shadows and advances terms, under the reader's present sight.
+Only events with inherited entries and a chain that holds a hidden issue need that walk.
+A feed page batches those event cuts in one statement (`eventmask.AdvancesAtEventsSQL`).
+A viewer that sees every project keeps the stored bytes and adds no statement.
 The stored payloads of `issue.created`, `issue.updated` and `issue.closed` record the owner's read, regardless of the writer.
 The request's transaction reads its issue by key before and after the write (`ownerIssueRead`).
 It also counts the changed edges and the new spec's reference changes as the owner (`issueEdgeChanges`, `docs.countVersionChanges`).

@@ -174,6 +174,17 @@ func Shadows(cut Cut, tables ...string) string {
 	return shadowList(cut, &named)
 }
 
+// ShadowAt is one table's shadow at the trusted SQL expression cut.
+// A lateral query can pass its outer row's time to read several cuts in one statement.
+// It names the table exactly, as Shadows does (shadowNamed). Unknown tables return an empty string.
+// Neither argument can contain request text.
+func ShadowAt(table, cut string) string {
+	if index := shadowNamed(table, true); index >= 0 {
+		return shadows[index].Definition(cut)
+	}
+	return ""
+}
+
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
