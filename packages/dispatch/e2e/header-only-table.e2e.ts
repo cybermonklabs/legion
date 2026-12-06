@@ -140,11 +140,11 @@ test.describe("another writer's change that brings a table with a header row alo
 });
 
 test.describe("the arrow keys in a table with a header row alone that an open editor holds unrepaired", () => {
-  // Under `h1` the table's grid holds a slot no cell fills. prosemirror-tables' Shift+ArrowDown
-  // took that slot for a cell and selected the whole header row with it, so Backspace deleted the
-  // table and a typed character dropped `h2` and its column. The editor now answers that key
-  // itself (`packages/proof-editor/src/table-editing.ts`): it selects `h1` alone and writes
-  // nothing, and the edit after it changes `h1` alone and repairs the table.
+  // Under `h1` the table's grid holds a slot no cell fills, which prosemirror-tables'
+  // Shift+ArrowDown would take for a cell, selecting the whole header row with it. The editor
+  // answers that key itself (`packages/proof-editor/src/table-editing.ts`): Shift+ArrowDown
+  // selects `h1` alone and writes nothing, and the edit after it changes `h1` alone, keeps `h2`
+  // and both columns, and repairs the table.
   for (const { does, edit, header } of [
     {
       does: "Backspace empties that cell alone",

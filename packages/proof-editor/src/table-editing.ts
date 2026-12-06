@@ -36,14 +36,15 @@
  * that root as well, as `./record-mark-history.ts` reads it: a guard reading only its own
  * transactions would let the repair run on that second call.
  *
- * No key takes a cell from a missing slot of an unrepaired table: a slot of the table's grid that
- * no cell fills, such as each of the two under a header row alone, or the one after a short
- * row's last cell. prosemirror-tables' arrows take such a slot for a cell, so the wrapped
- * `handleKeyDown` answers those arrows itself (`missingSlotArrows`), before `tableEditing`'s. The
- * mouse is not guarded: a drag across a short row's missing slot still takes it, because
- * prosemirror-tables' `handleMouseDown` selects the rectangle between the two cells under it,
- * while the cells of a table with a header row alone are one row, whose rectangles span no such
- * slot.
+ * No key and no drag takes a cell from a missing slot of an unrepaired table: a slot of the
+ * table's grid that no cell fills, such as each of the two under a header row alone, or the one
+ * after a short row's last cell, which prosemirror-tables' `TableMap` holds as `0`, the offset of
+ * the table's first row. Its arrows take that `0` for the next cell, so the wrapped
+ * `handleKeyDown` answers those arrows itself (`missingSlotArrows`), before `tableEditing`'s. A
+ * cell selection, a drag's or any other, holds the cells of its rectangle as
+ * `TableMap.cellsInRect` lists them, and the repository's patch of prosemirror-tables keeps that
+ * list from naming a missing slot (`patches/prosemirror-tables@1.8.5.patch` at the root,
+ * docs/upstream.md).
  */
 
 import { $prose } from "@milkdown/kit/utils";

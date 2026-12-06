@@ -18,16 +18,16 @@
  * no edit of this reader's either: the two rows after them send the same table to an open editor
  * as a peer's Yjs update, and hold that the editor writes nothing back and that the table's first
  * edit repairs it, and that the reader's undo of deleting that table, through y-prosemirror's own
- * undo manager, brings it back repaired. The table of rows after those holds that such a table,
- * unrepaired after the first sync or after another writer's change, is safe under the reader's
- * keys: from the end of either header cell, a vertical arrow takes no cell and no caret from the
- * empty body row, whose slots no cell fills, and writes nothing, so the edit after it changes
- * that header cell alone, or the paragraph after the table, and keeps both columns. The four rows
- * after it hold the same of a short row, which a `setMarkdown` load leaves unrepaired: no arrow
- * takes the slot after its last cell, alone or inside a rectangle of cells. The next holds that
- * the wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The last
- * holds the writer: what the live editor writes is what the engine writes, so a document it saves
- * and loads again reads as the engine reads it.
+ * undo manager, brings it back repaired. The table of rows after those (`FIRST_EDITS`, under each
+ * of `LOADS`) holds that every table an open editor holds unrepaired is safe to edit: the
+ * header-only table and two with a short body row (`table-short-row`,
+ * `table-short-row-after-a-full-row`), each after `setMarkdown`, after the first sync and after
+ * another writer's change. A key or a drag takes no cell and no caret from a slot of the table's
+ * grid that no cell fills, and writes nothing; the edit after it changes the cells it selected
+ * alone, keeps both columns, and repairs the table. The next holds that the wrapped
+ * `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds the
+ * writer: what the live editor writes is what the engine writes, so a document it saves and loads
+ * again reads as the engine reads it.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -40,7 +40,7 @@ import {
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
-import { CellSelection, tableEditingKey } from "@milkdown/kit/prose/tables";
+import { CellSelection, cellAround, tableEditingKey } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, undo, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
@@ -328,10 +328,11 @@ test("the live document's first sync of a header-only table writes nothing, and 
   );
 });
 
-/** Appends the blocks of `tree` to the editor's document `ydoc` as another writer's change, as an
- *  agent's write through the API reaches the room: a peer brought up to date with `ydoc` appends
- *  them in one transaction, and `ydoc` takes what the peer holds that it lacks. */
-function appendAsAnotherWriter(ydoc: Y.Doc, tree: ProseMirrorNode): void {
+/** Puts the blocks of `tree` at the end of the editor's document `ydoc`, or at its `start`, as
+ *  another writer's change, as an agent's write through the API reaches the room: a peer brought
+ *  up to date with `ydoc` inserts them in one transaction, and `ydoc` takes what the peer holds
+ *  that it lacks. */
+function appendAsAnotherWriter(ydoc: Y.Doc, tree: ProseMirrorNode, at: "end" | "start" = "end") {
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
   const theirs = new Y.Doc();
@@ -342,7 +343,8 @@ function appendAsAnotherWriter(ydoc: Y.Doc, tree: ProseMirrorNode): void {
     .toArray()
     .map((block) => block.clone() as Y.XmlElement | Y.XmlText);
   peer.transact(() => {
-    peer.getXmlFragment("prosemirror").push(blocks);
+    const fragment = peer.getXmlFragment("prosemirror");
+    fragment.insert(at === "start" ? 0 : fragment.length, blocks);
   });
   Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(ydoc)));
 }
@@ -428,16 +430,56 @@ test("a reader's undo, through y-prosemirror's undo manager, of deleting a heade
   );
 });
 
-/** The header cells of the corpus table, each by the text it holds. */
-const HEADER_CELLS = ["h1", "h2"] as const;
-type HeaderCell = (typeof HEADER_CELLS)[number];
+/** A table whose grid holds slots no cell fills, as an open editor holds it until a first edit
+ *  repairs it. */
+interface UnrepairedTable {
+  name: string;
+  markdown: string;
+  /** The room's state as the server holds it, one Yjs update in base64, where the corpus records
+   *  it; else the headless engine's encoding of `markdown`, which is how the corpus records it. */
+  yjsUpdate?: string;
+  /** Its cells row by row, `null` for each slot no cell fills. */
+  grid: (string | null)[][];
+}
 
-/** What a document holds of its first table: each row's type with the types of its cells, each
- *  cell's text, and the text of whatever precedes and follows the table. */
+/** A header row alone, under which every reader adds a body row of no cells. */
+const HEADER_ONLY: UnrepairedTable = {
+  grid: [
+    ["h1", "h2"],
+    [null, null],
+  ],
+  markdown: headerOnlyTable().markdown,
+  name: "table-header-only",
+  yjsUpdate: headerOnlyTable().yjs_update_v1_b64,
+};
+
+// Go's parse pads a short row, so the corpus, whose Go tests compare every file with the engine's
+// parse, cannot hold the two tables below.
+const SHORT_ROW: UnrepairedTable = {
+  grid: [
+    ["h1", "h2"],
+    ["x", null],
+    ["a", "b"],
+  ],
+  markdown: "| h1 | h2 |\n| --- | --- |\n| x |\n| a | b |\n",
+  name: "table-short-row",
+};
+const SHORT_ROW_AFTER_A_FULL_ROW: UnrepairedTable = {
+  grid: [
+    ["h1", "h2"],
+    ["a", "b"],
+    ["x", null],
+    ["c", "d"],
+  ],
+  markdown: "| h1 | h2 |\n| --- | --- |\n| a | b |\n| x |\n| c | d |\n",
+  name: "table-short-row-after-a-full-row",
+};
+
+/** What a document holds of its first table and around it: each row's cells by their text, and
+ *  the text before and after the table. */
 interface TableReading {
   before: string;
-  rows: string[];
-  cells: string[];
+  cells: string[][];
   after: string;
 }
 
@@ -445,17 +487,18 @@ interface TableReading {
 function tableReading(doc: ProseMirrorNode): TableReading | "no table" {
   const found = findTable(doc);
   if (found === undefined) return "no table";
-  const cells: string[] = [];
+  const cells: string[][] = [];
   found.table.forEach((row) => {
+    const texts: string[] = [];
     row.forEach((cell) => {
-      cells.push(cell.textContent);
+      texts.push(cell.textContent);
     });
+    cells.push(texts);
   });
   return {
     after: doc.textBetween(found.at + found.table.nodeSize, doc.content.size, "\n"),
     before: doc.textBetween(0, found.at, "\n"),
     cells,
-    rows: rows(found.table),
   };
 }
 
@@ -469,20 +512,24 @@ function bothReadings({ view, ydoc }: MarksEditor) {
   return { editor: tableReading(view.state.doc), yjsDocument: tableReading(tree) };
 }
 
-/** What `selection` holds, as a failure shows it: each cell of a cell selection by its type and
- *  text, or a caret by the text of its text block with `|` where the caret stands. */
+/** What `selection` holds, as a failure shows it: the text of each cell a cell selection's ranges
+ *  cover, in document order, where a range a missing slot gave covers its whole row; or a caret,
+ *  by the text of its text block with `|` where the caret stands. The ranges are what Backspace or
+ *  a typed character replaces. */
 function selected(selection: Selection): string {
   if (selection instanceof CellSelection) {
-    const cells: string[] = [];
-    selection.forEachCell((cell) => {
-      cells.push(`${cell.type.name} "${cell.textContent}"`);
-    });
-    return `cells: ${cells.join(", ")}`;
+    const ranges = [...selection.ranges].sort((one, other) => one.$from.pos - other.$from.pos);
+    const covered = ranges.map(({ $from: { parent } }) =>
+      parent.type.spec.tableRole === "row"
+        ? `the whole row "${parent.textContent}"`
+        : `"${parent.textContent}"`
+    );
+    return `cells ${covered.join(", ")}`;
   }
   if (selection instanceof TextSelection && selection.empty) {
     const { parent, parentOffset } = selection.$head;
     const before = parent.textBetween(0, parentOffset);
-    return `caret: "${before}|${parent.textBetween(parentOffset, parent.content.size)}"`;
+    return `caret "${before}|${parent.textBetween(parentOffset, parent.content.size)}"`;
   }
   return `${selection.constructor.name} from ${selection.from} to ${selection.to}`;
 }
@@ -491,8 +538,9 @@ function selected(selection: Selection): string {
  *  line. happy-dom lays nothing out, and `view.endOfTextblock` reads from the page's geometry
  *  whether the caret stands on its block's first or last line, which prosemirror-tables asks
  *  before an arrow leaves a cell. So for the press, and no longer, `view` answers what a browser
- *  answers with the caret at the end of `h1`: true for both vertical directions. The press must
- *  ask it, so a key that reached no handler of a table fails here rather than moving nothing. */
+ *  answers with the caret at the end of a cell's one line: true for both vertical directions. The
+ *  press must ask it, so a key that reached no handler of a table fails here rather than moving
+ *  nothing. */
 function pressOnOneLine(
   { press, view }: MarksEditor,
   arrow: "ArrowDown" | "ArrowUp" | "Shift-ArrowDown" | "Shift-ArrowUp"
@@ -512,6 +560,27 @@ function pressOnOneLine(
   }
 }
 
+/** Drags from the cell holding `from` to the cell holding `to` as prosemirror-tables'
+ *  `handleMouseDown` takes a drag: once the pointer leaves the first cell, its `setCellSelection`
+ *  dispatches the cell selection from the cell under the press to the cell under the pointer,
+ *  with the press's cell under `tableEditingKey`, and the release (`stop`) dispatches that key's
+ *  -1. happy-dom lays nothing out, so no pointer finds a cell (`cellUnderMouse` reads
+ *  `posAtCoords`), and the two cells are named instead. */
+function dragAcross({ view }: MarksEditor, from: string, to: string): void {
+  const cellAt = (text: string) => {
+    const $cell = cellAround(view.state.doc.resolve(endOfText(view.state.doc, text)));
+    if ($cell === null) throw new Error(`"${text}" stands in no cell`);
+    return $cell;
+  };
+  const $anchor = cellAt(from);
+  view.dispatch(
+    view.state.tr
+      .setSelection(new CellSelection($anchor, cellAt(to)))
+      .setMeta(tableEditingKey, $anchor.pos)
+  );
+  view.dispatch(view.state.tr.setMeta(tableEditingKey, -1));
+}
+
 /** Types `text` over the selection as ProseMirror takes a typed character: it offers the text to
  *  each `handleTextInput` and, when none takes it, inserts it over the selection itself
  *  (prosemirror-view's keypress handler, and `readDOMChange` for a change it read off the page). */
@@ -524,58 +593,85 @@ function typeText(view: EditorView, text: string): void {
   if (!taken) view.dispatch(deflt());
 }
 
-/** An open editor that holds the corpus's header-only table unrepaired. */
+/** An open editor that holds an `UnrepairedTable` unrepaired. */
 type HeldUnrepaired = MarksEditor & {
   /** How many updates the Yjs document has taken that only this editor can have written. */
   updates(): number;
 };
 
+/** A counter of the updates `ydoc` takes from now on. */
+function countUpdates(ydoc: Y.Doc): () => number {
+  let updates = 0;
+  ydoc.on("update", () => {
+    updates += 1;
+  });
+  return () => updates;
+}
+
 const EDITING = { access: "edit", blockSchema: serverBlockSchema } as const;
 
-/** The two ways an open editor comes to hold the corpus's header-only table unrepaired. Each
- *  runs `run` in such an editor, whose document holds `before` before the table and the blocks
- *  of `after`, when it is given, after the table. */
-const HELD_UNREPAIRED: {
-  path: string;
-  before: string;
-  hold(run: (held: HeldUnrepaired) => void, after?: string): Promise<void>;
+/** A paragraph after the table, for the row whose caret leaves the table downwards. */
+const AFTER_THE_TABLE = "After the table.";
+
+/** The three loads that leave a table unrepaired in an open editor. Each runs `run` in an editor
+ *  whose document holds `SENTINEL_INITIAL_TEXT`'s paragraph, then `table`, then `after`'s
+ *  paragraph when it is given: the same blocks in every load, so a caret that leaves the table
+ *  meets the same block in each. */
+const LOADS: {
+  load: string;
+  hold(
+    table: UnrepairedTable,
+    after: string | undefined,
+    run: (held: HeldUnrepaired) => void
+  ): Promise<void>;
 }[] = [
   {
-    before: "",
-    path: "after the live first sync",
-    async hold(run, after) {
-      // The room's state as the server holds it, which the editor builds at its open: the
-      // fixture's document, and what another writer appended to it before the open.
+    load: "after setMarkdown",
+    hold: (table, after, run) =>
+      withMarksEditor(
+        SENTINEL_INITIAL_TEXT,
+        (editor) => {
+          const body = table.markdown + (after === undefined ? "" : `\n${after}\n`);
+          editor.handle.setMarkdown(`${SENTINEL_INITIAL_TEXT}\n\n${body}`);
+          // Counted from right after the load, which writes the document it loads.
+          run({ ...editor, updates: countUpdates(editor.ydoc) });
+        },
+        EDITING
+      ),
+  },
+  {
+    load: "after the live first sync",
+    async hold(table, after, run) {
+      // The room's state as the server holds it, which the editor builds at its open: the table,
+      // and the blocks other writers put before and after it.
+      const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
       const ydoc = new Y.Doc();
-      Y.applyUpdate(ydoc, Buffer.from(headerOnlyTable().yjs_update_v1_b64, "base64"));
-      if (after !== undefined) {
-        const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
-        appendAsAnotherWriter(ydoc, engine.parseMarkdown(after));
+      if (table.yjsUpdate === undefined) {
+        prosemirrorToYXmlFragment(
+          engine.parseMarkdown(table.markdown),
+          ydoc.getXmlFragment("prosemirror")
+        );
+      } else {
+        Y.applyUpdate(ydoc, Buffer.from(table.yjsUpdate, "base64"));
       }
+      appendAsAnotherWriter(ydoc, engine.parseMarkdown(SENTINEL_INITIAL_TEXT), "start");
+      if (after !== undefined) appendAsAnotherWriter(ydoc, engine.parseMarkdown(after));
       // Counted from before the editor exists, so a write of the build itself is counted too.
-      let updates = 0;
-      ydoc.on("update", () => {
-        updates += 1;
-      });
-      await withMarksEditor(ydoc, (editor) => run({ ...editor, updates: () => updates }), EDITING);
+      const updates = countUpdates(ydoc);
+      await withMarksEditor(ydoc, (editor) => run({ ...editor, updates }), EDITING);
     },
   },
   {
-    before: SENTINEL_INITIAL_TEXT,
-    path: "after another writer's change",
-    async hold(run, after) {
+    load: "after another writer's change",
+    async hold(table, after, run) {
       const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
-      const theirs = headerOnlyTable().markdown + (after === undefined ? "" : `\n${after}`);
+      const theirs = table.markdown + (after === undefined ? "" : `\n${after}\n`);
       await withMarksEditor(
         SENTINEL_INITIAL_TEXT,
         (editor) => {
           appendAsAnotherWriter(editor.ydoc, engine.parseMarkdown(theirs));
           // Counted from right after their change, so every update counted is this editor's.
-          let updates = 0;
-          editor.ydoc.on("update", () => {
-            updates += 1;
-          });
-          run({ ...editor, updates: () => updates });
+          run({ ...editor, updates: countUpdates(editor.ydoc) });
         },
         EDITING
       );
@@ -583,216 +679,203 @@ const HELD_UNREPAIRED: {
   },
 ];
 
-/** The table once an edit inside it has left `text` in the header cell `cell`: the other header
- *  cell as it was, both columns, and the two empty cells the repair gives the body row. */
-function repairedWith(cell: HeaderCell, text: string): Omit<TableReading, "before"> {
-  const headers = HEADER_CELLS.map((header) => (header === cell ? text : header));
-  return { after: "", cells: [...headers, "", ""], rows: REPAIRED };
-}
-
-/** A paragraph after the table, for the rows whose arrow leaves the table. */
-const AFTER_THE_TABLE = "After the table.";
-
-/** What the reader presses with the caret at the end of a header cell, a vertical arrow and then
- *  an edit, and what must come of each. Under each header cell the table's grid holds a slot no
- *  cell fills, which prosemirror-tables' arrows take for a cell: unguarded, Shift+ArrowDown
- *  selects the whole header row as one cell, which Backspace deletes with the table and a typed
- *  character replaces, dropping a column, and ArrowDown puts the caret at the start of `h1`. */
-const ARROW_THEN_EDIT: {
-  keys: string;
-  /** The Markdown of what the document holds after the table: nothing, where it is left out. */
+/** What a first edit leaves: the cells it gave new text, keyed by their text before, whether it
+ *  repaired the table (an edit inside it does, filling each missing slot with an empty cell), and
+ *  the text before or after the table where the edit landed there. */
+interface Outcome {
+  edited?: Record<string, string>;
+  repaired: boolean;
+  before?: string;
   after?: string;
-  arrow: "ArrowDown" | "Shift-ArrowDown";
-  /** What the arrow must leave selected, as `selected` reads it. */
-  selects(cell: HeaderCell): string;
-  edit(held: HeldUnrepaired): void;
-  /** What the editor and the Yjs document must hold, of the table and after it, after the edit. */
-  leaves(cell: HeaderCell): Omit<TableReading, "before">;
-}[] = [
-  {
-    arrow: "Shift-ArrowDown",
-    edit: ({ press }) => press("Backspace"),
-    keys: "Shift+ArrowDown selects that cell alone, and Backspace empties it",
-    leaves: (cell) => repairedWith(cell, ""),
-    selects: (cell) => `cells: table_header "${cell}"`,
-  },
-  {
-    arrow: "Shift-ArrowDown",
-    edit: ({ view }) => typeText(view, "y"),
-    keys: "Shift+ArrowDown selects that cell alone, and a typed character replaces its text",
-    leaves: (cell) => repairedWith(cell, "y"),
-    selects: (cell) => `cells: table_header "${cell}"`,
-  },
-  {
-    arrow: "ArrowDown",
-    edit: ({ view }) => typeText(view, "y"),
-    keys: "ArrowDown, with nothing after the table, leaves the caret there, and a typed character joins that cell's text",
-    leaves: (cell) => repairedWith(cell, `${cell}y`),
-    selects: (cell) => `caret: "${cell}|"`,
-  },
-  {
-    after: AFTER_THE_TABLE,
-    arrow: "ArrowDown",
-    edit: ({ view }) => typeText(view, "y"),
-    keys: "ArrowDown, with a paragraph after the table, puts the caret in that paragraph, and a typed character lands there",
-    // No edit of the table, so it stays as it was, unrepaired.
-    leaves: () => ({ after: `y${AFTER_THE_TABLE}`, cells: [...HEADER_CELLS], rows: UNREPAIRED }),
-    selects: () => `caret: "|${AFTER_THE_TABLE}"`,
-  },
-];
-
-for (const { before, path, hold } of HELD_UNREPAIRED) {
-  for (const cell of HEADER_CELLS) {
-    for (const { after, arrow, edit, keys, leaves, selects } of ARROW_THEN_EDIT) {
-      test(`a header-only table held unrepaired ${path}, with the caret at the end of ${cell}: ${keys}`, async () => {
-        await hold((held) => {
-          const { updates, view } = held;
-          expect(
-            tableReading(view.state.doc),
-            "the editor does not hold the table unrepaired, so no slot under its header row is missing"
-          ).toEqual({ after: after ?? "", before, cells: [...HEADER_CELLS], rows: UNREPAIRED });
-          view.dispatch(
-            view.state.tr.setSelection(
-              TextSelection.create(view.state.doc, endOfText(view.state.doc, cell))
-            )
-          );
-
-          pressOnOneLine(held, arrow);
-          // Read before the edit and held to the row's one comparison, so that a failure shows
-          // the selection the arrow left beside what the edit then made of the table.
-          const afterTheArrow = {
-            selection: selected(view.state.selection),
-            yjsUpdates: updates(),
-          };
-
-          edit(held);
-
-          const left = { before, ...leaves(cell) };
-          expect(
-            { afterTheArrow, ...bothReadings(held) },
-            `${arrow} took a cell or a caret from a slot of the table that no cell fills, or wrote to the Yjs document, where neither it nor the caret move is an edit; or the edit after it left the table otherwise, in the editor or in the Yjs document: a lost column, a changed cell the reader did not select, or no repair of a table it edited`
-          ).toEqual({
-            afterTheArrow: { selection: selects(cell), yjsUpdates: 0 },
-            editor: left,
-            yjsDocument: left,
-          });
-        }, after);
-      });
-    }
-  }
 }
 
-/** A paragraph before the table, for the row whose arrow leaves the table upwards. */
-const BEFORE_THE_TABLE = "Before the table.";
-
-/** A table whose second row is short, which every reader of its Markdown reads as that row's one
- *  cell: the slot after `x`, above `b`, is missing. `setMarkdown`, a load, leaves the table
- *  unrepaired, as it did before a first sync or another writer's change left one so. */
-const SHORT_ROW_TABLE = `${BEFORE_THE_TABLE}\n\n| h1 | h2 |\n| --- | --- |\n| x |\n| a | b |\n`;
-
-const SHORT_ROW_UNREPAIRED: TableReading = {
-  after: "",
-  before: BEFORE_THE_TABLE,
-  cells: ["h1", "h2", "x", "a", "b"],
-  rows: [
-    "table_header_row[table_header, table_header]",
-    "table_row[table_cell]",
-    "table_row[table_cell, table_cell]",
-  ],
-};
-
-/** The short-row table once an edit inside it has repaired it, holding `cells`: the repair gives
- *  the short row its second cell, after `x`. */
-function shortRowRepairedWith(cells: string[]): TableReading {
+/** What `table` and the text around it read as after `outcome`. */
+function readingAfter(
+  table: UnrepairedTable,
+  after: string | undefined,
+  outcome: Outcome
+): TableReading {
+  const cells = table.grid.map((row) =>
+    row.flatMap((cell) => {
+      if (cell === null) return outcome.repaired ? [""] : [];
+      return [outcome.edited?.[cell] ?? cell];
+    })
+  );
   return {
-    ...SHORT_ROW_UNREPAIRED,
+    after: outcome.after ?? after ?? "",
+    before: outcome.before ?? SENTINEL_INITIAL_TEXT,
     cells,
-    rows: [...REPAIRED, "table_row[table_cell, table_cell]"],
   };
 }
 
-/** What the reader presses beside the missing slot of the short-row table, with the caret at the
- *  end of the cell `from`, and what must come of it. Unguarded, each Shift+arrow here selects the
- *  whole header row as one cell beside the cells it names, and Backspace then empties `h1` and
- *  `h2`; ArrowUp puts the caret at the start of `h1`. */
-const ARROWS_AT_A_SHORT_ROW: {
+/** A reader's first edit of a table an open editor holds unrepaired: what the reader does from the
+ *  end of the cell `from`, none of which may write (`act`), what that leaves selected, the edit
+ *  after it, and what the edit leaves. */
+interface FirstEdit {
+  table: UnrepairedTable;
+  from: string;
   keys: string;
-  from: "x" | "b";
-  press(editor: MarksEditor): void;
-  /** What the arrows must leave selected, as `selected` reads it. */
+  /** A paragraph after the table. */
+  after?: string;
+  act(held: HeldUnrepaired): void;
+  /** What `act` leaves selected, as `selected` reads it. */
   selects: string;
-  edit(editor: MarksEditor): void;
-  /** What the editor and the Yjs document must hold after the edit. */
-  leaves: TableReading;
-}[] = [
-  {
-    edit: ({ press }) => press("Backspace"),
-    from: "x",
-    keys: "Shift+ArrowRight from the short row's last cell selects that cell alone, and Backspace empties it",
-    leaves: shortRowRepairedWith(["h1", "h2", "", "", "a", "b"]),
-    press: ({ press }) => press("Shift-ArrowRight"),
-    selects: 'cells: table_cell "x"',
-  },
-  {
-    edit: ({ press }) => press("Backspace"),
-    from: "x",
-    keys: "Shift+ArrowDown then Shift+ArrowRight from the short row's last cell stop at the cell under it, short of a rectangle that spans the missing slot, and Backspace empties those two cells",
-    leaves: shortRowRepairedWith(["h1", "h2", "", "", "", "b"]),
-    press: (editor) => {
-      pressOnOneLine(editor, "Shift-ArrowDown");
-      editor.press("Shift-ArrowRight");
+  edit(held: HeldUnrepaired): void;
+  leaves: Outcome;
+}
+
+const shiftArrowDown = (held: HeldUnrepaired) => pressOnOneLine(held, "Shift-ArrowDown");
+const arrowDown = (held: HeldUnrepaired) => pressOnOneLine(held, "ArrowDown");
+const backspace = ({ press }: HeldUnrepaired) => press("Backspace");
+const typeY = ({ view }: HeldUnrepaired) => typeText(view, "y");
+
+/** The three keyed first edits from the end of the cell `from`, whose next slot down is missing. */
+function keyedFirstEdits(table: UnrepairedTable, from: string): FirstEdit[] {
+  return [
+    {
+      act: shiftArrowDown,
+      edit: backspace,
+      from,
+      keys: "Shift+ArrowDown selects that cell alone, and Backspace empties it",
+      leaves: { edited: { [from]: "" }, repaired: true },
+      selects: `cells "${from}"`,
+      table,
     },
-    selects: 'cells: table_cell "x", table_cell "a"',
+    {
+      act: shiftArrowDown,
+      edit: typeY,
+      from,
+      keys: "Shift+ArrowDown selects that cell alone, and a typed character replaces its text",
+      leaves: { edited: { [from]: "y" }, repaired: true },
+      selects: `cells "${from}"`,
+      table,
+    },
+    {
+      act: arrowDown,
+      edit: typeY,
+      from,
+      keys: "ArrowDown, with nothing after the table, leaves the caret where it is, and a typed character joins that cell's text",
+      leaves: { edited: { [from]: `${from}y` }, repaired: true },
+      selects: `caret "${from}|"`,
+      table,
+    },
+  ];
+}
+
+/** A drag from the cell `from` to the cell `to`, whose rectangle spans the missing slots between
+ *  them where there are any, then Backspace. */
+function draggedFirstEdit(table: UnrepairedTable, from: string, to: string): FirstEdit {
+  return {
+    act: (held) => dragAcross(held, from, to),
+    edit: backspace,
+    from,
+    keys: `a drag from ${from} to ${to} selects those two cells alone, and Backspace empties them`,
+    leaves: { edited: { [from]: "", [to]: "" }, repaired: true },
+    selects: `cells "${from}", "${to}"`,
+    table,
+  };
+}
+
+/** Every first edit the rows hold. Unguarded, a key that reaches a missing slot takes it for the
+ *  cell at offset 0, the table's whole first row: Shift+ArrowDown selects that row as one more
+ *  cell, which Backspace empties or deletes with the table and a typed character replaces,
+ *  dropping a column, and ArrowDown puts the caret at the start of `h1`; unpatched, a drag's
+ *  rectangle takes the row the same way. */
+const FIRST_EDITS: FirstEdit[] = [
+  ...keyedFirstEdits(HEADER_ONLY, "h1"),
+  ...keyedFirstEdits(HEADER_ONLY, "h2"),
+  draggedFirstEdit(HEADER_ONLY, "h1", "h2"),
+  ...keyedFirstEdits(SHORT_ROW, "h2"),
+  draggedFirstEdit(SHORT_ROW, "h2", "b"),
+  ...keyedFirstEdits(SHORT_ROW_AFTER_A_FULL_ROW, "b"),
+  draggedFirstEdit(SHORT_ROW_AFTER_A_FULL_ROW, "b", "d"),
+  // The rows below hold what those above do not, each as its name says.
+  {
+    act: arrowDown,
+    after: AFTER_THE_TABLE,
+    edit: typeY,
+    from: "h1",
+    keys: "ArrowDown, with a paragraph after the table, leaves the table for that paragraph, and a typed character lands there, outside the table",
+    leaves: { after: `y${AFTER_THE_TABLE}`, repaired: false },
+    selects: `caret "|${AFTER_THE_TABLE}"`,
+    table: HEADER_ONLY,
   },
   {
-    edit: ({ press }) => press("Backspace"),
-    from: "b",
-    keys: "Shift+ArrowUp from the cell under the missing slot selects that cell alone, and Backspace empties it",
-    leaves: shortRowRepairedWith(["h1", "h2", "x", "", "a", ""]),
-    press: (editor) => pressOnOneLine(editor, "Shift-ArrowUp"),
-    selects: 'cells: table_cell "b"',
+    act: ({ press }) => press("Shift-ArrowRight"),
+    edit: backspace,
+    from: "x",
+    keys: "Shift+ArrowRight, toward the missing slot after x, selects x alone, and Backspace empties it",
+    leaves: { edited: { x: "" }, repaired: true },
+    selects: `cells "x"`,
+    table: SHORT_ROW,
   },
   {
-    edit: ({ view }) => typeText(view, "y"),
+    act: (held) => {
+      shiftArrowDown(held);
+      held.press("Shift-ArrowRight");
+    },
+    edit: backspace,
+    from: "x",
+    keys: "Shift+ArrowDown then Shift+ArrowRight stop at a, short of a rectangle that spans the missing slot after x, and Backspace empties x and a",
+    leaves: { edited: { a: "", x: "" }, repaired: true },
+    selects: `cells "x", "a"`,
+    table: SHORT_ROW,
+  },
+  {
+    act: (held) => pressOnOneLine(held, "Shift-ArrowUp"),
+    edit: backspace,
     from: "b",
-    keys: "ArrowUp from the cell under the missing slot puts the caret in the paragraph before the table, and a typed character lands there",
-    // No edit of the table, so it stays as it was, unrepaired.
-    leaves: { ...SHORT_ROW_UNREPAIRED, before: `${BEFORE_THE_TABLE}y` },
-    press: (editor) => pressOnOneLine(editor, "ArrowUp"),
-    selects: `caret: "${BEFORE_THE_TABLE}|"`,
+    keys: "Shift+ArrowUp, toward the missing slot above b, selects b alone, and Backspace empties it",
+    leaves: { edited: { b: "" }, repaired: true },
+    selects: `cells "b"`,
+    table: SHORT_ROW,
+  },
+  {
+    act: (held) => pressOnOneLine(held, "ArrowUp"),
+    edit: typeY,
+    from: "b",
+    keys: "ArrowUp, toward the missing slot above b, leaves the table for the paragraph before it, and a typed character lands there, outside the table",
+    leaves: { before: `${SENTINEL_INITIAL_TEXT}y`, repaired: false },
+    selects: `caret "${SENTINEL_INITIAL_TEXT}|"`,
+    table: SHORT_ROW,
   },
 ];
 
-for (const { edit, from, keys, leaves, press, selects } of ARROWS_AT_A_SHORT_ROW) {
-  test(`a short row held unrepaired after setMarkdown: ${keys}`, async () => {
-    await withMarksEditor(
-      SENTINEL_INITIAL_TEXT,
-      (editor) => {
-        const { handle, view } = editor;
-        handle.setMarkdown(SHORT_ROW_TABLE);
+for (const { load, hold } of LOADS) {
+  for (const { act, after, edit, from, keys, leaves, selects, table } of FIRST_EDITS) {
+    test(`${table.name} held unrepaired ${load}, from the end of ${from}: ${keys}`, async () => {
+      await hold(table, after, (held) => {
+        const { updates, view } = held;
+        const unrepaired = readingAfter(table, after, { repaired: false });
         expect(
-          tableReading(view.state.doc),
-          "the editor does not hold the short row unrepaired, so no slot after its cell is missing"
-        ).toEqual(SHORT_ROW_UNREPAIRED);
+          bothReadings(held),
+          "the editor or the Yjs document does not hold the table unrepaired, so no slot of it is missing"
+        ).toEqual({ editor: unrepaired, yjsDocument: unrepaired });
         view.dispatch(
           view.state.tr.setSelection(
             TextSelection.create(view.state.doc, endOfText(view.state.doc, from))
           )
         );
 
-        press(editor);
-        const selection = selected(view.state.selection);
+        act(held);
+        // Read before the edit and held to the row's one comparison, so that a failure shows the
+        // selection the reader made beside what the edit then made of the table.
+        const beforeTheEdit = { selection: selected(view.state.selection), yjsUpdates: updates() };
 
-        edit(editor);
+        edit(held);
 
+        const left = readingAfter(table, after, leaves);
         expect(
-          { selection, ...bothReadings(editor) },
-          "an arrow took a cell or a caret from the slot of the table that no cell fills, or the edit after it left the table otherwise, in the editor or in the Yjs document: an emptied header row, a changed cell the reader did not select, or no repair of a table it edited"
-        ).toEqual({ editor: leaves, selection: selects, yjsDocument: leaves });
-      },
-      EDITING
-    );
-  });
+          { beforeTheEdit, ...bothReadings(held) },
+          "the reader's selection took a cell or a caret from a slot of the table that no cell fills, or the caret move, keys or drag before the edit, none of them an edit, wrote to the Yjs document; or the edit left the table otherwise, in the editor or in the Yjs document: a lost column, a changed cell the reader did not select, or no repair of a table it edited"
+        ).toEqual({
+          beforeTheEdit: { selection: selects, yjsUpdates: 0 },
+          editor: left,
+          yjsDocument: left,
+        });
+      });
+    });
+  }
 }
 
 test("wrapped tableEditing preserves whole-table NodeSelection on ordinary transactions", async () => {
