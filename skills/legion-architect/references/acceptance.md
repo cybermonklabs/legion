@@ -12,18 +12,18 @@ answer it on its role topic from the deployment instructions, or open a `dispatc
 ## Accepting
 
 Only a task whose steps name `acceptance:owner` enters `accepting`.
-Read, against the goal, every check and every requirement:
+Read, against the goal, every check and every requirement (a view's as `skill://legion-architect/references/view.md` says):
 
 1. where a tester step comes before yours, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`;
 
-2. `dispatch results --issue <issue>`, the results recorded against the issue's checks: whether a pass stands for each `before_merge` check at the head the step before yours passed;
+2. `dispatch results --issue <issue>`: whether a pass stands for each `before_merge` check at the head the step before yours passed;
 
 3. where a reviewer step comes before yours, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
 4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
-  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+  A `base-merged` notice tells you of that merge; your prompt gives the whole rule.
   Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).

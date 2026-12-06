@@ -3,9 +3,8 @@
 Read this before you write a root spec or edit an approved one, and on `design-approved` or `design-changes-requested`.
 A child's own architect runs no gate.
 
-A root under an approved ancestor can be written as a view on it, which opens its gated steps on
-the ancestor's approval: `skill://legion-architect/references/view.md`. A surface a person opens
-is shown to them before you request approval: `skill://legion-architect/references/surface.md`.
+A root under an approved ancestor can be a view on it, whose gated steps open on the ancestor's approval with no approval of its own:
+read `skill://legion-architect/references/view.md` before you write one.
 
 ## Writing the root spec
 
@@ -94,8 +93,7 @@ For each gated step, once every child is filed:
 
 - `already approved at version <N>`: still `register_gate` that id and version.
 
-- A view (no requirement of its own; each check `serves` the nearest reviewed ancestor's latest spec) skips steps 4 and 6:
-  register with `basis` (its `dispatch://<KEY>/spec`), `basisVersion` and `reason`.
+- A view (no requirement of its own; each check `serves` the nearest reviewed ancestor's latest spec) registers each step on the ancestor's approval in place of steps 4 to 6, as "Registering on the basis" in `skill://legion-architect/references/view.md` says.
   `open_on_basis` and `pending_on_basis` ask no person.
   A root needing its own approval takes steps 4 to 6.
 

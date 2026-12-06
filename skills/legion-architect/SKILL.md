@@ -23,7 +23,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - The deployment instructions override this skill where they conflict.
 
-- Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
+- Ask a person only for what needs that person: their authority, taste or risk appetite, or something only they can give.
 
 - Fix a fault's cause where the cause is, and add no new gate, check or job for it.
 
@@ -33,7 +33,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    Find the standard solution (a web search, and how two or three well-regarded projects solve it) and cite it in the spec's `Design`.
    Ask a person only what neither settles.
 
-2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
+2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing giving the person what they asked for is, and what to delete.
 
 3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says: a new version closes the gate, except as its "After approval" says.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
@@ -57,7 +57,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 ## 2. Children in flight
 
 - A root releases no child until every gated step is open:
-  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved`.
+  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved` or `open_on_basis`.
 
 - Set a child's dependencies as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
 
