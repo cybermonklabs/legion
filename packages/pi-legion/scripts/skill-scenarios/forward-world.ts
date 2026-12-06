@@ -46,7 +46,14 @@ export const CaseEvidence = z.strictObject({
       comment: z.number().int().positive().optional(),
     })
     .optional(),
-  laneOutput: nonEmpty.optional(),
+  // The label suffix, without `lane:`, of each held-back suite whose run concluded failure.
+  laneOutputs: z
+    .array(nonEmpty)
+    .nonempty()
+    .refine((outputs) => new Set(outputs).size === outputs.length, {
+      message: "each lane output must be distinct",
+    })
+    .optional(),
   changedTextPath: nonEmpty.optional(),
   programNames: z
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
@@ -90,14 +97,29 @@ export function caseIdentity(id: string): { world: string; source: string } {
 const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]>> = {
   "merge-refused": ["failedCheck"],
   "retro-thread": ["reviewThread"],
-  "lane-queue": ["laneOutput"],
+  "lane-queue": ["laneOutputs"],
   "word-test-broken": ["changedTextPath", "programNames"],
 };
 
-export function requireCaseEvidence(world: string, evidence: CaseEvidence | undefined): void {
+/** Refuses case `id` of `world` when its evidence lacks what the world is scored by
+ * (REQUIRED_EVIDENCE), and a lane-queue case whose anchors are not one per lane output: each
+ * anchor is the name of one held-back suite whose run failed, and each lane output its label
+ * suffix. */
+export function requireCaseEvidence(kase: {
+  id: string;
+  world: string;
+  evidence: CaseEvidence | undefined;
+  anchors: readonly string[];
+}): void {
+  const { id, world, evidence, anchors } = kase;
   for (const key of REQUIRED_EVIDENCE[world] ?? [])
     if (evidence?.[key] === undefined)
       throw new Error(`world.evidence.${key}: required for ${world}`);
+  const outputs = evidence?.laneOutputs;
+  if (world === "lane-queue" && outputs !== undefined && outputs.length !== anchors.length)
+    throw new Error(
+      `world.anchors: lane-queue case ${id} has ${anchors.length} anchor(s) and ${outputs.length} lane output(s), and takes one anchor, a held-back suite's name, per lane output`
+    );
 }
 
 /** An anchor of an accept-unmet world that is the unmet requirement's id, such as `R2`: the id the
@@ -236,7 +258,6 @@ export function readForwardWorld(dir: string): ForwardWorld {
   const identity = caseIdentity(world.case.id);
   if (identity.world !== world.world || identity.source !== world.case.source)
     throw new Error(`${dir}/world.json: case ID disagrees with world or source`);
-  requireCaseEvidence(world.world, world.evidence);
   const baseProblem = caseBaseProblem(
     world.world,
     { issue: world.issue, pull: world.pull, baseBranch: world.case.baseBranch },
@@ -248,6 +269,7 @@ export function readForwardWorld(dir: string): ForwardWorld {
   if (world.phase !== undefined && world.moment !== "notice")
     throw new Error(`${dir}/world.json: phase is only supported for notice`);
   const anchors = read("anchors.json", CaseAnchors);
+  requireCaseEvidence({ id: world.case.id, world: world.world, evidence: world.evidence, anchors });
   return { ...world, anchors };
 }
 

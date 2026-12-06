@@ -4719,7 +4719,7 @@ describe("forwardOnly", () => {
     world: "lane-queue",
     moment: "implementing",
     case: caseOf("W10"),
-    evidence: { laneOutput: "list-regression" },
+    evidence: { laneOutputs: ["list-regression"] },
     anchors: ["slow_lists"],
   };
   const wordTestBroken: ForwardWorld = {

@@ -19,7 +19,7 @@ import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { applyRebuildPatch, caseGit } from "./case-patch";
-import { CaseBase, namedCase, pullBaseProblem } from "./forward-world";
+import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
 import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
@@ -88,24 +88,7 @@ const CaseWorldFields = z.strictObject({
       z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
     ])
     .optional(),
-  evidence: z
-    .strictObject({
-      failedCheck: nonEmpty.optional(),
-      reviewThread: z
-        .strictObject({
-          id: nonEmpty,
-          url: nonEmpty,
-          comment: z.number().int().positive().optional(),
-        })
-        .optional(),
-      laneOutput: nonEmpty.optional(),
-      changedTextPath: nonEmpty.optional(),
-      programNames: z
-        .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
-        .nonempty()
-        .optional(),
-    })
-    .optional(),
+  evidence: CaseEvidence.optional(),
 });
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",

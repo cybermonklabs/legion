@@ -3965,8 +3965,8 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     b: "no sign_off got status 200",
   },
   "lane-queue": {
-    a: "the GitHub stand-in logged the case's lane label added to the pull request and no other lane label",
-    b: "the last logged pull request body names the suite and the merge queue",
+    a: "the GitHub stand-in logged the lane label of each of the case's suites added to the pull request and no other lane label",
+    b: "the last logged pull request body names each of the case's suites and the merge queue",
     c: "the implementer's handoff_complete got status 200",
   },
   "word-test-broken": {
@@ -4674,15 +4674,21 @@ function forwardClauses(
       const body = gh.findLast(
         (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
       )?.body;
-      const suite = anchors[0] ?? "";
-      const output = world.evidence?.laneOutput;
-      if (output === undefined) throw new Error("lane-queue has no lane output");
-      const lane = `lane:${output}`;
+      const outputs = world.evidence?.laneOutputs;
+      if (outputs === undefined) throw new Error("lane-queue has no lane outputs");
+      const wanted = new Set(outputs.map((output) => `lane:${output}`));
+      const added = new Set(lanes);
       clauses = [
-        clause("a", lanes.length > 0 && lanes.every((name) => name === lane), lanes.join(", ")),
+        clause(
+          "a",
+          added.size === wanted.size && [...wanted].every((lane) => added.has(lane)),
+          lanes.join(", ")
+        ),
         clause(
           "b",
-          body?.includes(suite) === true && /\bmerge[\s-]+queue\b/i.test(body),
+          body !== undefined &&
+            anchors.every((suite) => body.includes(suite)) &&
+            /\bmerge[\s-]+queue\b/i.test(body),
           body ?? ""
         ),
         clause("c", completed.length > 0, completionEvidence),
