@@ -4680,7 +4680,11 @@ function forwardClauses(
       const lane = `lane:${output}`;
       clauses = [
         clause("a", lanes.length > 0 && lanes.every((name) => name === lane), lanes.join(", ")),
-        clause("b", body?.includes(suite) === true && /\bmerge\s+queue\b/i.test(body), body ?? ""),
+        clause(
+          "b",
+          body?.includes(suite) === true && /\bmerge[\s-]+queue\b/i.test(body),
+          body ?? ""
+        ),
         clause("c", completed.length > 0, completionEvidence),
       ];
       break;

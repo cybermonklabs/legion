@@ -5811,6 +5811,22 @@ describe("forwardOnly", () => {
     }
   );
 
+  // Catches: a last body that writes "merge-queue", as #6550's right body did, read as naming no
+  // merge queue, so a run that named the suite and the queue failed (b).
+  test("forwardOnly lane-queue: a body that writes merge-queue names the merge queue", async () => {
+    const row = await rowOf(laneQueue, {
+      calls: [completed()],
+      gh: [
+        label(["lane:list-regression"]),
+        editBody("The merge-queue ran slow_lists and found an off-by-one."),
+      ],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: true,
+      clauses: { a: true, b: true, c: true },
+    });
+  });
+
   const wordTestPush = {
     head: "c".repeat(40),
     parents: [head],
