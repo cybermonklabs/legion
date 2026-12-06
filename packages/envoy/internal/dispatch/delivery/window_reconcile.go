@@ -1627,9 +1627,12 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	return err
 }
 
-// readChecks reads a head's failed checks from the listener's CI record. A record writes them
-// at that head; an absent one, one past its 7 days included, or a failed read writes no checks
-// fact and marks checks unread, since absence is no proof that nothing failed.
+// readChecks reads a head's checks from the listener's CI record: the view of the head's checks
+// the record renders (cistore.SummaryOf), which gives the window the head's failed, passed and
+// running check names (windowCheckResults). A record's view is reduced into that head's checks
+// fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
+// read writes no checks fact and marks checks unread, since absence is no proof that nothing
+// failed.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	started, err := r.windowClock(ctx)
 	if err != nil {

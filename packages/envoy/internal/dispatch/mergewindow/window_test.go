@@ -17,12 +17,13 @@ import (
 func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 
 // pull is open pull request #n at rank r: head h<n> on branch b<n>, based on main in no stack,
-// approved at its head, its facts and its checks read there with nothing failed; change edits it.
+// approved at its head, its facts and its checks read there with ci-ok, the check window's
+// snapshots require, passed and nothing failed; change edits it.
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 	p := mergewindow.PullRequest{
 		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n), Proof: mergewindow.Readiness{Ready: true}}}, ChecksHead: headOf(n),
-		StackKnown: true, Rank: r,
+		PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
 	for _, c := range change {
 		c(&p)

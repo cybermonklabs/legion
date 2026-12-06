@@ -50,6 +50,7 @@ It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_req
 Each table notifies `dispatch_merge_window` only when a statement changes a row.
 `Intake` does not decode these events for other repositories.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
+Beside the failed checks it stores (`failed_checks`), the same file derives from the head's one reduced view which checks passed and which still run (`windowCheckResults`).
 A standing approval counts only once a writers-only GitHub read returns it.
 A review event is not proof of write access.
 The reconcile separately imports historical `APPROVED` and `DISMISSED` reviews, with each review's `authorCanPushToRepository` authority.
@@ -89,6 +90,9 @@ A confirmed queue entry remains ready regardless of approval evidence.
 Outside the queue, a head GitHub answered `CONFLICTING` at its current head and base is not ready and holds nothing.
 Otherwise approval readiness needs a standing approval at the head or carried there through clean base merges alone.
 The worker proves a clean carry by re-merging each two-parent base merge and comparing its tree.
+With such an approval, the pull request is ready only once each check the repository requires, other than the window's own check run, has passed at its current head.
+A required check that failed, still runs or has no run there leaves it not ready, and the verdict names the check; a check the repository does not require holds nothing.
+A view of an older head's checks says nothing of the current head, whose checks stay unread until a settlement or a read of its CI record reaches it.
 
 Historical coverage is separate from standing eligibility.
 Each conflict-resolving base merge strictly after the first approved commit needs an approval at that merge or a later commit.

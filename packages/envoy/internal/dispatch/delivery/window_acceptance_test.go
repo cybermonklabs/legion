@@ -99,19 +99,35 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
-// A settlement's running and queued checks are no failed checks: the pull request stays ready
-// while its required checks run.
+// A settlement's running and queued checks are no failed checks, nor passed ones: they still run,
+// so a pull request that requires one is not ready until it passes.
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
 	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
-		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
+		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":1},{"name":"lint","id":3,"conclusion":"failure"},{"name":"pr-title","id":2}],"failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
 		t.Fatal(err)
 	}
 	p := windowCurrentChecks(t, ctx, pool)
-	if want := "checks=h1 failed=[lint] unread=false"; p != want {
+	if want := "checks=h1 failed=[lint] passed=[] running=[ci-ok pr-title] unread=false"; p != want {
 		t.Fatalf("the current check observation = %s, want %s", p, want)
+	}
+	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+	if i < 0 {
+		t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
+	}
+	// The snapshot's #7, its approval at its head proved as the evaluator proves one.
+	pr := windowPullRequest(read.PullRequests[i])
+	for j := range pr.Approvals {
+		pr.Approvals[j].Proof = mergewindow.Readiness{Ready: pr.Approvals[j].Commit == pr.Head}
+	}
+	if ready := mergewindow.Ready(pr, []string{"ci-ok"}); ready.Ready || ready.Reason != "the required check ci-ok is still running at h1" {
+		t.Fatalf("Ready(#7) = %+v, want not ready while its required ci-ok runs", ready)
 	}
 }
 

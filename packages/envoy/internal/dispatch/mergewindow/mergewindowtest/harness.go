@@ -350,7 +350,9 @@ type CIRecords struct {
 	refused map[string]bool
 }
 
-// Failed gives head's record the failed checks names, a record present again.
+// Failed gives head's record the failed checks names, a record present again. Every other check
+// the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
+// head's record holds a passing run of each required check unless names fails it.
 func (c *CIRecords) Failed(head string, names ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -685,7 +687,7 @@ func (h *Harness) Dismiss(n int) {
 }
 
 // Settle delivers the checks settlement of pull request n at head, failed naming its failed
-// checks.
+// checks; every other check of head's record (CIRecords.Failed), ci-ok among them, passed.
 func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)

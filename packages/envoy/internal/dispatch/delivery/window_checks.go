@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -98,6 +99,45 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		return view
 	}
 	return *held
+}
+
+// windowCheckResults is what the reduced view s says of each check name beside its failed ones
+// (cistore.Summary.FailedChecks), as the merge window's readiness reads them
+// (mergewindow.PullRequest). passed holds each name whose every check run and commit status
+// passed: a run concluded success, neutral or skipped, a status in state success. running holds
+// each name with a run that has no conclusion yet or a status still pending. A name that failed
+// is in neither, whatever another run or status of it says. A concluded run that neither passed
+// nor failed does not put its name in either list. Neither holds a name s holds no run or status
+// of. Each is sorted.
+func windowCheckResults(s cistore.Summary) (passed, running []string) {
+	type result struct {
+		notPassed, running bool
+	}
+	failed := s.FailedChecks()
+	results := map[string]result{}
+	note := func(name string, passed, running bool) {
+		if _, isFailed := slices.BinarySearch(failed, name); !isFailed {
+			held := results[name]
+			held.notPassed = held.notPassed || !passed
+			held.running = held.running || running
+			results[name] = held
+		}
+	}
+	for _, run := range s.CheckRuns {
+		note(run.Name, run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped", run.Conclusion == "")
+	}
+	for _, status := range s.Statuses {
+		note(status.Context, status.State == "success", status.State == "pending")
+	}
+	for _, name := range slices.Sorted(maps.Keys(results)) {
+		switch r := results[name]; {
+		case r.running:
+			running = append(running, name)
+		case !r.notPassed:
+			passed = append(passed, name)
+		}
+	}
+	return passed, running
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.

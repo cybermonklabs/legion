@@ -30,7 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestCI is a fake of the listener's CI record: every head answers the same.
+// windowTestCI is a fake of the listener's CI record: every head answers the same, state where a
+// test gives one, and otherwise windowGreenRecord, so a head the window reads from the record
+// alone has each check its repository requires passed there.
 type windowTestCI struct {
 	mu      sync.Mutex
 	state   cistore.State
@@ -41,6 +43,9 @@ type windowTestCI struct {
 func (c *windowTestCI) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state.Checks == nil {
+		return windowGreenRecord, c.present, c.err
+	}
 	return c.state, c.present, c.err
 }
 
@@ -48,6 +53,29 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state, c.present, c.err = state, present, err
+}
+
+// windowGreenRecord is a CI record in which each check the window's repository requires passed:
+// ci-ok, which seedWindowRepository and windowTestGitHub's rules require, run 1, and CodeQL, the
+// code scanning tool those rules require too, run 2, at generation 1.
+var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	"CodeQL": {Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
+	"ci-ok":  {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
+
+// recordGreenSettlement records the settlement of acme/widgets#number at head that
+// windowGreenRecord renders (cistore.SummaryOf), so each required check passed there and a later
+// read of that record is the same observation again.
+func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
+	t.Helper()
+	s := cistore.SummaryOf(windowGreenRecord)
+	s.Repo, s.Number, s.SHA = "acme/widgets", strconv.Itoa(number), head
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
+		t.Fatalf("record the settlement %s: %v", raw, err)
+	}
 }
 
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
@@ -845,13 +873,13 @@ func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 	}{
 		{"a readable record that leaves out the red check", red,
 			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"lint": {Name: "lint", CheckRunID: 950, Status: "completed", Conclusion: "success"}}},
-			"checks=head-7 failed=[ci-ok] unread=false"},
+			"checks=head-7 failed=[ci-ok] passed=[lint] running=[] unread=false"},
 		{"a record of the same run at an older generation", windowSettlement("head-7", 5, []windowSettledRun{{"ci-ok", 900, "failure"}}),
 			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 900, Status: "in_progress"}}},
-			"checks=head-7 failed=[ci-ok] unread=false"},
+			"checks=head-7 failed=[ci-ok] passed=[] running=[] unread=false"},
 		{"a later green run of the red check", red,
 			cistore.State{Generation: 6, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 901, Status: "completed", Conclusion: "success"}}},
-			"checks=head-7 failed=[] unread=false"},
+			"checks=head-7 failed=[] passed=[ci-ok] running=[] unread=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

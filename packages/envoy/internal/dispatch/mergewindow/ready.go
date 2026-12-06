@@ -19,19 +19,20 @@ func queuedAndRead(pr PullRequest) bool {
 }
 
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
-// checks. A queued pull request is ready on the "queued" basis whatever else is known, since queued
-// work lands, but only while its queue place was read: a queue place that was not read is never
-// that basis. Otherwise a draft is not ready, and a state fact that was not read at the head
-// answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
-// base (Conflicting) is then not ready, whatever its reviews say, so it holds nothing; a reviews
-// fact that was not read answers Unread. An approval counts only with a ready Approval.Proof:
-// the evaluator proves independent resolution reads and a clean suffix to Head. The pull request
-// is ready since the earliest of those standing approvals that a record dates (Approval.At); a
-// historical read alone (ApprovalReads) makes it neither ready nor ready since any time.
-// With one, a checks fact must have been read: a failed check at Head counts only when it is in
-// required and is not CheckRunName, and an older failure or a running check does not hold it.
-// A pull request not ready by its approval, a draft and a conflicting one included, answers
-// Unread while its queue place was not read, since it may be queued.
+// checks. A queued pull request is ready on the "queued" basis whatever else is known, its checks
+// included, since queued work lands, but only while its queue place was read: a queue place that
+// was not read is never that basis. Otherwise a draft is not ready, and a state fact that was not
+// read at the head answers Unread rather than a verdict. A pull request GitHub answered
+// CONFLICTING at its head and base (Conflicting) is then not ready, whatever its reviews say, so
+// it holds nothing; a reviews fact that was not read answers Unread. An approval counts only with
+// a ready Approval.Proof: the evaluator proves independent resolution reads and a clean suffix to
+// Head. The pull request is ready since the earliest of those standing approvals that a record
+// dates (Approval.At); a historical read alone (ApprovalReads) makes it neither ready nor ready
+// since any time. With one, a checks fact must have been read at Head, since a view of an older
+// head says nothing of it, and every name of required other than CheckRunName must have passed
+// there (requiredChecksRefusal). A pull request not ready by its approval, a draft and a
+// conflicting one included, answers Unread while its queue place was not read, since it may be
+// queued.
 func Ready(pr PullRequest, required []string) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
@@ -83,17 +84,39 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 		}
 		return Readiness{Reason: reason}
 	}
-	if pr.ChecksHead == "" || slices.Contains(pr.Unread, UnreadChecks) {
+	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short)}
 	}
-	if pr.ChecksHead == pr.Head {
-		for _, name := range pr.FailedChecks {
-			if name != CheckRunName && slices.Contains(required, name) {
-				return Readiness{}
-			}
-		}
+	if refusal := requiredChecksRefusal(pr, required); refusal != "" {
+		return Readiness{Reason: refusal + " at " + short}
 	}
 	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
+}
+
+// requiredChecksRefusal names the first name of required, in its order, that has not passed at
+// pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
+// is a name with no run there at all or one whose run concluded without passing. Each required
+// check's own result counts, not the end of all the head's checks: a check that is not required
+// holds nothing, also while it runs, and CheckRunName, the window's own check run, is never one
+// of them. It answers "" when each one passed.
+func requiredChecksRefusal(pr PullRequest, required []string) string {
+	for _, name := range required {
+		var stands string
+		switch {
+		case name == CheckRunName:
+			continue
+		case slices.Contains(pr.FailedChecks, name):
+			stands = "failed"
+		case slices.Contains(pr.PassedChecks, name):
+			continue
+		case slices.Contains(pr.RunningChecks, name):
+			stands = "is still running"
+		default:
+			stands = "has no passing run"
+		}
+		return "the required check " + name + " " + stands
+	}
+	return ""
 }
 
 // normalizedLogin compares the account spellings GitHub gives reviews and commits.

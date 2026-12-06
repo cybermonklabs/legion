@@ -55,8 +55,9 @@ type PullRequestReview struct {
 // a queued row's QueueHead that differs from the head row's head adds mergewindow.UnreadQueue to
 // Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a checks
 // settlement or a CI record of that head was read, and "" while none was; FailedChecks are every
-// failed check name there (window_checks.go), and Unread holds mergewindow.UnreadChecks while the
-// last read of that head's CI record failed or found none. The stack is known at a head when
+// failed check name there, PassedChecks every name that passed and RunningChecks every name still
+// running (window_checks.go, windowCheckResults), and Unread holds mergewindow.UnreadChecks while
+// the last read of that head's CI record failed or found none. The stack is known at a head when
 // StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
@@ -71,6 +72,8 @@ type WindowFacts struct {
 	QueueHead            string
 	queueStay            bool // unread place at this head on the repository's queue, with no pending move
 	FailedChecks         []string
+	PassedChecks         []string
+	RunningChecks        []string
 	ChecksHead           string
 	StackHead, StackBase string
 	StackNumber          *int
@@ -674,7 +677,8 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 // (IssueKey) beside when a read of GitHub last decided it (CheckedAt), whether a link's read of it
 // is owed (LinkReadOwed) and, where pulls reads it, the issue whose link names it (linkedFrom). The
 // facts are its current head's: the checks of the head row's head
-// (pull_request_window_checks), with that head's checks unread while its last CI read failed or
+// (pull_request_window_checks), each check's result there from the view the row keeps
+// (windowCheckResults), with that head's checks unread while its last CI read failed or
 // found none, the queue place unread while a queue move waits for a read of the queue, and
 // GitHub's conflict answer only where it was given at the head row's head and base. The
 // reviews leave out every approval no writers-only read returned (pull_request_reviews.write_access),
@@ -692,13 +696,13 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 		var factsHead, checksHead *string
 		var queueWaits, checksUnread bool
 		var failed []string
-		var history []byte
+		var history, settlement []byte
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Conflicting,
-			&checksHead, &failed, &checksUnread, &p.linkedFrom, &history); err != nil {
+			&checksHead, &failed, &settlement, &checksUnread, &p.linkedFrom, &history); err != nil {
 			return p, err
 		}
 		if history != nil {
@@ -711,7 +715,12 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 		}
 		f.HeadSHA = *factsHead
 		if checksHead != nil {
+			var view cistore.Summary
+			if err := json.Unmarshal(settlement, &view); err != nil {
+				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+			}
 			f.ChecksHead, f.FailedChecks = *checksHead, failed
+			f.PassedChecks, f.RunningChecks = windowCheckResults(view)
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
@@ -774,7 +783,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			coalesce(f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref, false),
-			c.head_sha, c.failed_checks, coalesce(c.unread, true),
+			c.head_sha, c.failed_checks, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `,
 			case when f.approval_history_at = f.updated_at then f.approval_history end
 		from pull_request_heads h

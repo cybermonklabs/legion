@@ -145,7 +145,8 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = []string{mergewindow.UnreadState}
 		return pr
 	}
-	pr.FactsHead, pr.Queued, pr.QueueHead, pr.FailedChecks, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.QueueHead, f.FailedChecks, f.ChecksHead, f.Unread
+	pr.FactsHead, pr.Queued, pr.QueueHead, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.QueueHead, f.ChecksHead, f.Unread
+	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
 	pr.Conflicting = f.Conflicting
 	if f.approvalHistory != nil {
 		pr.ApprovalReads = []mergewindow.Approval{}

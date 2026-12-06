@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,13 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// Each row catches a change in what may protect another pull request: stale approvals,
-// failed required checks, missing reads, GitHub's conflict answer, and the queue exception are
-// independent inputs.
+// Each row catches a change in what may protect another pull request: stale approvals, each
+// required check's own result at the head (failed, still running, with no passing run, or
+// passed), missing reads, GitHub's conflict answer, and the queue exception are independent
+// inputs. The repository requires the window's own check run too, which never counts, and a check
+// it does not require holds nothing, failed or running.
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head = "abcdef0123456789"
-	approved := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, Approvals: []Approval{{Reviewer: "alice", Commit: head, Proof: Readiness{Ready: true}}}}
+	required := []string{"ci-ok", CheckRunName, "pr-title", "CodeQL"}
+	// passedBut is every required check but the window's own and name, passed at the head.
+	passedBut := func(name string) []string {
+		return slices.DeleteFunc([]string{"CodeQL", "ci-ok", "pr-title"}, func(n string) bool { return n == name })
+	}
+	approved := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, PassedChecks: passedBut(""),
+		Approvals: []Approval{{Reviewer: "alice", Commit: head, Proof: Readiness{Ready: true}}}}
 	const merge = "1234567890abcdef"
 	madeBy := func(p *PullRequest, author, committer string, unlinked bool) {
 		reason := approvalRefusal(conflictMerge{Commit: merge, Author: author, Committer: committer, Unlinked: unlinked}, p.Approvals[0])
@@ -30,13 +39,19 @@ func TestReadyPullRequest(t *testing.T) {
 	}{
 		{"approved at head", func(*PullRequest) {}, true, ""},
 		{"old approval", func(p *PullRequest) { p.Approvals[0].Commit = "old"; p.Approvals[0].Proof = Readiness{} }, false, ""},
-		{"required failed", func(p *PullRequest) { p.FailedChecks = []string{"ci-ok"} }, false, ""},
-		{"old checks", func(p *PullRequest) { p.FailedChecks = []string{"ci-ok"}; p.ChecksHead = "old" }, true, ""},
-		{"code scanning failed", func(p *PullRequest) { p.FailedChecks = []string{"CodeQL"} }, false, ""},
+		{"required failed", func(p *PullRequest) { p.PassedChecks, p.FailedChecks = passedBut("ci-ok"), []string{"ci-ok"} }, false, ""},
+		{"old checks", func(p *PullRequest) { p.ChecksHead = "old" }, false, "the checks of #7 at abcdef0"},
+		{"code scanning failed", func(p *PullRequest) { p.PassedChecks, p.FailedChecks = passedBut("CodeQL"), []string{"CodeQL"} }, false, ""},
 		{"window does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{"merge-window"} }, true, ""},
 		{"optional failed", func(p *PullRequest) { p.FailedChecks = []string{"Large PR label"} }, true, ""},
-		{"required running", func(*PullRequest) {}, true, ""},
+		{"required running", func(p *PullRequest) { p.PassedChecks, p.RunningChecks = passedBut("ci-ok"), []string{"ci-ok"} }, false, ""},
+		{"required has no run", func(p *PullRequest) { p.PassedChecks = passedBut("ci-ok") }, false, ""},
+		{"optional running", func(p *PullRequest) { p.RunningChecks = []string{"Large PR label"} }, true, ""},
 		{"queued without approval", func(p *PullRequest) { p.Queued = true; p.Approvals = nil; p.Unread = []string{"reviews", "checks"} }, true, ""},
+		{"queued, no required check passed", func(p *PullRequest) {
+			p.Queued = true
+			p.PassedChecks, p.RunningChecks, p.FailedChecks = nil, []string{"ci-ok"}, []string{"CodeQL"}
+		}, true, ""},
 		{"forward merge carries", func(p *PullRequest) { p.Approvals[0].Commit = "old" }, true, ""},
 		{"changes requested replaces approval", func(p *PullRequest) { p.Approvals = nil }, false, ""},
 		{"historical reads do not grant readiness", func(p *PullRequest) {
@@ -90,14 +105,24 @@ func TestReadyPullRequest(t *testing.T) {
 			p.Unread = []string{"queue"}
 		}, false, "the queue of #7"},
 	}
+	// The refusal names the required check and how it stands at the head.
+	reasons := map[string]string{
+		"required failed":      "the required check ci-ok failed at abcdef0",
+		"code scanning failed": "the required check CodeQL failed at abcdef0",
+		"required running":     "the required check ci-ok is still running at abcdef0",
+		"required has no run":  "the required check ci-ok has no passing run at abcdef0",
+	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			p := approved
 			p.Approvals = append([]Approval(nil), approved.Approvals...)
 			row.change(&p)
-			got := Ready(p, []string{"ci-ok", "pr-title", "CodeQL"})
+			got := Ready(p, required)
 			if got.Ready != row.ready || got.Unread != row.unread {
 				t.Fatalf("Ready = %+v, want ready=%v unread=%q", got, row.ready, row.unread)
+			}
+			if want, named := reasons[row.name]; named && got.Reason != want {
+				t.Fatalf("Ready = %+v, want the refusal %q", got, want)
 			}
 			if got.Ready && got.Basis == "" {
 				t.Fatal("ready without a basis")
@@ -132,7 +157,7 @@ func TestReadyPullRequest(t *testing.T) {
 		t.Parallel()
 		pull := func(n, priority int, change ...func(*PullRequest)) PullRequest {
 			h := fmt.Sprintf("h%d", n)
-			p := PullRequest{Number: n, Head: h, FactsHead: h, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main", ChecksHead: h,
+			p := PullRequest{Number: n, Head: h, FactsHead: h, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main", ChecksHead: h, PassedChecks: []string{"ci-ok"},
 				Approvals: []Approval{{Reviewer: "alice", Commit: h, Proof: Readiness{Ready: true}}},
 				Rank:      DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", Priority: &priority, BoardRank: "A"}}
 			for _, c := range change {

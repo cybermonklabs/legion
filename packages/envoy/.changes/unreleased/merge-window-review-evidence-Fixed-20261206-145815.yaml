@@ -9,6 +9,11 @@ body: |-
 
     When completed attribution names no issue, the window can use the issue whose external link
     names the pull request. Attribution still wins, and an owed link read remains unread.
+
+    A pull request outside the merge queue is ready only once every check the repository requires,
+    other than the window's own check run, has passed at its current head. A required check that
+    failed, still runs or has no run there leaves it not ready, and the verdict names the check; a
+    check that is not required holds nothing back. A queued pull request stays ready by its place.
 time: 2026-12-06T14:58:15Z
 custom:
     Issue: merge-window-review-evidence

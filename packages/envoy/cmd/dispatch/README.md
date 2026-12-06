@@ -919,7 +919,7 @@ A refresh whose attribution a later link change overtook before its write leaves
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the failed checks of approved heads without a GitHub check rollup.
+The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
 An absent, expired or failed CI read does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
@@ -958,6 +958,13 @@ Outside a confirmed queue place, readiness needs a standing approval at the head
 Each such merge must have two parents and the same tree as a fresh re-merge of those parents.
 Carrying an approval through a clean suffix does not waive the independent reads required at its source commit.
 A clean base merge needs no new review.
+
+With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
+Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
+A required check that failed, that still runs, or that has no run at the head leaves the pull request not ready, and the verdict names the check and how it stands.
+The window's own `merge-window` check run is never one of these checks.
+No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
+A pull request in the merge queue stays ready by its place there, whatever its checks say.
 
 Each conflict-resolving base merge strictly after the first approved commit needs an independent read.
 The read is an approval at that merge or a later commit, from neither its author account nor its committer account.

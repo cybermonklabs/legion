@@ -21,7 +21,7 @@ const MergeWindowChannel = "dispatch_merge_window"
 const (
 	UnreadState   = "state"   // the head the facts were read at and its draft flag
 	UnreadReviews = "reviews" // the reviewers' opinions
-	UnreadChecks  = "checks"  // the failed checks at the head
+	UnreadChecks  = "checks"  // the checks at the head
 	UnreadStack   = "stack"   // the GitHub stack the pull request is in
 	UnreadQueue   = "queue"   // whether it is in the merge queue
 )
@@ -75,7 +75,10 @@ type StackPlace struct {
 // the historical writer approvals that still record independent reads, including reviews made
 // stale by later commits. Nil means that history was not read. Those reads do not establish
 // readiness: an approval in Approvals must stand at Head or carry through clean base merges.
-// FailedChecks are every failed check name at ChecksHead. StackKnown says the stack was read at
+// FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
+// check run and commit status there passed, and RunningChecks every name with a check run or a
+// status there still running and none failed: delivery derives the three from one view of the
+// head's checks (windowCheckResults), so no name is in two. StackKnown says the stack was read at
 // Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
 // delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
@@ -99,6 +102,8 @@ type PullRequest struct {
 	FirstApproved                     string
 	ApprovalReads                     []Approval
 	FailedChecks                      []string
+	PassedChecks                      []string
+	RunningChecks                     []string
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -110,10 +115,11 @@ type PullRequest struct {
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued" or
 // "approved at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a
-// settled refusal: a conflict with the base or a resolution with no independent read, when no
-// approval makes the pull request ready. Basis is for ready only. Since is when a pull request
-// ready on its approval became ready: the time of the earliest standing approval whose proof
-// makes it ready, zero on the queued basis or where no such approval's time is recorded.
+// settled refusal: a conflict with the base, a resolution with no independent read when no
+// approval makes the pull request ready, or a required check that failed, still runs or has no
+// run at the head. Basis is for ready only. Since is when a pull request ready on its approval
+// became ready: the time of the earliest standing approval whose proof makes it ready, zero on
+// the queued basis or where no such approval's time is recorded.
 type Readiness struct {
 	Ready                 bool
 	Basis, Unread, Reason string

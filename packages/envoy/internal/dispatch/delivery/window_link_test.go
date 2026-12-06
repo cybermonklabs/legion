@@ -802,14 +802,15 @@ func setIssuePriority(t *testing.T, ctx context.Context, pool *store.Pool, key s
 
 // seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
 // head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a clean settlement of its checks there.
+// a writers-only read returns one, and a settlement of its checks there in which each check the
+// window's repository requires passed (recordGreenSettlement).
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
+	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
