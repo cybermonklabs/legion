@@ -813,6 +813,17 @@ remote other456:abc123
 given=not-a-time run_hold
 check "a given creation that is no time: fails the step, naming it, and reads nothing" \
   "$(is "$status $(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_CREATED_AT is not a time: not-a-time") $(calls .)" '1 true 0')"
+# The hold takes its creation "as the REST API's created_at gives it", 2026-12-03T08:28:00Z, and
+# date -d also reads words: tomorrow sets a deadline a day past the queue's 180-minute check
+# timeout, which the hold must end before, and yesterday or @0 one already passed. Each is no
+# creation GitHub gives, and is refused as not-a-time is.
+for given in tomorrow yesterday @0 '1 hour ago'; do
+  remote other456:abc123
+  run_hold
+  check "a given creation of '$given', which date -d reads but GitHub never gives: fails the step, naming it, and reads nothing" \
+    "$(is "$status $(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_CREATED_AT is not a time: $given") $(calls .)" '1 true 0')"
+done
+unset given
 remote other456:abc123
 run_s='' run_hold
 check "no creation given and no run bound: fails the step, naming the run bound" \
