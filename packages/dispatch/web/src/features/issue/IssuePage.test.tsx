@@ -31,7 +31,7 @@ import {
   createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { statesOf } from "../../__tests__/registry-states";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -234,8 +234,6 @@ function stubIssuePage(
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
   const originalGetMyState = api.getMyState;
-  const originalListAgents = api.listAgents;
-  const originalListAgentStates = api.listAgentStates;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
@@ -249,9 +247,7 @@ function stubIssuePage(
   api.listComments = async () => [];
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
-  api.listAgents = async () => agents;
-  // The names the page draws read their state rows from the same listener.
-  api.listAgentStates = statesOf(agents);
+  const views = serveRegistry(agents);
   api.getIssueSubscribers = async () => subscribers;
   // The header reads the shared project list to learn which design-gate steps the project
   // gates; a list without this issue's project gates nothing, which is the one chip these
@@ -266,8 +262,7 @@ function stubIssuePage(
     api.listComments = originalListComments;
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
-    api.listAgents = originalListAgents;
-    api.listAgentStates = originalListAgentStates;
+    views.restore();
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listProjects = originalListProjects;
     stubbedIssue = issue;

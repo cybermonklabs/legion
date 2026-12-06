@@ -9,6 +9,7 @@ import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
+  serveListViews,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
@@ -18,6 +19,7 @@ import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -136,7 +138,7 @@ let registry: Agent[] = [];
 let threads: Record<string, MessageRead[]> = {};
 
 beforeEach(() => {
-  sockets = installFakeLiveSockets();
+  sockets = installFakeLiveSockets({ opensAtOnce: true });
   areaWidth = 807;
   resize = installResizeObserver();
   const rect = Element.prototype.getBoundingClientRect;
@@ -237,6 +239,7 @@ function renderShell(at: string, prepare?: (client: QueryClient) => void) {
   const tree = (login: string) => (
     <MemoryRouter initialEntries={["/agents", at]}>
       <QueryClientProvider client={queryClient}>
+        <AgentRegistryViews />
         <KeymapProvider>
           <Shell login={login} />
         </KeymapProvider>
@@ -265,7 +268,9 @@ function viewOf(sessionId: string): HTMLElement {
 /** The tab's live socket, opened as the browser opens it. */
 function openSocket(): FakeLiveSocket {
   const socket = sockets.latest();
-  act(() => socket.open());
+  act(() => {
+    if (socket.readyState === 0) socket.open();
+  });
   return socket;
 }
 
@@ -417,7 +422,7 @@ test("only the view in front marks the session's replies read", async () => {
 test("a lingering view leaves the tab's name to the view in front", async () => {
   const user = userEvent.setup();
   mockDispatch();
-  const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
+  renderShell(`/agents/${PLANNER}/live`);
   await screen.findByTestId("agent-conversation");
   await waitFor(() => expect(document.title).toContain("Planner"));
 
@@ -427,10 +432,7 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
   registry = registry.map((agent) =>
     agent.session_id === PLANNER ? { ...agent, title: "Planner on INFRA-9" } : agent
   );
-  // The page's next states read gives the new title.
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["agent-states"] });
-  });
+  await serveListViews().agents.send();
 
   await waitFor(() => expect(within(viewOf(PLANNER)).getByText(/Planner on INFRA-9/)).toBeTruthy());
   expect(document.title).toContain("Reviewer");

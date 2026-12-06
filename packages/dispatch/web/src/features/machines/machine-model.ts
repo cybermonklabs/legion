@@ -11,8 +11,8 @@ import type { Agent, TmuxPlace } from "../../api/types";
 /**
  * How old the sessions a drawing is made of may be before the page says the drawing is behind.
  * Three minutes is the age of the report, not of the pane: a registration is at most 90 s old,
- * the route roster 5 s, the page's poll 15 s and the plugin's place cache 30 s, which is 140 s
- * and inside three minutes, so an older drawing is one that stopped being refreshed rather than
+ * the route roster 5 s, the roster view's change delay 10 s and the plugin's place cache 30 s,
+ * which is 135 s and inside three minutes, so an older drawing stopped being refreshed rather than
  * one the hops are behind on.
  */
 export const DRAWING_STALE_AFTER_MS = 3 * 60_000;

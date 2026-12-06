@@ -1,7 +1,9 @@
 /** @stack real broadcast sends, server-side exclusion, retry and idempotency */
 import { shortSessionId } from "@legion/contracts";
 
-import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+// Existing browser-row deadline; the registry no longer exports a polling cadence.
+const AGENT_REGISTRY_POLL_MS = 15_000;
+
 import {
   agentGroupToggle,
   BROADCAST_REFUSED,

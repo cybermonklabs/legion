@@ -12,10 +12,12 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, textBoxes } from "../../__tests__/list-picks";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -137,6 +139,9 @@ test("a read of the thread asked before a changed answer landed does not put bac
     reads.push(read);
     return read.promise;
   };
+  // The card names its author, whose state row comes from a roster view: served here, so the
+  // view's first answer is no fetch still running when the case counts them.
+  const views = serveRegistry([]);
   const { queryClient, view } = renderCard(
     <AskCard
       answerAsk={async () => after}
@@ -188,6 +193,8 @@ test("a read of the thread asked before a changed answer landed does not put bac
     expect(history()).toBe("Show 1 earlier answer");
   } finally {
     view.unmount();
+    liveSocketFor(queryClient).close();
+    views.restore();
   }
 });
 
@@ -1525,7 +1532,7 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
 // An answer goes to each agent and role its text names, so the answer box's row of the writing
 // list delivers, and the box lists the session a pick names, as each box that delivers does.
 test("the answer box lists the session a pick names, and Answer sends the reference in its text", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components.

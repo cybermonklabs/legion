@@ -1,8 +1,9 @@
 // A list view's body projected into the read the view replaces (INFRA-7334, decision 11). The page's
 // live socket holds a list view's body under a key of its own (`LiveSocket.subscribeList`, held
 // with `listViewQuery`). After each frame, the projection lands that body in the read the view
-// replaces - the Inbox's rows, the credential requests - as that read's own answer: it runs the
-// read's fetch, whose function answers from the body and sends no request (`projectedReadQuery`).
+// replaces - the agents roster's states, the Inbox's rows, the credential requests - as that read's
+// own answer: it runs the read's fetch, whose function answers from the body and sends no request
+// (`projectedReadQuery`).
 // So a frame counts as a read of the read's key for everything that counts a fetch's success (the
 // Inbox's `useInboxReads`, `keepAnswer` in `features/issue/issue-field-writes.ts`, the
 // thread-seeding guard of `api/event-feed.ts`), and a write's read hold of the key
@@ -18,6 +19,8 @@
 // options: live-owned (`meta.live`), so the event feed's refreshes pass it by, and never stale, so
 // no focus or reconnect asks it again.
 import type {
+  AgentsLiveBody,
+  AgentsLiveView,
   CredentialRequestsLiveBody,
   CredentialRequestsLiveView,
   InboxLiveBody,
@@ -39,21 +42,23 @@ import { type LiveListHandlers, liveSocketFor } from "./live-socket";
 import { LIVE } from "./queries";
 import { readsHeldBack } from "./query-client";
 
-/** The list a list view sends its rows in, by its name in the body: a `credential_requests`
- *  view's `pending`, an `inbox` view's `asks`. */
-export type LiveListName = "pending" | "asks";
+/** The list a list view sends its rows in, by its name in the body: an `agents` view's `agents`,
+ *  a `credential_requests` view's `pending`, an `inbox` view's `asks`. */
+export type LiveListName = "agents" | "pending" | "asks";
 
 /** A row of list `L`. */
 type RowOf<L extends LiveListName> = Parameters<(typeof KEYS)[L]>[0];
 
 /** The body of the view that sends each list, by the list's name. */
 interface ListBodies {
+  readonly agents: AgentsLiveBody;
   readonly pending: CredentialRequestsLiveBody;
   readonly asks: InboxLiveBody;
 }
 
 /** The view that sends each list, by the list's name. */
 interface ListViews {
+  readonly agents: AgentsLiveView;
   readonly pending: CredentialRequestsLiveView;
   readonly asks: InboxLiveView;
 }
@@ -65,7 +70,7 @@ export interface LiveList<L extends LiveListName, R> {
   /** The list the view sends its rows in, keyed (`KEYS`) and ordered (`ORDERS`) as Dispatch keys
    *  and orders it. */
   readonly list: L;
-  /** The query the socket holds the view's body in, keyed `["live", <kind>]`. */
+  /** The query the socket holds the view's body in, keyed `["live", <kind>, …]`. */
   readonly bodyQuery: { readonly queryKey: QueryKey };
   /** The read the view replaces, which each frame lands in. */
   readonly readQuery: { readonly queryKey: QueryKey };
@@ -80,6 +85,12 @@ export interface LiveList<L extends LiveListName, R> {
    *  has one: the Inbox counts each as one of its reads for the threads its rows seed
    *  (`beginInboxFetch`, `features/inbox/ask-thread-freshness.ts`). */
   readonly answering?: (client: QueryClient, answer: () => Promise<R>) => Promise<R>;
+  /** The place of a view that moves from one set to the next - a chunk of the sessions and roles
+   *  a page draws - whose subscription of the next set takes the last one's over, with a resume of
+   *  the rows it holds (`LiveSocket.subscribeList`). */
+  readonly slot?: string;
+  /** Keep answer identity where metadata belongs to the answer array, not its rows. */
+  readonly structuralSharing?: false;
 }
 
 /** What the projection keeps of one kind on one client. */
@@ -125,7 +136,8 @@ export function listViewQuery<L extends LiveListName, R>(list: LiveList<L, R>) {
       liveSocketFor(context.client).subscribeList(
         context.queryKey,
         list.view,
-        projectionOf(context.client, list).handlers
+        projectionOf(context.client, list).handlers,
+        list.slot
       ) as Promise<ListBodies[L]>,
   });
 }
@@ -153,6 +165,7 @@ export function projectedReadQuery<L extends LiveListName, R>(list: LiveList<L, 
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: Number.POSITIVE_INFINITY,
+    structuralSharing: list.structuralSharing,
   });
 }
 

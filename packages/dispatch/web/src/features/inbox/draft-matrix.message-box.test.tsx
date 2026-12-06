@@ -61,6 +61,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type {
@@ -173,7 +174,7 @@ async function openColumn(row: MyReplyRow, stopped: boolean): Promise<Column> {
     spyOn(api, "listIssueMessages").mockImplementation(
       async (issueKey) => conversations[issueKey] ?? []
     ),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
   ];
   const createComment = spyOn(api, "createComment");
   const createMessage = spyOn(api, "createMessage");

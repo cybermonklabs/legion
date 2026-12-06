@@ -1,5 +1,5 @@
-import { spyOn } from "bun:test";
-import type { CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
+import { afterEach, spyOn } from "bun:test";
+import type { AgentsLiveBody, CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 
@@ -7,6 +7,7 @@ import type { LiveList } from "../api/live-list-projection";
 import { RECONNECT_SPREAD_MS } from "../api/live-socket";
 import { deliveryRunQuery, deliveryTimelineQuery } from "../api/queries";
 import type {
+  AgentStateRow,
   CredentialPendingResponse,
   CredentialPendingRow,
   DeliveryLiveBody,
@@ -24,6 +25,7 @@ import type {
   LiveView,
 } from "../api/types";
 import { KEYS, ORDERS } from "../features/delivery/lib/applyDelta";
+import { type ServedAgents, servedAgents } from "./agents-live";
 
 type Listener = (event: Event) => void;
 
@@ -163,8 +165,12 @@ export class FakeLiveSocket {
 export interface FakeLiveSockets {
   readonly sockets: FakeLiveSocket[];
   latest(): FakeLiveSocket;
+  /** Add a server for another kind without replacing the socket the test drives. */
+  onSend(heard: (socket: FakeLiveSocket, frame: LiveClientFrame) => void): () => void;
   restore(): void;
 }
+
+let activeSockets: FakeLiveSockets | undefined;
 
 /** Replaces `WebSocket` with FakeLiveSocket until `restore`. `latest` is the socket the page
  *  opened last. `answerCredentialRequests: false` leaves a `credential_requests` subscribe
@@ -178,28 +184,42 @@ export function installFakeLiveSockets(
   } = {}
 ): FakeLiveSockets {
   const original = globalThis.WebSocket;
+  const previous = activeSockets;
+  const handlers = new Set<(socket: FakeLiveSocket, frame: LiveClientFrame) => void>();
   const sockets: FakeLiveSocket[] = [];
   const behaviour: FakeSocketBehaviour = {
     answersCredentialRequests: options.answerCredentialRequests ?? true,
     opensAtOnce: options.opensAtOnce ?? false,
-    heard: options.heard,
+    heard: (socket, frame) => {
+      options.heard?.(socket, frame);
+      for (const handler of handlers) handler(socket, frame);
+    },
   };
   globalThis.WebSocket = class extends FakeLiveSocket {
     constructor(url: string | URL) {
       super(String(url), sockets, behaviour);
     }
   } as unknown as typeof WebSocket;
-  return {
+  const installed: FakeLiveSockets = {
     sockets,
     latest: () => {
       const socket = sockets.at(-1);
       if (socket === undefined) throw new Error("no live socket was opened");
       return socket;
     },
+    onSend(heard) {
+      handlers.add(heard);
+      return () => {
+        handlers.delete(heard);
+      };
+    },
     restore: () => {
       globalThis.WebSocket = original;
+      activeSockets = previous;
     },
   };
+  activeSockets = installed;
+  return installed;
 }
 
 /** What a page holds after a snapshot that names no revision; a test that sends no delta never
@@ -230,6 +250,7 @@ export function errorFrame(sub: string, code: string, message: string): LiveErro
 /** The rows each list view's body sends, by the list's name: a `credential_requests` view's
  *  `pending` and an `inbox` view's `asks`. */
 interface ListRows {
+  readonly agents: AgentStateRow;
   readonly pending: CredentialPendingRow;
   readonly asks: InboxRow;
 }
@@ -253,18 +274,20 @@ function revision(seq: string): string {
  *  log, so its `changed_at` is null. */
 export function listSnapshotFrame(
   sub: string,
-  body: CredentialRequestsLiveBody | InboxLiveBody,
+  body: AgentsLiveBody | CredentialRequestsLiveBody | InboxLiveBody,
   options: { seq?: string } = {}
 ): DeliveryLiveSnapshot {
   const seq = options.seq ?? "1";
   const items =
-    "asks" in body
-      ? { asks: Object.fromEntries(body.asks.map((ask) => [KEYS.asks(ask), revision(seq)])) }
-      : {
-          pending: Object.fromEntries(
-            (body.pending ?? []).map((request) => [KEYS.pending(request), revision(seq)])
-          ),
-        };
+    "agents" in body
+      ? { agents: Object.fromEntries(body.agents.map((row) => [row.session_id, revision(seq)])) }
+      : "asks" in body
+        ? { asks: Object.fromEntries(body.asks.map((ask) => [KEYS.asks(ask), revision(seq)])) }
+        : {
+            pending: Object.fromEntries(
+              (body.pending ?? []).map((request) => [KEYS.pending(request), revision(seq)])
+            ),
+          };
   return {
     type: "snapshot",
     sub,
@@ -286,6 +309,7 @@ export function listDeltaFrame<L extends keyof ListRows>(
     readonly upsert?: readonly ListRows[L][];
     readonly remove?: readonly string[];
     readonly set?: Readonly<Record<string, unknown>>;
+    readonly maps?: DeliveryLiveDelta["maps"];
   }
 ): DeliveryLiveDelta {
   const upsert = [...(changes.upsert ?? [])];
@@ -301,7 +325,7 @@ export function listDeltaFrame<L extends keyof ListRows>(
     changed_at: null,
     set: changes.set ?? {},
     items: { [list]: { upsert, remove } } as DeliveryLiveDelta["items"],
-    maps: {},
+    maps: changes.maps ?? {},
     counts: {},
     revs: { items: { [list]: revs } },
   };
@@ -393,6 +417,7 @@ export interface ServedCredentials extends ServedList<readonly CredentialPending
 /** Dispatch's two list views on every socket a page opens (`serveListViews`). */
 export interface ServedListViews {
   readonly sockets: FakeLiveSockets;
+  readonly agents: ServedAgents;
   /** The Inbox's rows (`inbox`), none until a test serves some. */
   readonly inbox: ServedList<readonly InboxRow[]>;
   /** The reader's credential requests (`credential_requests`), none until a test serves some. */
@@ -557,6 +582,9 @@ function servedList<L extends keyof ListRows>(
   };
 }
 
+let activeViews: ServedListViews | undefined;
+afterEach(() => activeViews?.restore());
+
 /**
  * Dispatch's list views as a page's test stands in for Dispatch: every socket the page opens
  * opens a moment after it is made, and each `inbox` or `credential_requests` subscribe is answered
@@ -564,6 +592,7 @@ function servedList<L extends keyof ListRows>(
  * with one delta. `send` is Dispatch reading a view again after a write. Until `restore`.
  */
 export function serveListViews(): ServedListViews {
+  if (activeViews !== undefined) return activeViews;
   const inbox = servedList("inbox", "asks", (rows) => ({
     asks: rows ?? [],
     total: rows?.length ?? 0,
@@ -574,16 +603,24 @@ export function serveListViews(): ServedListViews {
     total: rows?.length ?? 0,
     broker: rows === null ? "none" : brokerDown ? "unavailable" : "answered",
   }));
-  const sockets = installFakeLiveSockets({
-    answerCredentialRequests: false,
-    opensAtOnce: true,
-    heard: (socket, frame) => {
-      inbox.heard(socket, frame);
-      credentials.heard(socket, frame);
-    },
+  const agents = servedAgents();
+  // Agent-stream tests drive opening and reconnecting themselves. Attach these list kinds to
+  // their existing fake socket rather than silently replacing the socket they control.
+  const ownsSockets = activeSockets === undefined;
+  const sockets =
+    activeSockets ??
+    installFakeLiveSockets({
+      answerCredentialRequests: false,
+      opensAtOnce: true,
+    });
+  const stop = sockets.onSend((socket, frame) => {
+    inbox.heard(socket, frame);
+    credentials.heard(socket, frame);
+    agents.heard(socket, frame);
   });
-  return {
+  activeViews = {
     sockets,
+    agents,
     inbox: inbox as ServedList<readonly InboxRow[]>,
     credentials: {
       ...(credentials as ServedList<readonly CredentialPendingRow[] | null>),
@@ -591,8 +628,14 @@ export function serveListViews(): ServedListViews {
         brokerDown = unavailable;
       },
     },
-    restore: sockets.restore,
+    restore() {
+      if (activeViews !== this) return;
+      activeViews = undefined;
+      stop();
+      if (ownsSockets) sockets.restore();
+    },
   };
+  return activeViews;
 }
 
 /** A live-owned timeline query and an ordinary run read, both held in `queryClient`'s cache with

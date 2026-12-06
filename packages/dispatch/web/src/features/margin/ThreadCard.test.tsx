@@ -9,6 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
@@ -264,7 +265,7 @@ test("a resolved comment thread names its resolver and exposes Reopen", async ()
 // click on the card, so it does not select the thread.
 test("an agent author and resolver link to their live conversations", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const onSelect = jest.fn();
   const agent = {
     id: "legion-worker-session",

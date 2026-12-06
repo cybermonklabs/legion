@@ -27,6 +27,7 @@ import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   answerPriorityPatches,
   namesStored,
@@ -205,7 +206,7 @@ function page(
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   // `useIsHuman`: the contract types only a person's answer, so the other principal is cast.
   const whoami = writer
     ? { event_head: "0", kind: "user" as const, login: "alice" }

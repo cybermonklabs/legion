@@ -4,9 +4,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
@@ -20,6 +20,7 @@ import type {
   SearchResult,
 } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
+import { AgentRegistryViews } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -247,7 +248,7 @@ function renderHost({
   onRows?: (rows: readonly RefPickerRow[]) => void;
   searchAnswer?: typeof api.search;
 } = {}): Pane {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
+  const listAgents = answerRegistry(agents).listAgents;
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     collaborators
   );
@@ -260,6 +261,7 @@ function renderHost({
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
       </QueryClientProvider>
     </MemoryRouter>
@@ -1132,7 +1134,7 @@ test("a picker holding only stopped roles does not say no agent matches", async 
 test("the picker adds no stopped option while the live agents list failed", async () => {
   const user = userEvent.setup();
   const page = renderHost();
-  page.listAgents.mockRejectedValue(new Error("listener down"));
+  serveRegistry(new Error("listener down"));
 
   const comment = await field();
   await user.click(comment);
@@ -1157,7 +1159,7 @@ test("the picker adds no stopped option while the live agents list failed", asyn
 test("an agent list that failed is said by its own line alone, never as Dispatch unreachable", async () => {
   const user = userEvent.setup();
   const page = renderHost();
-  page.listAgents.mockRejectedValue(new Error("listener down"));
+  serveRegistry(new Error("listener down"));
 
   const comment = await field();
   await user.click(comment);
@@ -1197,12 +1199,9 @@ test("mention suggestions say the agent list is refilling instead of that no age
   await user.click(comment);
   await user.keyboard("@");
   await waitFor(() => expect(drawnRows()).toContain("Agents: Planner"));
-  page.listAgents.mockRejectedValue(
+  await serveRegistry(
     new ApiError(503, { code: "ENVOY_REFILLING", error: "The agent list is refilling." })
-  );
-  await act(async () => {
-    await page.client.refetchQueries({ queryKey: ["agents"] });
-  });
+  ).agents.send();
   await waitFor(() =>
     expect(screen.getByTestId("agent-list-refilling").textContent).toBe(AGENT_LIST_REFILLING)
   );

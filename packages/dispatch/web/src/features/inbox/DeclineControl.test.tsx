@@ -476,6 +476,9 @@ test("a read of the thread asked before a decline answered does not put back the
     reads.push(read);
     return read.promise;
   };
+  // The card names its author, whose state row comes from a roster view: served here, so the
+  // view's first answer is no fetch still running when the case counts them.
+  const views = serveListViews();
   const { queryClient, view } = renderCard(
     <AskCard
       ask={open}
@@ -527,6 +530,8 @@ test("a read of the thread asked before a decline answered does not put back the
     expect(card.queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    liveSocketFor(queryClient).close();
+    views.restore();
   }
 });
 

@@ -1,9 +1,9 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import type { Agent, TmuxPlace } from "../../api/types";
 import { MachinesPage } from "./MachinesPage";
 
@@ -50,12 +50,14 @@ function renderMachines() {
 }
 
 test("every machine the agent list names is a row with its counts and a link to its page", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
+  const registry = answerRegistry([
+    // The seen view carries these pane maps, not a full-list HTTP read.
     session("a".repeat(16), "sand-devbox", PLACE),
     session("b".repeat(16), "sand-devbox", { ...PLACE, pane_id: "%6", pane_index: 1 }),
     session("c".repeat(16), "sand-devbox"),
     session("d".repeat(16), "legion-infra-daemon"),
   ]);
+  const agents = registry.listAgents;
   const view = renderMachines();
   try {
     const rows = await screen.findAllByTestId("machine-row");
@@ -76,8 +78,12 @@ test("every machine the agent list names is a row with its counts and a link to 
     ]);
     expect(within(devbox).getByText("3 sessions · 2 in a pane")).toBeDefined();
     expect(within(devbox).getByRole("link").getAttribute("href")).toBe("/machines/sand-devbox");
-    // The one shared registry read, through the one poller every page reads behind.
-    expect(agents).toHaveBeenCalledTimes(1);
+    expect(
+      registry.views.agents
+        .subscribes()
+        .some(({ view }) => view.kind === "agents" && "all" in view && view.seen === true)
+    ).toBe(true);
+    expect(agents).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -85,10 +91,11 @@ test("every machine the agent list names is a row with its counts and a link to 
 });
 
 test("a machine name that needs encoding is encoded in its link", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
+  const registry = answerRegistry([
     session("a".repeat(16), "example-host-devbox.example-tailnet.ts.net"),
     session("b".repeat(16), "box one/two"),
   ]);
+  const agents = registry.listAgents;
   const view = renderMachines();
   try {
     const rows = await screen.findAllByTestId("machine-row");
@@ -104,7 +111,7 @@ test("a machine name that needs encoding is encoded in its link", async () => {
 });
 
 test("a list with no agent in it says that nobody is connected", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = renderMachines();
   try {
     expect(
@@ -114,5 +121,19 @@ test("a list with no agent in it says that nobody is connected", async () => {
   } finally {
     view.unmount();
     agents.mockRestore();
+  }
+});
+
+test("a pane move in a seen map delta updates a machine's pane count", async () => {
+  const row = session("a".repeat(16), "devbox", PLACE);
+  const views = serveRegistry([row]);
+  const view = renderMachines();
+  try {
+    expect(await screen.findByText("1 session · 1 in a pane")).toBeDefined();
+    const { tmux_place: _place, ...outside } = row;
+    await views.agents.send([outside]);
+    await waitFor(() => expect(screen.getByText("1 session · 0 in a pane")).toBeDefined());
+  } finally {
+    view.unmount();
   }
 });

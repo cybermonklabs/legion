@@ -70,6 +70,7 @@ import {
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
@@ -175,7 +176,7 @@ async function openIssuePage(
     ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];

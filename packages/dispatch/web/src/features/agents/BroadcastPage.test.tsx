@@ -8,6 +8,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api } from "../../api/client";
@@ -97,7 +98,7 @@ function renderBroadcast(
   markRefused = false
 ) {
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
+  const listAgents = answerRegistry(agents).listAgents;
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
     attempt({ attempt: 2, state: "sent" })
   );

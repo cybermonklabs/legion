@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
@@ -127,7 +128,7 @@ test("a pinned lifecycle event remains removable", async () => {
 // A pinned card's byline names its writer through `AgentName`: an agent's name links to its
 // live conversation, on a pinned conversation and on a pinned event alike.
 test("a pinned card's agent byline links to its live conversation", () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const agent = {
     id: "session-one",
     kind: "session" as const,

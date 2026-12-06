@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
@@ -58,10 +59,11 @@ const stillOut = () => new Promise<never>(() => {});
  * the restore for all of them.
  */
 function spyTitleReads(): () => void {
+  const views = serveRegistry([]);
+  views.agents.hold();
   const spies: { mockRestore: () => void }[] = [
     spyOn(api, "getAgentArtifact").mockImplementation(stillOut),
     // A session reference reads its state, and an unlisted one the batched known-session read.
-    spyOn(api, "listAgentStates").mockImplementation(stillOut),
     spyOn(api, "getKnownSessions").mockImplementation(stillOut),
     // A person reference reads the people Dispatch knows, for the login it is named by.
     spyOn(api, "listUsers").mockImplementation(stillOut),
@@ -73,6 +75,7 @@ function spyTitleReads(): () => void {
   ];
   return () => {
     for (const spy of spies) spy.mockRestore();
+    views.restore();
   };
 }
 

@@ -10,7 +10,6 @@ import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { jump, onFakeClock } from "./fake-clock";
 import { type ServedListViews, serveListViews } from "./live-socket-harness";
-import { statesOf } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
@@ -202,8 +201,7 @@ function renderShellAt(
   ];
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
-  api.listAgents = async () => listedAgents;
-  api.listAgentStates = statesOf(() => listedAgents);
+  views.agents.serve(() => listedAgents);
   // The issue page under the shell reads these of its own; no test here asserts them.
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];

@@ -798,12 +798,12 @@ export function useReferenceData(
   // page already sends, or, for one that read does not list, answered by the one batched read of
   // the page's unlisted sessions. An ended session keeps its conversation, so it stays a link; an
   // id no agent ever held does not (R8). While a session reference is drawn it names the session
-  // in the page's states read and keeps the shell's one registry poll running, so a session
-  // renamed since the page loaded reads as it is called now (R4) - in a draft's pill as in the
-  // record. A role reference names the role in the same read, by `role=T` alone, so it follows
-  // whoever holds the role through the one rule of what a known role is (`role-holders.ts`),
-  // which the picker's role rows follow too, and a role a session takes up while the page is open
-  // comes to be named.
+  // in the scoped view of the page's set, which the shell holds, so a session renamed since the
+  // page loaded reads as it is called now (R4) - in a draft's pill as in the record. A role
+  // reference names the role in the same view, by `role=T` alone, so it follows whoever holds the
+  // role through the one rule of what a known role is (`role-holders.ts`), which the picker's role
+  // rows follow too, and a role a session takes up while the page is open comes to be named. A
+  // view that withheld a session (`complete` false) says nothing of a role nobody it lists holds.
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const registry = useAgentRegistry(
@@ -831,7 +831,7 @@ export function useReferenceData(
   const recordIssue = useContext(RecordIssue);
   const roleHeld =
     roleRoute !== undefined && roleHolders(registry.rows ?? EMPTY_AGENTS).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry.known && !roleHeld;
+  const roleUnheld = roleRoute !== undefined && registry.known && registry.complete && !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );

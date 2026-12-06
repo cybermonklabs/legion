@@ -1,3 +1,4 @@
+import type { AgentsLiveBody } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import {
@@ -5,9 +6,8 @@ import {
   type Query,
   type QueryCache,
   type QueryClient,
+  type QueryKey,
   type QueryStatus,
-  queryOptions,
-  type RefetchOptions,
   useQueries,
   useQuery,
   useQueryClient,
@@ -15,72 +15,65 @@ import {
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api, isAgentListRefilling } from "../../api/client";
+import { AGENT_LIST_REFILLING, ApiError, api, isAgentListRefilling } from "../../api/client";
+import { type LiveList, listViewQuery, projectedReadQuery } from "../../api/live-list-projection";
 import type { Agent, AgentStateRow } from "../../api/types";
+import { ORDERS } from "../delivery/lib/applyDelta";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
 import { roleHolders } from "./role-holders";
 
 /**
  * The agent registry as every surface reads it: the sessions the Envoy listener lists, as of
- * Dispatch's copy of its list, at most 5 s old, through two reads.
+ * Dispatch's copy of its list, from the `agents` views of the page's live socket (INFRA-7334).
+ * Nothing here reads on a timer: Dispatch sends each view what changed.
  *
- * The states read (`GET /api/v1/agents/states`) is the one every page sends: each states reader
- * names the sessions and the roles it draws (`useAgentRegistry`, `useAgentStates`, the names
- * `useAgentText` resolves), and the page's set keeps every one of them in the order it was first
- * named while the page stays at its route, and starts again at a route change (`RegistryPage`).
- * A draft's names are held only while the draft names them (`DraftNaming`, `keep: false`), so a
- * party typed a letter at a time leaves nothing of its prefixes in the set. The set is asked in
- * chunks of at most `KNOWN_SESSIONS_MAX` values, the first chunk filled first, so a new name
- * changes only the last chunk's request, and a list that mounts and unmounts rows as it scrolls
- * changes none. Its answer holds a live session's state with no `last_seen`, so a heartbeat
- * changes no answer.
+ * Each states reader names the sessions and the roles it draws (`useAgentRegistry`,
+ * `useAgentStates`, the names `useAgentText` resolves), and the page's set keeps every one of them
+ * in the order it was first named while the page stays at its route, and starts again at a route
+ * change (`RegistryPage`). A draft's names are held only while the draft names them
+ * (`DraftNaming`, `keep: false`), so a party typed a letter at a time leaves nothing of its
+ * prefixes in the set. The set is cut into chunks of at most `KNOWN_SESSIONS_MAX` values, the
+ * first chunk filled first, so a new name changes only the last chunk, and a list that mounts and
+ * unmounts rows as it scrolls changes none. Each chunk is one scoped view, whose query is the
+ * chunk's states read (`GET /api/v1/agents/states`), projected into that chunk's read
+ * (`["agent-states", <values>]`). When a chunk's values change, the view of its next set takes the
+ * last one's over with a resume of the rows it holds, so Dispatch answers one delta: the rows that
+ * came or changed, and the ids of the rows that left (`LiveSocket.subscribeList`'s `slot`). The
+ * shell holds every chunk's view while a states reader is mounted (`AgentRegistryViews`); a reader
+ * mounted where nothing holds them takes its chunks' first answers alone.
  *
- * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
- * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is
- * open. While one is, no chunk is read, and every states reader reads its state from the full list
- * once it has answered, so no page sends both reads.
+ * A reader of every session - the Agents page, the machines' pages, the pickers, the compose
+ * dialogs and the broadcast page - holds the view of every session while it is open: with `seen`
+ * where it draws a seen time, an activity time, a count of open asks or a tmux place, whose maps
+ * are joined into the full rows of `GET /api/v1/agents` (`useAgentRows`), and else without it, as
+ * the state rows alone (`useAgentStateRows`). An agent's conversation page holds a scoped view of
+ * its session with `seen` (`useAgentSeen`).
+ * While a full-list view is open, names can also use its answer immediately, as before the
+ * cutover. A seeded draft can then choose its delivery mode before its naming debounce settles.
  *
- * `AgentRegistryPoller`, mounted once in the app shell, refreshes each chunk every 15 s while a
- * states reader is mounted, and the full list instead while a full-list reader is. A reader never
- * polls on its own: TanStack runs one interval per observer, so N readers mounted at different
- * times would fetch up to N times per 15 s. The poller keeps TanStack's default of not polling a
- * hidden tab.
+ * A view whose access rule withheld a session of its scope says so (`complete` false), and a
+ * session it does not list then reads `unknown`, never not running. A view whose listener did not
+ * answer keeps its rows and says why (`listener`), and its read fails as the route fails then: 503
+ * `ENVOY_REFILLING`, or the listener unavailable. A process of an older build refuses the views,
+ * and each then reads its route once for each run of refusals - the states read for a chunk and
+ * for a session's page, the full list for every session (`api/live-list-projection.ts`).
  */
 
-/** A session's running state, from the registry only. `running`: listed by the latest
- *  successful read naming it, with the listener calling it live. `unresponsive`: listed, but past
- *  the listener's live window and inside its gone horizon - it has missed heartbeats, it has not
- *  ended, and it keeps its roles and claims (dispatch://INFRA-392). `not-running`: the latest
- *  read naming it succeeded and does not list it. `unknown`: no successful read naming it yet, or
- *  the latest one failed. A row from a server that names no state is `running`, which is what
- *  membership alone ever meant. */
+/** A session's running state, from the registry only. `running`: listed by the latest answer
+ *  naming it, with the listener calling it live. `unresponsive`: listed, but past the listener's
+ *  live window and inside its gone horizon - it has missed heartbeats, it has not ended, and it
+ *  keeps its roles and claims (dispatch://INFRA-392). `not-running`: the latest answer naming it
+ *  came from a view that withheld no session (`complete`) and does not list it. `unknown`: no
+ *  answer naming it yet, the latest one failed, or the view that names it withheld a session and
+ *  does not list it, which may be that one. A row from a server that names no state is `running`,
+ *  which is what membership alone ever meant. */
 export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
 
-/** The poller's cadence while anything shows an agent. */
-export const AGENT_REGISTRY_POLL_MS = 15_000;
-
-declare global {
-  interface Window {
-    /** The browser suite's cadence for the poller, in milliseconds, set before the page loads
-     *  (`e2e/agents.ts`, `pollAgentListEvery`): the rows that wait for the list to change on an open
-     *  page then wait one short poll rather than a 15 s one. Unset in production. */
-    __dispatchAgentRegistryPollMs?: number;
-  }
-}
-
-/** The poller's cadence for both reads: `AGENT_REGISTRY_POLL_MS`, or the browser suite's own where
- *  it set a positive one (`window.__dispatchAgentRegistryPollMs`). Read at each render of the
- *  poller. */
-export function agentRegistryPollMs(): number {
-  const set = typeof window === "undefined" ? undefined : window.__dispatchAgentRegistryPollMs;
-  return typeof set === "number" && Number.isFinite(set) && set > 0 ? set : AGENT_REGISTRY_POLL_MS;
-}
-
 /**
- * A session as either read lists it, by the fields a states reader may draw: the states read's
- * row (`AgentStateRow`) and the full list's (`Agent`) both fit, and a field only the full list
- * carries (`open_asks`, `last_activity`, `tmux_place`) is not here, so the type check refuses a
- * states reader that draws one. `last_seen` is null for a live session from the states read.
+ * A session as any roster read lists it, by the fields a states reader may draw: the state row
+ * (`AgentStateRow`) and the full row (`Agent`) both fit, and a field only the full row carries
+ * (`open_asks`, `last_activity`, `tmux_place`) is not here, so the type check refuses a states
+ * reader that draws one. `last_seen` is null for a live session's state row.
  */
 export type AgentRow = Pick<
   AgentStateRow,
@@ -89,6 +82,17 @@ export type AgentRow = Pick<
   readonly last_seen: number | null;
   readonly state: string;
 };
+
+/** A full row of `GET /api/v1/agents` as a `seen` view builds it: the state row with the four
+ *  maps' entries joined in - the listener's last heartbeat whatever the state, the session's last
+ *  event, its open asks, and its tmux place where it is in a pane. */
+export type SeenAgentRow = AgentStateRow &
+  Pick<Agent, "last_activity" | "open_asks" | "tmux_place"> & { readonly last_seen: number };
+
+/** Roster reads keep their route's array shape. Completeness belongs to that answer, not to a
+ *  row: a missing session is unknown when the answer withheld any session. */
+type AgentsRead<Row> = readonly Row[];
+const completeness = new WeakMap<readonly unknown[], boolean>();
 
 /** What a states reader draws: sessions by id, roles by token. A missing or empty one names
  *  nothing. */
@@ -110,14 +114,6 @@ export function addressNames(addresses: Iterable<string | null | undefined>): Re
   return { roles, sessions };
 }
 
-/** The full list, which a reader of every session reads while it is open (`useAgentRows`). */
-export const agentsQuery = () =>
-  queryOptions({
-    queryKey: ["agents"],
-    queryFn: () => api.listAgents(),
-    staleTime: 10_000,
-  });
-
 const SESSION = "session:";
 const ROLE = "role:";
 
@@ -137,28 +133,174 @@ export function chunkNames(values: readonly string[]): {
   return { roles, sessions };
 }
 
-/** One chunk of the page's set, its values each a party's address, read as the states of the
- *  sessions and of the holders of the roles they name (`chunkNames`). */
-export const agentStatesQuery = (values: readonly string[]) =>
-  queryOptions({
-    queryKey: ["agent-states", values],
-    queryFn: () => {
-      const { roles, sessions } = chunkNames(values);
-      return api.listAgentStates(sessions, roles);
-    },
-    staleTime: 10_000,
-  });
+/** The read a view's body lands as: its rows, or the listener's silence it says, which the read
+ *  fails with as the route answers it (503 `ENVOY_REFILLING`, or the listener unavailable), keeping
+ *  the rows of the answer before. */
+function readOf<Row>(body: AgentsLiveBody, agents: readonly Row[]): AgentsRead<Row> {
+  if (body.listener === "refilling") {
+    throw new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
+  }
+  if (body.listener === "unreachable") {
+    throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" });
+  }
+  const complete = completeness.get(agents);
+  const answer = complete === undefined || complete === body.complete ? agents : [...agents];
+  completeness.set(answer, body.complete);
+  return answer;
+}
 
-/** The values a chunk's query names, or undefined for a query that is no chunk's. */
+/** The full rows of `GET /api/v1/agents` a `seen` view's `rows` and maps make, in that route's
+ *  order: the newest heartbeat first, then by session id. A session the view sends no tmux place
+ *  for is in no pane, and its row carries none, as the route leaves the field out. */
+function seenRows(body: AgentsLiveBody, rows: readonly AgentStateRow[]): SeenAgentRow[] {
+  return rows
+    .map((row): SeenAgentRow => {
+      const place = body.tmux_place[row.session_id];
+      return {
+        capabilities: row.capabilities,
+        dir: row.dir,
+        host: row.host,
+        last_activity: body.last_activity[row.session_id] ?? null,
+        last_seen: body.last_seen[row.session_id] ?? row.last_seen ?? 0,
+        machine_id: row.machine_id,
+        open_asks: body.open_asks[row.session_id] ?? 0,
+        roles: row.roles,
+        session_id: row.session_id,
+        state: row.state,
+        title: row.title,
+        ...(place === undefined ? {} : { tmux_place: place }),
+      };
+    })
+    .sort(
+      (left, right) =>
+        right.last_seen - left.last_seen ||
+        (left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0)
+    );
+}
+
+/** A row of `GET /api/v1/agents` as a `seen` view sends it, for the route's answer after a
+ *  refusal: its state the listener's word, `live` for any that is not `unresponsive`. */
+function seenRowOf(agent: Agent): SeenAgentRow {
+  return { ...agent, state: agent.state === "unresponsive" ? "unresponsive" : "live" };
+}
+
+/** A row of `GET /api/v1/agents` as a view without `seen` sends it, for the route's answer after
+ *  a refusal: the state row, with a seen time for an unresponsive session alone. */
+function stateRowOf(agent: Agent): AgentStateRow {
+  const unresponsive = agent.state === "unresponsive";
+  return {
+    capabilities: agent.capabilities,
+    dir: agent.dir,
+    host: agent.host,
+    last_seen: unresponsive ? agent.last_seen : null,
+    machine_id: agent.machine_id,
+    roles: agent.roles,
+    session_id: agent.session_id,
+    state: unresponsive ? "unresponsive" : "live",
+    title: agent.title,
+  };
+}
+
+/** One chunk of the page's set as a scoped view, its values each a party's address: the states of
+ *  the sessions and of the holders of the roles they name (`chunkNames`), as the states read
+ *  answers them, projected into the chunk's read. `slot` is the chunk's place among the page's
+ *  chunks, which the view of the place's next set takes over. */
+function chunkList(
+  values: readonly string[],
+  slot?: string
+): LiveList<"agents", AgentsRead<AgentStateRow>> {
+  const { roles, sessions } = chunkNames(values);
+  const query = new URLSearchParams([
+    ...sessions.map((session) => ["id", session]),
+    ...roles.map((role) => ["role", role]),
+  ]).toString();
+  return {
+    view: { kind: "agents", query },
+    list: "agents",
+    bodyQuery: { queryKey: ["live", "agents", values] },
+    readQuery: { queryKey: ["agent-states", values] },
+    toRead: readOf,
+    rowsOf: (read) => read,
+    fallback: () => api.listAgentStates(sessions, roles),
+    structuralSharing: false,
+    ...(slot === undefined ? {} : { slot }),
+  };
+}
+
+/** The read of one chunk of the page's set (`chunkList`): the states of the sessions and roles its
+ *  values name. */
+export const agentStatesQuery = (values: readonly string[]) =>
+  projectedReadQuery(chunkList(values));
+
+/** The view of every session with `seen`, joined into the full rows of `GET /api/v1/agents`, which
+ *  it reads after a refusal. */
+const seenAgentsList: LiveList<"agents", AgentsRead<SeenAgentRow>> = {
+  view: { kind: "agents", all: true, seen: true },
+  list: "agents",
+  bodyQuery: { queryKey: ["live", "agents", "all", "seen"] },
+  readQuery: { queryKey: ["agents"] },
+  toRead: (body, rows) => readOf(body, seenRows(body, rows)),
+  rowsOf: (read) => read,
+  fallback: async () => (await api.listAgents()).map(seenRowOf),
+  structuralSharing: false,
+};
+
+/** The read of every session's full row (`useAgentRows`). */
+export const agentsQuery = () => projectedReadQuery(seenAgentsList);
+
+/** The view of every session without `seen`: the state rows alone, read from `GET /api/v1/agents`
+ *  after a refusal. The route orders its rows by seen time, so they are sorted into the view's
+ *  order, by session id. */
+const stateRowsList: LiveList<"agents", AgentsRead<AgentStateRow>> = {
+  view: { kind: "agents", all: true },
+  list: "agents",
+  bodyQuery: { queryKey: ["live", "agents", "all"] },
+  readQuery: { queryKey: ["agent-states", "all"] },
+  toRead: readOf,
+  rowsOf: (read) => read,
+  fallback: async () => (await api.listAgents()).map(stateRowOf).sort(ORDERS.agents),
+  structuralSharing: false,
+};
+
+/** One session's scoped view with `seen`, for its conversation page: its full row, or after a
+ *  refusal its state row from the states read. */
+function seenSessionList(sessionId: string): LiveList<"agents", AgentsRead<AgentStateRow>> {
+  return {
+    view: { kind: "agents", query: new URLSearchParams({ id: sessionId }).toString(), seen: true },
+    list: "agents",
+    bodyQuery: { queryKey: ["live", "agents", "seen", sessionId] },
+    readQuery: { queryKey: ["agent-states", "seen", sessionId] },
+    toRead: (body, rows) => readOf(body, seenRows(body, rows)),
+    rowsOf: (read) => read,
+    fallback: () => api.listAgentStates([sessionId], []),
+    structuralSharing: false,
+  };
+}
+
+/** The values a chunk's read names, or undefined for a query that is no chunk's. */
 function chunkValues(queryKey: readonly unknown[]): readonly string[] | undefined {
   const [kind, values] = queryKey;
   return kind === "agent-states" && Array.isArray(values) ? (values as string[]) : undefined;
 }
 
-/** The values `names` puts in the page's set, each once, sessions first. A name the route would
- *  refuse - empty, or longer than a reference's target may be, as `GET /api/v1/agents/known`
- *  refuses too - would fail every read of its chunk, so it is never sent and its state stays
- *  unknown. */
+/** Whether `queryKey` is a roster read of every session or of one session's page: the reads
+ *  whose failures the registry keeps by query (`failures`). */
+function isListRead(queryKey: readonly unknown[]): boolean {
+  const [kind, scope] = queryKey;
+  return (
+    (kind === "agents" && queryKey.length === 1) ||
+    (kind === "agent-states" && typeof scope === "string")
+  );
+}
+
+/** Whether `data` is a roster read's answer (`AgentsRead`). */
+function isAgentsRead(data: unknown): data is AgentsRead<AgentStateRow> {
+  return Array.isArray(data);
+}
+
+/** The values `names` puts in the page's set, each once, sessions first. A name the states read
+ *  would refuse - empty, or longer than a reference's target may be, as `GET /api/v1/agents/known`
+ *  refuses too - would refuse its chunk's view, so it is never sent and its state stays unknown. */
 export function namesValues(names: RegistryNames): readonly string[] {
   const values = new Set<string>();
   const add = (prefix: string, name: string | null | undefined) => {
@@ -176,10 +318,11 @@ interface RegistryLookup<Row> {
   readonly titles: ReadonlyMap<string, string>;
 }
 
-export const EMPTY_AGENTS: readonly Agent[] = [];
+/** No rows: one array for every reader with none, so a memo that holds it stays. */
+export const EMPTY_AGENTS: readonly never[] = [];
 const lookups = new WeakMap<readonly Titled[], RegistryLookup<Titled>>();
 
-/** The lookup for one answer of either read, built once and shared by every reader of it. */
+/** The lookup for one answer of any roster read, built once and shared by every reader of it. */
 function registryLookup<Row extends Titled>(agents: readonly Row[]): RegistryLookup<Row> {
   let lookup = lookups.get(agents);
   if (lookup === undefined) {
@@ -212,11 +355,10 @@ export function registeredTitle(
   return title === undefined || title === "" ? undefined : title;
 }
 
-/** What the poller reads: the page's chunks, and whether a states reader and a full-list reader
- *  are mounted. */
-interface PollState {
+/** What the shell's holder of the chunks' views reads: the page's chunks, and whether a states
+ *  reader is mounted. */
+interface ViewState {
   readonly chunks: readonly (readonly string[])[];
-  readonly full: boolean;
   readonly states: boolean;
 }
 
@@ -241,19 +383,16 @@ class Subscribed {
   }
 }
 
-/** How many readers of one kind a page holds, as a store of whether it holds any: it tells its
- *  listeners only when the first one comes or the last one goes, so a reader that reads nothing
- *  else of the page is not told of each name its set gains. */
+/** Whether any full-list reader holds a view. Names already in that view can use its rows
+ *  immediately, including a newly seeded draft before its naming debounce settles. */
 class ReaderCount extends Subscribed {
   #count = 0;
-
-  /** Whether a reader of the kind is mounted. */
   readonly any = (): boolean => this.#count > 0;
 
   adjust(by: number): void {
     const was = this.any();
     this.#count += by;
-    if (this.any() !== was) this.notify();
+    if (was !== this.any()) this.notify();
   }
 }
 
@@ -267,15 +406,18 @@ function countDown(counts: Map<string, number>, value: string): void {
 /**
  * The page's set of names and its readers, one per query client. Every value a mounted reader
  * names is held while it is mounted. A value named to be kept stays once its last reader lets it
- * go, until the route changes, so a reader that unmounts takes nothing out of a chunk's request; a
+ * go, until the route changes, so a reader that unmounts takes nothing out of a chunk's view; a
  * value only drafts name (`keep: false`) leaves the set with its last naming, so a party typed a
  * letter at a time leaves no prefix behind. The set holds its values in the order they were first
  * named. `restart` (a route change) keeps only what a mounted reader holds, in the same order.
  *
- * A change to the set is cut into chunks at the next read of them (`chunksOf`, `pollState`), and
+ * A change to the set is cut into chunks at the next read of them (`chunksOf`, `viewState`), and
  * the listeners are told of it once, in a microtask, however many names one commit's readers add.
+ * Each chunk is one scoped view (`listOf`), at the place it holds among the chunks.
  */
 class RegistryPage extends Subscribed {
+  readonly fullSeen = new ReaderCount();
+  readonly fullStates = new ReaderCount();
   /** How many mounted namings hold each value, and how many of those keep it. */
   readonly #held = new Map<string, number>();
   readonly #keeping = new Map<string, number>();
@@ -285,6 +427,8 @@ class RegistryPage extends Subscribed {
   #values: string[] = [];
   #at = new Map<string, number>();
   #chunks: readonly (readonly string[])[] = [];
+  /** Each chunk's view, by the chunk, at the place the chunk was cut at. */
+  #lists = new WeakMap<readonly string[], LiveList<"agents", AgentsRead<AgentStateRow>>>();
   /** The set changed since `#chunks` was cut from it. */
   #stale = false;
   /** The listeners are to be told of a change to the set, in a microtask queued for it. */
@@ -292,15 +436,12 @@ class RegistryPage extends Subscribed {
   /** The chunks holding a reader's values, by the places of those chunks, so a reader reads the
    *  same array until the set's chunks change (`#cut` starts the views again). */
   #views = new Map<string, readonly (readonly string[])[]>();
-  /** The full-list readers, a store of their own: a reader that asks only whether one is mounted
-   *  subscribes to it alone. */
-  readonly full = new ReaderCount();
   #statesReaders = 0;
-  #poll: PollState = { chunks: [], full: false, states: false };
+  #viewState: ViewState = { chunks: [], states: false };
 
-  readonly pollState = (): PollState => {
+  readonly viewState = (): ViewState => {
     this.#cut();
-    return this.#poll;
+    return this.#viewState;
   };
 
   /** Holds `values` until the answer is called, adding each one the set does not hold yet;
@@ -339,14 +480,14 @@ class RegistryPage extends Subscribed {
     this.#hold((value) => this.#held.has(value));
   }
 
-  /** Counts a reader of `kind` until the answer is called. */
-  count(kind: "full" | "states"): () => void {
-    this.#adjust(kind, 1);
+  /** Counts a states reader until the answer is called. */
+  count(): () => void {
+    this.#adjust(1);
     let uncounted = false;
     return () => {
       if (uncounted) return;
       uncounted = true;
-      this.#adjust(kind, -1);
+      this.#adjust(-1);
     };
   }
 
@@ -373,6 +514,17 @@ class RegistryPage extends Subscribed {
     return chunks;
   }
 
+  /** The scoped view of `chunk`, one of the chunks the set was cut into: its slot is the chunk's
+   *  place, which the view of that place's next set takes over. */
+  listOf(chunk: readonly string[]): LiveList<"agents", AgentsRead<AgentStateRow>> {
+    let list = this.#lists.get(chunk);
+    if (list === undefined) {
+      list = chunkList(chunk);
+      this.#lists.set(chunk, list);
+    }
+    return list;
+  }
+
   /** Keeps in the set only the values `stays` holds, in their order. */
   #hold(stays: (value: string) => boolean): void {
     const values = this.#values.filter(stays);
@@ -382,13 +534,11 @@ class RegistryPage extends Subscribed {
     this.#changed();
   }
 
-  #adjust(kind: "full" | "states", by: number): void {
-    if (kind === "full") this.full.adjust(by);
-    else this.#statesReaders += by;
-    const full = this.full.any();
+  #adjust(by: number): void {
+    this.#statesReaders += by;
     const states = this.#statesReaders > 0;
-    if (full === this.#poll.full && states === this.#poll.states) return;
-    this.#poll = { chunks: this.#poll.chunks, full, states };
+    if (states === this.#viewState.states) return;
+    this.#viewState = { chunks: this.#viewState.chunks, states };
     this.notify();
   }
 
@@ -402,7 +552,8 @@ class RegistryPage extends Subscribed {
     });
   }
 
-  /** Cuts the set into its chunks again where it changed, keeping each chunk whose values stay. */
+  /** Cuts the set into its chunks again where it changed, keeping each chunk whose values stay;
+   *  each new chunk's view takes its place's slot. */
   #cut(): void {
     if (!this.#stale) return;
     this.#stale = false;
@@ -410,24 +561,31 @@ class RegistryPage extends Subscribed {
     for (let at = 0; at < this.#values.length; at += KNOWN_SESSIONS_MAX) {
       const next = this.#values.slice(at, at + KNOWN_SESSIONS_MAX);
       const previous = this.#chunks[chunks.length];
-      chunks.push(previous !== undefined && sameValues(previous, next) ? previous : next);
+      if (previous !== undefined && sameValues(previous, next)) {
+        chunks.push(previous);
+      } else {
+        this.#lists.set(next, chunkList(next, `agents ${chunks.length}`));
+        chunks.push(next);
+      }
     }
     const kept = chunks.length === this.#chunks.length;
     if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
     this.#views = new Map();
-    this.#poll = { ...this.#poll, chunks };
+    this.#viewState = { ...this.#viewState, chunks };
   }
 }
 
-/** What the states reads last settled for one value. */
+/** What the views last settled for one value. */
 interface StatesEntry {
-  /** The rows of the latest read naming the value that succeeded, kept through a later failure,
-   *  so a session's title goes on naming it. */
+  /** The rows of the latest answer naming the value, kept through a later failure, so a session's
+   *  title goes on naming it. */
   readonly rows: readonly AgentStateRow[] | undefined;
-  /** The latest read naming the value succeeded. */
+  /** Whether the view of those rows withheld no session of its scope (`complete`). */
+  readonly complete: boolean;
+  /** The latest answer naming the value succeeded. */
   readonly current: boolean;
-  /** Why the latest read naming the value failed, kept until a read naming it succeeds, whatever
+  /** Why the latest answer naming the value failed, kept until one naming it succeeds, whatever
    *  time passes: a view that mounts or draws again in that window names the same reason as the
    *  views around it. */
   readonly failure: Error | undefined;
@@ -463,7 +621,7 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
   );
 }
 
-/** What the states reads settled for each value, as one immutable snapshot per change. */
+/** What the views settled for each value, as one immutable snapshot per change. */
 class StatesSnapshot {
   #titles: ReadonlyMap<string, string> | undefined;
 
@@ -478,7 +636,7 @@ class StatesSnapshot {
     return this.entries.get(SESSION + sessionId);
   }
 
-  /** Every session named by id with its title, as the read naming it last listed it. */
+  /** Every session named by id with its title, as the answer naming it last listed it. */
   titles(): ReadonlyMap<string, string> {
     if (this.#titles === undefined) {
       const titles = new Map<string, string>();
@@ -495,29 +653,33 @@ class StatesSnapshot {
 }
 
 /**
- * The states reads' memory, one per query client: what each read of a chunk settled, for every
- * value it named, kept by value rather than by query, so a value whose chunk's request changes - a
- * new name in its chunk, a route change - keeps what the last read naming it said until the next
- * one answers. A read's failure is kept for each value it named until a read naming it succeeds.
- * A value's entry goes once the cache holds no read naming it and the page's set no longer holds
- * it (`forget`).
+ * The chunks' memory, one per query client: what each answer of a chunk's read settled - a frame
+ * of its view landing, or its route's answer after a refusal - for every value it named, kept by
+ * value rather than by query, so a value whose chunk changes - a new name in its chunk, a route
+ * change - keeps what the last answer naming it said until the next one lands. A failure is kept
+ * for each value it named until an answer naming it succeeds. A value's entry goes once the cache
+ * holds no read naming it and the page's set no longer holds it (`forget`).
  */
 class StatesLedger extends Subscribed {
   #snapshot = new StatesSnapshot(new Map());
 
   readonly snapshot = (): StatesSnapshot => this.#snapshot;
 
-  /** A read naming `values` answered `rows`. A value whose entry is current, with no failure,
-   *  keeps that entry while the answer's row of it is the same field by field: every reader of
-   *  an entry reads only the value's own row (`valueRow`), so it has nothing new to draw. */
-  answered(values: readonly string[], rows: readonly AgentStateRow[]): void {
+  /** An answer naming `values` listed `read`. A value whose entry is current, with no failure,
+   *  keeps that entry while the answer's row of it is the same field by field and the view's
+   *  word on what it withheld stands: every reader of an entry reads only the value's own row
+   *  (`valueRow`), so it has nothing new to draw. */
+  answered(values: readonly string[], read: AgentsRead<AgentStateRow>): void {
+    const rows = read;
+    const complete = completeness.get(rows) !== false;
     this.#settle(values, (previous, value) =>
       previous?.current === true &&
       previous.failure === undefined &&
+      previous.complete === complete &&
       (previous.rows === rows ||
         sameStateRow(valueRow(previous.rows, value), valueRow(rows, value)))
         ? previous
-        : { current: true, failure: undefined, rows }
+        : { complete, current: true, failure: undefined, rows }
     );
   }
 
@@ -525,7 +687,12 @@ class StatesLedger extends Subscribed {
     this.#settle(values, (previous) =>
       previous !== undefined && !previous.current && previous.failure === failure
         ? previous
-        : { current: false, failure, rows: previous?.rows }
+        : {
+            complete: previous?.complete ?? true,
+            current: false,
+            failure,
+            rows: previous?.rows,
+          }
     );
   }
 
@@ -560,16 +727,14 @@ class StatesLedger extends Subscribed {
   }
 }
 
-/** Why each client's full list last failed, kept until a read of it succeeds, whatever time
- *  passes: the query clears its own error while a later read is out, and a view that mounts or
- *  draws again in that window must name the same reason as the views around it. Keyed by the
- *  query itself, so the reason goes with the query it explains - when its client drops it, or the
- *  client goes - and a second client, another page's or another case's, reads nothing of this
- *  one's. The states reads keep theirs by value (`StatesLedger`). */
+/** Why each client's read of every session, or of one session's page, last failed, kept until an
+ *  answer of it succeeds, whatever time passes: the query clears its own error while a later
+ *  answer is out, and a view that mounts or draws again in that window must name the same reason
+ *  as the views around it. Keyed by the query itself, so the reason goes with the query it
+ *  explains - when its client drops it, or the client goes - and a second client, another page's
+ *  or another case's, reads nothing of this one's. The chunks keep theirs by value
+ *  (`StatesLedger`). */
 const failures = new WeakMap<Query, Error>();
-
-/** What picks the full list's query out of a client's cache. */
-const AGENT_LIST_HASH = hashKey(agentsQuery().queryKey);
 
 interface ClientRegistry {
   readonly ledger: StatesLedger;
@@ -580,24 +745,24 @@ const registries = new WeakMap<QueryClient, ClientRegistry>();
 
 /** The settled answer `query` holds now, into the memory of its read. */
 function settleQuery(registry: ClientRegistry, query: Query, settled: "error" | "success"): void {
-  if (query.queryHash === AGENT_LIST_HASH) {
+  if (isListRead(query.queryKey)) {
     if (settled === "error" && query.state.error !== null) failures.set(query, query.state.error);
     else if (settled === "success") failures.delete(query);
     return;
   }
   const values = chunkValues(query.queryKey);
   if (values === undefined) return;
-  if (settled === "success" && Array.isArray(query.state.data)) {
-    registry.ledger.answered(values, query.state.data as AgentStateRow[]);
+  if (settled === "success" && isAgentsRead(query.state.data)) {
+    registry.ledger.answered(values, query.state.data);
   } else if (settled === "error" && query.state.error !== null) {
     registry.ledger.failed(values, query.state.error);
   }
 }
 
-/** Drops from `registry`'s memory each value the chunk query `removed` named that no chunk query
+/** Drops from `registry`'s memory each value the chunk read `removed` named that no chunk read
  *  `cache` still holds names and that the page's set no longer holds: once the cache has let every
  *  read naming a value go, so does its memory, but a value a mounted reader names keeps what the
- *  reads last said of it until the next one answers, whichever query the cache dropped. */
+ *  answers last said of it until the next one lands, whichever read the cache dropped. */
 function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Query): void {
   const values = chunkValues(removed.queryKey);
   if (values === undefined) return;
@@ -611,15 +776,15 @@ function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Que
 }
 
 /**
- * The registry of `client`: the page's set and the reads' memory. Made at the first read of it,
+ * The registry of `client`: the page's set and the chunks' memory. Made at the first read of it,
  * with one listener on the client's query cache, never removed: the cache holds it, so it lives
- * as long as the client. Each failure and each success of either read, as the query takes them,
+ * as long as the client. Each failure and each success of a roster read, as the query takes them,
  * goes into the memory of that read, so what it keeps is the latest answer whichever views were
  * mounted when it came, until the cache removes the last read naming a value the page's set no
  * longer holds. What the cache already holds when the listener is installed is kept as well - a
- * query's answer, then its failure where it holds one, so the rows of a read before a failed one
- * stay - so a page or a case without the poller, or one that put an answer in the cache itself,
- * reads it too.
+ * query's answer, then its failure where it holds one, so the rows of an answer before a failed
+ * one stay - so a page or a case without the shell's holder, or one that put an answer in the
+ * cache itself, reads it too.
  */
 function registryOf(client: QueryClient): ClientRegistry {
   const registry = registries.get(client);
@@ -628,7 +793,7 @@ function registryOf(client: QueryClient): ClientRegistry {
   registries.set(client, made);
   const cache = client.getQueryCache();
   for (const query of cache.getAll()) {
-    if (Array.isArray(query.state.data)) settleQuery(made, query, "success");
+    if (isAgentsRead(query.state.data)) settleQuery(made, query, "success");
     if (query.state.status === "error") settleQuery(made, query, "error");
   }
   cache.subscribe((event) => {
@@ -640,10 +805,11 @@ function registryOf(client: QueryClient): ClientRegistry {
   return made;
 }
 
-/** Why `client`'s full list last failed, while no read of it has succeeded since. */
-function keptFailure(client: QueryClient): Error | undefined {
+/** Why `client`'s read `queryKey` - of every session, or of one session's page - last failed,
+ *  while no answer of it has succeeded since. */
+function keptFailure(client: QueryClient, queryKey: QueryKey): Error | undefined {
   registryOf(client);
-  const query = client.getQueryCache().get(AGENT_LIST_HASH);
+  const query = client.getQueryCache().get(hashKey(queryKey));
   return query === undefined ? undefined : failures.get(query);
 }
 
@@ -655,23 +821,25 @@ interface Settled {
 }
 
 /**
- * What the full list's reads last settled, for a reader of it whose query holds `error`,
- * `errorUpdateCount` and `status` now, rather than what a read of it is doing now: a read that is
- * out never takes the last answer away. A list that has only ever failed goes back to pending,
- * with no error, while each later read is out, and a view that read that as no answer yet would
- * drop what the failure said and say it again when the read lands on the same error.
+ * What a read of every session, or of one session's page, last settled, for a reader of it whose
+ * query holds `error`, `errorUpdateCount` and `status` now, rather than what an answer of it is
+ * doing now: an answer that is out never takes the last one away. A read that has only ever failed
+ * goes back to pending, with no error, while each later answer is out, and a view that read that
+ * as no answer yet would drop what the failure said and say it again when the answer lands on the
+ * same error.
  *
- * `current`: the latest read succeeded. `isError`: a failure has been recorded
- * (`errorUpdateCount`) and no read has succeeded since; the count stands through every later
- * read. `failure`: why that failure came - the query's `error`, else, while a later read is out
- * and the query holds none, the reason the reader's client keeps (`keptFailure`) until a read
- * succeeds - so every view of the list names the same reason throughout. `refilling`: that
- * reason is Envoy answering that its agent list is refilling (`isAgentListRefilling`), which a
- * view says in place of an unreachable listener. The states reads settle the same four by value
- * (`statesRegistry`).
+ * `current`: the latest answer succeeded. `isError`: a failure has been recorded
+ * (`errorUpdateCount`) and no answer has succeeded since; the count stands through every later
+ * answer. `failure`: why that failure came - the query's `error`, else, while a later answer is out
+ * and the query holds none, the reason the reader's client keeps (`keptFailure`) until an answer
+ * succeeds - so every view of the list names the same reason throughout. `refilling`: that reason
+ * is the listener refilling its agent list (`isAgentListRefilling`), as the view's `listener` or
+ * the route's 503 says, which a view says in place of an unreachable listener. The chunks settle
+ * the same four by value (`statesRegistry`).
  */
 function listSettled(
   client: QueryClient,
+  queryKey: QueryKey,
   {
     error,
     errorUpdateCount,
@@ -684,7 +852,7 @@ function listSettled(
 ): Settled {
   const current = status === "success";
   const isError = !current && errorUpdateCount > 0;
-  const failure = error ?? keptFailure(client);
+  const failure = error ?? keptFailure(client, queryKey);
   return { current, failure, isError, refilling: isError && isAgentListRefilling(failure) };
 }
 
@@ -699,10 +867,10 @@ function useNamedValues(names: RegistryNames): readonly string[] {
 
 /** Holds `values` in the page's set while the caller is mounted - past that, until the route
  *  changes, where it `keep`s them - and counts the caller as a states reader while it is
- *  `counted` and names anything, so the shell's poller refreshes the chunks holding them.
+ *  `counted` and names anything, so the shell holds the views of the chunks holding them.
  *  Registered after the commit, so every reader a commit mounts is in the set before the first
- *  chunk is read. */
-function useRegistryPolling(
+ *  chunk is held. */
+function useRegistryNaming(
   page: RegistryPage,
   values: readonly string[],
   counted: boolean,
@@ -711,7 +879,7 @@ function useRegistryPolling(
   useEffect(() => {
     if (values.length === 0) return;
     const release = page.name(values, keep);
-    const uncount = counted ? page.count("states") : undefined;
+    const uncount = counted ? page.count() : undefined;
     return () => {
       uncount?.();
       release();
@@ -719,20 +887,31 @@ function useRegistryPolling(
   }, [counted, keep, page, values]);
 }
 
-/** Reads the chunks holding `values` while `enabled`: a first load only, as a reader never
- *  refetches on mount or retries a failed read on mount - the shell's poller refreshes them, and
- *  a page draws an agent's name in many places, each of which would otherwise ask a failed chunk
- *  again. What they answer is read from the client's `StatesLedger`, not from these observers, so
- *  they draw nothing themselves. */
+/** Which view of every session a reader on the page holds open, if any - the one with `seen`
+ *  first. While one is, names read from it, and the chunks' views wait. */
+function useOpenFullList(page: RegistryPage): "seen" | "states" | undefined {
+  const seen = useSyncExternalStore(page.fullSeen.subscribe, page.fullSeen.any, page.fullSeen.any);
+  const states = useSyncExternalStore(
+    page.fullStates.subscribe,
+    page.fullStates.any,
+    page.fullStates.any
+  );
+  return seen ? "seen" : states ? "states" : undefined;
+}
+
+/** Reads the chunks holding `values` while `enabled`: each chunk's first answer, from its view,
+ *  which the read subscribes where the shell does not hold it yet. What they answer is read from
+ *  the client's `StatesLedger`, not from these observers, so they draw nothing themselves; a read
+ *  that failed is not answered again as a reader mounts, since after a refusal its answer is the
+ *  route's. */
 function useStatesReads(page: RegistryPage, values: readonly string[], enabled: boolean): void {
   const chunksOf = () => page.chunksOf(values);
   const chunks = useSyncExternalStore(page.subscribe, chunksOf, chunksOf);
   useQueries({
     queries: chunks.map((chunk) => ({
-      ...agentStatesQuery(chunk),
+      ...projectedReadQuery(page.listOf(chunk)),
       enabled,
       notifyOnChangeProps: [],
-      refetchOnMount: false,
       retryOnMount: false,
     })),
   });
@@ -743,57 +922,70 @@ export interface AgentRegistry {
   state(sessionId: string): AgentState;
   /** The session's current registry title, when listed with a non-blank one. */
   title(sessionId: string): string | undefined;
-  /** When the listener last heard the session (epoch ms), when listed with a time: the full list
-   *  gives it for every session, the states read for an unresponsive one alone. */
+  /** When the listener last heard the session (epoch ms), where its state row gives it: an
+   *  unresponsive session's alone. */
   lastSeen(sessionId: string): number | undefined;
   /** Every listed session's registry title, for the contracts naming functions. */
   readonly titles: ReadonlyMap<string, string>;
-  /** The rows the source lists for the reader's names - each named session, each named role's
-   *  holder - kept through a failed read; while the full list is read, every row it lists.
-   *  Undefined until a read naming any of them has answered. */
+  /** The reader's named sessions and role holders, or every row of an open full-list view,
+   *  kept through a failed answer. Undefined until an answer naming any of them has landed. */
   readonly rows: readonly AgentRow[] | undefined;
-  /** Every read the reader's names come from has answered and the latest succeeded: until then
-   *  every state is `unknown`, so a view judging what the states decide judges nothing yet. A
+  /** Every view the reader's names come from has answered and the latest answer succeeded: until
+   *  then every state is `unknown`, so a view judging what the states decide judges nothing yet. A
    *  reader that names nothing has nothing to wait for. */
   readonly known: boolean;
-  /** The latest read of one of the reader's names failed: its states are `unknown`, and a view
+  /** Every view the reader's names come from withheld no session of its scope: while one did, a
+   *  session it does not list is `unknown`, and a view says nothing of who is absent. */
+  readonly complete: boolean;
+  /** The latest answer of one of the reader's names failed: its states are `unknown`, and a view
    *  that would judge an absence says it could not check instead. */
   readonly isError: boolean;
   /** Why it failed, while `isError`. */
   readonly failure: Error | undefined;
-  /** The failed read's reason was Envoy answering that its agent list is refilling
-   *  (`isAgentListRefilling`), which a view says in place of an unreachable listener. */
+  /** The failure's reason was the listener refilling its agent list (`isAgentListRefilling`),
+   *  which a view says in place of an unreachable listener. */
   readonly refilling: boolean;
 }
 
 /** A listed row's own `state` decides: the listener judged it from the session's last
- *  registration, which is the one thing a list's membership cannot say, since both reads carry
+ *  registration, which is the one thing a list's membership cannot say, since every view carries
  *  the unresponsive sessions beside the live ones. */
-function rowState(row: AgentRow | undefined): AgentState {
-  if (row === undefined) return "not-running";
+function rowState(row: AgentRow): AgentState {
   return row.state === "unresponsive" ? "unresponsive" : "running";
 }
 
-/** The registry as the full list `agents` says it, while a reader of every session is open. */
-function listRegistry(agents: readonly Agent[] | undefined, settled: Settled): AgentRegistry {
-  const lookup = registryLookup(agents ?? EMPTY_AGENTS);
+/** An open full-list view already answers every named session. Keep that source available to
+ *  drafts immediately; their debounced names still join the scoped set for when it closes. */
+function listRegistry(agents: readonly AgentRow[] | undefined, settled: Settled): AgentRegistry {
+  const rows = agents ?? EMPTY_AGENTS;
+  const complete = completeness.get(rows) !== false;
+  const lookup = registryLookup(rows);
   return {
+    complete,
     failure: settled.isError ? settled.failure : undefined,
     isError: settled.isError,
     known: settled.current,
-    lastSeen: (sessionId) => lookup.byId.get(sessionId)?.last_seen,
+    lastSeen: (sessionId) => {
+      const row = lookup.byId.get(sessionId);
+      return row?.state === "unresponsive" ? (row.last_seen ?? undefined) : undefined;
+    },
     refilling: settled.refilling,
     rows: agents,
-    state: (sessionId) => (settled.current ? rowState(lookup.byId.get(sessionId)) : "unknown"),
+    state: (sessionId) => {
+      if (!settled.current) return "unknown";
+      const row = lookup.byId.get(sessionId);
+      return row === undefined ? (complete ? "not-running" : "unknown") : rowState(row);
+    },
     title: (sessionId) => registeredTitle(agents, sessionId),
     titles: lookup.titles,
   };
 }
 
-/** The registry as the states reads say it, for a reader naming `values`. A live session's row
- *  holds no `last_seen`, so `lastSeen` gives none for it. */
+/** The registry as the chunks' views say it, for a reader naming `values`. A live session's state
+ *  row holds no `last_seen`, so `lastSeen` gives none for it. */
 function statesRegistry(states: StatesSnapshot, values: readonly string[]): AgentRegistry {
   let known = true;
+  let complete = true;
   let failure: Error | undefined;
   let answered = false;
   const rows: AgentRow[] = [];
@@ -801,6 +993,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   for (const value of values) {
     const entry = states.entry(value);
     if (entry?.current !== true) known = false;
+    if (entry?.complete === false) complete = false;
     failure ??= entry?.failure;
     if (entry?.rows === undefined) continue;
     answered = true;
@@ -812,6 +1005,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   }
   const isError = failure !== undefined;
   return {
+    complete,
     failure,
     isError,
     known,
@@ -821,7 +1015,10 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
     rows: answered ? rows : undefined,
     state: (sessionId) => {
       const entry = states.session(sessionId);
-      return entry?.current === true ? rowState(registeredAgent(entry.rows, sessionId)) : "unknown";
+      if (entry?.current !== true) return "unknown";
+      const row = registeredAgent(entry.rows, sessionId);
+      if (row !== undefined) return rowState(row);
+      return entry.complete ? "not-running" : "unknown";
     },
     title: (sessionId) => registeredTitle(states.session(sessionId)?.rows, sessionId),
     titles: states.titles(),
@@ -841,12 +1038,12 @@ export interface Naming {
 }
 
 /**
- * Reads the registry for the sessions and roles `names` draws. It holds them in the page's set
- * while mounted (`naming` says how long past that), and, `enabled`, reads the chunks holding them
- * (a first load only: the shell's poller refreshes them) and counts with the poller as a states
- * reader; disabled, it reads only what the client already holds, so its states stay `unknown`
- * until a read naming them lands. While a full-list reader is open, every state comes from the
- * full list once it has answered.
+ * Reads the registry for the sessions and roles `names` draws, from the scoped views of the chunks
+ * holding them. It holds them in the page's set while mounted (`naming` says how long past that),
+ * and, `enabled`, reads each chunk's first answer and counts as a states reader, for which the
+ * shell holds the chunks' views; disabled, it reads only what the client already holds, so its
+ * states stay `unknown` until an answer naming them lands. An open full-list view can answer
+ * names immediately, including a draft whose names have not settled into its scoped set yet.
  */
 export function useAgentRegistry(
   names: RegistryNames,
@@ -857,27 +1054,24 @@ export function useAgentRegistry(
   const { ledger, page } = registryOf(client);
   const values = useNamedValues(names);
   const draft = useContext(DraftNaming);
-  useRegistryPolling(page, values, enabled, naming.keep ?? !draft);
-  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
-  useStatesReads(page, values, enabled && !full);
-  const { data, error, errorUpdateCount, status } = useQuery({
-    ...agentsQuery(),
-    enabled: enabled && full,
-    refetchOnMount: false,
-    retryOnMount: false,
-  });
+  useRegistryNaming(page, values, enabled, naming.keep ?? !draft);
+  const full = useOpenFullList(page);
+  useStatesReads(page, values, enabled && full === undefined);
   const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
-  // What the reads last settled, rather than what a read is doing now (`listSettled`): a view
-  // that read a list gone back to pending as "no answer yet" would drop what the last answer
-  // settled - the counts a refused list does not decide, and the page's word that it could not
-  // check which claims have lapsed - and draw them again when the poll lands on the same error.
-  // A failed refetch keeps the last answer's rows, so the state goes back to unknown while the
-  // kept titles go on naming agents.
-  const settled = listSettled(client, { error, errorUpdateCount, status });
-  // The full list stands for every state once it has settled; until its first read lands the
-  // chunks the page already read go on saying them.
-  const fromList = full && (data !== undefined || settled.isError);
-  const { current, failure, isError, refilling } = settled;
+  const seen = useQuery({ ...agentsQuery(), enabled: false });
+  const all = useQuery({ ...projectedReadQuery(stateRowsList), enabled: false });
+  const source = full === "seen" ? seen : full === "states" ? all : undefined;
+  const data = source?.data;
+  const { current, failure, isError, refilling } = listSettled(
+    client,
+    full === "seen" ? seenAgentsList.readQuery.queryKey : stateRowsList.readQuery.queryKey,
+    {
+      error: source?.error ?? null,
+      errorUpdateCount: source?.errorUpdateCount ?? 0,
+      status: source?.status ?? "pending",
+    }
+  );
+  const fromList = source !== undefined && (data !== undefined || isError);
   return useMemo(
     () =>
       fromList
@@ -887,17 +1081,20 @@ export function useAgentRegistry(
   );
 }
 
-/** One of the registry's lists as a view takes it: the rows of the last successful read through a
- *  failed one, so a view need not unmount what it shows. Those rows are that read's word: a failed
- *  read brings no list, so it neither ends a fact read from them nor starts one. A claim that an
- *  agent is gone (ended, offline, not matching, missing a capability, holding a lapsed claim)
- *  starts only from a `current` list - its latest read succeeded. `refilling` is the failed read's
- *  reason when Envoy answered that its list is refilling (`isAgentListRefilling`), which a view
- *  says in place of an unreachable listener. `isPending` holds only until a first read settles,
- *  and a failure - `isError`, `error` and `refilling` - stands through every later read until one
- *  succeeds. */
+/** One of the registry's lists as a view takes it: the rows of the last successful answer through
+ *  a failed one, so a view need not unmount what it shows. Those rows are that answer's word: a
+ *  failed answer brings no list, so it neither ends a fact read from them nor starts one. A claim
+ *  that an agent is gone (ended, offline, not matching, missing a capability, holding a lapsed
+ *  claim) starts only from a `current` list - its latest answer succeeded, and its view withheld
+ *  no session of its scope. `complete` is that last word alone, whether the answer of those rows
+ *  withheld none, which stands through a failed answer as the rows do. `refilling` is the failed
+ *  answer's reason when the listener is refilling its list (`isAgentListRefilling`), which a view
+ *  says in place of an unreachable listener. `isPending` holds only until a first answer settles,
+ *  and a failure - `isError`, `error` and `refilling` - stands through every later answer until
+ *  one succeeds. */
 export interface AgentList<Row> {
   readonly agents: readonly Row[];
+  readonly complete: boolean;
   readonly current: boolean;
   readonly error: string | undefined;
   readonly isError: boolean;
@@ -921,7 +1118,8 @@ export function useAgentStates(
   return useMemo(
     () => ({
       agents: registry.rows ?? EMPTY_AGENTS,
-      current: registry.known,
+      complete: registry.complete,
+      current: registry.known && registry.complete,
       error: failureText(registry.isError, registry.failure),
       isError: registry.isError,
       isPending: !registry.known && !registry.isError,
@@ -931,29 +1129,33 @@ export function useAgentStates(
   );
 }
 
-/**
- * The full list, for a reader of every session, and only while it is mounted and `enabled`: the
- * Agents page, a machine's page and the machines list, the pickers and the mention options while
- * they are open, the compose dialogs and the broadcast page. While one is, the shell's poller
- * refreshes the full list in place of every chunk, and every states reader reads from it. It never
- * refetches on mount: the poller does.
- */
-export function useAgentRows(
-  enabled = true
-): AgentList<Agent> & { readonly refetch: (options?: RefetchOptions) => Promise<unknown> } {
+/** `list`'s view, held while the caller is mounted and `enabled`, and the read it lands in, as a
+ *  list. */
+function useRosterList<Row extends AgentStateRow>(
+  list: LiveList<"agents", AgentsRead<Row>>,
+  enabled: boolean
+): AgentList<Row> {
   const client = useQueryClient();
   const { page } = registryOf(client);
-  useEffect(() => (enabled ? page.count("full") : undefined), [enabled, page]);
-  const { data, error, errorUpdateCount, refetch, status } = useQuery({
-    ...agentsQuery(),
+  useEffect(() => {
+    if (!enabled || !("all" in list.view)) return;
+    const count = list.view.seen ? page.fullSeen : page.fullStates;
+    count.adjust(1);
+    return () => count.adjust(-1);
+  }, [enabled, list, page]);
+  // Only an observer holds a view, a disabled one too, so a reader that is not open observes none.
+  const held = enabled ? [{ ...listViewQuery(list), notifyOnChangeProps: [] as never[] }] : [];
+  useQueries({ queries: held });
+  const { data, error, errorUpdateCount, status } = useQuery({
+    ...projectedReadQuery(list),
     enabled,
-    refetchOnMount: false,
   });
-  const agents = data ?? EMPTY_AGENTS;
-  // What the reads last settled, rather than what a read is doing now (`listSettled`): a view
-  // that read a list gone back to pending as no answer yet would put its loading state in place
-  // of the failure it said, and say the failure again when the read lands on it.
-  const { current, failure, isError, refilling } = listSettled(client, {
+  const agents: readonly Row[] = data ?? EMPTY_AGENTS;
+  const complete = completeness.get(agents) !== false;
+  // What the answers last settled, rather than what an answer is doing now (`listSettled`): a
+  // view that read a list gone back to pending as no answer yet would put its loading state in
+  // place of the failure it said, and say the failure again when the answer lands on it.
+  const { current, failure, isError, refilling } = listSettled(client, list.readQuery.queryKey, {
     error,
     errorUpdateCount,
     status,
@@ -961,14 +1163,40 @@ export function useAgentRows(
   return useMemo(
     () => ({
       agents,
-      current,
+      complete,
+      current: current && complete,
       error: failureText(isError, failure),
       isError,
       isPending: !current && !isError,
-      refetch,
       refilling,
     }),
-    [agents, current, failure, isError, refetch, refilling]
+    [agents, complete, current, failure, isError, refilling]
+  );
+}
+
+/**
+ * Every session's full row, for a reader of every session that draws a seen time, an activity
+ * time, a count of open asks or a tmux place - the Agents page, the machines' pages, the pickers
+ * and the compose dialog - while it is mounted and `enabled`: the view of every session with
+ * `seen`, its maps joined into the rows of `GET /api/v1/agents`, in that route's order.
+ */
+export function useAgentRows(enabled = true): AgentList<SeenAgentRow> {
+  return useRosterList(seenAgentsList, enabled);
+}
+
+/** Every session's state row, for a reader of every session that draws none of the values `seen`
+ *  adds - the compose dialog's recipients and the broadcast page - while it is mounted and
+ *  `enabled`: the view of every session without `seen`. */
+export function useAgentStateRows(enabled = true): AgentList<AgentStateRow> {
+  return useRosterList(stateRowsList, enabled);
+}
+
+/** `sessionId`'s own row with its seen time, for its conversation page, while it is mounted: a
+ *  scoped view of the session with `seen`. */
+export function useAgentSeen(sessionId: string): AgentList<AgentStateRow> {
+  return useRosterList(
+    useMemo(() => seenSessionList(sessionId), [sessionId]),
+    true
   );
 }
 
@@ -1002,14 +1230,14 @@ class TextNames {
 }
 
 /**
- * The titles the page's source holds - the full list while it is read, else what the states reads
- * last listed for each session named by id - and `name`, which puts a session a text resolves
- * into the page's set (held there as `DraftNaming` says): collected while rendering and
- * registered after the commit, so a session a page names only in text keeps its current title. It
- * reads nothing itself and is no states reader of the poller's: the chunk that holds the name is
- * read with the page's other names, so a session named only in text is read only while a states
- * reader is mounted on the page (a name's `AgentName`, a claim chip, a reference), which is what
- * makes the poller read the chunks.
+ * The titles the current source lists - an open full-list view, else the chunks' last answers -
+ * and `name`, which puts a
+ * session a text resolves into the page's set (held there as `DraftNaming` says): collected while
+ * rendering and registered after the commit, so a session a page names only in text keeps its
+ * current title. It reads nothing itself and is no states reader: the chunk that holds the name
+ * is held with the page's other names, so a session named only in text is read only while a states
+ * reader is mounted on the page (a name's `AgentName`, a claim chip, a reference), for which the
+ * shell holds the chunks' views.
  */
 export function useAgentTitles(): {
   readonly name: (sessionId: string) => void;
@@ -1025,32 +1253,35 @@ export function useAgentTitles(): {
     names.hold(page, keep);
   });
   useEffect(() => () => names.release(), [names, page]);
-  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
-  const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
+  const full = useOpenFullList(page);
+  const seen = useQuery({ ...agentsQuery(), enabled: false }).data;
+  const all = useQuery({ ...projectedReadQuery(stateRowsList), enabled: false }).data;
+  const listed = full === "seen" ? seen : full === "states" ? all : undefined;
   const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
   const registry = useMemo(
     () =>
-      full && listed !== undefined
+      listed === undefined
         ? {
-            title: (sessionId: string) => registeredTitle(listed, sessionId),
-            titles: registryLookup(listed).titles,
-          }
-        : {
             title: (sessionId: string) =>
               registeredTitle(states.session(sessionId)?.rows, sessionId),
             titles: states.titles(),
+          }
+        : {
+            title: (sessionId: string) => registeredTitle(listed, sessionId),
+            titles: registryLookup(listed).titles,
           },
-    [full, listed, states]
+    [listed, states]
   );
   return useMemo(() => ({ name: names.name, registry }), [names, registry]);
 }
 
 /**
- * The one owner of the registry's refresh cadence, mounted once in the app shell, inside the
- * router: it restarts the page's set at each route change, and polls each chunk while a states
- * reader is mounted, or the full list alone while a full-list reader is.
+ * The shell's holder of the chunks' views, mounted once in the app shell, inside the router: it
+ * starts the page's set again at each route change, and holds each chunk's view, and the read it
+ * lands in, while a states reader is mounted. A chunk whose values change moves its view to the
+ * new set in the same commit, which the socket answers with one delta.
  */
-export function AgentRegistryPoller(): null {
+export function AgentRegistryViews(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
   const { pathname } = useLocation();
@@ -1058,28 +1289,21 @@ export function AgentRegistryPoller(): null {
   useEffect(() => {
     page.restart();
   }, [page, pathname]);
-  const { chunks, full, states } = useSyncExternalStore(
-    page.subscribe,
-    page.pollState,
-    page.pollState
-  );
-  const pollMs = agentRegistryPollMs();
-  const chunksPolled = states && !full;
-  useQuery({
-    ...agentsQuery(),
-    enabled: full,
-    refetchInterval: full ? pollMs : false,
-    // Coming back on after a pause refetches only data at least one poll old, so a reader that
-    // remounts moments after the last one unmounted does not add a request inside the cadence.
-    staleTime: pollMs,
-  });
+  const { chunks, states } = useSyncExternalStore(page.subscribe, page.viewState, page.viewState);
+  const full = useOpenFullList(page);
+  const scoped = states && full === undefined;
+  // Only an observer holds a view, a disabled one too, so a page with no states reader observes
+  // none, and a page whose names an open view of every session answers holds no chunk's view.
   useQueries({
-    queries: chunks.map((chunk) => ({
-      ...agentStatesQuery(chunk),
-      enabled: chunksPolled,
-      refetchInterval: chunksPolled ? pollMs : false,
-      staleTime: pollMs,
-    })),
+    queries: scoped
+      ? chunks.flatMap((chunk) => {
+          const list = page.listOf(chunk);
+          return [
+            { ...listViewQuery(list), notifyOnChangeProps: [] },
+            { ...projectedReadQuery(list), notifyOnChangeProps: [], retryOnMount: false },
+          ];
+        })
+      : [],
   });
   return null;
 }

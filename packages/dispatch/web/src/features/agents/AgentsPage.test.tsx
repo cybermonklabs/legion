@@ -23,7 +23,11 @@ import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/lis
 import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
-import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
+import {
+  answerRegistry,
+  type ListenerAnswer,
+  serveRegistry,
+} from "../../__tests__/registry-states";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -381,9 +385,9 @@ function renderAgents({
     },
     listAgentMessages,
     listAgents,
-    /** The listener lists `answer` from now on, as both registry reads answer it. */
+    /** Change the listener source; deliverAgents sends the corresponding view frame. */
     listen: (answer: ListenerAnswer) => {
-      answerRegistry(answer, registry);
+      serveRegistry(answer);
     },
     listIssues,
     listProjects,
@@ -419,14 +423,9 @@ function renderAgents({
   };
 }
 
-/** Reads the registry again, as the poller's next tick would, inside `act`: the full list while
- *  the Agents page is open, else the states of the names the page draws. The read's answer
- *  re-renders the page, and the update lands where the test can see it. */
-async function refetchAgents(queryClient: QueryClient): Promise<void> {
-  await act(async () => {
-    await queryClient.refetchQueries({ queryKey: ["agents"] });
-    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
-  });
+/** Dispatch sends the next answer to each roster view the page holds. */
+async function deliverAgents(): Promise<void> {
+  await serveListViews().agents.send();
 }
 
 function card(region: HTMLElement, name: string): HTMLElement {
@@ -503,7 +502,7 @@ test("Agents lists live session activity and capability-aware actions", async ()
     // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
     // when the listener last heard it.
     const plannerState = within(card(pageRegion, "Planner")).getByRole("img", { name: "Running" });
-    expect(plannerState).toHaveAttribute("title", "Running · seen just now");
+    expect(plannerState).toHaveAttribute("title", "Running");
     expect(
       within(card(pageRegion, "Planner")).getByRole("link", {
         name: "Open live conversation with Planner",
@@ -952,7 +951,7 @@ test("Agents lists each session in its group, orders the rows inside one, and ke
     expect(groupCount(region, "active")).toBe("(1)");
     expect(groupCount(region, "idle")).toBe("(2)");
     expect(groupCount(region, "quiet")).toBe("(0)");
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     expect(titles()).toEqual(["Planner", "Alpha", "Zulu", "None"]);
 
     // Collapsing a group hides its rows and no others, and opening it puts them back.
@@ -1066,11 +1065,11 @@ test("the composer's opened recipients are still open after an empty agent list 
     expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
 
     page.listen([]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await waitFor(() => expect(screen.queryByRole("region", { name: "Broadcast" })).toBeNull());
 
     page.listen(crowd);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await screen.findByRole("region", { name: "Broadcast" });
     expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
     expect(within(recipients()).getByRole("button", { name: "Show fewer agents" })).toBeTruthy();
@@ -1219,11 +1218,10 @@ test("Agents puts a session unseen for ten minutes in Quiet, which collapses and
     await user.click(quiet);
     expect(quiet).toHaveAttribute("aria-expanded", "true");
     const staleCard = card(region, "Stale");
-    // Still listed, so still running: the group is what says it has been quiet, and the mark's
-    // `title` says for how long.
+    // Quiet is computed from the seen projection; the name's scoped state mark still says running.
     expect(within(staleCard).getByRole("img", { name: "Running" })).toHaveAttribute(
       "title",
-      "Running · seen 11 minutes ago"
+      "Running"
     );
     expect(titles()).toEqual(["Planner", "Reviewer", "Stale"]);
     // A collapsed group's rows keep their composer.
@@ -3332,7 +3330,7 @@ test("a pick of the mode a restored broadcast shows leaves it to be re-sent as r
     const first = posted(page, 0);
 
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
     await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
@@ -3548,7 +3546,7 @@ test("a restored broadcast shows the mode it re-sends, even after the selection'
 
     // The Reviewer now takes BTW too, so the selection's own mode would be BTW.
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
     await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
@@ -3589,7 +3587,7 @@ test("a selected agent that went away does not change what Restore draft re-send
     expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
 
     page.listen([planner]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await waitFor(() =>
       expect(
         within(region).queryByRole("checkbox", { name: "Select Reviewer for broadcast" })
@@ -3674,7 +3672,7 @@ test("a selected agent that came back is shown as not in the restored send, and 
 
     // The Reviewer now takes BTW: the live plan would reach it, the refused request does not.
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await restoreDraft(1);
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 1 of 2 selected"
@@ -3943,7 +3941,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     // A current read without the Planner keeps it a recipient, named by its id with no reason:
     // it may be stopped rather than ended, which the server decides (INFRA-626).
     page.listen([reviewer]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
     expect(chips()[1]).toBe("Reviewer ✕");
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
@@ -3952,7 +3950,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
 
     // A refilling read keeps the Reviewer's row and says nothing of the Planner's absence.
     page.listen(refillingError());
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await screen.findByTestId("agent-list-refilling");
     expect(chips()[0]).toEndWith(
       ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING} ✕`
@@ -4000,9 +3998,9 @@ test("the composer names a recipient the agent list could not confirm, and its r
     // The last read that returned a list holds no Planner, and the next one fails: the list
     // cannot vouch for it, so the chip names it by its id.
     page.listen([agents[1]]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     page.listen(refillingError());
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await screen.findByTestId("agent-list-refilling");
 
     const notice = within(composer()).getByText(/^Not confirmed:/);
@@ -4765,9 +4763,8 @@ test("i on a row whose Issue list is open goes into its text box rather than shu
   }
 });
 
-// One failed poll of the registry is not the agents leaving: each row keeps what it holds - here
-// a draft - and the page says the list could not be refreshed.
-test("a registry poll that fails keeps every row and what it holds, and says so", async () => {
+// A listener failure keeps each row and its draft; it does not report the agents as leaving.
+test("a listener-failure frame keeps every row and its draft, and says so", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
 
@@ -4779,7 +4776,7 @@ test("a registry poll that fails keeps every row and what it holds, and says so"
     await type(user, field, "Half a thought");
 
     page.listen(new Error("Envoy listener unreachable"));
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Could not refresh agents: Envoy listener unreachable"
     );
@@ -4809,7 +4806,7 @@ test("a refilling registry keeps every row, says it is refilling, and ends no se
     await screen.findByRole("region", { name: "Replied, no longer connected" });
 
     page.listen(refillingError());
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     expect((await screen.findByTestId("agent-list-refilling")).textContent).toBe(
       AGENT_LIST_REFILLING
     );
@@ -4831,7 +4828,7 @@ test("a refilling registry never says no agents are connected", async () => {
   try {
     await screen.findByText("No agents are connected.");
     page.listen(refillingError());
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await screen.findByTestId("agent-list-refilling");
     expect(screen.queryByText("No agents are connected.")).toBeNull();
     expect(screen.queryByText(/Could not (load|refresh) agents/)).toBeNull();
@@ -4856,24 +4853,16 @@ test("a registry refilling from the first read shows the refilling notice, not a
   }
 });
 
-// A list that has only failed goes back to pending, with no error of its own, while a poll's read
-// is out. The page keeps what the first read settled through such a poll, one that never answers
-// here: the refilling note, the header and the Agents region, and no loading skeleton.
-test("a registry refused as refilling at its first read keeps the note, the header and the region through a poll that never answers", async () => {
+// A held next answer must not replace a refilling frame with the initial loading skeleton.
+test("a first refilling frame keeps the note, header and region while the next answer is held", async () => {
   const page = renderAgents();
   page.listen(refillingError());
 
   try {
     await screen.findByTestId("agent-list-refilling");
     page.listen(new Promise<Agent[]>(() => undefined));
-    act(() => {
-      void page.queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
-    await waitFor(() =>
-      expect(page.queryClient.getQueryState(["agents"])?.fetchStatus).toBe("fetching")
-    );
-    expect(page.queryClient.getQueryState(["agents"])?.status).toBe("pending");
-    expect(page.queryClient.getQueryState(["agents"])?.error).toBeNull();
+    await deliverAgents();
+    expect(page.listAgents).not.toHaveBeenCalled();
     await afterFrameAndTasks();
     expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
     expect(screen.getByTestId("agent-list-refilling").textContent).toBe(AGENT_LIST_REFILLING);
@@ -4890,7 +4879,8 @@ test("before a first read of the agent list settles the page draws the loading s
   page.listen(new Promise<Agent[]>(() => undefined));
 
   try {
-    await waitFor(() => expect(page.listAgents).toHaveBeenCalled());
+    await waitFor(() => expect(serveListViews().agents.subscribes()).not.toHaveLength(0));
+    expect(page.listAgents).not.toHaveBeenCalled();
     expect(await screen.findByRole("status", { name: "Loading agents" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
   } finally {
@@ -4927,12 +4917,12 @@ test("a row back after its session left mid-send holds the send it left until it
     );
 
     page.listen([agents[1]]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await waitFor(() =>
       expect(within(region).queryByRole("heading", { name: "Planner" })).not.toBeInTheDocument()
     );
     page.listen(agents);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     const back = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     expect(back).not.toBe(planner);
     // A new row for the same session, open where the reader left it: the page holds which rows
@@ -6352,7 +6342,7 @@ test("an agent's session ending under the focus hands it to no other agent's row
     act(() => mark.focus());
 
     page.listen([alpha, charlie]);
-    await refetchAgents(page.queryClient);
+    await deliverAgents();
     await waitFor(() => expect(mark).not.toBeInTheDocument());
     await afterFrameAndTasks();
 

@@ -14,7 +14,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
-import { seedChunk, statesOf } from "../../../__tests__/registry-states";
+import { answerRegistry, seedChunk, serveRegistry } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Agent, Message } from "../../../api/types";
@@ -74,7 +74,7 @@ async function openBoxes(user: UserEvent): Promise<void> {
  *  a message box sends none of its own. */
 let states: Mock<typeof api.listAgentStates>;
 beforeEach(() => {
-  states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  states = answerRegistry([]).listAgentStates;
 });
 afterEach(() => {
   states.mockRestore();
@@ -160,7 +160,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
       "the registry's last read failed, and the client keeps the rows of the read before, whose holder of the role takes no message",
       async (client) => {
         seedTarget(client, [plannerAgent({ capabilities: [] })]);
-        states.mockRejectedValueOnce(new Error("The listener did not answer."));
+        serveRegistry(new Error("The listener did not answer."));
         await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
         // The read that failed is the case's own; what the record sends is counted after it.
         states.mockClear();

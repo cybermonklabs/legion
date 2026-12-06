@@ -21,8 +21,9 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerRegistry, statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
@@ -43,7 +44,7 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
-import { useAgentRegistry } from "../refs/agent-registry";
+import { AgentRegistryViews, useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
@@ -217,6 +218,7 @@ function renderComposer(options: ComposerOptions = {}) {
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
+          <AgentRegistryViews />
           {props.beside}
           {props.inMain ? <main>{field}</main> : field}
         </QueryClientProvider>
@@ -266,6 +268,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  serveListViews();
   collaboratorsRead = spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators());
   usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
@@ -678,9 +681,9 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
   // The registry's states read the pill reads names the session as it is called now.
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([{ ...planner, title: "Planner renamed" }])
-  );
+  const listAgentStates = answerRegistry([
+    { ...planner, title: "Planner renamed" },
+  ]).listAgentStates;
   const { view } = renderComposer({
     agents: [planner],
     seedMentions: [{ target: "session:A", title: "Planner" }],
@@ -702,9 +705,9 @@ test("a mention's pill reads as @ and the party's current name", async () => {
 /** The registry names the planner as it is called now, while `text` is read as a draft and as
  *  the stored comment (`expectPillsAsStored`). */
 async function expectPlannerPillAsStored(text: string, name: string): Promise<void> {
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([{ ...planner, title: "Planner renamed" }])
-  );
+  const listAgentStates = answerRegistry([
+    { ...planner, title: "Planner renamed" },
+  ]).listAgentStates;
   try {
     await expectPillsAsStored(text, [{ href: "/agents/A/live", name }]);
   } finally {
@@ -733,7 +736,7 @@ test("a mention's link whose words are code reads as the words written in its pi
 // the issue the draft is written on (`RecordIssue`), so it reads the same way: as `@` and the
 // role's token, linked to the role's page, rather than as the words the draft wrote.
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const listAgentStates = answerRegistry([]).listAgentStates;
   collaboratorsRead.mockResolvedValue(
     issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
   );
@@ -1648,7 +1651,11 @@ test("a draft naming a session and a role while no picker is open sends in the m
     session_id: "C",
     title: "Reviewer",
   };
-  const { listAgentStates: states, listAgents } = answerRegistry([session, worker, reviewer]);
+  const {
+    listAgentStates: states,
+    listAgents,
+    views,
+  } = answerRegistry([session, worker, reviewer]);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({
     seedMentions: [
@@ -1661,9 +1668,13 @@ test("a draft naming a session and a role while no picker is open sends in the m
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await waitFor(() =>
       expect(
-        states.mock.calls.some(
-          ([sessions, roles]) => sessions.includes("A") && roles.includes("legion-reviewer")
-        )
+        views.agents.subscribes().some(({ view }) => {
+          if (view.kind !== "agents" || !("query" in view)) return false;
+          const query = new URLSearchParams(view.query);
+          return (
+            query.getAll("id").includes("A") && query.getAll("role").includes("legion-reviewer")
+          );
+        })
       ).toBe(true)
     );
     await act(async () => {});
@@ -1693,11 +1704,13 @@ test("a draft naming a session and a role while no picker is open sends in the m
 test("a role typed a letter at a time is read once, as the typing left it, and nothing of it stays in the page's set once the draft lets it go", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const reads: { readonly roles: readonly string[]; readonly sessions: readonly string[] }[] = [];
-  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
-    reads.push({ roles: [...roles], sessions: [...sessions] });
-    return statesOf([planner])(sessions, roles);
-  });
+  const { listAgentStates: states, views } = answerRegistry([planner]);
+  const reads = () =>
+    views.agents.subscribes().flatMap(({ view }) => {
+      if (view.kind !== "agents" || !("query" in view)) return [];
+      const query = new URLSearchParams(view.query);
+      return [{ roles: query.getAll("role"), sessions: query.getAll("id") }];
+    });
   function PageNames({ sessions }: { readonly sessions: readonly string[] }): null {
     useAgentRegistry({ sessions });
     return null;
@@ -1707,12 +1720,12 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
   try {
     const field = screen.getByLabelText("Comment");
     await tick(20);
-    expect(reads).toEqual([{ roles: [], sessions: ["A"] }]);
+    expect(reads()).toEqual([{ roles: [], sessions: ["A"] }]);
     await user.click(field);
     await user.keyboard("dispatch://role/implementer");
     await settleRefPickerSearch("fake");
     await tick(20);
-    expect(reads.filter(({ roles }) => roles.length > 0)).toEqual([
+    expect(reads().filter(({ roles }) => roles.length > 0)).toEqual([
       { roles: ["implementer"], sessions: ["A"] },
     ]);
     await user.clear(field);
@@ -1727,7 +1740,7 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
       ),
     });
     await tick(20);
-    expect(reads.at(-1)).toEqual({ roles: [], sessions: ["A", "Z"] });
+    expect(reads().at(-1)).toEqual({ roles: [], sessions: ["A", "Z"] });
   } finally {
     realClock();
     view.unmount();
@@ -1735,11 +1748,10 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
   }
 });
 
-// The registry is read again the moment the picker opens, inside the shell poller's 15 s, so a
-// session started since the last poll is offered to the reader asking for it now.
-test("opening the picker refetches the live agents", async () => {
+// Opening a picker takes a fresh snapshot even when a cached projected read is still fresh.
+test("opening the picker takes the live agents snapshot without refetching a route", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
+  const { listAgents, views } = answerRegistry([planner, worker]);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1763,7 +1775,13 @@ test("opening the picker refetches the live agents", async () => {
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@");
     await screen.findByTestId("ref-picker");
-    await waitFor(() => expect(listAgents).toHaveBeenCalled());
+    await screen.findByRole("option", { name: /Worker/ });
+    expect(
+      views.agents
+        .subscribes()
+        .some(({ view }) => view.kind === "agents" && "all" in view && view.seen)
+    ).toBe(true);
+    expect(listAgents).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listAgents.mockRestore();
@@ -1774,7 +1792,7 @@ test("opening the picker refetches the live agents", async () => {
 // with the exact time on its `title`.
 test("the mention picker shows a session's last activity as a relative timestamp", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const { view } = renderComposer({ agents: [planner] });
 
   try {
@@ -1798,7 +1816,7 @@ test("the mention picker shows a session's last activity as a relative timestamp
 // typing a session's directory still finds that session and nothing else.
 test("typing a session's folder finds it in the mention picker", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
+  const listAgents = answerRegistry([planner, worker]).listAgents;
   const { view } = renderComposer({ agents: [planner, worker] });
 
   try {
@@ -1827,7 +1845,7 @@ test("typing a session's folder finds it in the mention picker", async () => {
 // method's too, so it asks no Discard either. A plain Escape after it closes the picker alone.
 test("an input method's Escape leaves the open mention picker open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const { view } = renderComposer({ agents: [planner] });
 
   try {
@@ -1857,7 +1875,7 @@ test("an input method's Escape leaves the open mention picker open, and a plain 
 // nothing; a plain Enter after it takes the row.
 test("the Enter that confirms an input method's word picks no mention, and a plain Enter does", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({ agents: [planner] });
 
@@ -1913,15 +1931,16 @@ test("the Enter that confirms an input method's word in an option's label adds n
 
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const registry = answerRegistry([planner]);
+  const listAgents = registry.listAgents;
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  queryClient.setQueryData(["agents"], [planner]);
   const view = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
+        <AgentRegistryViews />
         <MentionComposer
           box="conversation-composer"
           onClose={() => {}}
@@ -1936,7 +1955,7 @@ test("a mention survives its target going offline before Send", async () => {
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/A) "));
-    act(() => queryClient.setQueryData(["agents"], []));
+    await registry.views.agents.send([]);
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(createComment).toHaveBeenCalledWith(
@@ -2027,7 +2046,7 @@ const storedNames: Pick<AgentText, "sessionText"> = {
 // the field's own listener is in front of the box's handler, so one key cannot do both.
 test("Enter in an ask option takes the picker's row, and adds an option once it is closed", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const { view } = renderComposer({ agents: [planner], kind: "ask" });
 
   try {
@@ -4744,7 +4763,7 @@ test("the Enter that confirms an input method's word in the issue page's box sen
 // hands Ctrl/Cmd+Enter to the box (`MentionField`), which sends, and a plain Enter the picker
 // leaves - no row under it - is the field's own newline, which sends nothing.
 test("in the issue page's box, Ctrl+Enter with the reference picker open sends the draft, and a plain Enter with it open sends nothing", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
   const { view } = renderComposer({

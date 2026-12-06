@@ -8,13 +8,14 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { serveListViews } from "../../__tests__/live-socket-harness";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingRow } from "../../api/types";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { runningAgent } from "./agent-fixture";
@@ -39,6 +40,7 @@ afterEach(cleanup);
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
 beforeEach(() => {
+  serveListViews();
   capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -79,6 +81,7 @@ function renderSection(
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         <CredentialRequestsSection credentials={credentials} />
       </QueryClientProvider>
     </MemoryRouter>
@@ -496,7 +499,7 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
 // line carries the full id: a request's id is an unsigned claim, and a short form is shared by
 // any id with the same first eight characters.
 test("a row's session reads as a running session's title, linked to its live conversation", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
+  const agents = answerRegistry([runningAgent()]).listAgentStates;
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-1", request: null } })],
@@ -521,9 +524,7 @@ test("a row's session reads as a running session's title, linked to its live con
 // percent-encoded before it reaches the live link, or an id crafted with `/` and `..` segments
 // would navigate somewhere other than `/agents/:sessionId/live`.
 test("encodes a running session's id before building its live link", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([runningAgent({ session_id: "../../settings" })])
-  );
+  const agents = answerRegistry([runningAgent({ session_id: "../../settings" })]).listAgentStates;
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "../../settings", request: null } })],
@@ -540,7 +541,7 @@ test("encodes a running session's id before building its live link", async () =>
 // not running, still linked, then its full id and "isn't running" in words, with no directory or
 // machine.
 test("a row's session naming an id the agents list doesn't carry reads as not running", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const agents = answerRegistry([]).listAgentStates;
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -561,14 +562,15 @@ test("a row's session naming an id the agents list doesn't carry reads as not ru
 // unknown state, never not running, and the line says in words, with the full id, that it
 // couldn't check.
 test("a row's session reads as unknown while the agents list cannot be read", async () => {
-  const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("envoy unavailable"));
+  const { listAgentStates: agents, views } = answerRegistry(new Error("envoy unavailable"));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
       status: "listed",
     });
-    await waitFor(() => expect(agents).toHaveBeenCalled());
+    await waitFor(() => expect(views.agents.frames()).toBeGreaterThan(0));
     expect(await screen.findByRole("img", { name: "Running state unknown" })).toBeDefined();
+    expect(agents).not.toHaveBeenCalled();
     expect(
       screen.getByRole("link", { name: "session:sess-gon…" }).closest("[data-agent-name]")
         ?.parentElement?.textContent
@@ -583,7 +585,7 @@ test("a row's session reads as unknown while the agents list cannot be read", as
 // A request-only session id - the common case for a host Oh My Pi session, which has no enrollment
 // session_id of its own - is shown as written, with no preamble.
 test("a row's request-only session id is shown with no preamble", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
+  const agents = answerRegistry([runningAgent()]).listAgentStates;
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: null, request: "sess-1" } })],
@@ -602,20 +604,15 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// The whole pending-requests list reads the states of its sessions
-// once, never once per row. Each row mounts more than the query's 10s `staleTime` after the last,
-// so a per-row reader that refetched on mount (with already-stale cached data) would fire its own
-// request - three rows would then cost three fetches instead of the one the initial mount already
-// made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`). A row naming a
-// session the list did not name yet adds that session to the one read, which is read once more.
+// Repeated rows of one session share the page's scoped view, even when mounted much later.
+// A new session changes that view's scope rather than fetching either roster route.
 test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([runningAgent()])
-  );
+  const { listAgentStates, views } = answerRegistry([runningAgent()]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (requests: CredentialPendingRow[]) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         <CredentialRequestsSection credentials={{ requests, status: "listed" }} />
       </QueryClientProvider>
     </MemoryRouter>
@@ -625,7 +622,8 @@ test("reads the states of its sessions once for the whole list, not once per pen
     const row1 = pendingSecretRow({ session: { enrollment: "sess-1", request: null } });
     const { rerender } = render(tree([row1]));
     await act(async () => {});
-    expect(listAgentStates).toHaveBeenCalledTimes(1);
+    expect(views.agents.subscribes()).toHaveLength(1);
+    expect(listAgentStates).not.toHaveBeenCalled();
 
     // A second row of the same session mounts 11s later - past the 10s staleTime.
     await act(async () => {
@@ -649,21 +647,27 @@ test("reads the states of its sessions once for the whole list, not once per pen
     rerender(tree([row1, row2, row3]));
     await act(async () => {});
 
-    // Still the one fetch from the first mount: adding rows past the staleTime window never
-    // starts a second read of the list's sessions.
-    expect(listAgentStates).toHaveBeenCalledTimes(1);
+    expect(views.agents.subscribes()).toHaveLength(1);
+    expect(listAgentStates).not.toHaveBeenCalled();
 
-    // A row naming another session: one more read, naming both, for the whole list.
+    // A row naming another session replaces the scoped subscription with one naming both.
     const row4 = pendingSecretRow({
       record_id: "req-4",
       session: { enrollment: "sess-4", request: null },
     });
     rerender(tree([row1, row2, row3, row4]));
     await act(async () => {});
-    expect(listAgentStates).toHaveBeenCalledTimes(2);
-    expect(listAgentStates.mock.calls[1]?.[0]).toEqual(["sess-1", "sess-4"]);
+    expect(views.agents.subscribes()).toHaveLength(2);
+    const view = views.agents.subscribes()[1].view;
+    expect(
+      view.kind === "agents" && "query" in view ? new URLSearchParams(view.query).getAll("id") : []
+    ).toEqual(["sess-1", "sess-4"]);
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
-    jest.useRealTimers();
+    cleanup();
+    liveSocketFor(client).close();
+    client.clear();
+    realClock();
     listAgentStates.mockRestore();
   }
 });

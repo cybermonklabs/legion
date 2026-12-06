@@ -63,7 +63,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
-import { type AgentRow, addressNames, useAgentRows, useAgentStates } from "../refs/agent-registry";
+import { type AgentRow, addressNames, useAgentStates } from "../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -1123,11 +1123,9 @@ export function MentionComposer({
   const preparedBody = preparedComment?.body ?? body;
   // The rows of the parties this send reaches, for the delivery mode each advertises
   // (`targetOptions`), which the notices below judge whenever the composer is mounted: their
-  // state rows, which the page's registry read names while it is, and, while its picker is open,
-  // the full list, which this composer then reads as a reader of every session and every state
-  // row comes from. The rows a pick offers are the picker's own read (`useRefPicker`).
+  // state rows, from the scoped views of the page's set, which names them while it is. The rows
+  // a pick offers are the picker's own view of every session (`useRefPicker`).
   const readsAgents = composerReadsAgents(suppliedAgents, owner);
-  useAgentRows(readsAgents && pickerOpen);
   // The registry reads the parties' addresses as the draft last rested on them (`useSettled`, as
   // the pills read the draft): an address typed a letter at a time is named once it stops
   // changing, not once for each prefix on the way, and an emptied draft lets its parties go at

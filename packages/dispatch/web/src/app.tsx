@@ -51,7 +51,7 @@ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
-import { AgentRegistryPoller } from "./features/refs/agent-registry";
+import { AgentRegistryViews } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   AGENT_ARTIFACT_PATH,
@@ -1342,7 +1342,7 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
   return (
     <KeymapProvider>
-      <AgentRegistryPoller />
+      <AgentRegistryViews />
       <TextAskCard.Provider value={TextAskBlockCard}>
         <AppShell user={user} />
       </TextAskCard.Provider>

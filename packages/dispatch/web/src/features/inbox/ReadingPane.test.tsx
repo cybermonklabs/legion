@@ -14,7 +14,7 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import { myAsksKey } from "../../api/queries";
@@ -3047,7 +3047,7 @@ test("an issue message conversation reads the issue's messages", async () => {
 
 test("an Agent row shows the session's name and reads that session's messages", async () => {
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([]);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const { view } = renderThread(plannerAgentRow());
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "agent");
@@ -3288,7 +3288,7 @@ const shot = new File(["bytes"], "shot.png", { type: "image/png" });
 // comments already read, shows no refusal of it, so no Retry that would upload the file to the
 // first thread's issue, and the Retry it does show is of its own upload, to its own issue.
 test("the next thread's reply box shows no upload refused in the thread before it, and its Retry uploads to its own issue", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new ApiError(413, { code: "FILE_TOO_LARGE", error: "That file is too large." })
   );
@@ -3343,7 +3343,7 @@ test("the next thread's reply box shows no upload refused in the thread before i
 // Text typed in a thread's reply box and not sent is that thread's. The column draws the next
 // thread's box without it, and back on the first thread its box holds the text again.
 test("text typed and not sent in a thread's reply box waits there for the reader's return, and never shows in another thread's", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const first = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false });
   const { rerender, view } = renderThread(first, {
     seed: (client) => {
@@ -3434,7 +3434,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
   // Each Agent thread reads its session's state row, which lists the planner.
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
+  const listAgentStates = answerRegistry([planner]).listAgentStates;
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     plannerExchange("message-1", "reply-1"),
     plannerExchange("message-2", "reply-2"),

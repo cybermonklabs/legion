@@ -13,6 +13,7 @@ import { issue } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import type {
@@ -28,7 +29,6 @@ import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -202,7 +202,7 @@ function renderDialog(
   })
 ): RenderedDialog {
   const onClose = jest.fn();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
+  const listAgents = answerRegistry(agents).listAgents;
   const view = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
@@ -568,9 +568,7 @@ test("an unlisted recipient's warning distinguishes issue comments from broadcas
     await pickIssue(user);
     const states = within(screen.getByRole("list", { name: "Each recipient's state" }));
     const row = states.getByText("Reviewer").closest("li");
-    act(() => {
-      dialog.queryClient.setQueryData(agentsQuery().queryKey, [planner, builder]);
-    });
+    await serveRegistry([planner, builder]).agents.send();
 
     expect(row).toHaveTextContent(
       "Not listed: the message is stored for it if the Envoy listener knows it; otherwise its delivery fails"
@@ -1799,13 +1797,11 @@ test.each([
     }
     if (retry) {
       // The editor would now send an Aside. A retry still sends the original wire request.
-      act(() =>
-        dialog.queryClient.setQueryData(agentsQuery().queryKey, [
-          { ...planner, capabilities: ["aside"] },
-          reviewer,
-          builder,
-        ])
-      );
+      await serveRegistry([
+        { ...planner, capabilities: ["aside"] },
+        reviewer,
+        builder,
+      ]).agents.send();
     }
     expect(send).toHaveBeenCalledTimes(attempts);
     const destination = moved ? "CORE-2" : "CORE-1";

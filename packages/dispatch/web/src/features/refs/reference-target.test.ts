@@ -956,7 +956,7 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
 // holds for the page's states read that names it, older than the read's `staleTime` here, and
 // asks for it on no mount of its own.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates");
   restore = () => listAgentStates.mockRestore();
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],

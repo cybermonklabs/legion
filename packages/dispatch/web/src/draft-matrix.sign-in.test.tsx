@@ -71,6 +71,7 @@ import {
 } from "./__tests__/draft-matrix-fixture";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { answerRequests } from "./__tests__/network";
+import { answerRegistry } from "./__tests__/registry-states";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
@@ -107,7 +108,7 @@ const named = (login: string): SignedInUser => ({ event_head: "0", kind: "user",
  *  Returns what puts the reads back. */
 function answerAgentReads(): () => void {
   const reads = [
-    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    answerRegistry([planner]).listAgents,
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
@@ -292,7 +293,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
   ];
   answerRequests(

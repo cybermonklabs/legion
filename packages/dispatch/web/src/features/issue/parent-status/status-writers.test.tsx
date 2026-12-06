@@ -19,6 +19,7 @@ import { pressHeld } from "../../../__tests__/held-press";
 import { pick, pickNamed } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
+import { answerRegistry } from "../../../__tests__/registry-states";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
 import type {
@@ -341,7 +342,7 @@ function renderTable(list: IssueSummary[], search = "") {
   const reads = [
     spyOn(api, "listIssues").mockResolvedValue(list),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
   ];
   const create = spyOn(api, "createIssue").mockRejectedValue(new Error("Unexpected create"));

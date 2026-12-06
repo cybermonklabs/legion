@@ -1,12 +1,11 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Agent, IssueClaim, IssueSummary } from "../../api/types";
 import { useIssueFilters } from "./issue-filters";
@@ -149,7 +148,7 @@ test("matches applies needs-you, unread and search but never status", () => {
 // session hides the issue; a claim whose session the registry no longer lists does not, because
 // that is exactly the claim the server hands to the next agent that asks for it.
 test("unclaimed keeps the issues nobody is working, a lapsed holder's included", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([agent("session-one")]));
+  const agents = answerRegistry([agent("session-one")]).listAgentStates;
   const running: IssueClaim["actor"] = { kind: "session", id: "session-one" };
   const ended: IssueClaim["actor"] = { kind: "session", id: "session-gone" };
   const hook = renderFilters("/projects/CORE?unclaimed=1", [heldBy(running), heldBy(ended)]);
@@ -184,9 +183,9 @@ test("unclaimed holds an unresponsive holder's issue back until its claim is tak
     last_seen: lastSeen,
     state: "unresponsive",
   });
-  const agents = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000))])
-  );
+  const agents = answerRegistry([
+    quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000)),
+  ]).listAgentStates;
   const held = renderFilters("/projects/CORE?unclaimed=1", [heldBy(stalled)]);
   try {
     await waitFor(() => expect(held.result.current.unclaimedUnchecked).toBeUndefined());
@@ -194,9 +193,7 @@ test("unclaimed holds an unresponsive holder's issue back until its claim is tak
   } finally {
     held.unmount();
   }
-  agents.mockImplementation(
-    statesOf([quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000))])
-  );
+  serveRegistry([quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000))]);
   const takeable = renderFilters("/projects/CORE?unclaimed=1", [heldBy(stalled)]);
   try {
     await waitFor(() => expect(takeable.result.current.matches(heldBy(stalled), 0)).toBe(true));

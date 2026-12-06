@@ -10,6 +10,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
@@ -745,7 +746,7 @@ test("a reference inside code shows no card", async () => {
 // `reference-card-words`).
 test("a card for a target with no title shows the reference as written and parses nothing", async () => {
   await warmMarkdownRenderer();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const parses = countEngineParses();
   const view = renderUnfurl("dispatch://role/surveyor");
   try {

@@ -22,13 +22,13 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import {
   BODY,
   endAsAReload,
   newQueryClient,
   signedInAsReader,
 } from "../../../__tests__/draft-matrix-fixture";
+import { answerRegistry } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
@@ -246,7 +246,7 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
   const create = spyOn(api, "createMessage").mockResolvedValue(created as never);
   const user = userEvent.setup();
   const drawn = drawThreads(threadsAt());
-  const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const agents = answerRegistry([plannerAgent()]).listAgents;
   try {
     await user.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
     await user.click(await screen.findByRole("option", { name: /^planner\b/ }));

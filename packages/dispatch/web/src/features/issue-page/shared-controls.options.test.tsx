@@ -18,8 +18,9 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -220,6 +221,9 @@ beforeEach(() => {
     listed(LIVE_SESSION, "Implementer"),
     listed(STALLED_SESSION, "Reviewer", "unresponsive"),
   ];
+  // The claim chip and `AgentName` read the state rows of the sessions they draw from the roster
+  // views this serves; the route spies answer nothing.
+  const roster = answerRegistry(registry);
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
     getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
@@ -285,9 +289,8 @@ beforeEach(() => {
       }
       throw new Error(`no GitHub answer for ${path}`);
     }),
-    listAgents: spyOn(api, "listAgents").mockResolvedValue(registry),
-    // The claim chip and `AgentName` read the state rows of the sessions they draw.
-    listAgentStates: spyOn(api, "listAgentStates").mockImplementation(statesOf(registry)),
+    listAgents: roster.listAgents,
+    listAgentStates: roster.listAgentStates,
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
@@ -1137,12 +1140,14 @@ async function readClaim<T>(
   inRow: boolean,
   read: (chip: HTMLElement) => T
 ): Promise<T> {
-  if (state === "unchecked") {
-    stubs.listAgentStates.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
-  }
+  // `unchecked` is drawn while the listener is silent, every other state once it answers; the
+  // states of one case share the case's roster view.
+  const views = serveListViews();
+  views.agents.listener(state === "unchecked" ? "unreachable" : "answered");
+  const before = views.agents.frames();
   const view = draw(claimIn(state, inRow), surface);
   try {
-    await waitFor(() => expect(stubs.listAgentStates).toHaveBeenCalled());
+    await waitFor(() => expect(views.agents.frames()).toBeGreaterThan(before));
     await settleReads();
     return read(within(view.container).getByTestId("issue-claim"));
   } finally {
@@ -2522,8 +2527,7 @@ test("the default shapes keep their recorded class strings", async () => {
     </>,
     "outside"
   );
-  stubs.listAgentStates.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
-  const unknown = draw(<AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />, "outside");
+  let unknown: RenderResult | undefined;
   try {
     const scope = within(view.container);
     await scope.findByRole("link", { name: /Rocq and Lean/ });
@@ -2532,8 +2536,12 @@ test("the default shapes keep their recorded class strings", async () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-agent-state="unresponsive"]')).not.toBeNull()
     );
+    // The listener goes silent once those names are drawn: a name drawn after that reads unknown.
+    serveRegistry(new Error("Envoy listener unreachable"));
+    unknown = draw(<AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />, "outside");
+    const silent = unknown;
     await waitFor(() =>
-      expect(unknown.container.querySelector('[data-agent-state="unknown"]')).not.toBeNull()
+      expect(silent.container.querySelector('[data-agent-state="unknown"]')).not.toBeNull()
     );
     await settleReads();
 
@@ -2719,7 +2727,7 @@ test("the default shapes keep their recorded class strings", async () => {
     classAt("StatusPill dot", status.querySelector("span[aria-hidden='true']"));
   } finally {
     undraw(view);
-    undraw(unknown);
+    if (unknown !== undefined) undraw(unknown);
   }
 
   // The components' own controls, each at its defaults: a copy that lands, one that fails with

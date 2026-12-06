@@ -33,6 +33,7 @@ import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
 import { serveListViews } from "./live-socket-harness";
+import { answerRegistry } from "./registry-states";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
@@ -3346,7 +3347,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 // (`REF_PICKER_ASK_ANSWER_WORDS`).
 test("the ask's @ picker says an answer waits for a Not running role and Ask back does not tell it", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(

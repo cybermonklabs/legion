@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import * as ts from "typescript";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { statesOf } from "../../__tests__/registry-states";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -327,8 +327,7 @@ function answerDefaults(): void {
     listed(LIVE_SESSION, "Implementer"),
     listed(STALLED_SESSION, "Reviewer", "unresponsive"),
   ];
-  stubs.listAgents.mockResolvedValue(registry);
-  stubs.listAgentStates.mockImplementation(statesOf(registry));
+  serveRegistry(registry);
   stubs.listArtifactReviews.mockResolvedValue(reviews);
   stubs.listIssueAsks.mockResolvedValue([]);
   stubs.listIssues.mockResolvedValue([]);
@@ -760,7 +759,7 @@ const MOUNTS: readonly Mount[] = [
   {
     name: "AgentName and ClaimChip, with no registry read",
     node: () => {
-      stubs.listAgentStates.mockRejectedValue(new Error("Envoy listener unreachable"));
+      serveRegistry(new Error("Envoy listener unreachable"));
       return (
         <>
           <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
@@ -1791,8 +1790,7 @@ function withLongReads(mount: Mount): Mount {
         listed(LIVE_SESSION, LONG.liveTitle),
         listed(STALLED_SESSION, LONG.stalledTitle, "unresponsive"),
       ];
-      stubs.listAgents.mockResolvedValue(registry);
-      stubs.listAgentStates.mockImplementation(statesOf(registry));
+      serveRegistry(registry);
       const rows = priorities.priorities;
       if (rows === null) throw new Error("the fixture lists no priorities to lengthen");
       stubs.listPriorities.mockResolvedValue({

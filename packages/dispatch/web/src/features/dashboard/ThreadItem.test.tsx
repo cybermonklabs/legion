@@ -22,7 +22,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { AgentRegistryPoller } from "../refs/agent-registry";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
@@ -88,18 +88,15 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The shell's poller (`app.tsx`), which reads the states of the names the page draws as soon as
-  // a reader of them is mounted, and the full list only while a reader of every session is open:
-  // the names a thread draws through `useAgentText` read what the client holds, and nothing on
-  // the item reads either agents read until its reply's draft names a party or its picker opens
-  // (R8).
+  // The shell holds scoped views while a states reader is mounted. Text-only names read the
+  // cache; a draft naming a party or an open picker starts the view it needs.
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <AgentRegistryPoller />
+        <AgentRegistryViews />
         <NoTooltips>
           <ThreadItem closed={false} issueKey={KEY} row={thread} viewer={READER} />
         </NoTooltips>
@@ -250,7 +247,7 @@ test("the reply control sends no agents read while its draft names nobody, and r
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
-  const { listAgentStates, listAgents } = answerRegistry([]);
+  const { listAgentStates, listAgents, views } = answerRegistry([]);
   spies.push(listAgents, listAgentStates);
   const view = draw(row("comment", "c-reach"));
   try {
@@ -262,10 +259,18 @@ test("the reply control sends no agents read while its draft names nobody, and r
     await user.click(box);
     await user.paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
     await waitFor(() =>
-      expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes(PLANNER.id))).toBe(
-        true
-      )
+      expect(
+        views.agents
+          .subscribes()
+          .some(
+            ({ view }) =>
+              view.kind === "agents" &&
+              "query" in view &&
+              new URLSearchParams(view.query).getAll("id").includes(PLANNER.id)
+          )
+      ).toBe(true)
     );
+    expect(listAgentStates).not.toHaveBeenCalled();
     expect(listAgents).not.toHaveBeenCalled();
   } finally {
     view.unmount();

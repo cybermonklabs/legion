@@ -74,7 +74,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type {
@@ -277,9 +277,9 @@ async function openColumn(
     spyOn(api, "listComments").mockImplementation(async (issueKey) => [
       rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
     ]),
-    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    answerRegistry([planner]).listAgents,
     // The box reads the state row of the party it delivers to.
-    spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
+    answerRegistry([planner]).listAgentStates,
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
     plannerThread(["reply-1"])

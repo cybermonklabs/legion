@@ -15,7 +15,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
+import { seedChunk, serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
@@ -127,7 +127,7 @@ function knowParties(queryClient: QueryClient, { login, role, session }: Parties
       : [{ roles: [role], session_id: "role-holder", title: "Holder" } as unknown as Agent]),
   ];
   seedChunk(queryClient, namesValues({ roles: [role], sessions: [session?.session_id] }), agents);
-  answerStatesRequests(agents);
+  serveRegistry([...agents]);
   if (login !== undefined) queryClient.setQueryData(["users"], [{ login }]);
 }
 

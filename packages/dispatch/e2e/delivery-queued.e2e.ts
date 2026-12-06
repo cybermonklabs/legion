@@ -3,7 +3,9 @@
  *  store holds is queued by the server's own publish */
 import { shortSessionId } from "@legion/contracts";
 
-import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+// Existing browser-row deadline; the registry no longer exports a polling cadence.
+const AGENT_REGISTRY_POLL_MS = 15_000;
+
 import {
   BROADCAST_REFUSED,
   type FakeSession,

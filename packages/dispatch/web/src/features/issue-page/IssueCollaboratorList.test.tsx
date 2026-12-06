@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
@@ -84,7 +84,7 @@ function renderCollaborators(
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   if (firstFailure !== undefined) read.mockRejectedValueOnce(firstFailure);
   // Each row names its session through `AgentName`, which reads its state row.
-  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
+  const states = answerRegistry([...agents]).listAgentStates;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const owner = createRef<HTMLButtonElement>();
   const view = render(

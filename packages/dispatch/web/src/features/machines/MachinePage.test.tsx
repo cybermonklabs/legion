@@ -5,7 +5,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "../../api/types";
 import { MachinePage } from "./MachinePage";
 
@@ -59,7 +61,8 @@ function renderMachine(
   agentState: UserAgentStates = {},
   sessions: readonly SessionAskCount[] = []
 ) {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
+  const views = serveRegistry([...agents]);
+  const listAgents = spyOn(api, "listAgents");
   // The page's `Needs you` comes from each session's asks waiting on the viewer and its unread
   // replies to them.
   const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockResolvedValue({
@@ -82,12 +85,16 @@ function renderMachine(
   return {
     close: () => {
       view.unmount();
+      liveSocketFor(client).close();
+      client.clear();
+      views.restore();
       for (const spy of [listAgents, getSessionAskCounts, whoAmI, getMyAgentState]) {
         spy.mockRestore();
       }
     },
     getSessionAskCounts,
     listAgents,
+    views,
   };
 }
 
@@ -406,6 +413,30 @@ test("a pane whose session has an ask waiting on the viewer reads Needs you, fro
     await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
     expect(state.textContent).toBe("Needs you");
     expect(machine.getSessionAskCounts).toHaveBeenCalledTimes(1);
+  } finally {
+    machine.close();
+  }
+});
+
+test("a tmux-place map delta updates the window and its oldest seen drawing", async () => {
+  const row = session(id("a"), PLACE);
+  const machine = renderMachine([row]);
+  try {
+    expect(await screen.findByTestId("window-pick")).toHaveTextContent("legion:0 agents");
+    await machine.views.agents.send([
+      {
+        ...row,
+        last_seen: Date.now() - 4 * 60_000,
+        tmux_place: { ...PLACE, window_name: "moved" },
+      },
+    ]);
+    await waitFor(() =>
+      expect(screen.getByTestId("window-pick")).toHaveTextContent("legion:0 moved")
+    );
+    expect(screen.getByTestId("machine-drawing-age")).toHaveTextContent(
+      "Oldest report drawn: 4 minutes ago."
+    );
+    expect(machine.listAgents).not.toHaveBeenCalled();
   } finally {
     machine.close();
   }

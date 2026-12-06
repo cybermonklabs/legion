@@ -21,10 +21,10 @@ import userEvent from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastSummary,
@@ -661,7 +661,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
     replies: 1,
   };
   const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue([sent]);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const view = render(
     <Providers>
       <BroadcastsPage />
@@ -1041,7 +1041,7 @@ describe("a Dispatch picture on every surface", () => {
       replies: 1,
     };
     const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue([sent]);
-    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const listAgents = answerRegistry([]).listAgents;
     const view = render(
       <Providers>
         <BroadcastsPage />

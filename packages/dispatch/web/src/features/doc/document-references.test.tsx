@@ -17,7 +17,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import { statesOf } from "../../__tests__/registry-states";
+import { serveRegistry } from "../../__tests__/registry-states";
 import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -365,16 +365,9 @@ const reviewing: Agent = {
   title: "Reviewer",
 };
 
-/** The listener lists `agents`: the page's states read answers the rows of the sessions and the
- *  roles its query names, as the server does. */
+/** The listener behind the scoped views opened by document references. */
 function listening(agents: Agent[]): void {
-  answerRequests(
-    http.get("/api/v1/agents/states", async ({ request }) => {
-      const query = new URL(request.url).searchParams;
-      const items = await statesOf(agents)(query.getAll("id"), query.getAll("role"));
-      return Response.json({ items, limit: 100, offset: 0, total: items.length });
-    })
-  );
+  serveRegistry(agents);
 }
 
 // R4 and R5 in the editor, as a rendered body reads them: a party's mention - the editor offers

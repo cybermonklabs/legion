@@ -13,7 +13,7 @@ import {
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -38,7 +38,6 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
-import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
@@ -157,22 +156,9 @@ function renderPage(
   return { client, ...drawBoxPage(client, reads, place, root) };
 }
 
-/** The listener lists `agents` from now on, as both registry reads answer (`answerBoxReads`):
- *  the cached full list is set to it, and each chunk of the page's states the client holds takes
- *  the listener's answer for its sessions and roles, as the shell poller's next poll of the page's
- *  set would give it. */
-async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
-  answerRegistry([...agents], {
-    listAgentStates: api.listAgentStates as unknown as Mock<typeof api.listAgentStates>,
-    listAgents: api.listAgents as unknown as Mock<typeof api.listAgents>,
-  });
-  await act(async () => {
-    client.setQueryData(agentsQuery().queryKey, [...agents]);
-    for (const query of client.getQueryCache().findAll({ queryKey: ["agent-states"] })) {
-      const [, values] = query.queryKey as [string, readonly string[]];
-      seedChunk(client, values, agents);
-    }
-  });
+/** Dispatch sends the listener's next answer to each roster view the page holds. */
+async function listen(agents: readonly Agent[]): Promise<void> {
+  await serveRegistry([...agents]).agents.send();
 }
 
 /** Holds the page's frames: each `requestAnimationFrame` callback waits until `run`, which runs
@@ -1363,10 +1349,8 @@ test("two sessions that share a title draw words on screen in the box's picker t
   const seen = Date.now();
   const at = { last_activity: new Date(seen).toISOString(), last_seen: seen };
   const twins = [plannerAgent(at), plannerAgent({ ...at, session_id: "planner-session-2" })];
-  // The case's reads answer the agent list with the planner alone (`answerBoxReads`).
-  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockResolvedValue(twins);
-  const { client } = renderPage();
-  act(() => client.setQueryData(["agents"], twins));
+  serveRegistry(twins);
+  renderPage();
   await user.click(writeField());
   await user.keyboard("@Plan");
   // The `@` door searches nothing (`useRefPicker`): its rows are the registry's. The picker's
@@ -1429,8 +1413,8 @@ test("the box's picker names the image of a session nobody titled by the page's 
   (
     api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
   ).mockResolvedValue(issueCollaborators({ agents: [UNTITLED_TESTER] }));
-  const { client } = renderPage();
-  act(() => client.setQueryData(["agents"], [plannerAgent()]));
+  serveRegistry([plannerAgent()]);
+  renderPage();
   await user.click(writeField());
   await user.keyboard("@");
   const parties = await within(composerBox()).findByRole("listbox", {
@@ -2171,13 +2155,12 @@ test("the target line names an agent's state mark in the page's words, in each s
     ["unresponsive", [plannerAgent({ state: "unresponsive" })]],
     ["not-running", []],
   ] as const) {
-    await listen(page.client, agents);
+    await listen(agents);
     named[state] = await markIn(state);
   }
-  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockRejectedValue(
+  await serveRegistry(
     new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
-  );
-  await act(() => page.client.refetchQueries({ queryKey: ["agent-states"] }));
+  ).agents.send();
   named.unknown = await markIn("unknown");
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
@@ -2887,12 +2870,11 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // tester's, which no running session holds, and the tester's session titled by nobody; at `#`
   // the issue the search finds; at `[[` the comment and the question it finds; a row's parts
   // opened with none; and the agent list refilling, then unreachable.
-  const listAgents = api.listAgents as unknown as Mock<typeof api.listAgents>;
   const collaborators = api.getIssueCollaborators as unknown as Mock<
     typeof api.getIssueCollaborators
   >;
   const planner = plannerAgent({ last_seen: PLANNER_SEEN });
-  listAgents.mockResolvedValue([planner]);
+  serveRegistry([planner]);
   collaborators.mockResolvedValue(
     issueCollaborators({ agents: [STOPPED_REVIEWER, UNTITLED_TESTER] })
   );
@@ -2922,7 +2904,6 @@ test("every string the box draws, in each of its states, is a word or sentence o
     shortForm(relayIssue),
   ];
   page = renderPage();
-  act(() => page.client.setQueryData(["agents"], [planner]));
   const picker = () =>
     within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
   const opened = async (door: string) => {
@@ -2942,20 +2923,17 @@ test("every string the box draws, in each of its states, is a word or sentence o
   );
   await drawn(BOX_PICKER_LINES.parts_none.documents);
   found.push(...unlisted("the picker with an agent's documents opened, and none", listed));
-  listAgents.mockRejectedValue(
+  await serveRegistry(
     new ApiError(503, { code: "ENVOY_REFILLING", error: "Envoy is refilling its list." })
-  );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  ).agents.send();
   await drawn(BOX_PICKER_LINES.agents.refilling);
   found.push(...unlisted("the picker while the agent list refills", listed));
-  listAgents.mockRejectedValue(
+  await serveRegistry(
     new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
-  );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  ).agents.send();
   await drawn(BOX_PICKER_LINES.agents.unreachable);
   found.push(...unlisted("the picker while the agent list cannot be read", listed));
-  listAgents.mockResolvedValue([planner]);
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  await listen([planner]);
   // `#` lists issues alone: with nothing typed it says what typing searches.
   await opened("#");
   await drawn(BOX_PICKER_LINES.instruction);
@@ -2977,7 +2955,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await drawn(BOX_PICKER_LINES.empty);
   found.push(...unlisted("the picker at [[ with no match", listed));
   cleanup();
-  listAgents.mockResolvedValue([plannerAgent()]);
+  serveRegistry([plannerAgent()]);
   collaborators.mockResolvedValue(issueCollaborators());
 
   // Drafts kept for a comment, a message and a statement; then those targets gone - the comment
@@ -3035,8 +3013,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // mode to take instead.
   const { delivery } = COMPOSER_ANSWER_WORDS;
   page = renderPage();
-  const advertises = (capabilities: string[]) =>
-    listen(page.client, [plannerAgent({ capabilities })]);
+  const advertises = (capabilities: string[]) => listen([plannerAgent({ capabilities })]);
   await advertises(["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} status please`);
@@ -3066,7 +3043,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // knows; and one of each, a cause of each kind.
   page = renderPage();
   const bothAdvertise = (planner: string[], builder: string[]) =>
-    listen(page.client, [plannerAgent({ capabilities: planner }), builderAgent(builder)]);
+    listen([plannerAgent({ capabilities: planner }), builderAgent(builder)]);
   const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
@@ -3387,7 +3364,7 @@ async function offeredModeWarnings(): Promise<string[]> {
     act(() => {
       page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
     });
-    await listen(page.client, agents);
+    await listen(agents);
     if (reply) {
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(writeField()).toHaveFocus());

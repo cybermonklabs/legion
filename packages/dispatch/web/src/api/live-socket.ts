@@ -3,10 +3,12 @@
 // (`meta.live`, `api/queries.ts`'s three delivery reads) subscribe to their views (LEGION-690):
 // Dispatch answers each with a snapshot, the matching GET route's body, and from then on sends only
 // what changed, and this client writes both into the query cache with `setQueryData`, so the page
-// renders them as any read. A list view - the reader's own credential requests or Inbox
-// (`subscribeList`, INFRA-7334) - is answered in the same frames under a key of its own, and each
-// frame is handed to its kind's projection (`api/live-list-projection.ts`), which writes the read
-// the view replaces. The event feed (`subscribeEvents`) and each agent live view
+// renders them as any read. A list view - the agents roster, the reader's own credential requests
+// or Inbox (`subscribeList`, INFRA-7334) - is answered in the same frames under a key of its own,
+// and each frame is handed to its kind's projection (`api/live-list-projection.ts`), which writes
+// the read the view replaces. A scoped `agents` view whose set changed moves to the new set with a
+// resume of the rows it holds, under a sub of its own (`subscribeList`'s `slot`). The event feed
+// (`subscribeEvents`) and each agent live view
 // (`subscribeAgent`) ride the same socket with handlers of their own. Nothing here reads on a
 // timer: a lost socket reconnects and resumes every subscription, a delivery or list view from the
 // last frame it applied with the revisions it holds and the event feed from the last event it
@@ -19,6 +21,8 @@
 
 import type {
   AgentStreamResponder,
+  AgentsLiveBody,
+  AgentsLiveView,
   CredentialRequestsLiveBody,
   CredentialRequestsLiveView,
   InboxLiveBody,
@@ -182,12 +186,21 @@ export interface AgentHandlers {
   onUnavailable(code: string, message: string): void;
 }
 
-/** A list view (INFRA-7334): the reader's own credential requests or Inbox. Dispatch answers it in
- *  a delivery view's frames, and the page resumes it as one, but its `seq` counts its own
- *  subscription's frames and it reads no change log. */
-export type LiveListView = CredentialRequestsLiveView | InboxLiveView;
+/** A list view (INFRA-7334): the agents roster, the reader's own credential requests or Inbox.
+ *  Dispatch answers it in a delivery view's frames, and the page resumes it as one, but its `seq`
+ *  counts its own subscription's frames and it reads no change log. */
+export type LiveListView = AgentsLiveView | CredentialRequestsLiveView | InboxLiveView;
 /** A list view's body. */
-export type LiveListBody = CredentialRequestsLiveBody | InboxLiveBody;
+export type LiveListBody = AgentsLiveBody | CredentialRequestsLiveBody | InboxLiveBody;
+
+/** The name the socket reports a list view under (`window.__dispatchLiveViews.listViews`): its
+ *  kind, and for an `agents` view its scope - `all`, or the states read's query it names - with
+ *  `seen` after it where it names that. */
+export function listViewName(view: LiveListView): string {
+  if (view.kind !== "agents") return view.kind;
+  const scope = "all" in view ? "all" : view.query;
+  return view.seen === true ? `agents ${scope} seen` : `agents ${scope}`;
+}
 
 /** A list view's side of its subscription: its kind's projection (`api/live-list-projection.ts`),
  *  which writes the read the view replaces. */
@@ -205,7 +218,7 @@ export interface LiveListHandlers {
 }
 
 /** What the socket reports of one list subscription for a browser check, numbers alone
- *  (`window.__dispatchLiveViews.listViews`, by the view's kind). */
+ *  (`window.__dispatchLiveViews.listViews`, by the view's kind and scope, `listViewName`). */
 export interface LiveListViewReport {
   /** The `seq` of the last frame it took; 0 before its snapshot. */
   readonly seq: number;
@@ -223,11 +236,16 @@ export interface LiveSocket {
   /** Subscribes `queryKey`'s query to the list `view`, replacing any subscription it held, and
    *  hands each frame of it to `handlers` once the body it leaves is written there. Resolves with
    *  the snapshot's body. A view Dispatch refused for a scope the credential lacks
-   *  (`OAUTH_SCOPE_REQUIRED`) is refused again at once, and nothing is sent. */
+   *  (`OAUTH_SCOPE_REQUIRED`) is refused again at once, and nothing is sent. Where `slot` names a
+   *  subscription of another key - a scoped `agents` view whose set changed (INFRA-7334,
+   *  decision 15) - the new one takes over its `seq`, its revisions and its body: it is sent with
+   *  that resume, the old one is unsubscribed after it, and each frame of the old one that comes
+   *  later is dropped; it resolves with the body the resume's delta leaves. */
   subscribeList(
     queryKey: QueryKey,
     view: LiveListView,
-    handlers: LiveListHandlers
+    handlers: LiveListHandlers,
+    slot?: string
   ): Promise<LiveListBody>;
   /** Subscribes the event feed; returns the unsubscribe. */
   subscribeEvents(handlers: EventsHandlers): () => void;
@@ -313,6 +331,12 @@ interface ListSubscription {
   asleep: boolean;
   /** Whether a process refused it (`INVALID_FRAME`) since Dispatch last took it. */
   refused: boolean;
+  /** The place of a scoped `agents` view among the page's chunks, which a subscription of the
+   *  chunk's next set takes over (`subscribeList`'s `slot`); undefined for every other view. */
+  readonly slot: string | undefined;
+  /** The body of the subscription it took over, which its resume's delta applies to before its
+   *  key holds a body of its own; undefined once that delta lands, or where it took none over. */
+  resumeBody: DeliveryLiveBody | undefined;
 }
 
 type Subscription =
@@ -382,6 +406,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   // The hashes of the reads the list subscriptions are projected into: a change of one is
   // reported (`reportListViews`).
   const projectedReads = new Set<string>();
+  // The list subscription of each slot (`subscribeList`), and those whose last observer left in
+  // this task: a subscription of the slot's next set takes one over before it is let go.
+  const slots = new Map<string, ListSubscription>();
+  const leaving = new Set<ListSubscription>();
 
   const update = (next: Partial<LiveSocketState>) => {
     current = { ...current, ...next };
@@ -474,23 +502,29 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
    *  subscription's key, then handed to its kind's projection. Dispatch took the subscription, so
    *  a run of refusals of it is over. A frame of a subscription the hidden tab let go was in
    *  flight when it did, and is dropped. It moves no change time (`noteChange`): a list view reads
-   *  no change log, and its `seq` counts its own frames. */
+   *  no change log, and its `seq` counts its own frames. The delta that answers the resume of a
+   *  subscription that took another over applies to the body it took, and is its first load's
+   *  answer. */
   const onListFrame = (sub: ListSubscription, frame: DeliveryLiveSnapshot | DeliveryLiveDelta) => {
     if (sub.asleep) return;
+    let body: DeliveryLiveBody | undefined;
     if (frame.type === "snapshot") {
       sub.revs = frame.revs;
-      queryClient.setQueryData(sub.queryKey, frame.body);
-      sub.pending?.resolve(frame.body);
-      sub.pending = null;
+      body = frame.body;
     } else {
       if (sub.revs === null) {
         console.error("live socket: a delta arrived before its subscription's snapshot", frame);
         return;
       }
-      queryClient.setQueryData<DeliveryLiveBody>(sub.queryKey, (data) =>
-        data === undefined ? data : applyDelta(data, frame)
-      );
+      const held = queryClient.getQueryData<DeliveryLiveBody>(sub.queryKey) ?? sub.resumeBody;
+      body = held === undefined ? undefined : applyDelta(held, frame);
       sub.revs = applyRevs(sub.revs, frame.revs);
+    }
+    sub.resumeBody = undefined;
+    if (body !== undefined) {
+      queryClient.setQueryData(sub.queryKey, body);
+      sub.pending?.resolve(body);
+      sub.pending = null;
     }
     sub.seq = frame.seq;
     sub.refused = false;
@@ -922,12 +956,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   reportAgentSubscriptions();
 
   /**
-   * Reports each list subscription on the same handle, as `listViews`, by its view's kind: the
-   * `seq` of its last frame, the rows its body holds and the rows of the read its kind projects that
-   * body into (`LiveListViewReport`). A browser check reads it to see that a page's existing read
-   * holds the view's rows. Numbers alone, written on each frame, whenever a list subscription is
-   * added or dropped, and whenever a read one is projected into changes; it says nothing of what
-   * any row holds.
+   * Reports each list subscription on the same handle, as `listViews`, by its view's kind and
+   * scope (`listViewName`): the `seq` of its last frame, the rows its body holds and the rows of
+   * the read its kind projects that body into (`LiveListViewReport`). A browser check reads it to
+   * see that a page's existing read holds the view's rows. Numbers alone, written on each frame,
+   * whenever a list subscription is added or dropped, and whenever a read one is projected into
+   * changes; it says nothing of what any row holds.
    */
   const reportListViews = () => {
     const views: Record<string, LiveListViewReport> = {};
@@ -937,7 +971,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       for (const revisions of Object.values(sub.revs?.items ?? {})) {
         rows += Object.keys(revisions ?? {}).length;
       }
-      views[sub.view.kind] = {
+      views[listViewName(sub.view)] = {
         seq: Number(sub.seq ?? 0),
         rows,
         projected: sub.handlers.projectedRows(),
@@ -985,7 +1019,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (subs.get(sub.id) !== sub) return;
     subs.delete(sub.id);
     if (sub.kind === "agent") reportAgentSubscriptions();
-    if (sub.kind === "list") listsChanged();
+    if (sub.kind === "list") {
+      leaving.delete(sub);
+      if (sub.slot !== undefined && slots.get(sub.slot) === sub) slots.delete(sub.slot);
+      listsChanged();
+    }
     if (sub.kind === "events") sub.cancelRetry?.();
     if ((sub.kind === "delivery" || sub.kind === "list") && byHash.get(sub.hash) === sub) {
       byHash.delete(sub.hash);
@@ -1015,6 +1053,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   const stopCache = cache.subscribe((event) => {
     if (event.type === "updated" && projectedReads.has(event.query.queryHash)) reportListViews();
+    if (event.type === "observerAdded") {
+      const sub = byHash.get(event.query.queryHash);
+      if (sub?.kind === "list") leaving.delete(sub);
+      return;
+    }
     if (event.type !== "observerRemoved" && event.type !== "removed") return;
     // gcTime 0 can collect the query a render built before its observer subscribes; subscribing
     // then builds a second query under the same hash, and the first still reports its own removal
@@ -1029,7 +1072,16 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (event.type === "observerRemoved" && event.query.getObserversCount() > 0) return;
     const sub = byHash.get(event.query.queryHash);
     if (sub === undefined) return;
-    remove(sub, true);
+    if (event.type === "observerRemoved" && sub.kind === "list") {
+      // Keep a list through a same-task observer hand-off. Its next observer can reuse the fresh
+      // query without fetching; a changed chunk can instead take its slot over with a resume.
+      leaving.add(sub);
+      queueMicrotask(() => {
+        if (leaving.delete(sub)) remove(sub, true);
+      });
+    } else {
+      remove(sub, true);
+    }
     // A first load nothing observes any more can never settle now: revert it, so the query goes
     // idle and is collected rather than held fetching.
     if (event.type === "observerRemoved" && event.query.state.fetchStatus !== "idle") {
@@ -1057,12 +1109,20 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       add(sub);
       return pending.promise;
     },
-    subscribeList(queryKey, view, handlers) {
+    subscribeList(queryKey, view, handlers, slot) {
       const scope = scopeRefused.get(hashKey([view]));
       if (scope !== undefined) return Promise.reject(refusal(scope));
       const hash = hashKey(queryKey);
       const previous = byHash.get(hash);
       if (previous !== undefined) remove(previous, true);
+      // The slot's subscription of the set before, whose rows this one resumes where it holds a
+      // body; one with none yet is only let go.
+      const from = slot === undefined ? undefined : slots.get(slot);
+      const resumeBody =
+        from === undefined
+          ? undefined
+          : (queryClient.getQueryData<DeliveryLiveBody>(from.queryKey) ?? from.resumeBody);
+      const resumes = from?.seq != null && from.revs !== null && resumeBody !== undefined;
       const pending = Promise.withResolvers<DeliveryLiveBody>();
       const sub: ListSubscription = {
         kind: "list",
@@ -1072,14 +1132,20 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         pending,
         queryKey,
         refused: false,
-        revs: null,
-        seq: null,
+        resumeBody: resumes ? resumeBody : undefined,
+        revs: resumes ? from.revs : null,
+        seq: resumes ? from.seq : null,
+        slot,
         view,
         // One the tab subscribes once it has let its list views go waits for the tab to show.
         asleep: listsAsleep,
       };
       byHash.set(hash, sub);
+      if (slot !== undefined) slots.set(slot, sub);
       add(sub);
+      // The old set's subscription goes after the new one is sent, and each of its later frames
+      // is dropped with it.
+      if (from !== undefined) remove(from, true);
       return pending.promise as Promise<LiveListBody>;
     },
     subscribeEvents(handlers) {
@@ -1123,6 +1189,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       reportAgentSubscriptions();
       if (heldLists) listsChanged();
       byHash.clear();
+      slots.clear();
+      leaving.clear();
       shutDown();
     },
   };

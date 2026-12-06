@@ -2,7 +2,7 @@ import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
@@ -439,14 +439,9 @@ export function useRefPicker({
     words: wordsToFind,
   });
   const readsParties = open && (door === "parties" || (door === "all" && query !== ""));
+  // The view of every session with its seen times, held while the picker reads parties: its
+  // snapshot answers the opening, and Dispatch keeps it current while it is held.
   const live = useAgentRows(readsParties);
-  const { refetch: refreshAgents } = live;
-  useEffect(() => {
-    // Refresh as the picker starts to read parties even if the cached list is fresh, but
-    // share a read already in flight. The shell's registry poller keeps the list fresh while
-    // the picker reads parties.
-    if (readsParties) void refreshAgents({ cancelRefetch: false });
-  }, [readsParties, refreshAgents]);
   const agentText = useAgentText();
   const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({

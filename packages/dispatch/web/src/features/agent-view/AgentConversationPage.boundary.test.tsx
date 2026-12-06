@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
@@ -92,7 +93,7 @@ function renderPage() {
 }
 
 test("a conversation the runtime cannot convert costs the thread, not the page around it", async () => {
-  spyOn(api, "listAgents").mockResolvedValue([agent]);
+  serveRegistry([agent]);
   spyOn(api, "listAgentMessages").mockResolvedValue([]);
   spyOn(api, "getMyAgentState").mockResolvedValue({});
   // The tab's socket never opens: this test is about rendering, and a session's answer is not

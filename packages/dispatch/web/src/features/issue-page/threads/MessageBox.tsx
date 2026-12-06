@@ -83,8 +83,8 @@ function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow 
  * (`deliveryModesOf`), the box says before the send that a send to it records a failed attempt,
  * as `plainDelivery`'s contract and a message box on `main` (`MentionComposer`) say (R10), and
  * the send goes as it would without the warning. The box names its target in the page's registry
- * read and sends no read of its own (R15): the shell's poller reads it with the page's other
- * names, and New thread's chooser reads the full list while it is open. Only a current read says
+ * and holds no view of its own (R15): the shell holds the scoped view of it with the page's other
+ * names, and New thread's chooser holds the view of every session while it is open. Only a current read says
  * a party takes no message: a registry not read, a failed read and a role no listed session holds
  * say nothing of the modes a party takes.
  */

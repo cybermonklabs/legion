@@ -33,9 +33,9 @@ interface Party {
  * does. Each is drawn by its name and its detail, both values of the registry, and a live party,
  * after them, by when its session was last seen, the line the `@` picker draws there
  * (`DetailAndSeen`). A field above them filters them by the name and the detail. It reads what the
- * picker reads for its parties and nothing else (R15): the full agent list (`useAgentRows`, a
- * reader of every session, kept fresh by the shell's poller while New thread is open, which
- * then polls no states read) and the issue's collaborators. Both go out as New thread opens, not
+ * picker reads for its parties and nothing else (R15): the full agent list (`useAgentRows`, the
+ * view of every session with its seen times, held while New thread is open) and the issue's
+ * collaborators. Both go out as New thread opens, not
  * before, and the chooser draws its parties once both have answered, so it never lists the live
  * ones alone.
  *

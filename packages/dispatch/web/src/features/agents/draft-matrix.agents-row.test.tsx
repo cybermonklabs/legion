@@ -86,6 +86,7 @@ import {
 import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
@@ -235,7 +236,7 @@ async function openAgents(): Promise<Page> {
   const views = serveListViews();
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    answerRegistry([planner]).listAgents,
     messages,
     spyOn(api, "listIssues").mockResolvedValue([coreIssue]),
     spyOn(api, "listProjects").mockResolvedValue([]),

@@ -7,6 +7,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
@@ -44,7 +45,7 @@ function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRo
 }
 
 function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const listAgents = answerRegistry([plannerAgent()]).listAgents;
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     // The issue has a person on it, whom the picker's People rows are read from.

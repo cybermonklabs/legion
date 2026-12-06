@@ -21,7 +21,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { installFakeLiveSockets, serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -3794,11 +3794,17 @@ test("a handoff is drawn open with its fields and each proof entry, and a press 
 test("a handoff's opened fields are not read again when every read of the page is, and stay drawn", async () => {
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue(bodiesOf("Second pass"));
+  // The history names agents, whose state rows come from a roster view: served here, so the
+  // invalidation of every read, which reads that view again too, answers.
+  const views = serveListViews();
   let unmount: (() => void) | undefined;
 
   try {
     const drawn = await drawHandoffs(near);
-    unmount = drawn.unmount;
+    unmount = () => {
+      drawn.unmount();
+      liveSocketFor(drawn.queryClient).close();
+    };
     await screen.findByText("Second pass");
 
     bodies.mockRejectedValue(new Error("the bodies are down"));
@@ -3824,6 +3830,7 @@ test("a handoff's opened fields are not read again when every read of the page i
     ).not.toBeNull();
   } finally {
     unmount?.();
+    views.restore();
     near.restore();
     bodies.mockRestore();
   }

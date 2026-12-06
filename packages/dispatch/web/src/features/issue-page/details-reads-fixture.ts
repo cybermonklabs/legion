@@ -1,5 +1,6 @@
 import { type Mock, spyOn } from "bun:test";
 
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 
 /** Pinned's reads of the issue's questions, comments and messages (`emptyDetailsReads`), which a
@@ -27,10 +28,10 @@ export interface DetailsReads {
  * every read back with `restore`.
  */
 export function emptyDetailsReads(): DetailsReads {
+  serveListViews();
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     // Details' People rows count the issue's subscribed agents on every load (`details-more.tsx`).

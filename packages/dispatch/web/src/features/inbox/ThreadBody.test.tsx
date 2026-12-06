@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
@@ -68,10 +68,8 @@ function spy<K extends keyof typeof api>(name: K, value: unknown): void {
 /** The listener lists `agents`, as both registry reads answer it: the states of the sessions a
  *  card names, and the full list. */
 function listed(agents: Agent[]): void {
-  restores.push(
-    spyOn(api, "listAgents").mockResolvedValue(agents),
-    spyOn(api, "listAgentStates").mockImplementation(statesOf(agents))
-  );
+  const registry = answerRegistry(agents);
+  restores.push(registry.listAgents, registry.listAgentStates);
 }
 
 const session: Agent = {

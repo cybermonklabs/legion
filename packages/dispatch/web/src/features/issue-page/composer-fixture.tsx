@@ -17,7 +17,7 @@ import {
 import { api } from "../../api/client";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
-import { namesValues } from "../refs/agent-registry";
+import { AgentRegistryViews, namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
@@ -358,6 +358,7 @@ export function drawBoxPage(
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         <KeymapProvider>
           <MarginProvider>
             <NoTooltips>

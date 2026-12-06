@@ -13,7 +13,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates, answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -372,10 +372,7 @@ test("an Agent thread is read by reply id, and moves no session read mark", asyn
   const state = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
   const threadMark = answerThreadReads().mockResolvedValue(undefined);
   // The listener lists the session, as both registry reads answer it.
-  restores.push(
-    spyOn(api, "listAgents").mockResolvedValue([session]),
-    spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
-  );
+  restores.push(answerRegistry([session]).listAgents, answerRegistry([session]).listAgentStates);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),

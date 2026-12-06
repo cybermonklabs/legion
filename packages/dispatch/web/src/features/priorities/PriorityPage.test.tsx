@@ -10,6 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   answerPriorityPatches,
   namesStored,
@@ -163,7 +164,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     )
   );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   // A reader who may not write a priority is any principal that is not a person
   // (`useIsHuman`): the contract types only the person's answer, so the other is cast.
   const whoami = writer

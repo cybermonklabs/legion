@@ -2,7 +2,7 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAgentText } from "../refs/AgentName";
-import { registeredAgent, useAgentRows } from "../refs/agent-registry";
+import { registeredAgent, useAgentStateRows } from "../refs/agent-registry";
 
 interface AgentRecipientListProps {
   readonly disabled?: boolean;
@@ -14,8 +14,10 @@ interface AgentRecipientListProps {
 
 /**
  * The searchable list of agent sessions to send to, drawn first by the Inbox's `ComposeDialog`.
- * It reads the live registry and keeps a picked session in the list under its last title if the
- * registry stops listing it, so the reader can still see and change that pick.
+ * It reads the view of every session, by title alone, which Dispatch keeps current while the list
+ * is mounted, so an opened list shows the sessions as they are now. It keeps a picked session in
+ * the list under its last title if the registry stops listing it, so the reader can still see and
+ * change that pick.
  */
 export function AgentRecipientList({
   disabled,
@@ -24,7 +26,7 @@ export function AgentRecipientList({
   selected,
   triggerClassName,
 }: AgentRecipientListProps): ReactNode {
-  const { agents, isError, isPending, refetch } = useAgentRows();
+  const { agents, isError, isPending } = useAgentStateRows();
   const text = useAgentText();
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
@@ -50,12 +52,7 @@ export function AgentRecipientList({
       error={isError ? "Could not load agents." : null}
       label={label}
       onChange={onChange}
-      onOpenChange={(next) => {
-        setOpen(next);
-        // The list reads the registry again as it opens, inside the shell poller's 15 s,
-        // so a session started or ended since the last poll is listed as it is now.
-        if (next) void refetch();
-      }}
+      onOpenChange={setOpen}
       open={open}
       optionLabel={(sessionId) => text.sessionText(sessionId, titles.get(sessionId))}
       options={options}

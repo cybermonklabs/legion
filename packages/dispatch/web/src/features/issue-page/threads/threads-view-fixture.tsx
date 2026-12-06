@@ -15,6 +15,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { serveListViews } from "../../../__tests__/live-socket-harness";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
@@ -150,10 +151,8 @@ export function drawThreads(
     published,
   }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
 ): DrawnThreads {
-  const spies = [
-    spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-  ];
+  serveListViews();
+  const spies = [spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never)];
   const held: Held = {};
   const view = render(
     <MemoryRouter initialEntries={[path]}>

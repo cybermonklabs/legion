@@ -48,7 +48,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerRegistry } from "../../__tests__/registry-states";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -66,6 +66,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
@@ -273,14 +274,22 @@ function renderPage(
   links = false,
   events = false
 ): RenderResult {
-  return render(
+  const rendered = render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
+        <AgentRegistryViews />
         {events ? <EventFeed /> : null}
         <ConversationFixture links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  // The roster now shares this socket. Open it for its list snapshots; each row still decides
+  // when the agent stream answers and what it publishes.
+  act(() => {
+    const socket = sockets.latest();
+    if (socket.readyState === 0) socket.open();
+  });
+  return rendered;
 }
 
 /** The id of session `session`'s live view subscription, as the page last sent it on `socket`. */
@@ -360,7 +369,6 @@ function renderLiveView({
   let socket: FakeLiveSocket | undefined;
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
-    act(() => socket?.open());
     answer(socket, replay ?? [], SESSION, responding ?? true);
   }
   return Object.assign(queryClient, {
@@ -831,7 +839,7 @@ describe("Stop", () => {
     act(() => first.restart());
     await waitFor(() => expect(sockets.latest()).not.toBe(first));
     const second = sockets.latest();
-    act(() => second.open());
+    await act(async () => second.open());
     answer(second, [{ ...IDLE_TURN, seq: 1 }]);
     expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn has ended.");
   });
@@ -933,7 +941,7 @@ describe("Stop", () => {
     act(() => first.restart());
     await waitFor(() => expect(sockets.latest()).not.toBe(first));
     const second = sockets.latest();
-    act(() => second.open());
+    await act(async () => second.open());
     answer(second, [IDLE_TURN, RUNNING_TURN]);
     noStopButton();
     expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
@@ -979,7 +987,6 @@ describe("Stop", () => {
       messages: [],
       putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     });
-    act(() => sockets.latest().open());
     view.frame({
       kind: "turn",
       running: true,
@@ -992,16 +999,9 @@ describe("Stop", () => {
   });
 });
 
-/** The agent registry's next read, as the shell's poller makes it every 15 s: the states of the
- *  sessions the page draws, of the live sessions `agents` lists, or the Error it fails with. */
-async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {
-  answerRegistry(agents, {
-    listAgentStates: api.listAgentStates as Mock<typeof api.listAgentStates>,
-    listAgents: api.listAgents as Mock<typeof api.listAgents>,
-  });
-  await act(async () => {
-    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
-  });
+/** Dispatch's next roster frame: either new rows or the listener's reason for keeping them. */
+async function nextRegistryFrame(agents: Agent[] | Error): Promise<void> {
+  await serveRegistry(agents).agents.send();
 }
 
 /** In-app links to SESSION and OTHER: following one keeps the live view's route mounted and
@@ -1274,7 +1274,6 @@ test("the first replay keeps the same user turn that Dispatch already drew", asy
   expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
 
   const socket = sockets.latest();
-  act(() => socket.open());
   // The terminal frame sorts after the stored timestamp but before the matching replay frame.
   // This order would be wrong if the replay left only the original stored copy.
   answer(socket, [userFrame(1, at, terminal), userFrame(2, at + 1_000, body, "m1")]);
@@ -2316,7 +2315,6 @@ test.each(["already held", "restored after mount"] as const)(
     ).toBeTruthy();
 
     const socket = sockets.latest();
-    act(() => socket.open());
     answer(socket, []);
     const at = Date.parse("2026-09-27T21:17:00Z");
     answer(socket, [userFrame(1, at, "Last turn in the replay")]);
@@ -2502,7 +2500,6 @@ test.each([
   }
   renderPage(client, SESSION);
   const socket = sockets.latest();
-  act(() => socket.open());
   const sub = agentSubscription(socket);
   const frame = (data: AgentStreamFrame) =>
     act(() => socket.receive({ data, event: "frame", sub, type: "agent" }));
@@ -3157,7 +3154,6 @@ test("the live view connects, goes live on the session's answer, and reconnects 
 
   // An open socket is not yet an answer: the view goes live on its first frame.
   const first = sockets.latest();
-  act(() => first.open());
   expect(first.subscribed("agent").view).toEqual({ kind: "agent", session_id: SESSION });
   expect(connectionStatus()).toEqual(["Connecting to the session"]);
   answer(first, [assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Before the restart.")]);
@@ -3169,7 +3165,7 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   expect(connectionStatus()).toEqual(["Reconnecting"]);
   await waitFor(() => expect(sockets.latest()).not.toBe(first));
   const second = sockets.latest();
-  act(() => second.open());
+  await act(async () => second.open());
   expect(connectionStatus()).toEqual(["Live"]);
   expect(agentSubscription(second)).toBe(agentSubscription(first));
 });
@@ -3194,7 +3190,7 @@ test("a rotation rebuilds from the replay and keeps status live", async () => {
   expect(sockets.sockets).toHaveLength(2);
   expect(connectionStatus()).toEqual(["Live"]);
   const second = sockets.latest();
-  act(() => second.open());
+  await act(async () => second.open());
   expect(agentSubscription(second)).toBe(agentSubscription(first));
   expect(connectionStatus()).toEqual(["Live"]);
 
@@ -3223,7 +3219,6 @@ test("a missing-scope refusal shows the view unavailable", async () => {
     since: () => null,
   });
   const first = sockets.latest();
-  act(() => first.open());
   act(() =>
     first.receive(
       errorFrame(
@@ -3242,8 +3237,13 @@ test("a missing-scope refusal shows the view unavailable", async () => {
   expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
   await waitFor(() => expect(sockets.latest()).not.toBe(first));
   const second = sockets.latest();
-  act(() => second.open());
-  expect(second.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
+  await act(async () => second.open());
+  expect(
+    second
+      .subscribes()
+      .filter((frame) => frame.view.kind !== "agents")
+      .map((frame) => frame.view.kind)
+  ).toEqual(["events"]);
   expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
   expect(screen.getByTestId("agent-stream-unavailable")).toBeTruthy();
 });
@@ -3263,8 +3263,12 @@ test("two agent views share the tab's socket", async () => {
   const reviewer = renderPage(queryClient, REVIEWER);
   expect(sockets.sockets).toHaveLength(1);
   const socket = sockets.latest();
-  act(() => socket.open());
-  expect(socket.subscribes().map((frame) => frame.view)).toEqual([
+  expect(
+    socket
+      .subscribes()
+      .filter((frame) => frame.view.kind === "agent")
+      .map((frame) => frame.view)
+  ).toEqual([
     { kind: "agent", session_id: SESSION },
     { kind: "agent", session_id: REVIEWER },
   ]);
@@ -3282,7 +3286,13 @@ test("two agent views share the tab's socket", async () => {
 
   const plannerSub = agentSubscription(socket, SESSION);
   planner.unmount();
-  expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: plannerSub }]);
+  expect(
+    socket
+      .unsubscribes()
+      .filter(({ sub }) =>
+        socket.subscribes().some((frame) => frame.sub === sub && frame.view.kind === "agent")
+      )
+  ).toEqual([{ type: "unsubscribe", sub: plannerSub }]);
   await Promise.resolve();
   expect(socket.closedWith).toBeUndefined();
   act(() =>
@@ -3846,7 +3856,7 @@ test("a session the relay says is silent keeps the relay's text in its empty tra
   expect(screen.queryByText(NOTHING_YET_TEXT)).not.toBeInTheDocument();
 
   await waitFor(() => expect(sockets.latest()).not.toBe(first));
-  act(() => sockets.latest().open());
+  await act(async () => sockets.latest().open());
   expect(connectionStatus()).toEqual(["Not answering"]);
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOT_ANSWERING_EMPTY_TEXT);
 });
@@ -3869,7 +3879,7 @@ test("a session the relay says is silent keeps the line above Dispatch's message
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
 
   await waitFor(() => expect(sockets.latest()).not.toBe(first));
-  act(() => sockets.latest().open());
+  await act(async () => sockets.latest().open());
   expect(connectionStatus()).toEqual(["Not answering"]);
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(NOT_ANSWERING_NOTICE);
 });
@@ -3896,7 +3906,7 @@ test("a session answering the live view shows no not-answering line and reads li
 // streamed says what the list says, until a read lists it live again.
 test("a listed session the registry next holds as unresponsive is named so in the header until it is live again", async () => {
   const at = Date.parse("2026-09-27T21:16:16Z");
-  const view = renderLiveView({
+  renderLiveView({
     agentState: {},
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
@@ -3908,7 +3918,7 @@ test("a listed session the registry next holds as unresponsive is named so in th
   expect(screen.queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
 
-  await nextRegistryRead(view, [{ ...agent, state: "unresponsive" }]);
+  await nextRegistryFrame([{ ...agent, state: "unresponsive" }]);
   await screen.findByTestId("agent-unresponsive");
   expect(connectionStatus()).toEqual([]);
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(MISSED_HEARTBEATS_TEXT);
@@ -3916,7 +3926,7 @@ test("a listed session the registry next holds as unresponsive is named so in th
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
   expect(screen.getByText("Planning the change.")).toBeTruthy();
 
-  await nextRegistryRead(view, [agent]);
+  await nextRegistryFrame([agent]);
   await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
   expect(screen.queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
@@ -3937,7 +3947,7 @@ test("a session the registry holds as unresponsive shows the turns it still stre
   await screen.findByTestId("agent-footer-machine");
   const thread = screen.getByTestId("agent-thread");
   await within(thread).findByText("Planning the change.");
-  await nextRegistryRead(view, [{ ...agent, state: "unresponsive" }]);
+  await nextRegistryFrame([{ ...agent, state: "unresponsive" }]);
   await screen.findByTestId("agent-unresponsive");
   expect(connectionStatus()).toEqual([]);
 
@@ -3956,7 +3966,7 @@ test("a session the registry holds as unresponsive shows the turns it still stre
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(MISSED_HEARTBEATS_TEXT);
 
   await waitFor(() => expect(sockets.latest()).not.toBe(first));
-  act(() => sockets.latest().open());
+  await act(async () => sockets.latest().open());
   expect(connectionStatus()).toEqual([]);
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(MISSED_HEARTBEATS_TEXT);
 });
@@ -3976,7 +3986,7 @@ test("a listed session the registry next leaves out reads not in the session lis
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
   expect(connectionStatus()).toEqual(["Live"]);
 
-  await nextRegistryRead(view, []);
+  await nextRegistryFrame([]);
   await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
   expect(screen.getByTitle(LEFT_LIST_WORDS)).toBeTruthy();
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(LEFT_LIST_TEXT);
@@ -3990,7 +4000,7 @@ test("a listed session the registry next leaves out reads not in the session lis
   expect(screen.queryByText(NOT_ANSWERING_NOTICE)).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
 
-  await nextRegistryRead(view, [agent]);
+  await nextRegistryFrame([agent]);
   await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
 });
@@ -4019,19 +4029,18 @@ test("a session the registry never listed whose relay answers reads live", async
 // session unresponsive, a refilling read drew "Live" beside "Unresponsive · seen just now", and the
 // line went; after the session left the list, an unreachable read drew "Live" and no line.
 test("a failed read of the registry list leaves its last word standing: no Live beside Unresponsive, and the line stays", async () => {
-  const view = renderLiveView({
+  renderLiveView({
     agentState: {},
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
-  await nextRegistryRead(view, [{ ...agent, state: "unresponsive" }]);
+  await nextRegistryFrame([{ ...agent, state: "unresponsive" }]);
   await screen.findByTestId("agent-unresponsive");
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(MISSED_HEARTBEATS_TEXT);
 
-  await nextRegistryRead(
-    view,
+  await nextRegistryFrame(
     new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING })
   );
   await screen.findByTestId("agent-list-refilling");
@@ -4039,10 +4048,9 @@ test("a failed read of the registry list leaves its last word standing: no Live 
   expect(connectionStatus()).toEqual([]);
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(MISSED_HEARTBEATS_TEXT);
 
-  await nextRegistryRead(view, []);
+  await nextRegistryFrame([]);
   await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
-  await nextRegistryRead(
-    view,
+  await nextRegistryFrame(
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" })
   );
   await screen.findByTestId("agent-list-unreachable");
@@ -4077,7 +4085,7 @@ const LIST_SILENCES: readonly {
 // session the view saw listed can leave the list, so the first read holds it.
 for (const { list, note, sentence, word } of LIST_SILENCES) {
   test(`a session the relay says is silent and the registry ${word}: both words above Dispatch's messages, the relay's first`, async () => {
-    const view = renderLiveView({
+    renderLiveView({
       agentState: {},
       messages: conversation,
       putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
@@ -4087,7 +4095,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     await within(screen.getByTestId("agent-thread")).findByText("Where is the dashboard?");
     expect(screen.getByTestId("agent-silence-line").textContent).toBe(NOT_ANSWERING_NOTICE);
 
-    await nextRegistryRead(view, list);
+    await nextRegistryFrame(list);
     await waitFor(() =>
       expect(screen.getByTestId("agent-silence-line").textContent).toBe(
         `${NOT_ANSWERING_NOTICE} ${sentence}`
@@ -4103,7 +4111,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
   });
 
   test(`a session the relay says is silent and the registry ${word}: both words in its empty transcript, the relay's first`, async () => {
-    const view = renderLiveView({
+    renderLiveView({
       agentState: {},
       messages: [],
       putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
@@ -4112,7 +4120,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     await screen.findByTestId("agent-footer-machine");
     expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOT_ANSWERING_EMPTY_TEXT);
 
-    await nextRegistryRead(view, list);
+    await nextRegistryFrame(list);
     await waitFor(() =>
       expect(screen.getByTestId("agent-thread-empty").textContent).toBe(
         `${NOT_ANSWERING_EMPTY_TEXT} ${sentence}`
@@ -5255,7 +5263,7 @@ test("a rebuild from a replay that cleared the window after its reading draws no
   const first = sockets.latest();
   act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const second = sockets.latest();
-  act(() => second.open());
+  await act(async () => second.open());
   answer(second, [
     assistantFrame(1, at, "Before the rotation."),
     contextFrame(2, 8_192, 32_768),

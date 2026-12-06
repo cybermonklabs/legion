@@ -1,10 +1,10 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import type { ReplyBlock } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { api } from "../../api/client";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
@@ -119,7 +119,7 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
 // client already holds (`agentNames="cache"`), which sends no agents read.
 test("a quote of a session's post names its author from the cache and reads no registry, where the caller asks", async () => {
   const session = { id: "planner-session", kind: "session" } as const;
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const { listAgentStates, views } = answerRegistry([]);
   const draw = (agentNames?: "cache") =>
     render(
       <MemoryRouter>
@@ -136,11 +136,11 @@ test("a quote of a session's post names its author from the cache and reads no r
     const cached = draw("cache");
     await waitFor(() => expect(cached.container.textContent).toContain("Alpha."));
     expect(listAgentStates, "the cached quote read the agents registry").not.toHaveBeenCalled();
+    expect(views.agents.subscribes()).toHaveLength(0);
     cached.unmount();
     const live = draw();
-    await waitFor(() =>
-      expect(listAgentStates, "the live quote read no registry").toHaveBeenCalled()
-    );
+    await waitFor(() => expect(views.agents.subscribes()).toHaveLength(1));
+    expect(listAgentStates).not.toHaveBeenCalled();
     live.unmount();
   } finally {
     listAgentStates.mockRestore();

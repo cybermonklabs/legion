@@ -4,7 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
@@ -133,9 +133,9 @@ test("ActivityTab names a session author by its registered title", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([
     message(1, { id: "e2e-long-title-session", kind: "session" }),
   ]);
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([runningAgent({ session_id: "e2e-long-title-session", title: "Reviewing PR #1478" })])
-  );
+  const listAgentStates = answerRegistry([
+    runningAgent({ session_id: "e2e-long-title-session", title: "Reviewing PR #1478" }),
+  ]).listAgentStates;
   const view = renderTab({});
 
   try {

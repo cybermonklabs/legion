@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
@@ -58,7 +59,7 @@ beforeEach(() => {
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
   });
-  listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  listAgents = answerRegistry([planner]).listAgents;
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components, and
   // everyone who has signed in.
@@ -212,16 +213,15 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
   }
 });
 
-// The picker must read again when it opens, even if the last registry poll is still fresh.
-test("opening the ask's @ picker reads the registry again, so a session started since the last poll is offered", async () => {
+// A picker opening takes a live snapshot even when its projected read already has cached rows.
+test("opening the ask's @ picker offers a newly started session from its snapshot without a route read", async () => {
   const builder: Agent = { ...planner, session_id: "B", title: "Builder" };
-  listAgents.mockResolvedValue([planner, builder]);
+  const views = serveRegistry([planner, builder]);
   const input = ask();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  // What the last poll left: the registry as it was before Builder started. It is inside the
-  // query's `staleTime`, so nothing but the picker's own read goes looking for a newer one.
+  // Cached rows from before Builder started must not replace the opening snapshot.
   queryClient.setQueryData(["agents"], [planner]);
   const view = render(
     <MemoryRouter>
@@ -238,7 +238,14 @@ test("opening the ask's @ picker reads the registry again, so a session started 
     await user.click(field);
     await user.paste("Ask @");
     await view.findByRole("option", { name: /^Planner\b/ });
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        views.agents
+          .subscribes()
+          .some(({ view }) => view.kind === "agents" && "all" in view && view.seen === true)
+      ).toBe(true)
+    );
+    expect(listAgents).not.toHaveBeenCalled();
     await view.findByRole("option", { name: /^Builder\b/ });
   } finally {
     view.unmount();

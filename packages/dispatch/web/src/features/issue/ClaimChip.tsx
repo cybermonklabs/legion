@@ -116,7 +116,7 @@ export function claimIsTakeable(
  * drawn as unresponsive, since it has not ended and may yet come back. Without a `liveness` - a
  * List row, a Board card, whose rows carry no such read - the state and the heartbeat are the
  * registry's and the takeable moment is that heartbeat plus the shared grace, the same sum the
- * server uses. The judgement is remade on each render, so it follows the registry poll and the
+ * server uses. The judgement is remade on each render, so it follows the registry's view and the
  * issue read rather than a timer of the chip's own.
  *
  * Its groups, in this order: Holder ("Claimed by" and the holder) and Since (the age, then what

@@ -9,7 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
-import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
+import { seedChunk, serveRegistry } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -69,7 +69,7 @@ function renderEditor(
     namesValues({ sessions: listed.map((agent) => agent.session_id) }),
     listed
   );
-  answerStatesRequests(listed);
+  serveRegistry([...listed]);
   const editor = (shown: readonly DeliverySessionGroup[]) => {
     const drawn = (
       <SessionGroupsEditor

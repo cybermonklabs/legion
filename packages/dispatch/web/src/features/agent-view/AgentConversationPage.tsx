@@ -35,7 +35,7 @@ import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentStates } from "../refs/agent-registry";
+import { useAgentSeen } from "../refs/agent-registry";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -102,8 +102,8 @@ const STATUS: Record<Presence, PresenceView> = {
   ),
 };
 
-/** What the registry says of the session: the word of the last read of its state row, which
- *  `useAgentStates` keeps in `agents` through a failed read. `unresponsive`: the list holds the
+/** What the registry says of the session: the word of the last answer of its row, which
+ *  `useAgentSeen` keeps in `agents` through a failed one. `unresponsive`: the list holds the
  *  session as missing its heartbeats. `gone`: the list no longer holds the session, which this
  *  view has seen it hold - it left the registry. A failed read - the list refilling, the listener
  *  down - brings no list, so it neither ends a fact nor starts one: only a later read that returns
@@ -186,7 +186,7 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
  * What the transcript says of the session's silence, each source in its own words, or undefined
  * while neither says the session is silent. The relay and the registry each see a session fall
  * silent in their own time - the relay when nobody answers its control subject (`relaySilent`),
- * the registry on its poll (`listFact`) - so either is enough, and a session that stops while its
+ * the registry as its view's next frame lands (`listFact`) - so either is enough, and a session that stops while its
  * view is open reads as silent once the first of them notices. Where both hold, the texts name
  * each, the relay's reason first, since it is the one that says nothing streams, and then the
  * registry's sentence: each source's words are its own, so neither is folded into the other's
@@ -261,9 +261,9 @@ export function AgentConversationPage({
    *  the address that opened it. */
   sessionId: string;
 }): ReactNode {
-  // The session's own state row: its state, its capabilities, its host and directory, and, for an
-  // unresponsive session alone, when it was last seen, which the unresponsive note draws.
-  const { agents, current, isPending, refilling } = useAgentStates({ sessions: [sessionId] });
+  // The session's own row, from a scoped view of it with `seen`: its state, its capabilities, its
+  // host and directory, and when it was last seen, which the unresponsive note draws.
+  const { agents, complete, current, isPending, refilling } = useAgentSeen(sessionId);
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen
   // listed can leave the list. `agents` holds only rows a read returned, kept through a failed
@@ -293,12 +293,14 @@ export function AgentConversationPage({
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
   // the header's `AgentUnresponsiveNote`, which reads the same kept rows: the header never reads
-  // Live beside that note. The header's presence reads it over a connection that stands; the
-  // empty slot and the line read it, after the relay's word, whatever the socket does.
+  // Live beside that note. A list whose view withheld a session (`complete` false) says nothing of
+  // its absence: the session may be the one withheld. The header's presence reads it over a
+  // connection that stands; the empty slot and the line read it, after the relay's word, whatever
+  // the socket does.
   const listFact: ListFact | undefined =
     agent?.state === "unresponsive"
       ? "unresponsive"
-      : agent === undefined && seenListed === sessionId
+      : agent === undefined && seenListed === sessionId && complete
         ? "gone"
         : undefined;
   const shown = livePresence(status, listFact);
@@ -310,7 +312,7 @@ export function AgentConversationPage({
   // one with a newer plugin to install - it may have been started without its plugin, or have
   // ended - so the relay's texts name what may be true of the session rather than telling their
   // reader to upgrade, and the list's texts say only what the list shows. The relay keeps asking
-  // and the registry is read again on its poll, so a session that answers again turns this
+  // and the registry's view sends what changes, so a session that answers again turns this
   // around without a reload, and the wording stays neutral until either says it is silent. A
   // resumed session answers with the conversation since its process started, so the empty
   // slot's text is also what a reader sees until such a session takes its next turn.

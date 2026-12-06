@@ -272,6 +272,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-artifacts": "a session's files and their names",
   "agent-states":
     "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
+  "agent-states all": "every session's state row, projected from its roster view: no post",
+  "agent-states seen": "one session's roster row and seen metadata for its conversation page",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
@@ -311,6 +313,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-daemon": "a project's Legion daemon setting",
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
+  "live agents":
+    "roster state rows and seen maps: titles, places, capabilities and counts, no post",
   "live credential_requests":
     "the credential requests' view's body: the requests waiting on the reader, as `credential-pending` holds them",
   "machine-logins": "the reader's machine logins",

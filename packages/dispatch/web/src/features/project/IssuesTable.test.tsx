@@ -12,7 +12,7 @@ import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -29,6 +29,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../ho
 import { newSendKey } from "../../lib/send-key";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -173,11 +174,8 @@ function table(
     );
   });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  // The registry's states read of the claim holders the List names, over the sessions `agents`
-  // lists once it answers.
-  const registry = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) =>
-    statesOf(await (agents ?? []))(sessions, roles)
-  );
+  // The scoped views of the claim holders wait for the listener answer, when held.
+  const registry = answerRegistry(agents ?? []).listAgentStates;
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     login: "alice",
@@ -199,6 +197,7 @@ function table(
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         <KeymapProvider>
           <Route />
           {inMain ? (
@@ -2772,16 +2771,15 @@ test("with the agent registry refused, the header filters draw every count it do
 // of them away. The rows are the same while that read is out - every claim counts as held until a
 // read answers - so nothing the counts stand on has changed, and the page goes on saying it could
 // not check which claims have lapsed.
-test("a later read of a refused agent list keeps the counts it does not decide, and the notice", async () => {
+test("a held next roster answer keeps a refused view's counts and notice", async () => {
   const user = userEvent.setup();
   const refused = Promise.reject(new Error("agent list refused"));
   refused.catch(() => undefined);
-  const held = Promise.withResolvers<Agent[]>();
   const running: IssueSummary["claim"] = {
     actor: { kind: "session", id: "session-running", origin: { session_title: "Running holder" } },
     at: "2026-09-10T00:00:00Z",
   };
-  const { client, registry } = table(
+  const { registry } = table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
       issue("CORE-2", { assignee: "bob", priority: 2 }),
@@ -2793,23 +2791,15 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await screen.findByTestId("unclaimed-unchecked");
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
-  // The shell's next poll of the list: its read is out while the filters are read again.
-  registry.mockImplementation(async (sessions, roles) =>
-    statesOf(await held.promise)(sessions, roles)
-  );
-  await act(async () => {
-    void client.refetchQueries({ queryKey: ["agent-states"] });
-    await Promise.resolve();
-  });
-  expect(registry).toHaveBeenCalledTimes(2);
+  // The next roster answer waits; opening filters must not read a route around the held view.
+  const views = serveRegistry([]);
+  views.agents.hold();
+  await views.agents.send();
+  expect(registry).not.toHaveBeenCalled();
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   expect(screen.getByTestId("unclaimed-unchecked")).toBeTruthy();
-  // The held read lands before the row ends, so what it draws is this row's own.
-  await act(async () => {
-    held.resolve([]);
-    await held.promise;
-  });
+  await views.agents.release();
 });
 
 // With Nobody or lapsed picked and the registry's read of the claim holders still pending, the

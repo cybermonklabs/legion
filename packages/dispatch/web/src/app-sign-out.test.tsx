@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { answerRegistry } from "./__tests__/registry-states";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
@@ -358,7 +359,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
   const user = userEvent.setup();
   let signedIn = true;
   const agentReads = [
-    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    answerRegistry([planner]).listAgents,
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
@@ -418,7 +419,7 @@ test("a composer's typed text is not shown to another person signed in from anot
   const user = userEvent.setup();
   let login = "alice";
   const agentReads = [
-    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    answerRegistry([planner]).listAgents,
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];

@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
-import { statesOf } from "../../__tests__/registry-states";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -114,7 +114,7 @@ function renderRail({
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     // The rail names each pinned agent through `AgentName`, which reads its state row.
-    spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
+    answerRegistry(listed).listAgentStates,
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
   );
   // Dispatch answers a state write with the session's whole state, `pinned_at` gone once the
