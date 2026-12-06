@@ -18,7 +18,9 @@
 #              case at a time. CI's test step queues the sweep as four such slices beside the
 #              other groups: as one harness of two clocks, this harness used 1,790 s of CPU, most
 #              of it the sweep's, and held the test job for 29 of its 30 minutes (run
-#              47600684306), where four slices of one clock each spread it over the pool's slots.
+#              47600684306); as seven entries the job took 22.5 minutes (run 47621621646), where
+#              the script group, queued after the slices, waited 530 s for a slot. So the step
+#              queues script first: it is the one group that runs its rows one after another.
 #   workflows  the inventory of the seven waiting jobs and the rows that run their workflow steps
 #              (S4 (2)-(5), the guard half of S30, the --tools half of S35, S43, S45, and the
 #              producers file); with job ids, those jobs' cases alone.
