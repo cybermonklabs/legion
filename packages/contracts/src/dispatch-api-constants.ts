@@ -309,6 +309,14 @@ export function signInScopes(row: {
 /** How many rows one `state=dismissed` page answers, and how many `?cursor=` reads again. */
 export const INBOX_DISMISSED_PAGE = 200;
 
+/** How many rows one band of the Inbox draws at once, and how many more each **Show more** adds:
+ *  a band of a thousand threads is a scroll nobody asked for, and the rows behind the first page
+ *  are one press away. The dashboard draws each band by it, and `GET /api/v1/landing` picks the
+ *  row the Inbox opens among the rows each band draws by it, generated into Go as
+ *  `contracts.InboxGroupPage`, so the row the landing prepares is the row the reading column
+ *  opens. */
+export const INBOX_GROUP_PAGE = 50;
+
 /** The two kinds of thread row the Inbox holds, as `GET /api/v1/me/replies`'s `?kind=` and the
  *  Mark all read body both name them: a Reply row, a thread the reader wrote in where
  *  somebody else has written since, and an Agent row, a one-off message they sent a session
@@ -392,6 +400,16 @@ export const KNOWN_SESSIONS_MAX = 100;
  * enforces, so the server's refusal and the client's batches are one number.
  */
 export const REFERENCE_TARGETS_MAX = 256;
+
+/**
+ * The most runes (Unicode code points, Go's runes) of an item's text that Dispatch shows as its
+ * head: the excerpt beside an edge and the name `GET /api/v1/reference-targets` answers for an
+ * issue or a document, cut where no reference crosses the cut. Generated into Go as
+ * `contracts.ReferenceExcerptRunes`, which the server cuts at, and the dashboard takes a summary's
+ * title or name within it as the name that read answers, so the name the dashboard holds and the
+ * one the read answers are one.
+ */
+export const REFERENCE_EXCERPT_RUNES = 240;
 
 /**
  * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the

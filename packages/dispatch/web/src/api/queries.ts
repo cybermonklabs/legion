@@ -1,4 +1,7 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import {
+  INBOX_THREAD_KINDS,
+  REFERENCE_EXCERPT_RUNES,
+} from "@legion/contracts/dispatch-api-constants";
 
 import {
   type Query as CacheEntry,
@@ -673,12 +676,6 @@ export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
 }
 
-/** The runes a names read cuts the name of an issue or a document to (`excerptRunes` in
- *  `packages/envoy/internal/dispatch/refs/heads.go`, which cuts nothing shorter): a summary's
- *  title or name within it is the name the read answers for that issue or document, and one past
- *  it is read from the server, which cuts it where no reference crosses the cut. */
-const NAME_EXCERPT_RUNES = 240;
-
 /** What the cache holds under `queryKey`, unless an event has marked it for a read again
  *  (`refreshQueries`): a held answer a refresh reached is no answer of now. */
 function heldData<T>(client: QueryClient, queryKey: QueryKey): T | undefined {
@@ -687,15 +684,17 @@ function heldData<T>(client: QueryClient, queryKey: QueryKey): T | undefined {
 }
 
 /** The one member a summary names `address` by, where its name is within the read's cut
- *  (`NAME_EXCERPT_RUNES`): what `GET /api/v1/reference-targets` answers for an issue - its title
- *  and its status - and for an issue's spec or document and a project document - its name. */
+ *  (`REFERENCE_EXCERPT_RUNES`; the server leaves a name no longer than it whole): what
+ *  `GET /api/v1/reference-targets` answers for an issue - its title and its status - and for an
+ *  issue's spec or document and a project document - its name. A longer name is read from the
+ *  server, which cuts it where no reference crosses the cut. */
 function summaryMember(
   address: string,
   kind: "artifact" | "issue",
   name: string,
   status?: string
 ): readonly ReferenceTarget[] | undefined {
-  if ([...name].length > NAME_EXCERPT_RUNES) return undefined;
+  if ([...name].length > REFERENCE_EXCERPT_RUNES) return undefined;
   return [{ gone: false, kind, name, ref: address, ...(status === undefined ? {} : { status }) }];
 }
 

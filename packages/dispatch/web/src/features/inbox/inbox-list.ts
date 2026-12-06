@@ -10,11 +10,12 @@
  * it is the page's own (`heldRow` in `Inbox.tsx`), which no landing holds.
  */
 
+import { INBOX_GROUP_PAGE } from "@legion/contracts/dispatch-api-constants";
+
 import type { InboxRow } from "../../api/types";
 import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
 import { waitingOnHuman } from "./BlockedOnYou";
 import { ALL_GROUP_KEY, group, type InboxGroup, inFieldFilter, sortRows } from "./grouping";
-import { GROUP_PAGE } from "./InboxGroups";
 import type { InboxRoute } from "./inbox-route";
 import { inboxWords, matchesInboxSearch } from "./inbox-search";
 import { type InboxListRow, rowId } from "./list-row";
@@ -144,7 +145,7 @@ export function drawnRows(
   // The Dismissed view pages at the server: every row a page answered is drawn, and **Show
   // more** reads the next 200 rather than revealing rows already here.
   if (view.dismissed) return rows;
-  return rows.slice(0, (view.pages.get(key) ?? 1) * GROUP_PAGE);
+  return rows.slice(0, (view.pages.get(key) ?? 1) * INBOX_GROUP_PAGE);
 }
 
 /** A row of the list under the band it is drawn in. */

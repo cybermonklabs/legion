@@ -766,10 +766,10 @@ type resolvedNode struct {
 	status       string
 }
 
-// name is the words shown for the node in place of its text: its own text's first excerptRunes
-// runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
-// dashboard URLs are references). A block's text is its stored excerpt, already cut by
-// BlockExcerpt.
+// name is the words shown for the node in place of its text: its own text's first
+// contracts.ReferenceExcerptRunes runes, cut where no reference crosses the cut (itemExcerpt;
+// origins are the server's, whose dashboard URLs are references). A block's text is its stored
+// excerpt, already cut by BlockExcerpt.
 func (n resolvedNode) name(origins text.Origins) string {
 	if n.BlockID != "" {
 		return n.text

@@ -1,0 +1,5 @@
+kind: Added
+body: '`INBOX_GROUP_PAGE` (50), how many rows one band of the Inbox draws before its **Show more**, and `REFERENCE_EXCERPT_RUNES` (240), the most runes of an item''s text Dispatch shows as its head beside an edge and as the name `GET /api/v1/reference-targets` answers for an issue or a document, generated into Go as `contracts.InboxGroupPage` and `contracts.ReferenceExcerptRunes`, so the dashboard and the server read each from one constant.'
+time: 2026-12-06T11:55:17.000000000Z
+custom:
+    Issue: pr6299

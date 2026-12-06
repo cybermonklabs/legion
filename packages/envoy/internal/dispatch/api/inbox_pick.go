@@ -11,6 +11,7 @@ import (
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,10 +28,6 @@ const (
 	inboxLaterBand  = "later"
 	inboxAllBand    = "all"
 )
-
-// inboxBandPage is how many rows one band of the Inbox draws before its Show more (GROUP_PAGE,
-// features/inbox/InboxGroups.tsx).
-const inboxBandPage = 50
 
 // inboxSorts and inboxGroupBys are the orders and bandings the Inbox's address names (INBOX_SORTS
 // and INBOX_GROUP_BYS, features/refs/routes.ts), the first of each its default.
@@ -540,8 +537,8 @@ func inboxInSight(bands []inboxBand, folded map[string]bool, opened string, dism
 			continue
 		}
 		drawn := band.rows
-		if !dismissed && len(drawn) > inboxBandPage {
-			drawn = drawn[:inboxBandPage]
+		if !dismissed && len(drawn) > contracts.InboxGroupPage {
+			drawn = drawn[:contracts.InboxGroupPage]
 		}
 		for _, row := range drawn {
 			if first == "" {
