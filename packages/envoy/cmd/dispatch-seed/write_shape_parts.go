@@ -38,40 +38,42 @@ const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 // issueChangedFields names them. The events take the ids from 1, in the plan's order, each the
 // first seq of its issue, dated at the issue, and are published. They come before every event
 // the document service appends, so the events sequence is set past them and the issues' counters
-// brought to them before that service writes.
-func (r *seedRun) writeShapeIssueEvents(ctx context.Context, shape *shapePlan) error {
+// brought to them before that service writes. Each batch encodes its own events, so no more than
+// one batch of them is held at once.
+func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 	payloads, err := r.statusMovePayloads(ctx)
 	if err != nil {
 		return err
 	}
-	subject := map[int]bool{0: true, shapeLargestIndex: true}
-	for position := range shape.counts.Copies.each() {
-		subject[shapeFirstCopyIndex+position] = true
-	}
-	rows := make([][]any, 0, len(r.plan.issues))
+	created := make([]int, 0, len(r.plan.issues))
 	for index, issue := range r.plan.issues {
-		if subject[index] {
+		if isLiveSubjectIssue(index) {
 			continue
 		}
-		payload, ok := payloads[issue.Key]
-		if !ok {
+		if _, ok := payloads[issue.Key]; !ok {
 			return fmt.Errorf("issue %s has no row to build its issue.created from", issue.Key)
 		}
-		payload.Status = model.IssueStatusTriage
-		payload.ClosedAt = nil
-		payload.UpdatedAt = issue.CreatedAt
-		payload.Changed = createdFields(payload.Issue)
-		encoded, err := json.Marshal(payload.WithOwnerLastSeq(1))
-		if err != nil {
-			return fmt.Errorf("encode the issue.created of %s: %w", issue.Key, err)
-		}
-		rows = append(rows, []any{
-			int64(len(rows) + 1), issue.Key, nil, nil, 1, "issue.created", seedActor, string(encoded),
-			false, issue.CreatedAt, issue.CreatedAt,
-		})
+		created = append(created, index)
 	}
-	if err := r.inBatches(ctx, "issue events", len(rows), 10*batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(rows[from:to]))
+	if err := r.inBatches(ctx, "issue events", len(created), 10*batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+		rows := make([][]any, 0, to-from)
+		for position := from; position < to; position++ {
+			issue := r.plan.issues[created[position]]
+			payload := payloads[issue.Key]
+			payload.Status = model.IssueStatusTriage
+			payload.ClosedAt = nil
+			payload.UpdatedAt = issue.CreatedAt
+			payload.Changed = createdFields(payload.Issue)
+			encoded, err := json.Marshal(payload.WithOwnerLastSeq(1))
+			if err != nil {
+				return fmt.Errorf("encode the issue.created of %s: %w", issue.Key, err)
+			}
+			rows = append(rows, []any{
+				int64(position + 1), issue.Key, nil, nil, 1, "issue.created", seedActor, string(encoded),
+				false, issue.CreatedAt, issue.CreatedAt,
+			})
+		}
+		_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(rows))
 		return err
 	}); err != nil {
 		return err
@@ -143,7 +145,7 @@ func (r *seedRun) writeLiveDocuments(ctx context.Context, indexes []int) error {
 	fmt.Fprintf(r.out, "  documents through the document service %d, %d blocks, in %s\n",
 		len(ids), blocks, time.Since(started).Round(time.Millisecond))
 	bound := settleBound(blocks)
-	if err := r.settleShapeSpec(ctx, bound, ids...); err != nil {
+	if err := r.settleShapeDocuments(ctx, bound, ids...); err != nil {
 		return err
 	}
 	return r.drainBlockIndex(ctx, bound)
@@ -186,7 +188,7 @@ func (r *seedRun) answerShapeQuestions(ctx context.Context, shape *shapePlan) er
 		}
 	}
 	bound := settleBound(spec.LiveSpec.Blocks)
-	if err := r.settleShapeSpec(ctx, bound, spec.ID); err != nil {
+	if err := r.settleShapeDocuments(ctx, bound, spec.ID); err != nil {
 		return err
 	}
 	return r.drainBlockIndex(ctx, bound)
@@ -375,9 +377,9 @@ func (r *seedRun) writeShapeDayEvents(ctx context.Context, shape *shapePlan) err
 	if total == 0 {
 		return nil
 	}
-	var lastID int64
-	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&lastID); err != nil {
-		return fmt.Errorf("read the newest event id: %w", err)
+	lastID, err := r.newestEventID(ctx)
+	if err != nil {
+		return err
 	}
 	seqs, err := r.issueSeqs(ctx)
 	if err != nil {

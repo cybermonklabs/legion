@@ -257,7 +257,7 @@ func TestTheSeedsQuestionAnswerTakesTheStoreLockOrder(t *testing.T) {
 		t.Fatalf("write the spec of the questions: %v", err)
 	}
 	id := f.run.plan.documents[spec].ID
-	if err := f.run.settleShapeSpec(ctx, settleBound(2*questions), id); err != nil {
+	if err := f.run.settleShapeDocuments(ctx, settleBound(2*questions), id); err != nil {
 		t.Fatalf("settle the spec of the questions: %v", err)
 	}
 	if err := f.run.drainBlockIndex(ctx, settleBound(2*questions)); err != nil {

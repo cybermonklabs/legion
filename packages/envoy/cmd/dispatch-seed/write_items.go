@@ -77,7 +77,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
 			ask := r.plan.asks[index]
-			author, _, err := r.askAuthor(ask)
+			author, _, err := r.actorOrSeed(ask.Author)
 			if err != nil {
 				return fmt.Errorf("ask %s: its author: %w", ask.ID, err)
 			}
@@ -94,7 +94,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		}
 		for index := from; index < to; index++ {
 			ask := r.plan.asks[index]
-			author, authorJSON, err := r.askAuthor(ask)
+			author, authorJSON, err := r.actorOrSeed(ask.Author)
 			if err != nil {
 				return fmt.Errorf("ask %s: its author: %w", ask.ID, err)
 			}
@@ -142,7 +142,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				given := r.askAnswer(ask, options)
 				answer = &given
 			case "resolved":
-				closer, err := r.askCloser(ask)
+				_, closer, err := r.actorOrSeed(ask.Closer)
 				if err != nil {
 					return fmt.Errorf("ask %s: who resolved it: %w", ask.ID, err)
 				}
@@ -242,15 +242,16 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 	})
 }
 
-// askAuthor is who opened ask, as the model reads the actor and as its row and its opening event
-// hold it: the actor a --counts shape names (askPlan.Author), or the seed's, which the default
-// data set's rows hold as seedActor.
-func (r *seedRun) askAuthor(ask askPlan) (model.Actor, string, error) {
-	if ask.Author == nil {
+// actorOrSeed is actor, the actor a --counts shape names (askPlan.Author and Closer,
+// messagePlan.Author), or the seed's where it names none: as the model reads it, and as a row,
+// its opening event and a resolution's `by` hold it, encoded (actorJSON), the seed's being
+// seedActor, which the default data set's rows hold.
+func (r *seedRun) actorOrSeed(actor *model.Actor) (model.Actor, string, error) {
+	if actor == nil {
 		return seedAuthor, seedActor, nil
 	}
-	encoded, err := r.actorJSON(*ask.Author)
-	return *ask.Author, encoded, err
+	encoded, err := r.actorJSON(*actor)
+	return *actor, encoded, err
 }
 
 // actorJSON is actor as the model encodes it: the value an author or created_by column holds,
@@ -387,15 +388,6 @@ func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAns
 		user = ask.Closer.ID
 	}
 	return model.AskAnswer{User: user, Selected: selected, Text: &given, At: ask.CreatedAt}
-}
-
-// askCloser is who resolved ask, as a resolution's `by` holds the actor: the actor a --counts
-// shape names (askPlan.Closer), or the seed's, seedActor.
-func (r *seedRun) askCloser(ask askPlan) (string, error) {
-	if ask.Closer == nil {
-		return seedActor, nil
-	}
-	return r.actorJSON(*ask.Closer)
 }
 
 // writeComments writes the comments, indexes each one's blocks with the server's own indexer
@@ -677,7 +669,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "message/" + r.plan.messages[message.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			author, err := r.messageAuthorJSON(message)
+			_, author, err := r.actorOrSeed(message.Author)
 			if err != nil {
 				return fmt.Errorf("message %s: its author: %w", message.ID, err)
 			}
@@ -719,15 +711,6 @@ func messageAuthor(message messagePlan) model.Actor {
 		return *message.Author
 	}
 	return seedAuthor
-}
-
-// messageAuthorJSON is who wrote message, as its row holds it: the actor a --counts shape names,
-// as the model encodes it, or seedActor, which the default data set's rows hold.
-func (r *seedRun) messageAuthorJSON(message messagePlan) (string, error) {
-	if message.Author == nil {
-		return seedActor, nil
-	}
-	return r.actorJSON(*message.Author)
 }
 
 // writeSessionMention writes the one mention whose target is a session. `session` is a node kind

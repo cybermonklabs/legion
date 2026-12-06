@@ -14,7 +14,8 @@
  *   its blocks with none above its largest document, the reader's waiting asks to the copies', and
  *   the INFRA-1196-shaped issue's paragraphs to its requirements and questions together, which
  *   each hold one.
- * - `empty`: no row, so a measure that reads nothing prints UNKNOWN rather than passing.
+ * - `empty`: the harness's people, `alice` and `bob`, and no issue, so a measure that reads nothing
+ *   prints UNKNOWN rather than passing.
  *
  * The resolved counts of a shape are what `bun run shapes:counts` (`shapes/counts.ts`) writes as
  * JSON and what `dispatch-seed --counts` decodes in Go, by these field names. The subject issue
@@ -40,48 +41,17 @@
 import { readFileSync } from "node:fs";
 
 import { stackValue } from "./harness-ports";
-import { validateCensus } from "./shapes/census";
-
-/** The kinds of the INFRA-3862-shaped subject issue. */
-const SUBJECT_ISSUE_KINDS = ["comments", "candidates", "asks", "block_asks", "spec_bytes"] as const;
-
-/** The kinds of the INFRA-1196-shaped issue the census reads: `LARGEST_SHAPE` of #4259's
- *  `e2e/issue-page-t-scale.ts`, with each state of its asks and each kind of its comments. */
-const LARGEST_CENSUS_KINDS = [
-  "requirements",
-  "decisions",
-  "questions",
-  "headings",
-  "paragraphs",
-  "tables",
-  "checks",
-  "plan_tasks",
-  "children",
-  "asks",
-  "answered_asks",
-  "resolved_asks",
-  "posts",
-  "replies",
-  "text_comments",
-  "messages",
-] as const;
+import {
+  COPY_KINDS as COPY_CENSUS_KINDS,
+  COPY_NAMES,
+  type CopyName,
+  LARGEST_ISSUE_KINDS as LARGEST_CENSUS_KINDS,
+  SUBJECT_ISSUE_KINDS,
+  validateCensus,
+} from "./shapes/census";
 
 /** The kinds of the INFRA-1196-shaped issue a shape holds: the census's, and its open asks. */
 const LARGEST_ISSUE_KINDS = [...LARGEST_CENSUS_KINDS, "open_asks"] as const;
-
-/** The three copies, by the label `COPIES` of `e2e/scale-seed.ts` gives each. */
-const COPY_NAMES = ["most_comments", "most_parts", "p99_parts"] as const;
-
-/** The kinds of each copy the census reads: `COPIES` of `e2e/scale-seed.ts`. */
-const COPY_CENSUS_KINDS = [
-  "comments",
-  "asks",
-  "messages",
-  "documents",
-  "document_blocks",
-  "largest_document_blocks",
-  "files",
-] as const;
 
 /** The parts of a copy the census does not count, each at its floor in every copy of
  *  `production`: `FLOORS` of `e2e/scale-seed.ts:94-103` (`waiting` there). They are the copy's
@@ -102,7 +72,6 @@ const DAY_SECONDS = 86_400;
 type SubjectIssueKind = (typeof SUBJECT_ISSUE_KINDS)[number];
 type LargestCensusKind = (typeof LARGEST_CENSUS_KINDS)[number];
 type LargestIssueKind = (typeof LARGEST_ISSUE_KINDS)[number];
-type CopyName = (typeof COPY_NAMES)[number];
 type CopyKind = (typeof COPY_KINDS)[number];
 
 /** One project beside the largest: its issues, and how many of them are open. */
@@ -424,6 +393,13 @@ export function shapeNamed(name: string): ShapeCounts {
   return BY_NAME[name];
 }
 
+/** The resolved counts of the shape `name` as `bun run shapes:counts` writes them: JSON indented
+ *  by two spaces, then a line feed. The template step of `dispatch-seed` names the shape's template
+ *  by these bytes (`e2e/harness-shape.ts`). A name that is no shape's throws, naming them all. */
+export function shapeCountsJson(name: string): string {
+  return `${JSON.stringify(shapeNamed(name), null, 2)}\n`;
+}
+
 /** The events a second of the shape `name` holds, the rate at which a measure publishes events of
  *  its own: its day's events over 86,400, and 0 in `ci` and `empty`. A name that is no shape's
  *  throws. */
@@ -466,17 +442,15 @@ export function shapeSubjects(env: NodeJS.ProcessEnv = process.env): ShapeSubjec
     throw new Error(`the subjects file ${file} holds no subject_issue and roster_sessions`);
   }
   const { roster_sessions: roster, subject_issue: issue } = read;
-  // The seed writes the roster of `empty`, a Go slice it never filled, as null.
-  const sessions = roster === null ? [] : roster;
   if (
     typeof issue !== "string" ||
-    !Array.isArray(sessions) ||
-    !sessions.every((id): id is string => typeof id === "string")
+    !Array.isArray(roster) ||
+    !roster.every((id): id is string => typeof id === "string")
   ) {
     throw new Error(
       `the subjects file ${file} holds a subject_issue that is no key or roster_sessions that ` +
         "are no list of session ids"
     );
   }
-  return { roster_sessions: sessions, subject_issue: issue };
+  return { roster_sessions: roster, subject_issue: issue };
 }

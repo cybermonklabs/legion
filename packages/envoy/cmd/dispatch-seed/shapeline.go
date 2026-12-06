@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -56,12 +57,7 @@ var shapeBounds = map[string]shapeBound{
 
 // shapeNames is the shapes of shapeBounds, in order, for a refusal to name.
 func shapeNames() []string {
-	names := make([]string, 0, len(shapeBounds))
-	for name := range shapeBounds {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return slices.Sorted(maps.Keys(shapeBounds))
 }
 
 // boundScale is DISPATCH_SEED_BOUND_SCALE, 1 where it is unset, and an error where it is not a
@@ -200,10 +196,11 @@ type shapeDisk struct {
 
 // shapeDiskOf is the disk a step reports: the server's data directory, as SHOW data_directory on
 // conn names it, where the seed can read it with statfs; otherwise the directory
-// DISPATCH_E2E_SHAPE_DISK names, which the harness sets to the stack's data directory, where it
-// can; otherwise none, and why neither could be read. A login that is neither a superuser nor a
-// member of pg_read_all_settings may not read data_directory, and a server on another machine or in
-// another container has its data directory on a file system the seed does not see.
+// DISPATCH_E2E_SHAPE_DISK names, which a caller sets where the seed cannot read the server's data
+// directory, where it can; otherwise none, and why neither could be read. A login that is neither a
+// superuser nor a member of pg_read_all_settings may not read data_directory, and a server on
+// another machine or in another container has its data directory on a file system the seed does
+// not see.
 func shapeDiskOf(ctx context.Context, conn *pgx.Conn) shapeDisk {
 	var directory, unread string
 	if err := conn.QueryRow(ctx, "show data_directory").Scan(&directory); err != nil {

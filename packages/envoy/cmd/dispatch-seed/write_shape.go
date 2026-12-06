@@ -121,7 +121,7 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 			return err
 		}
 		fmt.Fprintln(out, "dispatch-seed: the empty shape writes the harness's people, alice and bob, and no other row")
-		return writeSubjectsFile(subjectsPath, emptySubjects())
+		return writeJSONFile(subjectsPath, "the subjects file", emptySubjects())
 	}
 
 	// The document service the subject issues' documents are written through: no server, as
@@ -166,7 +166,7 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		{"issues", run.writeIssues},
 		{"pull request link", func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) }},
 		{"documents", run.writeDocuments},
-		{"issue events", func(ctx context.Context) error { return run.writeShapeIssueEvents(ctx, shape) }},
+		{"issue events", run.writeShapeIssueEvents},
 		{"subject spec", func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) }},
 		{"subject issues' documents", func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) }},
 		{"question answers", func(ctx context.Context) error {
@@ -195,7 +195,7 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 	}); err != nil {
 		return err
 	}
-	if err := writeSubjectsFile(subjectsPath, shape.subjects); err != nil {
+	if err := writeJSONFile(subjectsPath, "the subjects file", shape.subjects); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "dispatch-seed: the shape is seeded in %s\n", time.Since(run.started).Round(time.Millisecond))
@@ -257,7 +257,7 @@ func (r *seedRun) writeShapeSpec(ctx context.Context, shape *shapePlan) error {
 	}
 	specID := shape.subjects.SpecArtifactID
 	bound := settleBound(shape.counts.SubjectIssue.SpecBytes / 64)
-	if err := r.settleShapeSpec(ctx, bound, specID); err != nil {
+	if err := r.settleShapeDocuments(ctx, bound, specID); err != nil {
 		return err
 	}
 	if err := r.drainBlockIndex(ctx, bound); err != nil {
@@ -281,10 +281,10 @@ func (r *seedRun) checkBlockAsks(ctx context.Context, artifactID, issue string, 
 	return nil
 }
 
-// settleShapeSpec has the document service settle each document of artifactIDs that owes a
+// settleShapeDocuments has the document service settle each document of artifactIDs that owes a
 // settlement at once (docs.Service.SettleNow, which the server's own tests use for the same wait)
 // and waits, at most bound, until the pending-settlement row each seeded update wrote is gone.
-func (r *seedRun) settleShapeSpec(ctx context.Context, bound time.Duration, artifactIDs ...string) error {
+func (r *seedRun) settleShapeDocuments(ctx context.Context, bound time.Duration, artifactIDs ...string) error {
 	const pending = `select array(select artifact_id::text from doc_settlements_pending where artifact_id = any($1::uuid[]))`
 	var owed []string
 	if err := r.database.Pool.QueryRow(ctx, pending, artifactIDs).Scan(&owed); err != nil {
@@ -358,9 +358,9 @@ func waitFor(ctx context.Context, what string, bound time.Duration, done func() 
 // owners: the opening events are then numbered as the broker would number them, an owner's seqs
 // running in id order.
 func (r *seedRun) numberShapeAskEvents(ctx context.Context) error {
-	var lastID int64
-	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&lastID); err != nil {
-		return fmt.Errorf("read the newest event id: %w", err)
+	lastID, err := r.newestEventID(ctx)
+	if err != nil {
+		return err
 	}
 	seqs, err := r.issueSeqs(ctx)
 	if err != nil {
@@ -422,9 +422,9 @@ func (r *seedRun) settleShapeEventCounters(ctx context.Context) error {
 // it gives, to the document service or to a server started on the database, is past every event
 // the seed wrote with an id of its own.
 func (r *seedRun) setEventsSequencePastNewest(ctx context.Context) error {
-	var lastID int64
-	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&lastID); err != nil {
-		return fmt.Errorf("read the newest event id: %w", err)
+	lastID, err := r.newestEventID(ctx)
+	if err != nil {
+		return err
 	}
 	if lastID == 0 {
 		return nil
@@ -433,4 +433,13 @@ func (r *seedRun) setEventsSequencePastNewest(ctx context.Context) error {
 		return fmt.Errorf("set the events sequence past the shape's ids: %w", err)
 	}
 	return nil
+}
+
+// newestEventID is the id of the newest event, whoever wrote it, and 0 where there is none.
+func (r *seedRun) newestEventID(ctx context.Context) (int64, error) {
+	var id int64
+	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("read the newest event id: %w", err)
+	}
+	return id, nil
 }

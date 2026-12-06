@@ -99,9 +99,18 @@ func (c CopiesCounts) each() []shapeCopy {
 	return []shapeCopy{{"most_comments", c.MostComments}, {"most_parts", c.MostParts}, {"p99_parts", c.P99Parts}}
 }
 
+// sum is the count count reads of each of the three copies, added up.
+func (c CopiesCounts) sum(count func(CopyCounts) int) int {
+	total := 0
+	for _, copy := range c.each() {
+		total += count(copy.counts)
+	}
+	return total
+}
+
 // waiting is the asks of the three copies that wait on the reader.
 func (c CopiesCounts) waiting() int {
-	return c.MostComments.WaitingAsks + c.MostParts.WaitingAsks + c.P99Parts.WaitingAsks
+	return c.sum(func(copy CopyCounts) int { return copy.WaitingAsks })
 }
 
 // ShapeCounts are the resolved counts of one named shape, as `bun run shapes:counts` writes them
@@ -222,7 +231,7 @@ func (c ShapeCounts) isEmpty() bool {
 // subjectChildren is the children of the INFRA-1196-shaped issue and of the three copies together,
 // P's issues from SHAPE-8 on that each of them parents.
 func (c ShapeCounts) subjectChildren() int {
-	return c.LargestIssue.Children + c.Copies.MostComments.Children + c.Copies.MostParts.Children + c.Copies.P99Parts.Children
+	return c.LargestIssue.Children + c.Copies.sum(func(copy CopyCounts) int { return copy.Children })
 }
 
 // messages is every message the shape writes: the INFRA-1196-shaped issue's, and each copy's
@@ -471,15 +480,18 @@ var (
 	shapeFilesStart    = baseTime.Add(28 * 24 * time.Hour)
 )
 
-// shapeTimeAt is the instant row n of total rows of a shape is dated: timeAt's spread, from
-// baseTime to shapeEnd rather than over the whole of seedSpan, to the second, so every row the
+// shapeTimeAt is the instant row n of total rows of a shape is dated: timeAt's spread (spreadAt),
+// from baseTime to shapeEnd rather than over the whole of seedSpan, to the second, so every row the
 // shape dates by it falls before the day of its events.
 func shapeTimeAt(n, total int) time.Time {
-	if total <= 1 {
-		return baseTime
-	}
-	span := int64(shapeEnd.Sub(baseTime) / time.Second)
-	return baseTime.Add(time.Duration(span*int64(n)/int64(total-1)) * time.Second)
+	return spreadAt(n, total, shapeEnd.Sub(baseTime))
+}
+
+// isLiveSubjectIssue is whether the issue at index of the plan, one of P's, is a subject issue whose
+// documents the document service writes: A (SHAPE-1), the INFRA-1196-shaped issue (SHAPE-4) and the
+// three copies (SHAPE-5 to SHAPE-7), the last of the subject issues.
+func isLiveSubjectIssue(index int) bool {
+	return index == 0 || index == shapeLargestIndex || (index >= shapeFirstCopyIndex && index < shapeSubjectIssues)
 }
 
 // emptySubjects are the subjects of the `empty` shape: it writes the harness's people alone, so
@@ -598,10 +610,15 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 	for index := range parents {
 		parents[index] = -1
 	}
+	// The children of the INFRA-1196-shaped issue, then each copy's in the order of each(), which
+	// is the order of their places from shapeLargestIndex on.
+	children := []int{counts.LargestIssue.Children}
+	for _, copy := range counts.Copies.each() {
+		children = append(children, copy.counts.Children)
+	}
 	next := shapeSubjectIssues
-	for position, children := range []int{counts.LargestIssue.Children, counts.Copies.MostComments.Children,
-		counts.Copies.MostParts.Children, counts.Copies.P99Parts.Children} {
-		for range children {
+	for position, count := range children {
+		for range count {
 			parents[next] = shapeLargestIndex + position
 			next++
 		}
@@ -686,7 +703,7 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 		}
 	}
 	for index := range issues {
-		if index == 0 || index == largest || slices.Contains(copyIssues, index) {
+		if isLiveSubjectIssue(index) {
 			continue
 		}
 		addDocument(index, shapeSpecSlug, true, nil)
@@ -694,7 +711,7 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 
 	// The asks, each dated a minute after the one before it.
 	askPlans := make([]askPlan, 0, counts.SubjectIssue.Asks+counts.OtherOpenAsks+largestCounts.Asks+
-		counts.Copies.MostComments.Asks+counts.Copies.MostParts.Asks+counts.Copies.P99Parts.Asks)
+		counts.Copies.sum(func(copy CopyCounts) int { return copy.Asks }))
 	subjectAsk := ""
 	ask := func(id string, issue int, question, state string, handed bool) askPlan {
 		plan := askPlan{
@@ -764,7 +781,7 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 	// measure's comment.created, which cites B, adds a reference the page did not hold.
 	companion := issues[2].Key
 	comments := make([]commentPlan, 0, counts.SubjectIssue.Comments+largestCounts.Posts+largestCounts.Replies+largestCounts.TextComments+
-		counts.Copies.MostComments.Comments+counts.Copies.MostParts.Comments+counts.Copies.P99Parts.Comments)
+		counts.Copies.sum(func(copy CopyCounts) int { return copy.Comments }))
 	others := 0
 	for index := range counts.SubjectIssue.Comments {
 		author := &shapeReaderActor
@@ -1110,17 +1127,18 @@ func shapeCommentBody(total, candidates int, blockIDs []string, index int) (stri
 	}
 }
 
-// writeSubjectsFile writes subjects as JSON to path, where path names a file.
-func writeSubjectsFile(path string, subjects ShapeSubjects) error {
+// writeJSONFile writes v as indented JSON to path, where path names a file; what names the file in
+// an error (the subjects file, the hand-off file).
+func writeJSONFile(path, what string, v any) error {
 	if path == "" {
 		return nil
 	}
-	encoded, err := json.MarshalIndent(subjects, "", "  ")
+	encoded, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode the subjects: %w", err)
+		return fmt.Errorf("encode %s: %w", what, err)
 	}
 	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write the subjects file: %w", err)
+		return fmt.Errorf("write %s: %w", what, err)
 	}
 	return nil
 }

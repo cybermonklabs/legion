@@ -24,8 +24,9 @@
  *  The template step writes the shape's subjects file on every run, found or made, since every
  *  value of it is a function of the counts. Each stack carries its path in
  *  `DISPATCH_E2E_SHAPE_SUBJECTS` beside `DISPATCH_E2E_SHAPE`, where `shapeSubjects()`
- *  (`e2e/shapes.ts`) reads it, and the shape's roster, which Dispatch holds only as the fake
- *  Envoy's session list, is loaded into the stack's fake listener by `loadShapeRoster`. */
+ *  (`e2e/shapes.ts`) and `stackSubjectsFile` read it, and the shape's roster, which Dispatch holds
+ *  only as the fake Envoy's session list, is loaded into the stack's fake listener by
+ *  `loadShapeRoster`. */
 
 import { execFile } from "node:child_process";
 import { accessSync, constants, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -37,14 +38,21 @@ import type { FakeSession } from "./agents";
 import type { Stack } from "./harness-pool";
 import { harnessPort, harnessVariables, stackValue } from "./harness-ports";
 import { Interrupted, Supervisor, startRefusal, watchOutput } from "./local-instance-support";
-import { isShapeName, type ShapeName, shapeNamed, shapeNames, shapeSubjects } from "./shapes";
+import {
+  isShapeName,
+  type ShapeName,
+  shapeCountsJson,
+  shapeNames,
+  shapeSubjects,
+  shapeSubjectsVariable,
+} from "./shapes";
 
 const execFileAsync = promisify(execFile);
 
 /** The shape every stack of the run starts on, by its name in `e2e/shapes.ts`. */
 export const shapeVariable = "DISPATCH_E2E_SHAPE";
-/** A built `dispatch-seed` the run executes in place of `go run ./cmd/dispatch-seed`, as
- *  `e2e/run-server.sh` takes `DISPATCH_E2E_SERVER_BIN` for the server. */
+/** A built `dispatch-seed` every step of the run executes in place of the one the run builds
+ *  (`seedExecutable`), as `e2e/run-server.sh` takes `DISPATCH_E2E_SERVER_BIN` for the server. */
 export const seedBinVariable = "DISPATCH_E2E_SEED_BIN";
 /** A counts file the template step takes in place of the shape's own counts, so a run can seed a
  *  shape whose counts differ from the module's. */
@@ -54,11 +62,13 @@ export const shapeCountsVariable = "DISPATCH_E2E_SHAPE_COUNTS";
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 /** The shape's template a template step found or made: its name, which the clone step copies,
- *  and the subjects file the step wrote. */
+ *  the subjects file the step wrote, and the `dispatch-seed` executable it ran, which each clone
+ *  step of the run runs too. */
 export interface ShapeTemplate {
   readonly shape: ShapeName;
   readonly template: string;
   readonly subjects: string;
+  readonly seed: string;
 }
 
 /** The shape `env`'s stack names in `DISPATCH_E2E_SHAPE`, or undefined where it names none. A
@@ -77,16 +87,33 @@ export function namedShape(env: NodeJS.ProcessEnv = process.env): ShapeName | un
   return given;
 }
 
-/** The command that runs `dispatch-seed`: the executable `DISPATCH_E2E_SEED_BIN` names, made
- *  absolute against this process's directory, else `go run ./cmd/dispatch-seed`, which runs in
- *  packages/envoy. A `DISPATCH_E2E_SEED_BIN` that names no executable file is refused. */
-function seedCommand(env: NodeJS.ProcessEnv): readonly string[] {
+/** The `dispatch-seed` executable the steps of the run whose directory is `dir` run: the one
+ *  `DISPATCH_E2E_SEED_BIN` names, made absolute against this process's directory, else the one
+ *  `go build` makes into `dir` from packages/envoy. The template step asks for it once in a run,
+ *  and each clone step runs the executable the template step ran (`ShapeTemplate`), so a run
+ *  builds the seed once. The build stamps no version control information, as `go run` stamps
+ *  none, so its digest, which names the shape's template, moves with the seed's code and not with
+ *  the commit. A `DISPATCH_E2E_SEED_BIN` that names no executable file is refused. */
+async function seedExecutable(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  signal: AbortSignal | undefined
+): Promise<string> {
   const given = (env[seedBinVariable] ?? "").trim();
-  if (given === "") return ["go", "run", "./cmd/dispatch-seed"];
+  if (given === "") {
+    const built = join(dir, "dispatch-seed");
+    await runInEnvoy(
+      ["go", "build", "-buildvcs=false", "-o", built, "./cmd/dispatch-seed"],
+      env,
+      "the go build of dispatch-seed",
+      signal
+    );
+    return built;
+  }
   const path = resolve(given);
   try {
     accessSync(path, constants.X_OK);
-    if (statSync(path).isFile()) return [path];
+    if (statSync(path).isFile()) return path;
   } catch {
     // Refused below, as a path that is not there or that this user may not execute.
   }
@@ -95,23 +122,22 @@ function seedCommand(env: NodeJS.ProcessEnv): readonly string[] {
   );
 }
 
-/** Runs `dispatch-seed` with `args` in `env`, as the leader of a process group of its own, and
- *  copies everything it writes onto this process's stderr. `signal` stops the whole group, a
- *  `go run` and the seed it started both, and the run then reads as interrupted. A step that
- *  exits non-zero is refused, naming the step and quoting its last lines. */
-async function runSeed(
-  args: readonly string[],
+/** Runs `argv` in packages/envoy with `env`, as the leader of a process group of its own, and
+ *  copies everything it writes onto this process's stderr. `signal` stops the whole group, a `go`
+ *  command and what it started both, and the run then reads as interrupted; a `signal` that has
+ *  already aborted starts nothing and reads as interrupted at once. A step that exits non-zero is
+ *  refused, naming it (`what`) and quoting its last lines. */
+async function runInEnvoy(
+  argv: readonly string[],
   env: NodeJS.ProcessEnv,
-  step: string,
+  what: string,
   signal: AbortSignal | undefined
 ): Promise<void> {
+  // A call, so the read after the wait below is not narrowed by the one before it.
+  const aborted = (): boolean => signal?.aborted === true;
+  if (aborted()) throw new Interrupted();
   const supervisor = new Supervisor();
-  const running = supervisor.startPiped(
-    `dispatch-seed's ${step}`,
-    [...seedCommand(env), ...args],
-    envoyDirectory,
-    env
-  );
+  const running = supervisor.startPiped(what, argv, envoyDirectory, env);
   const watched = watchOutput(running, undefined, () => {});
   const stop = (): void => {
     void supervisor.stop();
@@ -120,8 +146,8 @@ async function runSeed(
   try {
     const code = await running.exited;
     await watched.drained;
-    if (signal?.aborted === true) throw new Interrupted();
-    if (code !== 0) throw startRefusal(watched, `dispatch-seed's ${step} exited ${code}`);
+    if (aborted()) throw new Interrupted();
+    if (code !== 0) throw startRefusal(watched, `${what} exited ${code}`);
   } finally {
     signal?.removeEventListener("abort", stop);
   }
@@ -135,7 +161,7 @@ function countsFile(shape: ShapeName, dir: string, env: NodeJS.ProcessEnv): stri
   const given = (env[shapeCountsVariable] ?? "").trim();
   if (given !== "") return resolve(given);
   const file = join(dir, `shape-${shape}.counts.json`);
-  writeFileSync(file, `${JSON.stringify(shapeNamed(shape), null, 2)}\n`);
+  writeFileSync(file, shapeCountsJson(shape));
   return file;
 }
 
@@ -152,10 +178,13 @@ export async function makeShapeTemplate(
 ): Promise<ShapeTemplate> {
   const handOff = join(dir, `shape-${shape}.template.json`);
   const subjects = join(dir, `shape-${shape}.subjects.json`);
-  await runSeed(
+  const counts = countsFile(shape, dir, env);
+  const seed = await seedExecutable(env, dir, signal);
+  await runInEnvoy(
     [
+      seed,
       "--counts",
-      countsFile(shape, dir, env),
+      counts,
       "--template-on",
       server,
       "--shape",
@@ -166,24 +195,24 @@ export async function makeShapeTemplate(
       subjects,
     ],
     env,
-    "template step",
+    "dispatch-seed's template step",
     signal
   );
-  return { shape, subjects, template: handOffTemplate(handOff) };
+  return { seed, shape, subjects, template: handOffTemplate(handOff) };
 }
 
-/** The clone step: drops the database `databaseUrl` names and makes it a copy of `template`,
- *  which the template step made on the same server. */
+/** The clone step: drops the database `databaseUrl` names and makes it a copy of `template`'s,
+ *  which the template step made on the same server, with the executable that step ran. */
 export async function cloneShapeTemplate(
-  template: string,
+  template: ShapeTemplate,
   databaseUrl: string,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal
 ): Promise<void> {
-  await runSeed(
-    ["--clone-from", template, "--database-url", databaseUrl, "--replace"],
+  await runInEnvoy(
+    [template.seed, "--clone-from", template.template, "--database-url", databaseUrl, "--replace"],
     env,
-    "clone step",
+    "dispatch-seed's clone step",
     signal
   );
 }
@@ -230,11 +259,20 @@ export async function stackDataDirectory(
   await execFileAsync("cp", ["-a", template, stack]);
 }
 
+/** The subjects file of the shape `stack` runs on, the one its `DISPATCH_E2E_SHAPE_SUBJECTS`
+ *  names; a stack that names none is refused. */
+export function stackSubjectsFile(stack: Stack): string {
+  const file = stack.env[shapeSubjectsVariable];
+  if (file === undefined) throw new Error("the stack names no subjects file");
+  return file;
+}
+
 /** Loads the shape's roster into `stack`'s fake Envoy listener: one listed session for each id of
- *  the subjects file's `roster_sessions`, as the tab-work row lists them, so the server's agents
- *  list answers the shape's `roster_agents`. A stack on no shape is left as it is. The pool calls
- *  it as each stack starts (`e2e/harness-pool.ts`), and the preflight again after the reset that
- *  empties the listener (`checkStack`, `e2e/global-setup.ts`).
+ *  the subjects file's `roster_sessions`, which holds only that id as its `session_id` and
+ *  `Roster <n>` as its `title`, so the server's agents list answers the shape's `roster_agents`.
+ *  A stack on no shape is left as it is. The pool calls it as each stack starts
+ *  (`e2e/harness-pool.ts`), and the preflight again after the reset that empties the listener
+ *  (`checkStack`, `e2e/global-setup.ts`).
  *
  *  The sessions go to the listener's fixture route here, rather than through `setLiveSessions`
  *  of `e2e/agents.ts`: that module imports `e2e/api.ts`, whose module scope fixes the server's

@@ -20,23 +20,40 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 import {
+  artifactsOf,
+  blockTypes,
+  commentKinds,
+  countIn,
   type DispatchReader,
   dispatchReader,
+  EVENT_PAGE,
+  eventTime,
   idValue,
   keyValue,
+  LIST_PAGE,
+  listIn,
+  member,
+  pagedItems,
   type Read,
   type RequestFunction,
+  totalOf,
 } from "./read";
 
 /** The repository whose deploys name the release the census reads. */
 const REPOSITORY = "cybermonklabs/legion";
 
 /** The subject issue's entries, kept from the committed file. */
-const SUBJECT_ISSUE_KINDS = ["comments", "candidates", "asks", "block_asks", "spec_bytes"] as const;
+export const SUBJECT_ISSUE_KINDS = [
+  "comments",
+  "candidates",
+  "asks",
+  "block_asks",
+  "spec_bytes",
+] as const;
 
 /** The kinds of the INFRA-1196-shaped issue: `LARGEST_SHAPE` of #4259's
  *  `e2e/issue-page-t-scale.ts`, with each state of its asks and each kind of its comments. */
-const LARGEST_ISSUE_KINDS = [
+export const LARGEST_ISSUE_KINDS = [
   "requirements",
   "decisions",
   "questions",
@@ -56,7 +73,7 @@ const LARGEST_ISSUE_KINDS = [
 ] as const;
 
 /** The kinds of each copy: `COPIES` of `e2e/scale-seed.ts`. */
-const COPY_KINDS = [
+export const COPY_KINDS = [
   "comments",
   "asks",
   "messages",
@@ -69,17 +86,20 @@ const COPY_KINDS = [
 /** The issue whose shape `LARGEST_SHAPE` holds. */
 const LARGEST_ISSUE = "INFRA-1196";
 
-/** The three copies, by the label `COPIES` of `e2e/scale-seed.ts` gives each, since a copy's text
- *  never names its key. */
-const COPIES = {
+/** The three copies, by the label `COPIES` of `e2e/scale-seed.ts` gives each. */
+export const COPY_NAMES = ["most_comments", "most_parts", "p99_parts"] as const;
+
+export type CopyName = (typeof COPY_NAMES)[number];
+
+/** The issue each copy copies, by the copy's name, since a copy's text never names its key. */
+const COPIES: Readonly<Record<CopyName, string>> = {
   most_comments: "INFRA-663",
   most_parts: "INFRA-3149",
   p99_parts: "INFRA-1098",
-} as const;
+};
 
 type LargestIssueKind = (typeof LARGEST_ISSUE_KINDS)[number];
 type CopyKind = (typeof COPY_KINDS)[number];
-type CopyName = keyof typeof COPIES;
 
 /** Every count of the file by its path, a list's entries written `[]`, in the file's order. */
 const CENSUS_KINDS: readonly string[] = [
@@ -94,7 +114,7 @@ const CENSUS_KINDS: readonly string[] = [
   "day_events",
   "priorities",
   ...LARGEST_ISSUE_KINDS.map((kind) => `largest_issue.${kind}`),
-  ...Object.keys(COPIES).flatMap((copy) => COPY_KINDS.map((kind) => `copies.${copy}.${kind}`)),
+  ...COPY_NAMES.flatMap((copy) => COPY_KINDS.map((kind) => `copies.${copy}.${kind}`)),
 ];
 
 /** INFRA-7103's floors (dispatch://INFRA-7103/spec R5), which the roster and the largest project
@@ -109,12 +129,6 @@ const SUBJECT_OPEN_ASKS = 60;
 /** The census's bound on a transaction, Δ: the day's count is exact for every transaction that
  *  lasts at most this long (see `countDayEvents`). */
 const TRANSACTION_BOUND_MS = 86_400_000;
-
-/** A list's page (`api/decode_v2.go:115-116`), an artifact page with blocks
- *  (`includedPageMax`, `api/envelope_v2.go:67`), and an event page (`maxEventReplay`). */
-const LIST_PAGE = 200;
-const ARTIFACT_PAGE = 20;
-const EVENT_PAGE = 1_000;
 
 const EVENTS = "/api/v2/events";
 const ARTIFACTS = "/api/v2/issues/{key}/artifacts";
@@ -161,64 +175,6 @@ export interface Census {
   readonly priorities: Entry;
   readonly largest_issue: { readonly [kind in LargestIssueKind]: Entry };
   readonly copies: { readonly [copy in CopyName]: { readonly [kind in CopyKind]: Entry } };
-}
-
-/** `value[name]` where `value` is an object, else undefined. */
-function member(value: unknown, name: string): unknown {
-  return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
-}
-
-/** The whole number of 0 or more at `value[name]`, or a throw naming `what` answered it. */
-function countIn(value: unknown, name: string, what: string): number {
-  const count = member(value, name);
-  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
-    throw new Error(`${what} answered ${JSON.stringify(count)} as its ${name}, not a count`);
-  }
-  return count;
-}
-
-/** The list at `value[name]`, or a throw naming `what` answered it. */
-function listIn(value: unknown, name: string, what: string): unknown[] {
-  const list = member(value, name);
-  if (!Array.isArray(list)) throw new Error(`${what} answered no list as its ${name}`);
-  return list;
-}
-
-/** The `total` of one read. */
-async function totalOf(
-  request: RequestFunction,
-  path: string,
-  query: Parameters<RequestFunction>[2],
-  params: Readonly<Record<string, string>> = {}
-): Promise<number> {
-  return countIn(await request("GET", path, query, params), "total", path);
-}
-
-/** Every item of a paged list, read `size` at a time by `offset` until a page comes back empty or
- *  the items reach the page's `total`, with the `total` the first page answered. */
-async function pagedItems(
-  request: RequestFunction,
-  path: string,
-  query: Parameters<RequestFunction>[2],
-  size: number,
-  params: Readonly<Record<string, string>> = {}
-): Promise<{ items: unknown[]; total: number }> {
-  const items: unknown[] = [];
-  let total: number | undefined;
-  for (;;) {
-    const paged = { ...query, limit: size };
-    const page = await request(
-      "GET",
-      path,
-      items.length > 0 ? { ...paged, offset: items.length } : paged,
-      params
-    );
-    const pageItems = listIn(page, "items", path);
-    const pageTotal = countIn(page, "total", path);
-    total ??= pageTotal;
-    items.push(...pageItems);
-    if (pageItems.length === 0 || items.length >= pageTotal) return { items, total };
-  }
 }
 
 /** The commit of the `dispatch` program's current deploy: the one `dispatch` row of
@@ -276,20 +232,6 @@ async function readOpenAsks(request: RequestFunction): Promise<{ total: number; 
   return { inbox: Math.max(0, ...waiting.values()), total };
 }
 
-/** An event's `created_at` in milliseconds. Its fraction is cut to the millisecond, never rounded,
- *  so an event of a day's last microseconds stays in that day. */
-function eventTime(event: unknown): number {
-  const createdAt = member(event, "created_at");
-  const time =
-    typeof createdAt === "string"
-      ? Date.parse(createdAt.replace(/(\.\d{3})\d+/, "$1"))
-      : Number.NaN;
-  if (Number.isNaN(time)) {
-    throw new Error(`${EVENTS} answered an event with no time: ${JSON.stringify(createdAt)}`);
-  }
-  return time;
-}
-
 /** The events dated at or after `start` and before `end`, in milliseconds.
  *
  *  `GET /api/v2/events` pages by event id alone, takes no time filter and answers `total` as null
@@ -345,32 +287,6 @@ export async function countDayEvents(
   }
 }
 
-/** The artifacts of the issue `key`, each document with its blocks, 20 to a page. */
-async function artifactsOf(request: RequestFunction, key: string): Promise<unknown[]> {
-  const query = { include: "blocks" };
-  const { items } = await pagedItems(request, ARTIFACTS, query, ARTIFACT_PAGE, { key });
-  for (const artifact of items) {
-    const kind = member(artifact, "kind");
-    if (kind !== "doc" && kind !== "file" && kind !== "image") {
-      throw new Error(`${key} holds an artifact of the kind ${JSON.stringify(kind)}`);
-    }
-    if (kind === "doc" && !Array.isArray(member(artifact, "blocks"))) {
-      throw new Error(`a document of ${key} answered no blocks to include=blocks`);
-    }
-  }
-  return items;
-}
-
-/** How many blocks of each type the document holds. */
-function blockTypes(document: unknown): Map<string, number> {
-  const types = new Map<string, number>();
-  for (const block of listIn(document, "blocks", ARTIFACTS)) {
-    const type = String(member(block, "type"));
-    types.set(type, (types.get(type) ?? 0) + 1);
-  }
-  return types;
-}
-
 /** Each kind of the INFRA-1196-shaped issue `key`. */
 async function readLargestIssue(
   request: RequestFunction,
@@ -395,16 +311,7 @@ async function readLargestIssue(
     ? await totalOf(request, "/api/v2/issues/{key}/decisions", { limit: 1 }, { key })
     : 0;
   const { items: comments } = await pagedItems(request, COMMENTS, {}, LIST_PAGE, { key });
-  let posts = 0;
-  let replies = 0;
-  let textComments = 0;
-  for (const comment of comments) {
-    const replyTo = member(comment, "reply_to");
-    const anchor = member(comment, "anchor");
-    if (replyTo !== null && replyTo !== undefined) replies += 1;
-    else if (anchor !== null && anchor !== undefined) textComments += 1;
-    else posts += 1;
-  }
+  const { posts, replies, text_comments: textComments } = commentKinds(comments);
   return {
     requirements: spec.get("requirement") ?? 0,
     decisions: (spec.get("decision") ?? 0) + decisionsMd,
@@ -491,7 +398,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
     largestIssues < PROJECT_FLOOR
       ? entry(
           PROJECT_FLOOR,
-          `${projectsRead}, below the project of 6,369 issues of dispatch://INFRA-7103/spec R5, so this count is that floor; ${served}.`
+          `${projectsRead}, below the project of ${PROJECT_FLOOR.toLocaleString("en-US")} issues of dispatch://INFRA-7103/spec R5, so this count is that floor; ${served}.`
         )
       : entry(largestIssues, `${projectsRead}; ${served}.`);
   const projectOpenIssues = entry(
@@ -515,7 +422,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
     agents < ROSTER_FLOOR
       ? entry(
           ROSTER_FLOOR,
-          `${agentsRead}, below the roster of 1,616 agents of dispatch://INFRA-7103/spec R5, so this count is that floor; ${served}.`
+          `${agentsRead}, below the roster of ${ROSTER_FLOOR.toLocaleString("en-US")} agents of dispatch://INFRA-7103/spec R5, so this count is that floor; ${served}.`
         )
       : entry(agents, `${agentsRead}; ${served}.`);
 
@@ -544,7 +451,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
 
   const largestIssue = await readLargestIssue(request, LARGEST_ISSUE);
   const copies: Record<string, Record<CopyKind, number>> = {};
-  for (const [name, key] of Object.entries(COPIES)) copies[name] = await readCopy(request, key);
+  for (const name of COPY_NAMES) copies[name] = await readCopy(request, COPIES[name]);
 
   const largestSources: Record<LargestIssueKind, string> = {
     requirements: "the requirement blocks of its spec, the document with primary true",
@@ -608,7 +515,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
       ])
     ) as Census["largest_issue"],
     copies: Object.fromEntries(
-      (Object.keys(COPIES) as CopyName[]).map((name) => [
+      COPY_NAMES.map((name) => [
         name,
         Object.fromEntries(
           COPY_KINDS.map((kind) => [

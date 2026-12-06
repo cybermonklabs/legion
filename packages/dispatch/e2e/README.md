@@ -386,7 +386,8 @@ Every step on the database is `dispatch-seed`'s, which the harness runs as a pro
 The template step finds or makes the shape's template on a Postgres server.
 The clone step then drops each stack's database and makes it a copy of that template, before the stack's server starts.
 The harness copies every line the seed writes onto its own stderr, so a run's log holds each `shape-seed {json}` line.
-`DISPATCH_E2E_SEED_BIN` names a built `dispatch-seed` to run in place of `go run ./cmd/dispatch-seed`, which runs in `packages/envoy`; a value that names no executable file is refused.
+The harness builds `dispatch-seed` once for the run, with `go build` in `packages/envoy` into its run directory, and every step runs that build.
+`DISPATCH_E2E_SEED_BIN` names a built `dispatch-seed` to run in its place; a value that names no executable file is refused.
 `DISPATCH_E2E_SHAPE_COUNTS` names a counts file the template step reads in place of the shape's own counts, so a run can seed counts that differ from the module's.
 Without it, the harness writes the shape's counts into its run directory, with the bytes `bun run shapes:counts` writes.
 

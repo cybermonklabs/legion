@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -130,7 +129,7 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: read --counts %s: %v\n", s.countsPath, err)
 		return 1
 	}
-	executable, err := fileDigest(s.executable)
+	digest, err := fileDigest(s.executable)
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: digest the seed's executable %s: %v\n", s.executable, err)
 		return 1
@@ -144,7 +143,7 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	if err == nil {
 		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 		step.readDisk(bounded, conn)
-		template, err = s.findOrMake(bounded, conn, server, step, raw, counts, executable, stdout)
+		template, err = s.findOrMake(bounded, conn, server, step, raw, counts, digest, stdout)
 	}
 	took := time.Since(step.began)
 	var over bool
@@ -163,7 +162,7 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	if over || err != nil {
 		return 1
 	}
-	if err := writeHandOff(s.outPath, handOff{Template: template.name, MigratedTemplate: template.migrated, Server: template.server, Found: template.found}); err != nil {
+	if err := writeJSONFile(s.outPath, "the hand-off file", handOff{Template: template.name, MigratedTemplate: template.migrated, Server: template.server, Found: template.found}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -185,7 +184,7 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 // (shapeSubjects). Step four: otherwise it takes the template's build lock, looks again, since
 // another step may have made it meanwhile, and builds it (build), then prints `dispatch-seed: shape
 // template <db> made in <d> from migrated template <name>`, d being the time since the step began.
-func (s templateStep) findOrMake(ctx context.Context, conn *pgx.Conn, server *url.URL, step *boundedStep, raw []byte, counts ShapeCounts, executable [sha256.Size]byte, stdout io.Writer) (shapeTemplate, error) {
+func (s templateStep) findOrMake(ctx context.Context, conn *pgx.Conn, server *url.URL, step *boundedStep, raw []byte, counts ShapeCounts, digest [sha256.Size]byte, stdout io.Writer) (shapeTemplate, error) {
 	use, err := storetest.ServerTemplate(ctx, s.server)
 	if err != nil {
 		return shapeTemplate{}, fmt.Errorf("the migrated template on %s could not be found or made after %s: %w", use.Server, use.Took.Round(time.Millisecond), err)
@@ -195,7 +194,7 @@ func (s templateStep) findOrMake(ctx context.Context, conn *pgx.Conn, server *ur
 		how = "found"
 	}
 	fmt.Fprintf(stdout, "dispatch-seed: migrated template %s on %s %s in %s\n", use.Name, use.Server, how, use.Took.Round(time.Millisecond))
-	template := shapeTemplate{name: shapeTemplateName(s.shape, shapeTemplateKey(raw, executable, use.Name)), migrated: use.Name, server: use.Server}
+	template := shapeTemplate{name: shapeTemplateName(s.shape, shapeTemplateKey(raw, digest, use.Name)), migrated: use.Name, server: use.Server}
 	if _, err := conn.Exec(ctx, lockShared, shapeHoldClass, template.name); err != nil {
 		return template, fmt.Errorf("take the hold on %s: %w", template.name, err)
 	}
@@ -206,7 +205,7 @@ func (s templateStep) findOrMake(ctx context.Context, conn *pgx.Conn, server *ur
 		if err != nil {
 			return template, err
 		}
-		return template, writeSubjectsFile(s.subjectsPath, subjects)
+		return template, writeJSONFile(s.subjectsPath, "the subjects file", subjects)
 	}
 	if exists, err := databaseExists(ctx, conn, template.name); err != nil || exists {
 		if err != nil {
@@ -412,21 +411,6 @@ func shapeSubjects(counts ShapeCounts) (ShapeSubjects, error) {
 		return ShapeSubjects{}, err
 	}
 	return shape.subjects, nil
-}
-
-// writeHandOff writes file as JSON to path, where path names a file.
-func writeHandOff(path string, file handOff) error {
-	if path == "" {
-		return nil
-	}
-	encoded, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the hand-off file: %w", err)
-	}
-	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write the hand-off file: %w", err)
-	}
-	return nil
 }
 
 // fileDigest is the SHA-256 of the file at path.

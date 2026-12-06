@@ -36,8 +36,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { armsStopListener } from "../../scripts/signal-ignores";
 import { startStacks, stopStacks } from "../harness-pool";
-import { shapeVariable } from "../harness-shape";
-import { shapeSubjectsVariable } from "../shapes";
+import { shapeVariable, stackSubjectsFile } from "../harness-shape";
 import { parseTabWorkArgs, TAB_WORK_USAGE, USAGE_EXIT } from "../tab-work/args";
 import { exitOf, readGitRun, readVerdict, reportLines } from "../tab-work/report";
 
@@ -143,8 +142,7 @@ try {
   });
   stacksUp = true;
   if (stack === undefined) throw new Error("the harness started no stack");
-  const subjectsFile = stack.env[shapeSubjectsVariable];
-  if (subjectsFile === undefined) throw new Error("the stack names no subjects file");
+  const subjectsFile = stackSubjectsFile(stack);
   const runMeta = readGitRun(dispatchPackage, options.web === null ? "head build" : options.web);
   const optionsFile = join(scratch, "options.json");
   writeFileSync(

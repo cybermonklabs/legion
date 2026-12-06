@@ -39,8 +39,7 @@ import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import { armsStopListener } from "../../scripts/signal-ignores";
 import { startStacks, stopStacks } from "../harness-pool";
 import { pgBinVariable } from "../harness-postgres";
-import { shapeVariable } from "../harness-shape";
-import { shapeSubjectsVariable } from "../shapes";
+import { shapeVariable, stackSubjectsFile } from "../harness-shape";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
 
@@ -201,8 +200,7 @@ async function main(out: string): Promise<void> {
     const [stack] = await startStacks(1, { env: { ...process.env, [shapeVariable]: "ci" } });
     stacksUp = true;
     if (stack === undefined) throw new Error("the harness started no stack");
-    const subjectsFile = stack.env[shapeSubjectsVariable];
-    if (subjectsFile === undefined) throw new Error("the stack names no subjects file");
+    const subjectsFile = stackSubjectsFile(stack);
     // The e2e modules read the stack's ports when they are first imported, so only now.
     Object.assign(process.env, stack.env);
     const api = await import("../api");

@@ -523,7 +523,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         // them.
         const shaped = database?.shape ?? givenTemplate;
         if (shaped !== undefined) {
-          await cloneShapeTemplate(shaped.template, url, env, stopping.signal);
+          await cloneShapeTemplate(shaped, url, env, stopping.signal);
           own[shapeVariable] = shaped.shape;
           own[shapeSubjectsVariable] = shaped.subjects;
           own.DISPATCH_E2E_FILE_STORE_ENDPOINT = "";

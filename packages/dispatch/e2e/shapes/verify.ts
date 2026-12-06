@@ -22,28 +22,31 @@ import { parseArgs } from "node:util";
 import { armsStopListener } from "../../scripts/signal-ignores";
 import { startStacks, stopStacks } from "../harness-pool";
 import { harnessPort, harnessVariables } from "../harness-ports";
-import { shapeVariable } from "../harness-shape";
+import { shapeVariable, stackSubjectsFile } from "../harness-shape";
+import { isShapeName, type ShapeCounts, type ShapeName, shapeNamed, shapeNames } from "../shapes";
 import {
-  isShapeName,
-  type ShapeCounts,
-  type ShapeName,
-  shapeNamed,
-  shapeNames,
-  shapeSubjectsVariable,
-} from "../shapes";
-import { dispatchReader, idValue, keyValue, type Query, type RequestFunction } from "./read";
+  artifactsOf,
+  blockTypes,
+  commentKinds,
+  countIn,
+  dispatchReader,
+  EVENT_PAGE,
+  eventTime,
+  idValue,
+  keyValue,
+  LIST_PAGE,
+  listIn,
+  member,
+  pagedItems,
+  type Query,
+  type RequestFunction,
+  totalOf,
+} from "./read";
 
 /** The harness's agent bearer, which `e2e/run-server.sh` pins as its server's
  *  `DISPATCH_AGENT_TOKEN` (`e2eAgentToken` of `e2e/api.ts`). That module is not imported here: it
  *  fixes the server's address the first time it is imported, before the stack has a port. */
 export const harnessAgentToken = "e2e-token";
-
-/** A list's page (`api/decode_v2.go:115-116`), an artifact page with blocks
- *  (`includedPageMax`, `api/envelope_v2.go:67`), and an event page (`maxEventReplay`), as the
- *  census reads them (`shapes/census.ts`). */
-const LIST_PAGE = 200;
-const ARTIFACT_PAGE = 20;
-const EVENT_PAGE = 1_000;
 
 const ASKS = "/api/v2/asks";
 const EVENTS = "/api/v2/events";
@@ -83,27 +86,6 @@ export interface Subjects {
 /** Each kind verify read, by its name in `compareShape`'s lines, with its count. */
 export type ShapeReading = Readonly<Record<string, number>>;
 
-/** `value[name]` where `value` is an object, else undefined. */
-function member(value: unknown, name: string): unknown {
-  return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
-}
-
-/** The whole number of 0 or more at `value[name]`, or a throw naming `what` answered it. */
-function countIn(value: unknown, name: string, what: string): number {
-  const count = member(value, name);
-  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
-    throw new Error(`${what} answered ${JSON.stringify(count)} as its ${name}, not a count`);
-  }
-  return count;
-}
-
-/** The list at `value[name]`, or a throw naming `what` answered it. */
-function listIn(value: unknown, name: string, what: string): unknown[] {
-  const list = member(value, name);
-  if (!Array.isArray(list)) throw new Error(`${what} answered no list as its ${name}`);
-  return list;
-}
-
 /** The string at `read[name]`, or a throw naming the subjects file and the field. */
 function stringField(read: unknown, name: string, file: string): string {
   const value = member(read, name);
@@ -114,12 +96,11 @@ function stringField(read: unknown, name: string, file: string): string {
 }
 
 /** The subjects file `file`, as `dispatch-seed`'s template step writes it. A file that is no JSON,
- *  or that lacks a field verify reads, is refused, naming the file and the field. A list the seed
- *  writes as null, a Go slice it never filled, is read as empty. */
+ *  or that lacks a field verify reads, is refused, naming the file and the field. */
 export function readSubjects(file: string): Subjects {
   const read: unknown = JSON.parse(readFileSync(file, "utf8"));
   const list = (name: string): unknown[] => {
-    const value = member(read, name) ?? [];
+    const value = member(read, name);
     if (!Array.isArray(value)) throw new Error(`the subjects file ${file} holds no list ${name}`);
     return value;
   };
@@ -148,49 +129,12 @@ export function readSubjects(file: string): Subjects {
   };
 }
 
-/** The `total` of one read. */
-async function totalOf(
-  request: RequestFunction,
-  path: string,
-  query: Query,
-  params: Readonly<Record<string, string>> = {}
-): Promise<number> {
-  return countIn(await request("GET", path, query, params), "total", path);
-}
-
-/** Every item of a paged list, read `size` at a time by `offset` until a page comes back empty or
- *  the items reach the page's `total`, with the `total` the first page answered: the census's
- *  paging (`shapes/census.ts`). */
-async function pagedItems(
-  request: RequestFunction,
-  path: string,
-  query: Query,
-  size: number,
-  params: Readonly<Record<string, string>> = {}
-): Promise<{ items: unknown[]; total: number }> {
-  const items: unknown[] = [];
-  let total: number | undefined;
-  for (;;) {
-    const paged = { ...query, limit: size };
-    const page = await request(
-      "GET",
-      path,
-      items.length > 0 ? { ...paged, offset: items.length } : paged,
-      params
-    );
-    const pageItems = listIn(page, "items", path);
-    const pageTotal = countIn(page, "total", path);
-    total ??= pageTotal;
-    items.push(...pageItems);
-    if (pageItems.length === 0 || items.length >= pageTotal) return { items, total };
-  }
-}
-
 /** The reads of the row `key` names, a project or an issue: each answers what a row that holds
  *  nothing answers, with no request sent, where `key` is "", as a subject of the `empty` shape is,
  *  so zero rows are read of each of its kinds. A path that names `{key}` is filled with it. */
 function rowReads(request: RequestFunction, key: string) {
-  const params = (path: string) => (path.includes("{key}") ? { key } : {});
+  const params = (path: string): Readonly<Record<string, string>> =>
+    path.includes("{key}") ? { key } : {};
   const items = (path: string, query: Query, size: number) =>
     key === ""
       ? Promise.resolve({ items: [] as unknown[], total: 0 })
@@ -200,54 +144,14 @@ function rowReads(request: RequestFunction, key: string) {
     total: async (path: string, query: Query) =>
       key === "" ? 0 : totalOf(request, path, query, params(path)),
     /** Its documents, each with its blocks, and its files, 20 to a page. */
-    artifacts: async (): Promise<unknown[]> => {
-      const { items: artifacts } = await items(
-        ISSUE_ARTIFACTS,
-        { include: "blocks" },
-        ARTIFACT_PAGE
-      );
-      for (const artifact of artifacts) {
-        const kind = member(artifact, "kind");
-        if (kind !== "doc" && kind !== "file" && kind !== "image") {
-          throw new Error(`${key} holds an artifact of the kind ${JSON.stringify(kind)}`);
-        }
-        if (kind === "doc" && !Array.isArray(member(artifact, "blocks"))) {
-          throw new Error(`a document of ${key} answered no blocks to include=blocks`);
-        }
-      }
-      return artifacts;
-    },
+    artifacts: async (): Promise<unknown[]> => (key === "" ? [] : artifactsOf(request, key)),
   };
-}
-
-/** How many blocks of each type the document holds. */
-function blockTypes(document: unknown): Map<string, number> {
-  const types = new Map<string, number>();
-  for (const block of listIn(document, "blocks", ISSUE_ARTIFACTS)) {
-    const type = String(member(block, "type"));
-    types.set(type, (types.get(type) ?? 0) + 1);
-  }
-  return types;
 }
 
 /** Whether `actor` is a session of `roster`. */
 function isRosterSession(actor: unknown, roster: ReadonlySet<string>): boolean {
   const id = member(actor, "id");
   return member(actor, "kind") === "session" && typeof id === "string" && roster.has(id);
-}
-
-/** An event's `created_at` in milliseconds. Its fraction is cut to the millisecond, never rounded,
- *  so an event of a day's last microseconds stays in that day. */
-function eventTime(event: unknown): number {
-  const createdAt = member(event, "created_at");
-  const time =
-    typeof createdAt === "string"
-      ? Date.parse(createdAt.replace(/(\.\d{3})\d+/, "$1"))
-      : Number.NaN;
-  if (Number.isNaN(time)) {
-    throw new Error(`${EVENTS} answered an event with no time: ${JSON.stringify(createdAt)}`);
-  }
-  return time;
 }
 
 /** The day's events of a shape: the events from the newest down
@@ -362,16 +266,7 @@ async function readLargestIssue(
     ? await reads.total("/api/v2/issues/{key}/decisions", { limit: 1 })
     : 0;
   const { items: comments } = await reads.items(ISSUE_COMMENTS, {}, LIST_PAGE);
-  let posts = 0;
-  let replies = 0;
-  let textComments = 0;
-  for (const comment of comments) {
-    const replyTo = member(comment, "reply_to");
-    const anchor = member(comment, "anchor");
-    if (replyTo !== null && replyTo !== undefined) replies += 1;
-    else if (anchor !== null && anchor !== undefined) textComments += 1;
-    else posts += 1;
-  }
+  const { posts, replies, text_comments: textComments } = commentKinds(comments);
   const asks = await reads.total(ISSUE_ASKS, { limit: 1, state: "all" });
   const answered = await reads.total(ISSUE_ASKS, { limit: 1, state: "answered" });
   const resolved = await reads.total(ISSUE_ASKS, { limit: 1, state: "resolved" });
@@ -676,8 +571,7 @@ async function main(): Promise<number> {
     const [stack] = await startStacks(1);
     stacksUp = true;
     if (stack === undefined) throw new Error("the harness started no stack");
-    const subjectsFile = stack.env[shapeSubjectsVariable];
-    if (subjectsFile === undefined) throw new Error("the stack names no subjects file");
+    const subjectsFile = stackSubjectsFile(stack);
     if (subjectsOut !== undefined) copyFileSync(subjectsFile, subjectsOut);
     const { port } = harnessPort(stack.env, harnessVariables.dispatch);
     const { request } = dispatchReader({

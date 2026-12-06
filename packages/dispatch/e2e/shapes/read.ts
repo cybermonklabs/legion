@@ -1,6 +1,7 @@
 /** The one request function through which the census of production (`shapes/census.ts`,
- *  dispatch://INFRA-7740/spec R1) reads Dispatch, so the census and any later reader of the same
- *  counts read the same answers by the same code.
+ *  dispatch://INFRA-7740/spec R1) reads Dispatch, and the helpers that read its answers, so the
+ *  census and any later reader of the same counts (`shapes/verify.ts`) read the same answers by
+ *  the same code.
  *
  *  It sends GET alone: any other method throws before any request is sent. It records each read as
  *  `{method, path, query, status}`, where `path` is the route's pattern with each parameter named
@@ -106,4 +107,132 @@ export function dispatchReader({
     return response.json();
   };
   return { reads, request };
+}
+
+/** A list's page (`api/decode_v2.go:115-116`), an artifact page with blocks
+ *  (`includedPageMax`, `api/envelope_v2.go:67`), and an event page (`maxEventReplay`). */
+export const LIST_PAGE = 200;
+export const ARTIFACT_PAGE = 20;
+export const EVENT_PAGE = 1_000;
+
+const EVENTS = "/api/v2/events";
+const ARTIFACTS = "/api/v2/issues/{key}/artifacts";
+
+/** `value[name]` where `value` is an object, else undefined. */
+export function member(value: unknown, name: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
+}
+
+/** The whole number of 0 or more at `value[name]`, or a throw naming `what` answered it. */
+export function countIn(value: unknown, name: string, what: string): number {
+  const count = member(value, name);
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+    throw new Error(`${what} answered ${JSON.stringify(count)} as its ${name}, not a count`);
+  }
+  return count;
+}
+
+/** The list at `value[name]`, or a throw naming `what` answered it. */
+export function listIn(value: unknown, name: string, what: string): unknown[] {
+  const list = member(value, name);
+  if (!Array.isArray(list)) throw new Error(`${what} answered no list as its ${name}`);
+  return list;
+}
+
+/** The `total` of one read. */
+export async function totalOf(
+  request: RequestFunction,
+  path: string,
+  query: Query,
+  params: Readonly<Record<string, string>> = {}
+): Promise<number> {
+  return countIn(await request("GET", path, query, params), "total", path);
+}
+
+/** Every item of a paged list, read `size` at a time by `offset` until a page comes back empty or
+ *  the items reach the page's `total`, with the `total` the first page answered. */
+export async function pagedItems(
+  request: RequestFunction,
+  path: string,
+  query: Query,
+  size: number,
+  params: Readonly<Record<string, string>> = {}
+): Promise<{ items: unknown[]; total: number }> {
+  const items: unknown[] = [];
+  let total: number | undefined;
+  for (;;) {
+    const paged = { ...query, limit: size };
+    const page = await request(
+      "GET",
+      path,
+      items.length > 0 ? { ...paged, offset: items.length } : paged,
+      params
+    );
+    const pageItems = listIn(page, "items", path);
+    const pageTotal = countIn(page, "total", path);
+    total ??= pageTotal;
+    items.push(...pageItems);
+    if (pageItems.length === 0 || items.length >= pageTotal) return { items, total };
+  }
+}
+
+/** An event's `created_at` in milliseconds. Its fraction is cut to the millisecond, never rounded,
+ *  so an event of a day's last microseconds stays in that day. */
+export function eventTime(event: unknown): number {
+  const createdAt = member(event, "created_at");
+  const time =
+    typeof createdAt === "string"
+      ? Date.parse(createdAt.replace(/(\.\d{3})\d+/, "$1"))
+      : Number.NaN;
+  if (Number.isNaN(time)) {
+    throw new Error(`${EVENTS} answered an event with no time: ${JSON.stringify(createdAt)}`);
+  }
+  return time;
+}
+
+/** The artifacts of the issue `key`, each document with its blocks, 20 to a page: documents and
+ *  files, any other kind refused, and a document that answers no blocks refused. */
+export async function artifactsOf(request: RequestFunction, key: string): Promise<unknown[]> {
+  const query = { include: "blocks" };
+  const { items } = await pagedItems(request, ARTIFACTS, query, ARTIFACT_PAGE, { key });
+  for (const artifact of items) {
+    const kind = member(artifact, "kind");
+    if (kind !== "doc" && kind !== "file" && kind !== "image") {
+      throw new Error(`${key} holds an artifact of the kind ${JSON.stringify(kind)}`);
+    }
+    if (kind === "doc" && !Array.isArray(member(artifact, "blocks"))) {
+      throw new Error(`a document of ${key} answered no blocks to include=blocks`);
+    }
+  }
+  return items;
+}
+
+/** How many blocks of each type the document holds. */
+export function blockTypes(document: unknown): Map<string, number> {
+  const types = new Map<string, number>();
+  for (const block of listIn(document, "blocks", ARTIFACTS)) {
+    const type = String(member(block, "type"));
+    types.set(type, (types.get(type) ?? 0) + 1);
+  }
+  return types;
+}
+
+/** How many of `comments` are of each kind: its replies, those with a `reply_to`; its text
+ *  comments, those with an `anchor` and no `reply_to`; and its posts, the rest. */
+export function commentKinds(comments: readonly unknown[]): {
+  posts: number;
+  replies: number;
+  text_comments: number;
+} {
+  let posts = 0;
+  let replies = 0;
+  let textComments = 0;
+  for (const comment of comments) {
+    const replyTo = member(comment, "reply_to");
+    const anchor = member(comment, "anchor");
+    if (replyTo !== null && replyTo !== undefined) replies += 1;
+    else if (anchor !== null && anchor !== undefined) textComments += 1;
+    else posts += 1;
+  }
+  return { posts, replies, text_comments: textComments };
 }

@@ -142,7 +142,7 @@ The `empty` shape holds no issue, so its run is UNKNOWN and exits 2.
 The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
 Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.
 The run directory holds `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
-The subjects file is the stack's (`DISPATCH_E2E_SHAPE_SUBJECTS`), no longer one the runner's own seed writes into the run directory: the template step writes it into the harness's own run directory, which goes when the stack stops.
+The subjects file is the stack's (`DISPATCH_E2E_SHAPE_SUBJECTS`), which the template step writes into the harness's own run directory, removed when the stack stops.
 A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
 A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`scripts/signal-ignores.ts`), stops the stack, its Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.
