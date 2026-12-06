@@ -11,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each attempt of a run's step, and each step BeforeStep lets begin, gets a cut of its own: the
-// moment it began plus what was left of the run's budget then (runBudget.begin), from which the
-// lock watch of its Exec or ExecNonTransactional cancels a wait that holds readers (budgetCut;
-// TestARunsBudgetCutCancelsALockWait holds the watch to it). On a fake clock, under a budget of
-// 8 s, each row reads the cut that step 2 runs under, from inside its first attempt or just after
-// BeforeStep let it begin:
+// Each attempt of a run's step, and each step no retry begins, whose cut BeforeStep sets, gets a
+// cut of its own: the moment it began plus what was left of the run's budget then
+// (runBudget.begin), from which the lock watch of its Exec or ExecNonTransactional cancels a wait
+// that holds readers (budgetCut; TestARunsBudgetCutCancelsALockWait holds the watch to it). On a
+// fake clock, under a budget of 8 s, each row reads the cut that step 2 runs under, from inside
+// its first attempt or just after BeforeStep set it:
 //
 //   - after a step whose one attempt succeeded 10 min later, as a long index build does, step 2's
 //     cut is the whole 8 s after it began, since an attempt that succeeds spends nothing;
@@ -24,7 +24,7 @@ import (
 //     and whose second attempt succeeded 10 min later, the run has spent 5 s, and step 2's cut is
 //     the 3 s left after it began;
 //   - after that same step, the cut of a step no retry begins, such as the broker's migration
-//     transaction, is the 3 s left after BeforeStep let it begin.
+//     transaction, is the 3 s left after it began, when BeforeStep set it.
 //
 // Controls: with the cut left where ForRun set it, the run's start plus the budget, every row fails
 // (the cut is then 10 min behind step 2); with a cut that ignores what the run spent, the moment
@@ -38,7 +38,7 @@ func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 		// timedOutFirst says step 1's first attempt times out 3 s after it began, and its pause of
 		// 2 s follows, before the attempt that succeeds 10 min later.
 		timedOutFirst bool
-		// beforeStep says step 2 is a step no retry begins, which BeforeStep lets begin.
+		// beforeStep says step 2 is a step no retry begins, whose cut BeforeStep sets.
 		beforeStep bool
 		// left is how long after step 2 began its cut falls.
 		left time.Duration
@@ -79,7 +79,7 @@ func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 			if row.beforeStep {
 				began = fake.Now()
 				if err := run.BeforeStep("the transaction that applies the migrations not recorded in", "broker_schema_migrations"); err != nil {
-					t.Fatalf("BeforeStep returned %v, want nil: the run has not spent its budget past its end", err)
+					t.Fatalf("BeforeStep returned %v, want nil: the Locking's RetryBudget is positive", err)
 				}
 				cut, cuts = run.budgetCut()
 			} else if err := run.RetryLockTimeouts(ctx, "0002_next.up.sql", func(context.Context) error {
