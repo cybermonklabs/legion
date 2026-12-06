@@ -117,10 +117,14 @@ export interface PlanTaskBlock {
 const TASK_OPEN = /^:::plan_task\{([^}]*)\}[ \t]*$/;
 const BLOCK_CLOSE = /^:::[ \t]*$/;
 const ATTRIBUTE = /#([^\s"]+)|([A-Za-z_][\w-]*)="([^"]*)"/g;
+/** A word of `steps` as plan.ParseSteps's strings.Fields cuts one: a run of characters outside
+ * Unicode White_Space, which is the set Go's unicode.IsSpace reports. It differs from JavaScript's
+ * `\s` on U+0085 and U+FEFF (packages/contracts/src/go-blank.ts). */
+const STEP_WORD = /\P{White_Space}+/gu;
 /** The `plan_task` blocks of a plan's markdown, in its order. A block's opening line is
  * `:::plan_task{#<id> steps="…" …}` and its close a line `:::`, as Dispatch reads them. An opening
  * line inside a fenced code block (markdown-blocks.ts `fenceOpener`, `closesFence`) is a quote of
- * the form, and no block. */
+ * the form, and no block. Its steps are the words of `steps` (STEP_WORD). */
 export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   const blocks: PlanTaskBlock[] = [];
   let fence: string | undefined;
@@ -139,7 +143,7 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
     }
     if (open !== undefined) {
       if (BLOCK_CLOSE.test(line)) {
-        const steps = (open.attributes.steps ?? "").split(/\s+/).filter((word) => word !== "");
+        const steps = (open.attributes.steps ?? "").match(STEP_WORD) ?? [];
         blocks.push({
           id: open.id,
           steps,
@@ -162,11 +166,15 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   }
   return blocks;
 }
-/** One part of a step word's role: `implementer:cd` is implementer, `acceptance:owner` acceptance.
- * A word that joins steps with `+` is split by rolesOf before any part is read here. */
-const roleOf = (step: string) => step.split(":")[0] ?? step;
-/** A whitespace-delimited step word's roles, each joined part read as a role or role:key. */
-export const rolesOf = (word: string): string[] => word.split("+").map(roleOf);
+/** One role or role:key, as plan.ParseSteps at e2222edb8646 reads each part of a joined word. */
+const STEP_PART = /^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?$/;
+/** A step word's roles. A malformed part invalidates the whole word, including its other roles. */
+export function rolesOf(word: string): string[] {
+  const parts = word.split("+");
+  return parts.every((part) => STEP_PART.test(part))
+    ? parts.map((part) => part.split(":")[0] ?? part)
+    : [];
+}
 /** Whether a word after the implementer's word holds a reviewer, alone or joined with other
  * roles. A reviewer joined in the implementer's own word is not after it. */
 export function reviewed(block: PlanTaskBlock): boolean {

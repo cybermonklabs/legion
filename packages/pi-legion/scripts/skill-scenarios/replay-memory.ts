@@ -266,11 +266,11 @@ export class RunMemory {
     return [
       ...listed.map((artifact) => {
         const doc = held.find((entry) => entry.artifact.id === artifact.id);
-        return doc === undefined ? artifact : this.artifact(doc);
+        return doc === undefined ? artifact : this.#artifact(doc);
       }),
       ...held
         .filter((doc) => !listed.some((artifact) => artifact.id === doc.artifact.id))
-        .map((doc) => this.artifact(doc)),
+        .map((doc) => this.#artifact(doc)),
     ];
   }
 
@@ -338,8 +338,9 @@ export class RunMemory {
     return Object.fromEntries(ISSUE_MEMBERS.map((member) => [member, issue[member] ?? null]));
   }
 
-  artifact(doc: HeldDocument): Json {
-    const latest = doc.versions.at(-1);
+  /** An artifact row with its versions, without the approval only reads hydrate. The v1 upload
+   *  answers this shape (api/artifacts.go findArtifactByNameOrSlug, answerUploadV1). */
+  artifactRow(doc: HeldDocument): Json {
     return {
       ...doc.artifact,
       versions: doc.versions.map(({ listed }) => {
@@ -347,6 +348,14 @@ export class RunMemory {
         const { token: _token, ...version } = listed;
         return version;
       }),
+    };
+  }
+
+  /** An artifact read, with its approval derived from the latest version. Only reads answer it. */
+  #artifact(doc: HeldDocument): Json {
+    const latest = doc.versions.at(-1);
+    return {
+      ...this.artifactRow(doc),
       ...(doc.approval === undefined
         ? doc.artifact.kind === "doc" && latest !== undefined
           ? { approval: { state: "draft", latest_version: latest.number } }
@@ -795,7 +804,7 @@ export class RunMemory {
               )
             : undefined;
         }
-        if (part === undefined) return json(this.artifact(doc));
+        if (part === undefined) return json(this.#artifact(doc));
         if (part === "text") return this.#text(doc, query);
         return undefined;
       }
@@ -826,7 +835,7 @@ export class RunMemory {
     if (kind === "artifacts") {
       const doc = this.#documents.get(id);
       if (doc === undefined) return undefined;
-      if (sub === undefined && query.size === 0) return json(this.artifact(doc));
+      if (sub === undefined && query.size === 0) return json(this.#artifact(doc));
       if (sub === "text" && name === undefined) return this.#text(doc, query);
       if (sub === "blocks" && name === undefined && query.size === 0) {
         const blocks = this.#blocksOf(id, doc.text);

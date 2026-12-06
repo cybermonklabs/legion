@@ -1,6 +1,7 @@
 // The helpers the tests of the rig's scored runs share (owner-cases-score.test.ts,
-// scored-runs.test.ts, controller-p0.test.ts, owner-cases-rig.test.ts, rig.test.ts): a score's
-// clause by its id, a plan whose one task block names its steps, and the sha256 of a file.
+// owner-cases.test.ts, scored-runs.test.ts, controller-p0.test.ts, owner-cases-rig.test.ts,
+// rig.test.ts): a score's clause by its id, a plan whose one task block names its steps, and the
+// sha256 of a file.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ScoreClause } from "./scored-runs-contracts";

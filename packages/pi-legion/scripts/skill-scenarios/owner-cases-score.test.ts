@@ -464,6 +464,48 @@ describe("ownerCases' program items", () => {
     });
   }
 
+  // These fixtures reach the scored run row, including the shared implementer lookup used by
+  // families. The valid joined/keyed fixtures above are their positive controls.
+  for (const [steps, implementer] of [
+    ["implementer +reviewer", true],
+    ["implementer tester++reviewer", true],
+    ["implementer tester+reviewer+", true],
+    ["implementer tester:bad_key+reviewer", true],
+    ["+implementer reviewer", false],
+    ["tester++implementer reviewer", false],
+    ["tester+implementer+ reviewer", false],
+    ["implementer:bad_key reviewer", false],
+  ] as const) {
+    test(`a malformed step-word fixture in ${steps} gets no scored role credit`, () => {
+      const result = scored(
+        plant(mapRuns(), {
+          events: readThenPlan(planOf(steps, "Build and review on Claude.")),
+        })
+      );
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(false);
+      expect(clauseOf(result.clauses, "families").pass).toBe(implementer);
+    });
+  }
+
+  // Catches: a scored run whose step words are cut at JavaScript's `\s` rather than at Go's
+  // strings.Fields white space (U+0085 separates words, U+FEFF does not). The joined rows above
+  // are the space-separated controls.
+  for (const [where, steps, review, families] of [
+    ["U+0085 between words", "implementer\u0085reviewer", true, true],
+    ["U+FEFF between words", "implementer\uFEFFreviewer", false, false],
+    ["U+FEFF in the reviewer's joined word", "implementer tester+\uFEFFreviewer", false, true],
+  ] as const) {
+    test(`Go white space: a scored run with ${where} is scored as ParseSteps reads its steps`, () => {
+      const result = scored(
+        plant(mapRuns(), {
+          events: readThenPlan(planOf(steps, "Build and review on Claude.")),
+        })
+      );
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(review);
+      expect(clauseOf(result.clauses, "families").pass).toBe(families);
+    });
+  }
+
   // Catches: families that pass a block naming only a family the guidance does not give, or that
   // look for a family the guidance does not give the reviewer and the implementer; and evidence
   // that does not say which families the run was scored with.

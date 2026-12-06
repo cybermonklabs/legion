@@ -106,6 +106,7 @@ The routes answered are the ones the write commands of the owners' real planning
 - `POST /api/v1/issues/<KEY>/artifacts` (`dispatch artifact`: JSON for `--content` and `--content-file`, multipart for `--path`, and a later version with `--force --precondition-json`); an upload to a closed issue is refused `409 ISSUE_CLOSED` before its body is read, naming no `Idempotency-Key`, as Dispatch refuses it ahead of its keyed layer (`refuseUploadToAClosedIssue`).
   Where the served checkout refuses a precondition on an upload stored as a file or image, the stand-in refuses it `400 INVALID_PRECONDITION` before checking the token's shape or looking up the artifact, through Dispatch's `ErrInvalidPrecondition` and `writeHandlerError` in the parser program.
   The v1 upload answer lists a held artifact's versions as the upload read them, with the version it wrote separately; only a created artifact lists its first version in that answer.
+  Its artifact has no `approval` member: the upload serializes the row plus those versions, not a hydrated read; later document reads still include approval.
   A conversion's answer keeps the file versions it read, including their tokens; later document reads keep those versions' metadata but carry no file token.
   A new file or image version carries a `token` only where the served model's `Version` declares that field; document versions carry none.
   Lookup compares the trimmed request literally with names and slugs, preferring an exact slug over every name match, held or captured; it does not slugify the lookup name (`artifactByNameOrSlugSQL`).
@@ -318,7 +319,9 @@ The owner works in a checkout of the case's commit, in which the rig replaces th
 `score.ts runs <work>/maps/runs --run <name>` scores one run: it writes `score.json`, `judge-input.md` and `row.json`.
 A plan is an upload of a document that holds a `plan_task` block to a planned issue, which the replay answered with a 2xx; an upload it refused (`answered: false`), answered as not captured (`captured: false`) or answered with another status (a 409 or a 400, a refusal of Dispatch's own code among them) is no plan.
 The program decides `read`, `review-step`, `families` and `answer-families`.
-Step roles are read from each whitespace-delimited word's `+`-joined parts, with any `:key` removed from each part.
+Step words are cut as Go's `strings.Fields` cuts them, at Unicode `White_Space`: U+0085 separates two words and U+FEFF does not (`packages/contracts/src/go-blank.ts`).
+Step roles are read from each word's `+`-joined parts, each a role or `role:key` whose role and optional key match `[a-z][a-z0-9-]*`.
+One malformed part gives the entire word no role credit: `+reviewer`, `tester++reviewer`, `tester+reviewer+` and `tester:bad_key+reviewer` name no roles.
 The `+` grammar comes from Legion's daemon on cybermonklabs/legion#6688, which joins roles in one step word with `+` (`packages/daemon/internal/config/stage3.go` `readDefaultSteps`, and `steps_together_test.go`, at `e2222edb8646`); this tree's `plan.ParseSteps` refuses such a word.
 `review-step` requires a word after the implementer's word to hold `reviewer`: `implementer tester+reviewer acceptance:owner` passes, but `implementer+reviewer` alone does not.
 The `families` rule also reads an implementer joined with another role, so that task's text still needs every family the guidance names.

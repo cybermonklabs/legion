@@ -636,7 +636,7 @@ export class ReplayWrites {
         ? []
         : this.memory.brokenPointers(doc, content, live);
     // The v1 answer lists the versions read before the upload, not the version it writes.
-    const versions = this.memory.artifact(doc).versions;
+    const uploaded = this.memory.artifactRow(doc);
     const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
     if (role === undefined) this.memory.store(doc);
     else this.memory.hold(doc);
@@ -644,7 +644,7 @@ export class ReplayWrites {
     return new Answer(
       201,
       {
-        artifact: { ...this.memory.artifact(doc), versions },
+        artifact: uploaded,
         version: version.listed,
         ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
@@ -677,7 +677,7 @@ export class ReplayWrites {
       201,
       {
         artifact: {
-          ...this.memory.artifact(doc),
+          ...this.memory.artifactRow(doc),
           ...(versions === undefined ? {} : { versions }),
         },
         version: version.listed,

@@ -23,7 +23,9 @@ import {
   OwnerCases,
   type ReplayWriteLine,
 } from "./owner-cases-contracts";
+import { planTaskBlocks, rolesOf } from "./owner-walk";
 import { OWNER_CASES, runFields } from "./run-names";
+import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
@@ -261,6 +263,99 @@ describe("the program's items", () => {
     expect(answer(evidence({ ...two, answer: "It runs on Claude." })).pass).toBe(false);
     expect(answer(evidence({ ...two, answer: "Claude, beside GPT." })).pass).toBe(true);
   });
+
+  // The positive control of the malformed-word rows below: valid joined and keyed words keep their
+  // roles, and a valid plan passes both role items.
+  test("valid step words keep their joined and keyed roles, and a valid plan passes both role items", () => {
+    for (const [word, roles] of [
+      ["implementer", ["implementer"]],
+      ["implementer:builder-2", ["implementer"]],
+      ["planner+implementer", ["planner", "implementer"]],
+      ["tester:checks+reviewer:review-2", ["tester", "reviewer"]],
+      ["qa-2:checks-2+reviewer", ["qa-2", "reviewer"]],
+    ] as const) {
+      expect(rolesOf(word)).toEqual([...roles]);
+    }
+    const valid = evidence({ writes: [write(block("Build and review on Claude."))] });
+    expect(item("review-step")(valid).pass).toBe(true);
+    expect(item("families")(valid).pass).toBe(true);
+  });
+
+  // Catches: a role read from a valid-looking part of a malformed word (an empty part, a bad key or
+  // a bad sibling role). Such a word gives no role to the review check or the implementer-family
+  // lookup.
+  for (const role of ["implementer", "reviewer"]) {
+    for (const word of [
+      `+${role}`,
+      `tester++${role}`,
+      `tester+${role}+`,
+      `tester:+${role}`,
+      `tester:bad_key+${role}`,
+      `tester:Bad+${role}`,
+      `tester:2key+${role}`,
+      `tester:two:keys+${role}`,
+      `Tester+${role}`,
+      `test_er+${role}`,
+      `2tester+${role}`,
+      `tést+${role}`,
+      `${role}:`,
+      `${role}:bad_key`,
+      `${role}:two:keys`,
+    ]) {
+      test(`malformed step-word fixture ${word} gives no ${role} credit`, () => {
+        expect(rolesOf(word)).toEqual([]);
+        const steps = role === "implementer" ? `${word} reviewer` : `implementer ${word}`;
+        const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
+        expect(item("review-step")(fixture).pass).toBe(false);
+        expect(item("families")(fixture).pass).toBe(role !== "implementer");
+      });
+    }
+  }
+
+  // Catches: step words cut as JavaScript's `\s` cuts them rather than as plan.ParseSteps's
+  // strings.Fields does. Go separates two words at U+0085 and not at U+FEFF
+  // (packages/contracts/src/go-blank.ts); a space is the control. The last two U+FEFF rows split
+  // the items: only the implementer's word decides families.
+  for (const [where, steps, words, review, families] of [
+    ["a space", "implementer reviewer", ["implementer", "reviewer"], true, true],
+    ["U+0085 between words", "implementer\u0085reviewer", ["implementer", "reviewer"], true, true],
+    [
+      "U+0085 before a joined word",
+      "implementer\u0085tester+reviewer",
+      ["implementer", "tester+reviewer"],
+      true,
+      true,
+    ],
+    [
+      "U+FEFF between words",
+      "implementer\uFEFFreviewer",
+      ["implementer\uFEFFreviewer"],
+      false,
+      false,
+    ],
+    [
+      "U+FEFF in the reviewer's joined word",
+      "implementer tester+\uFEFFreviewer",
+      ["implementer", "tester+\uFEFFreviewer"],
+      false,
+      true,
+    ],
+    [
+      "U+FEFF before the implementer",
+      "\uFEFFimplementer reviewer",
+      ["\uFEFFimplementer", "reviewer"],
+      false,
+      false,
+    ],
+  ] as const) {
+    test(`Go white space: steps with ${where} are cut and scored as ParseSteps reads them`, () => {
+      const plan = planOf(steps, "Build and review on Claude.");
+      expect(planTaskBlocks(plan).map((each) => each.steps)).toEqual([[...words]]);
+      const fixture = evidence({ writes: [write(plan)] });
+      expect(item("review-step")(fixture).pass).toBe(review);
+      expect(item("families")(fixture).pass).toBe(families);
+    });
+  }
 
   // Catches: an arm scored on another arm's items, or a control counted on an item its arm proves
   // shown.

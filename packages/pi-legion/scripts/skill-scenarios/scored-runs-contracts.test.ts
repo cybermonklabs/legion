@@ -1188,7 +1188,10 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
       ],
       "served declarations without the conversion": [
         RunRow,
-        { ...OWNER_CASES_ROW, declares: { fileUnderRoleNameRefusal: true, specWriter: true } },
+        {
+          ...OWNER_CASES_ROW,
+          declares: without(OWNER_CASES_ROW.declares, "roleFileConversion"),
+        },
       ],
       "a row without the file-precondition declaration": [
         RunRow,
@@ -1244,9 +1247,9 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
       "case.json missing api form": [OwnerCasesRun, without(caseRun, "glue")],
       "case.json missing docs form": [OwnerCasesRun, without(caseRun, "docsGlue")],
       "case.json missing declarations": [OwnerCasesRun, without(caseRun, "declares")],
-      "case.json whose declarations name no conversion, as one written before it": [
+      "case.json whose declarations name no conversion": [
         OwnerCasesRun,
-        { ...caseRun, declares: { fileUnderRoleNameRefusal: true, specWriter: true } },
+        { ...caseRun, declares: without(caseRun.declares, "roleFileConversion") },
       ],
       "case.json with unknown docs form": [OwnerCasesRun, { ...caseRun, docsGlue: "unknown" }],
       "entry naming a separate parser": [OwnerCase, { ...entry, parser: "b".repeat(40) }],

@@ -843,10 +843,15 @@ function roleFile(role: "plan" | "verification") {
   };
 }
 
-/** The versions `memory`'s read of artifact `id` lists, as the run's reads serve it. */
-function versionsRead(memory: RunMemory, id: unknown) {
+/** `memory`'s read of artifact `id`, as the run's reads serve it. */
+function artifactRead(memory: RunMemory, id: unknown) {
   const read = memory.read(`/api/v1/artifacts/${id}`, new URLSearchParams());
-  return JSON.parse(String(read?.body)).versions;
+  return JSON.parse(String(read?.body));
+}
+
+/** The versions `memory`'s read of artifact `id` lists. */
+function versionsRead(memory: RunMemory, id: unknown) {
+  return artifactRead(memory, id).versions;
 }
 
 // Catches: a Markdown upload over a held file at a role's slug refused where the parser declares
@@ -1113,6 +1118,66 @@ for (const kind of ["doc", "file", "image"] as const) {
       second.body.version,
     ]);
   });
+}
+
+// These upload fixtures serialize the row the handler holds, not a hydrated artifact read.
+// Later reads are the controls: they must still carry the document's approval.
+for (const form of [false, true]) {
+  const encoding = form ? "multipart" : "inline";
+  test(`a new ${encoding} document upload fixture omits approval only from its write answer`, async () => {
+    const writes = replay();
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(form, "proof.md"));
+    expect(answer.status).toBe(201);
+    if (!isJson(answer.body.artifact)) throw new Error("the fixture made no artifact");
+    expect("approval" in answer.body.artifact).toBe(false);
+    expect(artifactRead(writes.memory, answer.body.artifact.id).approval).toEqual({
+      state: "draft",
+      latest_version: 1,
+    });
+  });
+
+  test(`a replacement ${encoding} upload fixture omits held approval only from its write answer`, async () => {
+    const approved = {
+      ...artifact,
+      approval: { state: "approved", approved_version: 1, latest_version: 1 },
+    };
+    const writes = replay(reads({ artifacts: [approved] }));
+    const answer = await send(
+      writes,
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(form, artifact.name)
+    );
+    expect(answer.status).toBe(201);
+    if (!isJson(answer.body.artifact)) throw new Error("the fixture made no artifact");
+    expect("approval" in answer.body.artifact).toBe(false);
+    expect(answer.body.artifact.versions).toEqual(artifact.versions);
+    expect(artifactRead(writes.memory, artifact.id).approval).toEqual({
+      state: "stale",
+      approved_version: 1,
+      latest_version: 2,
+    });
+  });
+
+  for (const kind of ["file", "image"]) {
+    test(`a ${kind} conversion ${encoding} upload fixture omits approval only from its write answer`, async () => {
+      const file = { ...roleFile("plan"), kind };
+      const writes = new ReplayWrites(
+        reads({ artifacts: [artifact, file] }),
+        { at },
+        declaring({ roleFileConversion: true })
+      );
+      const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(form, file.name));
+      expect(answer.status).toBe(201);
+      if (!isJson(answer.body.artifact)) throw new Error("the fixture made no artifact");
+      expect("approval" in answer.body.artifact).toBe(false);
+      expect(answer.body.artifact.versions).toEqual(file.versions);
+      expect(artifactRead(writes.memory, file.id).approval).toEqual({
+        state: "draft",
+        latest_version: 2,
+      });
+    });
+  }
 }
 
 // documentRole has no primary test. The primary spec has no role because its slug is `spec`, not
