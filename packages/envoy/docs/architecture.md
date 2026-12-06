@@ -734,7 +734,12 @@ stored-message read for an empty kept prefix. Only the stream leader answers the
 read loads the file-store block that holds its message. Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
-read. If there is none, the next pass starts after the last copy it walked. A copy waiting inside
+read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
+the walk and its lane's head read and then read as past its lane's cursor, so a pass in which a
+lane holds the walk reads the stream's first sequence once, after its last lane-head read; no copy
+below it holds the walk, whatever its lane's cursor says, since it left at its age, no handover can
+end it, and a walk held at it would start again at the stream's oldest kept copies. If no copy
+holds the walk, the next pass starts after the last copy it walked. A copy waiting inside
 its hour keeps the walk about an hour and one interval behind the stream's end. The first pass
 of a listener process walks every kept copy the stream holds. So does a pass that reads a stream
 identity other than the last

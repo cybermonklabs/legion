@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+    The listener's kept-role sweep no longer holds its walk at a kept copy that left the stream at
+    its 72-hour age while the pass ran. A pass reads the kept copies first and each lane's head
+    after them; a copy at the stream's age limit could be read by the walk and leave the stream
+    before its lane's head read, and a lane whose every copy had left, or whose cursor had left with
+    the copy, read a cursor of 0, so the pass held the next walk at a copy the stream no longer
+    held. That pass logged `listener kept role sweep's walk is held back at a copy two hours old or
+    older` at about 259,250 seconds, and the next walk started again at the stream's oldest kept
+    copies, a walk of 72 hours of copies, during which more copies left the same way: 16 such
+    warnings came from the three listeners from 2026-12-03 to 2026-12-06, each a copy whose lane's
+    cursor had passed it 72 hours before. A pass in which a lane holds the walk now reads the
+    stream's first sequence once, after its last lane-head read (`bus.Client.FirstStoredSequence`),
+    and a walked copy below it holds no walk and raises no warning, whatever its lane's cursor says;
+    a copy the stream still holds past its lane's cursor still holds the walk.
+    `envoy_role_kept_sweep_passes_total` counts the sweep's completed passes, so a reader
+    can tell a pass that completed from a walk that only read copies
+    (`envoy_role_kept_sweep_walked_total`).
+time: 2026-12-06T17:53:13Z
+custom:
+    Issue: INFRA-8262
