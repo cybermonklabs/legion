@@ -6,33 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// hookStallClock is the clock the test's bus client reads for the time-based parts of its
-// reconnect reporting (bus.WithReconnectErrClock), so the test sees bus.RepairGrace pass without
-// waiting a minute for it. The bus reads it from its own goroutines while the test advances it.
-type hookStallClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *hookStallClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *hookStallClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // errHookStallRewatch is what the test's reconnect hook always fails with, written as the listener's
 // own rewatch failure reads, so the answer is checked against the text an operator would see.
@@ -50,9 +31,9 @@ func failReconnectHooks(t *testing.T, rig *receiverRig) {
 	if err := rig.client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	waitFor(t, "the failed run of the reconnect hooks to be recorded", func() bool {
-		_, hookErr := rig.client.HookStall()
-		return hookErr != nil
+	testwait.Until(t, "the failed run of the reconnect hooks to be recorded", func() (string, bool) {
+		stall, hookErr := rig.client.HookStall()
+		return fmt.Sprintf("HookStall %v, %v", stall, hookErr), hookErr != nil
 	})
 	waitFor(t, "the pod to receive its durable again", func() bool {
 		report := rig.receiver.report()
@@ -72,8 +53,8 @@ func failReconnectHooks(t *testing.T, rig *receiverRig) {
 // request on the same rig after a connection event and a failed run, with the stall still under
 // the grace: the bus runs the hooks again within seconds, so that must stay 200 healthy rather
 // than report every reconnect. The other is a whole grace of clock before any reconnect, below.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "hook-stall")
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {
 		t.Fatalf("/healthz before any reconnect = %d %v, want 200 healthy, role active", code, body)
@@ -111,11 +92,12 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 
 // hookStallFixture is the pod a hook stall is tested against, on the package's shared NATS
 // server: machineID's lease holder, built by setupUnboundDurableFixture over a bus client whose
-// reconnect reporting reads the clock the test moves. It returns the rig, that clock and a get()
-// serving one /healthz request, which is every piece the tests in this file share.
-func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *hookStallClock, func() (int, map[string]any)) {
+// reconnect reporting reads a fake clock the test moves (bus.WithReconnectErrClock), so the test
+// sees bus.RepairGrace pass without waiting a minute for it. It returns the rig, that clock and a
+// get() serving one /healthz request, which is every piece the tests in this file share.
+func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *clocktest.Fake, func() (int, map[string]any)) {
 	t.Helper()
-	clock := &hookStallClock{now: time.Now()}
+	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
 	rig, get := setupUnboundDurableFixture(t, machineID,
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() },
 		bus.WithReconnectErrClock(clock.Now))
@@ -129,8 +111,8 @@ func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *hookStallC
 // empty ones would lose - does not hold for a listener that is deaf. The regression this catches is
 // the stall deciding first and reporting such a listener as merely degraded, which every probe that
 // reads /healthz then leaves in service (INFRA-743).
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestHealthzReportsARecreatedDurableThroughAHookStall(t *testing.T) {
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "hook-stall-unbound")
 
 	failReconnectHooks(t, rig)

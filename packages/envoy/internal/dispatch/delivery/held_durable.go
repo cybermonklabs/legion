@@ -20,19 +20,18 @@ import (
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
-// and for the durable under it. It was the listener's own bind interval until
-// cybermonklabs/legion#2404's delivery lease replaced that bind: a standby polls every two seconds,
-// so it starts to take the durable over within one interval of the holder releasing its hold. A
-// release wakes no standby here (the intake listens on no duty.HoldReleasedChannel), and the
-// take-over's own statements and JetStream calls come after that start. When the
+// and for the durable under it. A standby polls every two seconds, so it starts to take the
+// durable over within one interval of the holder releasing its hold. A release wakes no standby
+// here (the intake listens on no duty.HoldReleasedChannel), and the take-over's own statements
+// and JetStream calls come after that start. When the
 // holder dies it takes the durable over at the hold's lapse (intakeHoldTTL) rather than at the
 // poll after it, which comes up to one interval later: a poll that finds the hold live arms a
 // timer to the lapse it read (heldDurable.run).
 //
 // Dispatch's standby polls for the life of the process: there is no deadline and no exit. The
-// listener's standby does the same now: it waits for the machine's delivery lease for as long as
-// it runs, reading the lease record every half second, and takes the lease over within seconds of
-// its holder's stop (cmd/listener/lease.go). A durable another envoy-dispatch process holds is not
+// listener's standby waits for the machine's delivery lease for as long as it runs, reading the
+// lease record every half second, and takes the lease over within seconds of its holder's stop
+// (cmd/listener/lease.go). A durable another envoy-dispatch process holds is not
 // a failed start but the ordinary state of every process but one, which has every other thing a
 // Dispatch server does to get on with meanwhile.
 const durableBindInterval = 2 * time.Second
@@ -61,15 +60,15 @@ const standbyLogEvery = 30 * time.Second
 // take (takeHold) and the record of the durable's start before its delete (takeOver), and they must
 // answer within about durableBindInterval together. A Postgres stall delays the take-over by its
 // length: in a builds Job whose Postgres waited on a shared disk to commit, one take of the hold
-// took 2.1 s and the row passed the bound at 17.78 s (dispatch://INFRA-557, round 181). A Cloud SQL
+// took 2.1 s and the row passed the bound at 17.78 s. A Cloud SQL
 // failover, about a minute, delays it by that, and the holder cannot renew its hold meanwhile
 // either, so no process delivers until Postgres answers. A standby that only polls does not keep
 // the bound at the worst phase: its next poll comes a whole interval after the one before the
 // lapse, so its take-over starts just short of the bound and passes it only by the take-over's own
 // statements and JetStream calls, by milliseconds and not in every run. With no lapse timer
 // (lapse.Reset(left) removed), the row takes the durable over about 20.9 s after the death (20.918
-// s under the row's hooks; ten runs under its earlier timing took 21.011 s to 21.019 s), a known
-// time past the bound (worstPhasePoll says why). A reply lost with the standby's connection costs
+// s under the row's hooks), a known time past the bound (worstPhasePoll says why). A reply lost
+// with the standby's connection costs
 // the take-over the reconnect, nats.go's reconnect wait of about 1 s, which the interval holds too
 // (TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheStatedBound): each of
 // the take-over's JetStream calls ends at that connection's loss and is sent again on the
@@ -81,8 +80,6 @@ const (
 	intakeHoldMargin = 2 * time.Second
 )
 
-// intakeHoldName names the hold a process delivers from durable under. Its token records what the
-// next holder needs (intakeHoldToken).
 func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
 
 // intakeHoldToken is what an intake's hold records as its token:
@@ -104,7 +101,6 @@ type intakeHoldToken struct {
 	start   uint64
 }
 
-// intakeHoldTokenStart separates an intake hold token's subject from its start.
 const intakeHoldTokenStart = " start="
 
 func (t intakeHoldToken) String() string {
@@ -114,7 +110,6 @@ func (t intakeHoldToken) String() string {
 	return t.subject + intakeHoldTokenStart + strconv.FormatUint(t.start, 10)
 }
 
-// parseIntakeHoldToken reads the token a hold's row records (intakeHoldToken).
 func parseIntakeHoldToken(token string) intakeHoldToken {
 	subject, start, found := strings.Cut(token, intakeHoldTokenStart)
 	if !found {
@@ -269,6 +264,13 @@ type heldDurable struct {
 	// the ack floor each check reads of it (bus.AckFloor). 0 is no start known, while this intake
 	// has bound nothing or created the durable with none.
 	resumeAt uint64
+	// subscribing, when not nil, is the owner's callback for each subscription subscribe makes: it
+	// runs before the subscription is sent, so before the server can deliver it a message, and the
+	// owner starts again there what it keeps for one subscription. The subscription before it was
+	// stopped by then, and handed back or dropped what still waited on its keys (StopDelivering).
+	// The two intakes of this package set none; a held durable outside it names one
+	// (NewHeldDurable).
+	subscribing func()
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
 	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The

@@ -80,8 +80,8 @@ func stateBucketRequests(log string) []string {
 // stays up and not ready, /livez 204 and /healthz 503 "starting", and reads the stream again at
 // each try, logging edgeStreamMissingLine at ERROR naming the stream, 1 s and then 2 s apart
 // (connectListener); once a shared listener, which owns the stream, has created it, the waiting
-// edge serves, and an edge listener started on the same server after that serves too. Under the
-// former rule the edge's start ended at its first try, exit 1, naming the missing stream.
+// edge serves, and an edge listener started on the same server after that serves too. It catches
+// a start that ends at its first try, exit 1, naming the missing stream.
 func TestAnEdgeListenerWaitsForTheStreamUntilASharedListenerCreatesIt(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -269,9 +269,6 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 	}
 }
 
-// Serial (listenerTestParallelism): it changes something the whole process shares: it calls
-// t.Setenv.
-//
 // Check l16 of dispatch://INFRA-3589 (R18) at the edge's start: an edge listener whose machine id
 // is a fully qualified host name takes the grant natsgrant.Edge builds for that id, and its start
 // names every inbox under the prefix that grant subscribes, the id spelled as its durable spells it
@@ -280,6 +277,7 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 // the missing stream: a reply under any other prefix would be a subscription the server refuses.
 // An id with a space is refused naming edge mode, since its spelling, a hyphen, is another id's.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	const (
 		machineID = "host.example.internal"
 		prefix    = "_INBOX_envoy_edge_host%2Eexample%2Einternal"

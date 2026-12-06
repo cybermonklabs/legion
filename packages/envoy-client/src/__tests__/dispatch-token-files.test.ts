@@ -87,6 +87,7 @@ const issue = {
   advances_revision: 0,
   repo: null,
   resolved_repo: null,
+  due_date: null,
 };
 
 /** What the stand-in Dispatch answers each read it serves, by pathname: the project list and

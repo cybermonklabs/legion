@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -45,14 +46,13 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
 	for _, value := range []string{"   ", ", ,"} {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		cmd := exec.CommandContext(ctx, binary)
+		// The start refuses at once; the test's give-up (testwait.Context) ends a start that hangs.
+		cmd := exec.CommandContext(testwait.Context(t), binary)
 		cmd.Env = []string{
 			"PORT=0", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=oidc-accounts-blank", "NATS_URLS=" + uri,
 			"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience, "ENVOY_OIDC_ACCOUNTS=" + value,
 		}
 		output, err := cmd.CombinedOutput()
-		cancel()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), "ENVOY_OIDC_ACCOUNTS is set but names no account") {
 			t.Fatalf("ENVOY_OIDC_ACCOUNTS=%q: the start ended with %v, want exit 1 naming the setting:\n%s", value, err, output)
@@ -171,7 +171,7 @@ func TestAFreshListenerAcceptsDispatchsIdentityTokenAtReadinessInsideItsWindow(t
 	client := dispatchenvoy.New(base, dispatchenvoy.WithAccountTokenFile(tokenFile))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := client.ListInterests(ctx)
+	_, err := client.ListInterests(ctx, "")
 	took := time.Since(ready)
 	t.Logf("the first identity call at readiness was accepted %s after /healthz first answered 200", took.Round(time.Millisecond))
 	if err != nil {
@@ -282,6 +282,21 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 		t.Fatalf("the listener exited while it waited for Google's issuer:\n%s", listener.Output.String())
 	default:
 	}
+}
+
+// countLines is how many of output's lines carry every one of words.
+func countLines(output string, words ...string) int {
+	count := 0
+	for line := range strings.SplitSeq(output, "\n") {
+		holds := true
+		for _, word := range words {
+			holds = holds && strings.Contains(line, word)
+		}
+		if holds {
+			count++
+		}
+	}
+	return count
 }
 
 const (

@@ -92,13 +92,15 @@ func (c *Copy[V]) Remove(key string) {
 	delete(c.entries, key)
 }
 
-// Forget takes key out of the copy and out of its fence, for a key the bucket writes once and then
-// deletes, and never writes again: internal/kvchunk's chunks, each under a generation no other
-// write names. Nothing can reach the copy for such a key after its delete that the fence would
-// have to drop - no write follows the delete, and a watcher delivers the delete after the put - so
-// the fence entry a delete leaves (evict) guards nothing, and keeping it would hold one entry for
-// every chunk a rewrite ever replaced, until a completed read of the bucket swept them. Like
-// Remove, it does not call Rows.Removed.
+// Forget takes key out of the copy and out of its fence, for a key nothing can reach the copy for
+// again that the fence would have to drop. Two kinds: a key the bucket writes once and then
+// deletes, and never writes again - internal/kvchunk's chunks, each under a generation no other
+// write names: no write follows the delete, and a watcher delivers the delete after the put - and
+// a key whose record the bucket's MaxAge expired, for which the cache drops the entry it holds: the
+// server removed that record and every earlier revision of the key with it, so no older result is
+// still on its way. The fence entry guards nothing for either, and keeping it would hold one entry
+// for every such key until a completed read of the bucket swept them. Like Remove, it does not
+// call Rows.Removed.
 func (c *Copy[V]) Forget(key string) {
 	delete(c.entries, key)
 	delete(c.revisions, key)

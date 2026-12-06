@@ -18,6 +18,7 @@ import (
 // start rule retries a connection the server refuses for its connection limit, so the start must
 // try the step again and not end on the refusal named inside the error.
 func TestAStartRetriesTheFinalDialErrorDespiteAnEarlierRefusal(t *testing.T) {
+	t.Parallel()
 	const child = "ENVOY_TEST_MIXED_START_REFUSAL"
 	if os.Getenv(child) == "1" {
 		start := newNATSStart(listenerCredentialWait)

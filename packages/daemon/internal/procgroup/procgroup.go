@@ -253,6 +253,20 @@ func Ended(err error) Ending {
 	return Ending{Signal: ended.String()}
 }
 
+// ExitStatus is the status a command ran to, as a shell reads it: its exit code, 128+<signal> for
+// one a signal ended, and -1 for one that never started, whose ProcessState is nil. `legion gh`
+// exits with it for its gh (cmd/legion's runGhChild), and the leak guard hands it to the reader
+// of a gh read's output (leakguard's Guard.run).
+func ExitStatus(state *os.ProcessState) int {
+	if state == nil {
+		return -1
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return state.ExitCode()
+}
+
 // Said is err with output beneath it, on a line of its own, when err is a signal's death (Ended)
 // and output, trimmed, says anything: a command a signal ended answered no status, but what it
 // printed before the signal may say why it was failing, and a caller that propagates err alone

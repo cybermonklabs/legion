@@ -396,6 +396,8 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 // as every other fresh judgement does, so a core publish of a topic no stream captures - a delivery
 // exception on a github, dispatch, slack or legion lane - waited the read out, up to 2 s.
 func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
+	// Not parallel: it requires the publish to return within 100 ms while a read of the stream's
+	// subjects is in flight.
 	const (
 		uncaptured = "notifications.nostream.inflight"
 		bound      = 100 * time.Millisecond

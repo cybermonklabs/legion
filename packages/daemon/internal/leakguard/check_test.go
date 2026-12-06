@@ -202,45 +202,85 @@ func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
 	}
 }
 
-// A file of the private copy is written only where nothing is (writeCopyFile): a link at its path
-// is neither followed nor written through, and a file already there is left as it is. A file it
-// writes has its mode exactly, whatever the umask took off the create's: under a umask that leaves
-// only the owner's read, the launcher is still 0500, so it runs.
+// A file of the private copy is written only where nothing is: a link at its path is neither
+// followed nor written through, and a file already there is neither opened nor written. Each is
+// planted at the copy's first file once the copy has made its directory and before it writes
+// (beforeTheFirstWrite), and the file already there is a hard link to one outside the copy, so
+// what it holds is read after the failed copy has removed its directory. A file the copy writes
+// has its mode exactly, whatever the umask took off the create's: under a umask that takes the
+// owner's read off, the launcher is still 0500, so it runs, and each file it reads 0400.
 func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
-	dir := t.TempDir()
-	target, link, held := filepath.Join(dir, "target"), filepath.Join(dir, "link"), filepath.Join(dir, "held")
-	for path, body := range map[string]string{target: "the link's target\n", held: "a file already there\n"} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	held := aHeldCheck()
+	const kept = "a file outside the copy\n"
+	for _, tc := range []struct {
+		name  string
+		plant func(outside, path string) error
+	}{
+		{"a link", func(outside, path string) error { return os.Symlink(outside, path) }},
+		{"a file already there", func(outside, path string) error { return os.Link(outside, path) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			base, outside := filepath.Join(root, "private"), filepath.Join(root, "outside")
+			if err := os.Mkdir(base, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(outside, []byte(kept), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			copies := filepath.Join(base, "leak-check-*")
+			err := beforeTheFirstWrite(t, copies, func(dir string) (string, error) {
+				path := filepath.Join(dir, ManifestFiles[0])
+				return path, tc.plant(outside, path)
+			}, "the private copy beside "+tc.name, func() error {
+				_, err := held.privateCopy(base, base)
+				return err
+			})
+			if !errors.Is(err, fs.ErrExist) {
+				t.Errorf("the private copy over %s answered %v, want its first file refused as existing", tc.name, err)
+			}
+			if got, err := os.ReadFile(outside); err != nil || string(got) != kept {
+				t.Errorf("%s holds %q (%v) after the refused copy, want %q", outside, got, err, kept)
+			}
+			if left, _ := filepath.Glob(copies); left != nil {
+				t.Errorf("the refused copy left %v", left)
+			}
+		})
+	}
+	t.Run("under a umask that takes the owner's read off", func(t *testing.T) {
+		base := t.TempDir()
+		umask := syscall.Umask(0o400)
+		dir, err := held.privateCopy(base, base)
+		syscall.Umask(umask)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{link, held} {
-		if err := writeCopyFile(path, []byte("the copy\n"), 0o400); err == nil {
-			t.Errorf("writeCopyFile(%s) wrote where something is", path)
+		// The umask took the owner's read off the copy's directory too (0300), and the removal of
+		// the test's directory must list it.
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		for _, name := range ManifestFiles {
+			want := os.FileMode(0o400)
+			if name == checkName {
+				want = 0o500
+			}
+			info, err := os.Lstat(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body, _ := os.ReadFile(filepath.Join(dir, name)); info.Mode() != want || string(body) != string(held.files[name]) {
+				t.Errorf("the copy's %s is %s holding %q, want a regular file of mode %s holding %q", name, info.Mode(), body, want, held.files[name])
+			}
 		}
+	})
+}
+
+// aHeldCheck is a held check whose every manifest file holds the copy of its name.
+func aHeldCheck() heldCheck {
+	held := heldCheck{files: map[string][]byte{}}
+	for _, name := range ManifestFiles {
+		held.files[name] = []byte("the copy of " + name + "\n")
 	}
-	for path, want := range map[string]string{target: "the link's target\n", held: "a file already there\n"} {
-		if got, err := os.ReadFile(path); err != nil || string(got) != want {
-			t.Errorf("%s holds %q (%v) after the refused write, want %q", path, got, err, want)
-		}
-	}
-	fresh := filepath.Join(dir, "fresh")
-	umask := syscall.Umask(0o377)
-	err := writeCopyFile(fresh, []byte("the copy\n"), 0o500)
-	syscall.Umask(umask)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Lstat(fresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body, _ := os.ReadFile(fresh); info.Mode() != 0o500 || string(body) != "the copy\n" {
-		t.Fatalf("the copy file is %s holding %q, want a regular file of mode 0500 holding the copy", info.Mode(), body)
-	}
+	return held
 }
 
 // The visibility read is the one the shared check itself makes, argv for argv and variable for
@@ -629,6 +669,125 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 	}
 }
 
+// Every read of the guard that parses a child's output reads its answer from standard output alone,
+// so diagnostic lines the program writes on standard error (such as GH_DEBUG=api or GIT_TRACE=1)
+// cannot change the answer. The five reads below, verifyServed
+// (TestTheServedChecksHelpIsReadFromItsStandardOutputAlone), and Guard.ownExecPath (local.go),
+// which parses `git --exec-path` through Guard.run with its standard error apart and which no row
+// holds, are the reads of this package that parse another program's answer through Guard.run or
+// Guard.git. The read of what a push's destination holds (Guard.advertised, through Guard.run and
+// Guard.gitFed) keeps git's standard error apart the same way. Guard.lsRemote reads only git's exit
+// status and parses no output.
+//
+// The fixtures under testdata/gh-rest-read/ were captured on 2026-11-27 with gh 2.98.0:
+//
+//   - debug: GH_DEBUG=api NO_COLOR=1 CLICOLOR_FORCE=0 GH_HOST=github.com "$LEGION_GH_PATH" api
+//     --hostname github.com repos/cybermonklabs/legion --include --jq .visibility
+//     >debug.stdout 2>debug.stderr, with the `> Authorization:` line deleted from debug.stderr.
+//   - not-found: NO_COLOR=1 CLICOLOR_FORCE=0 GH_HOST=github.com "$LEGION_GH_PATH" api
+//     --hostname github.com repos/invented-org/invented-repo --include --jq .visibility (exit 1).
+//   - transport: env -u NO_PROXY -u no_proxy HTTPS_PROXY=http://127.0.0.1:9 NO_COLOR=1
+//     CLICOLOR_FORCE=0 GH_HOST=github.com "$LEGION_GH_PATH" api --hostname github.com
+//     repos/cybermonklabs/legion --include --jq .visibility (exit 1; NO_PROXY='*' in the pod would
+//     otherwise skip the proxy).
+//   - unserved-owner: PUBLIC_LEAK_CHECK_VISIBILITY_READ=invented-org/invented-repo NO_COLOR=1
+//     CLICOLOR_FORCE=0 GH_HOST=github.com gh api --hostname github.com
+//     repos/invented-org/invented-repo --include --jq .visibility through the pod's gh (legion gh)
+//     with LEGION_GH_OWNERS_DIR=/var/run/legion/gh (exit 2).
+func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
+	const slug = "invented-org/invented-repo"
+	standIn := func(t *testing.T, name, script string, env ...string) *Guard {
+		t.Helper()
+		dir := t.TempDir()
+		writeProgram(t, dir, name, script)
+		guard := New(Options{Env: append(append(fixtureenv.Isolated(t.TempDir()), env...), pathWith(dir))})
+		guard.curl = filepath.Join(dir, "curl")
+		return guard
+	}
+	diagnostics := printsToStderr(
+		"* Request at 2026-11-27 19:18:13.000000000 +0000 UTC",
+		"* Request to https://api.github.com/graphql",
+		"> POST /graphql HTTP/1.1",
+		"> Host: api.github.com",
+		"> Accept: */*",
+		"* trace: built-in: git rev-parse HEAD",
+		"* trace: run_command: git-credential-helper",
+		"> Content-Type: application/json; charset=utf-8",
+		"> User-Agent: GitHub CLI 2.98.0",
+		"* Request took 12.3ms",
+	)
+	commit := strings.Repeat("a", 40)
+	for _, row := range []struct {
+		name, program, stdout, stderr string
+		env                           []string
+		read                          func(g *Guard) (string, error)
+	}{
+		{
+			name:    "the gh REST read",
+			program: "gh",
+			stdout:  "cat " + shQuote(capturedRead(t, "debug", "stdout")) + "\n",
+			stderr:  "cat " + shQuote(capturedRead(t, "debug", "stderr")) + " >&2\n",
+			read: func(g *Guard) (string, error) {
+				v, err := g.ghVisibility(bound(t), slug)
+				return string(v), err
+			},
+		},
+		{
+			name:    "the GraphQL read",
+			program: "gh",
+			stdout:  printsResponse("HTTP/2.0 200 OK", []string{"content-type: application/json; charset=utf-8"}, answerBody(slug, "PUBLIC")),
+			stderr:  diagnostics,
+			read: func(g *Guard) (string, error) {
+				v, err := g.graphQLVisibility(bound(t), slug)
+				return string(v), err
+			},
+		},
+		{
+			name:    "the curl read",
+			program: "curl",
+			stdout:  printsResponse("HTTP/2 200", []string{"content-type: application/json; charset=utf-8", "x-ratelimit-remaining: 4999"}, `{"full_name":"`+slug+`","visibility":"public"}`),
+			stderr:  diagnostics,
+			env:     []string{"GH_TOKEN=" + theToken},
+			read: func(g *Guard) (string, error) {
+				v, err := g.curlVisibility(bound(t), slug)
+				return string(v), err
+			},
+		},
+		{
+			name:    "the token read",
+			program: "gh",
+			stdout:  "printf 'protocol=https\\nhost=github.com\\nusername=x-access-token\\npassword=%s\\n' " + shQuote(theToken) + "\n",
+			stderr:  diagnostics,
+			read: func(g *Guard) (string, error) {
+				return g.ghToken(bound(t), slug)
+			},
+		},
+		{
+			name:    "a git read of a push's records",
+			program: "git",
+			stdout:  "printf '%s\\n' " + shQuote(commit) + "\n",
+			stderr:  diagnostics,
+			read: func(g *Guard) (string, error) {
+				return g.git(bound(t), t.TempDir(), "rev-parse", "HEAD")
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			want, err := row.read(standIn(t, row.program, row.stdout, row.env...))
+			if err != nil {
+				t.Fatalf("without stderr: %v", err)
+			}
+			got, err := row.read(standIn(t, row.program, row.stdout+row.stderr, row.env...))
+			if err != nil {
+				t.Fatalf("with stderr: %v", err)
+			}
+			if got != want {
+				t.Fatalf("with stderr answered %q, want %q (same as without stderr)", got, want)
+			}
+		})
+	}
+}
+
 // The gh visibility read and the git reads of a push's records keep the setup failure of their
 // own, and the stop is the error beneath it, naming the program, the time it ran and its bound.
 // The bound is what was left of the caller's deadline when the child started (Guard.run), so the
@@ -662,18 +821,14 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh", began))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
-		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, neverAnswers(t, "git"))
+		guard := gitFirst(t, `case " $* " in
+*" ls-remote "*) exit 0 ;;
+esac
+exec sleep 86400
+`)
+		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		// A local commit and a ref the destination does not hold yet: the guard asks git for the
-		// repository's remotes and then for the commits the push would add, which are reads the
-		// stand-in git never answers.
-		req := PushRequest{
-			Dir:     t.TempDir(),
-			Remote:  "origin",
-			URL:     "https://github.com/invented-org/invented-repo.git",
-			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-		}
 		var err error
 		began := time.Now()
 		answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })

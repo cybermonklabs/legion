@@ -10,15 +10,16 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // callbacks are what the client tells each of its connections to report its events to. nats.go
 // runs them one at a time, in the order of the events, on the connection's own dispatcher
-// goroutine, so each of them returns at once: the connected flag's moves are the stores and
-// clears of noteConnection, the event is reported to the callers waiting on one
-// (connectionChanged), the disconnect hooks a KV cache registers to stop following its bucket are
-// run in place (onDisconnect), and a connection event's work is handed to a goroutine of the
-// client's (queueReconnect).
+// goroutine. noteConnection records the connected flag and the advertised payload limit;
+// connectionChanged wakes callers waiting on the event. Disconnect hooks run in place
+// (onDisconnect); the reconnect's subscriptions and hooks run on a goroutine of the client's
+// (queueReconnect).
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
 		reconnected:  c.queueReconnect,
@@ -43,7 +44,9 @@ func (c *Client) callbacks() connectCallbacks {
 // nats.go's own order, and this callback returns before the event's work begins.
 //
 // The event is reported here, on the callback goroutine and before the work is queued, so a
-// publish waiting for the reconnect goes on without waiting for the re-subscribe and the hooks.
+// publish waiting for the reconnect goes on without waiting for the re-subscribe and the hooks,
+// or for the reconnect's log line, which options hands to the connection's writer once this
+// callback has returned and which that writer writes on a goroutine of its own (callbackLines).
 func (c *Client) queueReconnect(nc *nats.Conn) {
 	c.connectionChanged()
 	c.countConnectionEvent(nc)
@@ -63,9 +66,9 @@ func (c *Client) queueReconnect(nc *nats.Conn) {
 // the publish denials and the refusal of the core subscription are the connection's past, the core
 // subscription is recorded as sent on this session (sentOn, sentReconnects), and a refusal of
 // what nats.go re-sent is reported after this callback and marks the subscription again
-// (onAsyncError, where the order is what keeps the mark from outliving its refusal). It runs on
-// nats.go's callback goroutine, so it takes the client's locks and nothing else: no request, no
-// wait.
+// (onAsyncError, where the order keeps the mark from outliving its refusal). It reads the NATS
+// reconnect count before taking the client's locks, so a stalled write cannot hold up a publish's
+// reads of the connection, the JetStream context or the denial record through those locks.
 //
 // nc is the connection already in c.Conn, reconnected in place, and the JetStream context taken
 // from it keeps working, so neither field is reassigned here. A callback nats.go delivers late
@@ -76,9 +79,10 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	if c.stopped() {
 		return
 	}
+	reconnects := reconnectsOf(nc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if nc != c.Conn {
+	if nc != c.Conn || c.stopped() {
 		return
 	}
 	c.markHooksDueLocked()
@@ -91,7 +95,7 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.subscriptionsMu.Lock()
 	core := &c.subscriptions[coreSubscription]
 	core.refused = false
-	core.sentOn, core.sentReconnects = nc, nc.Stats().Reconnects
+	core.sentOn, core.sentReconnects = nc, reconnects
 	c.subscriptionsMu.Unlock()
 }
 
@@ -107,24 +111,26 @@ func (c *Client) workThroughReconnects() {
 			return
 		}
 		nc := c.reconnectQueue[0]
+		c.reconnectQueue[0] = nil
 		c.reconnectQueue = c.reconnectQueue[1:]
 		c.reconnectQueueMu.Unlock()
 		c.onReconnect(nc)
 	}
 }
 
-// onClosed is wired as the ClosedCB callback, for nc, the connection that closed. It reports the
+// onClosed is wired as the ClosedCB callback, for nc, the connection that closed, and written, the
+// channel nc's writer closes once it has written the close's lines. It reports the
 // connection event (ConnectionChanged) and launches recovery in a background goroutine so the NATS
 // library callback returns immediately, one eventWork counts (runEventWork), and then records the
-// close as handled (closeHandled), so the close of a failed start waits for that recovery too
-// (closeSettled).
-func (c *Client) onClosed(nc *nats.Conn) {
+// close as handled, with written (closeHandled), so the close of a failed start waits for that
+// recovery and for those lines too (closeSettled).
+func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 	if c.closedHook != nil {
 		c.closedHook()
 	}
 	c.connectionChanged()
 	c.runEventWork(c.recover)
-	c.closeHandled(nc)
+	c.closeHandled(nc, written)
 }
 
 // onConnect is the ConnectedCB of a client that connects in the background
@@ -264,9 +270,10 @@ func (c *Client) AddDisconnectHook(hook func()) {
 	c.reconnectHooksMu.Unlock()
 }
 
-// onDisconnect is wired as the DisconnectedErrCB callback, after its log line: it reports the
-// connection event (ConnectionChanged), so that a publish waiting for the connection reads it
-// again, and then runs the disconnect hooks.
+// onDisconnect is wired as the DisconnectedErrCB callback, which hands its log line to the
+// connection's writer once this has returned: it reports the connection event
+// (ConnectionChanged), so that a publish waiting for the connection reads it again, and then runs
+// the disconnect hooks.
 func (c *Client) onDisconnect() {
 	c.connectionChanged()
 	c.reconnectHooksMu.Lock()
@@ -306,8 +313,9 @@ func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 // deleted by its inactive threshold.
 var ErrConnectionLost = errors.New("bus: the connection was lost during the drain")
 
-// runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline and by
-// conn staying connected.
+// runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline, a moment
+// on the client's clock (WithClock) whose deadline a call into nats.go still reads
+// (clock.WithShownDeadline), and by conn staying connected.
 func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.drainHooks)
@@ -317,8 +325,10 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	ctx, cancelDeadline := context.WithDeadline(ctx, deadline)
+	ctx, cancelDeadline := c.ownClock().WithDeadline(ctx, deadline)
 	defer cancelDeadline()
+	ctx, cancelShown := clock.WithShownDeadline(ctx)
+	defer cancelShown()
 	lost := conn.StatusChanged(nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED)
 	defer conn.RemoveStatusListener(lost)
 	if !conn.IsConnected() {
@@ -535,8 +545,18 @@ func (c *Client) recover() {
 	}
 }
 
-// recoverUntilHealthy retries, with backoff, until the connection, every subscription and the
-// reconnect hooks are current, or the client stops.
+const (
+	// recoveryFirstBackoff is the wait on the client's clock after a recovery's first failed
+	// attempt (recoverUntilHealthy); each failed attempt after it doubles the wait up to
+	// recoveryMaxBackoff.
+	recoveryFirstBackoff = time.Second
+	// recoveryMaxBackoff caps the doubling back-off between failed recovery attempts
+	// (recoverUntilHealthy).
+	recoveryMaxBackoff = 30 * time.Second
+)
+
+// recoverUntilHealthy retries, with backoff on the client's clock (WithClock), until the
+// connection, every subscription and the reconnect hooks are current, or the client stops.
 func (c *Client) recoverUntilHealthy() {
 	// The dial retries a lost server for up to ten attempts; the stop cancels it, so a recovery
 	// ends at Close or Drain instead of outliving the client.
@@ -550,8 +570,7 @@ func (c *Client) recoverUntilHealthy() {
 		}
 	}()
 
-	backoff := time.Second
-	const maxBackoff = 30 * time.Second
+	backoff := recoveryFirstBackoff
 	for attempt := 1; ; attempt++ {
 		if c.stopped() {
 			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
@@ -610,13 +629,15 @@ func (c *Client) recoverUntilHealthy() {
 				c.reportHookFailure(hookErr)
 			}
 		}
+		backoffEnded := c.ownClock().NewTimer(backoff)
 		select {
 		case <-c.stopCh:
+			backoffEnded.Stop()
 			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
 			return
-		case <-time.After(backoff):
+		case <-backoffEnded.C():
 		}
-		backoff = min(backoff*2, maxBackoff)
+		backoff = min(backoff*2, recoveryMaxBackoff)
 	}
 }
 

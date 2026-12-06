@@ -83,12 +83,10 @@ type RoleClaim struct {
 	// it only while no other claim has landed.
 	Revision uint64 `json:"-"`
 
-	// Created is when the claim's record was stored, on the server's clock, which every read of
-	// the bucket stamps on the claim it decodes and nothing stores: it belongs to the entry, not
-	// to the record, so it is never marshalled back into the bucket. Zero means no claim record
-	// was read, as a zero Revision does. It is what a role claim's grace is weighed by: a claim
-	// stored before the machine's service start keeps its grace, one stored since gets none
-	// (releaseReadExpiredRoleClaim).
+	// Created is when the claim's record was stored, on the server's clock, and nothing stores it:
+	// it belongs to the entry, not to the record, so it is never marshalled back into the bucket.
+	// It is what a role claim's grace is weighed by: a claim stored before the machine's service
+	// start keeps its grace, one stored since gets none (releaseReadExpiredRoleClaim).
 	Created time.Time `json:"-"`
 
 	// unknown holds the JSON of every key a stored claim carries that RoleClaim does not name: a
@@ -168,10 +166,9 @@ const (
 // scannedRoleClaim is one role claim record as a scan of the role bucket delivered it: the key it
 // is stored under, the claim decoded from its value with the entry's revision and stored time
 // stamped on it, and the error DecodeRoleClaim answered, nil when the record decoded. A sweep
-// reading from the scan has of each record exactly what a Get of its key gave it before - the
-// value, the revision and the stored time - so the decode failure travels with the record rather
-// than failing the scan: a stored record this build cannot read costs its own role and no more,
-// as it did when each key was read on its own.
+// reading from the scan has of each record exactly what a Get of its key gives - the value, the
+// revision and the stored time - so the decode failure travels with the record rather than
+// failing the scan: a stored record this build cannot read costs its own role and no more.
 type scannedRoleClaim struct {
 	Role  string
 	Claim RoleClaim
@@ -275,9 +272,11 @@ func encodeRoleClaim(claim RoleClaim) ([]byte, error) {
 
 // newRoleHolderCopy is an empty copy of the role claim bucket, which keeps the session each claim
 // it can read names. A claim this build cannot read (ErrMalformedRoleClaim) gives its role to
-// nobody, so the copy keeps no entry for it, as a delete marker leaves none. Each entry it removes
-// is handed to r's repair (roleClaimRepair.swept), which counts the ones a repairing read's sweep
-// took out.
+// nobody, so the copy keeps no entry for it, as a delete marker leaves none. Each role whose entry
+// the copy stores or removes for the bucket's sake (kvwatch.Rows) is handed to r's
+// roleHolderChangedLocked, which collects them for OnRoleHolderChange's functions; each entry it
+// removes is handed to r's repair as well (roleClaimRepair.swept), which counts the ones a
+// repairing read's sweep took out.
 func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	return kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
 		claim, err := DecodeRoleClaim(entry.Value)
@@ -285,7 +284,73 @@ func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 			return "", false, err
 		}
 		return claim.HolderSessionID, true, nil
-	}, Removed: r.roleRepair.swept})
+	}, Stored: func(role, _ string) {
+		r.roleHolderChangedLocked(role)
+	}, Removed: func(role, holder string) {
+		r.roleRepair.swept(role, holder)
+		r.roleHolderChangedLocked(role)
+	}})
+}
+
+// OnRoleHolderChange registers changed to be called with a role after each change the role claim
+// copy (RolesHeldBy) makes to that role's entry: a claim this registry wrote or read through, the
+// role claim watcher delivering a claim of this or another listener, a delete, and the sweep of a
+// read that no longer found the claim. The copy's repair is among them: a whole read that puts
+// back a claim the copy lost, or whose sweep takes out one the bucket no longer holds
+// (roleClaimRepair), changes that role's entry and calls changed for it. Every claim stored
+// counts, whether or not its holder moved - a renewal writes the same holder again at a new
+// revision - so the caller reads the role's claim record itself (RoleClaim) rather than trusting
+// the copy, or the order or the count of its calls.
+//
+// changed runs outside the registry's locks, on the goroutine that made the change: the role claim
+// watcher's, or a caller's of a claim, renewal, hand-back or release. Calls can therefore run
+// concurrently and out of revision order, and changed must not block. The Envoy listener's task
+// relay hears a role's new holder this way. stop unregisters it.
+func (r *Registry) OnRoleHolderChange(changed func(role string)) (stop func()) {
+	r.roleChangeMu.Lock()
+	defer r.roleChangeMu.Unlock()
+	if r.onRoleChange == nil {
+		r.onRoleChange = map[uint64]func(string){}
+	}
+	r.nextRoleChange++
+	id := r.nextRoleChange
+	r.onRoleChange[id] = changed
+	return func() {
+		r.roleChangeMu.Lock()
+		delete(r.onRoleChange, id)
+		r.roleChangeMu.Unlock()
+	}
+}
+
+// roleHolderChangedLocked records role as one whose entry the work under holdersMu stored or
+// removed, for unlockHoldersAndNotify to report once that lock is released. Callers hold holdersMu
+// for writing.
+func (r *Registry) roleHolderChangedLocked(role string) {
+	r.changedRoles = append(r.changedRoles, role)
+}
+
+// unlockHoldersAndNotify releases holdersMu and calls OnRoleHolderChange's functions for each role
+// the work under that lock changed (roleHolderChangedLocked). Every site that changes the role
+// claim view releases the lock through it, so no change goes unreported. Callers hold holdersMu
+// for writing.
+func (r *Registry) unlockHoldersAndNotify() {
+	changed := r.changedRoles
+	r.changedRoles = nil
+	r.holdersMu.Unlock()
+	if len(changed) == 0 {
+		return
+	}
+	r.roleChangeMu.Lock()
+	callbacks := make([]func(string), 0, len(r.onRoleChange))
+	for _, callback := range r.onRoleChange {
+		callbacks = append(callbacks, callback)
+	}
+	r.roleChangeMu.Unlock()
+	for _, role := range changed {
+		for _, callback := range callbacks {
+			callback(role)
+		}
+	}
 }
 
 // roleCache is the registry as the role claim cache its watcher feeds (kvwatch.Cache). The hooks
@@ -322,7 +387,7 @@ func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	} else {
 		malformed = r.roleHolders.Delivered(entry)
 	}
-	r.holdersMu.Unlock()
+	r.unlockHoldersAndNotify()
 	if malformed != nil {
 		r.logger().Warn("role claim watcher found a claim it cannot read; it names no holder",
 			slog.String("role", entry.Key),
@@ -344,7 +409,7 @@ func (c roleCache) CompleteRead(read kvwatch.Read) {
 	r.holdersMu.Lock()
 	r.roleRepair.sweep(&r.roleHolders)
 	found := r.roleRepair.complete(read, r.now())
-	r.holdersMu.Unlock()
+	r.unlockHoldersAndNotify()
 	if found.putBack > 0 || found.tookOut > 0 {
 		r.logger().Info(fmt.Sprintf("role claim repair put back %d claims and took out %d", found.putBack, found.tookOut),
 			slog.Int("put_back", found.putBack),
@@ -364,7 +429,7 @@ func (r *Registry) setOwnRoleHolder(role, holder string, revision, epoch uint64)
 		return
 	}
 	r.holdersMu.Lock()
-	defer r.holdersMu.Unlock()
+	defer r.unlockHoldersAndNotify()
 	r.roleHolders.Put(r.roleWatcher, epoch, role, holder, revision)
 }
 
@@ -377,7 +442,7 @@ func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 		return
 	}
 	r.holdersMu.Lock()
-	defer r.holdersMu.Unlock()
+	defer r.unlockHoldersAndNotify()
 	r.roleHolders.Evict(r.roleWatcher, epoch, role, revision+1)
 }
 
@@ -613,7 +678,7 @@ func (e *ErrRoleClaimRevisionMismatch) Error() string {
 // with no claim record returns a zero claim without an error, so a zero revision names a role no
 // record claims, and a JSON record that is not a claim returns ErrMalformedRoleClaim. A value
 // that is not JSON is read as an earlier build's bare holder id (DecodeRoleClaim), not as
-// malformed.
+// malformed, unless it is empty or blank, which names no holder and returns ErrMalformedRoleClaim.
 //
 // Those two are the whole of what the entry the read answered says beyond the claim itself,
 // which is why this hands back no entry: a caller testing whether the bucket holds a record for

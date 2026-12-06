@@ -277,7 +277,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	}
 	rig.runner = &outbox{
 		log: quietLogger(), pool: pool, dispatchProject: heldTaskProject, records: records, supervisor: sup,
-		notices: &outboxPublisher{}, handlers: []intake.Handler{engine, rig.admission}, trees: trees,
+		notices: &outboxPublisher{}, handlers: []intake.Handler{engine, rig.admission}, engine: engine, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
@@ -381,12 +381,13 @@ func (r *heldTaskRig) linger() {
 }
 
 // readmit is the root's next generation, as admission records one: running again, so its architect
-// has a tree to hear for.
+// has a tree to hear for, and its tree's run raised with it (readmitOutboxRoot).
 func (r *heldTaskRig) readmit() {
 	r.t.Helper()
 	r.root.Generation++
+	r.root.TreeGeneration = r.root.Generation
 	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Admitted, "in_progress", nil
-	r.put(r.root)
+	readmitOutboxRoot(r.t, r.pool, r.records, r.root)
 }
 
 // enqueueStart queues the architect start of the root's generation, naming what the root keeps and

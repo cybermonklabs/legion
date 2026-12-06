@@ -14,7 +14,8 @@
  *    than its growing dimension does: a row reads the shape at its full size and at an eighth of
  *    that dimension, in CPU time rather than wall time (tests/cpu-time.ts). The one shape the
  *    default mode refuses is read the same way and then asked for its refusal. Which dependency
- *    patch holds which shape is in packages/proof-editor/docs/upstream.md, "Parser patches".
+ *    patch holds which shape is in packages/proof-editor/docs/upstream.md, "Editor and parser
+ *    patches".
  * 2. The nesting bound, at the boundaries the document service draws them at
  *    (`maxNesting`, packages/envoy/internal/dispatch/pmdoc/nesting.go: a quote, a list, a list
  *    item, a typed block and a footnote definition each count one). A list opener opens a list and
@@ -57,7 +58,6 @@ const maxQuoteNesting = maxBlockNesting;
 /** How deeply a quote and a list alternating may nest: the two open three blocks a level. */
 const maxAlternatingNesting = Math.floor(maxBlockNesting / 3);
 
-/** `depth` list items nested by indentation, each line opening a list and its item. */
 function nestedItems(depth: number): string {
   const lines: string[] = [];
   for (let level = 0; level < depth; level++) lines.push(`${"  ".repeat(level)}- a`);
@@ -315,7 +315,6 @@ for (const [mode, proofOf] of modes) {
     for (let level = 1; level <= maxListNesting + past; level++) {
       expect(doc.textContent).toContain(`level ${level} words`);
     }
-    // The refused markers are text too, not a marker the reader never sees.
     expect(doc.textContent).toContain(`- level ${maxListNesting + 1} words`);
   });
 
@@ -329,14 +328,12 @@ for (const [mode, proofOf] of modes) {
   });
 }
 
-/** An mdast node, as much of one as the bare processor's tree is read through here. */
 type MdastNode = {
   type: string;
   value?: string;
   children?: MdastNode[];
 };
 
-/** How many nodes of type `type` stand inside one another on `node`'s deepest path. */
 function mdastDepthOf(node: MdastNode, type: string): number {
   let deepest = 0;
   for (const child of node.children ?? []) deepest = Math.max(deepest, mdastDepthOf(child, type));

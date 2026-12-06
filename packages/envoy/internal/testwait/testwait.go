@@ -6,8 +6,8 @@
 //
 // A test that drives real processes, a real database or a real socket waits for something it
 // cannot make happen on its own: a delivery, the transaction that answers it, a line in a log. Such
-// a wait goes through this package, and R2 of "The design of this repository's tests" in
-// docs/testing.md says why it takes no bound of the caller's.
+// a wait goes through this package, and docs/testing.md, in "The fixtures a test takes rather than
+// copies", says why it takes no bound of the caller's.
 //
 // # The bound
 //
@@ -27,7 +27,8 @@
 // or less it still waits, up to a second before the deadline, where every other wait asks once and
 // fails.
 //
-// The pace at which a condition is asked is the package's own (10 ms), and no wait here takes one.
+// The pace at which a condition is asked is the package's own (10 ms), and no wait here takes one;
+// UntilChanged asks at each change its reading's source signals, not at a pace.
 // legacy.go is the exception to this and to the bound above: it keeps main's UntilPolling,
 // WithinPolling, Holds and Bounded, which take a pace, a bound or both from their caller, for the
 // callers not yet moved off them.
@@ -45,6 +46,9 @@
 //
 // Eventually waits until a condition holds. Until waits until a reading holds and returns it, and
 // its failure prints the last value it read, so a condition that can say what it saw returns that.
+// UntilChanged is Until for a reading whose source signals each change of what it reads, such as
+// clocktest's fake: it reads again at each change rather than at the package's pace, so it returns
+// at the change itself.
 // Receive waits for one receive from a channel. Next waits for an item of a Stream, such as a line
 // of a captured log, and reads a stream in order: the items before the one it returns, which did
 // not match, are passed over, and no later Next reads them, so two calls prove their two items came
@@ -56,11 +60,12 @@
 // span instead (a socket's SetDeadline, a client's timeout option). InMain waits until a condition
 // holds, as Eventually does, under the bound of every other wait, for a wait in TestMain, which has
 // no t: it takes its deadline from the -timeout flag and the process's start, and returns an error
-// where the others fail the test. InHelper and ReceiveInHelper are InMain and Receive for a helper
-// whose callers hand it no t, such as clocktest's fake, and name that helper where InMain names
-// TestMain. A wait inside a testing/synctest bubble takes the t Bubble hands its function, since
-// the bubble's own t refuses to name a deadline: Bubble names what was left of the test's deadline
-// as the bubble began, past the bubble's start on its clock.
+// where the others fail the test; MainGiveUpAt names that moment, as GiveUpAt names a test's.
+// InHelper and ReceiveInHelper are InMain and Receive for a helper whose callers hand it no t, such
+// as clocktest's fake, and name that helper where InMain names TestMain. A wait inside a
+// testing/synctest bubble takes the t Bubble hands its function, since the bubble's own t refuses
+// to name a deadline: Bubble names what was left of the test's deadline as the bubble began, past
+// the bubble's start on its clock.
 //
 // A condition runs on the test goroutine, so a condition that reads a report which makes its fact
 // impossible (a process that exited, a daemon whose run returned) calls t.Fatalf itself and ends
@@ -164,6 +169,45 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 		return holds
 	}, func() string { return fmt.Sprintf("%+v", value) })
 	return value
+}
+
+// UntilChanged is Until for a reading whose source signals each change of what it reads: read
+// returns the reading, whether it holds, and a channel the next change closes. The wait reads again
+// each time that channel closes, and not at the package's pace, so it returns at the change that
+// makes the reading hold. read takes the channel under the same hold of the source's lock as the
+// reading, or before it, so a change that comes after the reading closes the channel the wait then
+// waits on; a channel taken after the reading misses a change that came between the two, and the
+// wait then waits for the next change or its end. It gives up where Until does: once the moment
+// GiveUpAt names has passed it reads once more, or once in all when it began past that moment, and
+// fails with Until's text and the last value read. Under -timeout 0 it waits for a change that
+// makes the reading hold, with no end.
+func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
+	t.Helper()
+	end, bounded := GiveUpAt(t)
+	var expired <-chan time.Time
+	over := false
+	for {
+		value, holds, changed := read()
+		if holds {
+			return value
+		}
+		if over || bounded && !currentClock().Now().Before(end) {
+			gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
+			return value
+		}
+		// The end's timer is armed once, only once a reading before the end did not hold, as an
+		// Eventually's is (askedBy), released when the wait returns, and waited on in received,
+		// whose select a step clock fires its timers for (waitFrames).
+		if bounded && expired == nil {
+			var stop func() bool
+			expired, stop = currentClock().Timer(end)
+			defer stop()
+		}
+		if _, woke := received(changed, expired); !woke {
+			// The end has come with no change beside it: the loop reads once more, then gives up.
+			over = true
+		}
+	}
 }
 
 // Receive waits for one receive from ch (a value, or the close of ch, which gives the zero value).
@@ -298,8 +342,8 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 
 // GiveUpAt is the moment every wait in t but Eventually gives up: the test binary's deadline less
 // the margin, and false when the binary has no deadline (-timeout 0). It is the one reading of that
-// moment outside this package, for a call that takes a deadline or a span where Context gives a
-// context.
+// moment outside this package for a test, for a call that takes a deadline or a span where Context
+// gives a context; MainGiveUpAt is TestMain's.
 func GiveUpAt(t testing.TB) (time.Time, bool) {
 	return lessMargin(deadlineOf(t))
 }
@@ -387,7 +431,7 @@ func InMain(what string, holds func() bool) error {
 // give-up text names helper where InMain's names TestMain ("testwait: <helper>: gave up waiting
 // for <what> …"), and its bound and its parse of the command line are InMain's.
 func InHelper(helper, what string, holds func() bool) error {
-	end, bounded := mainGiveUpAt()
+	end, bounded := MainGiveUpAt()
 	if asked(end, bounded, holds) {
 		return nil
 	}
@@ -400,7 +444,7 @@ func InHelper(helper, what string, holds func() bool) error {
 // takes a value that came beside the timer, or writes "testwait: <helper>: gave up waiting for
 // <what> …" to stderr and returns the zero value and an error with the same text.
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
-	expired, stop := expiryAt(mainGiveUpAt())
+	expired, stop := expiryAt(MainGiveUpAt())
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
@@ -506,9 +550,14 @@ func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 	return currentClock().Timer(end)
 }
 
-// mainGiveUpAt is the moment a wait in TestMain gives up: the -timeout flag's deadline less
-// margin, and false under -timeout 0. It parses the command line when nothing has yet.
-func mainGiveUpAt() (time.Time, bool) {
+// MainGiveUpAt is the moment a wait in TestMain gives up (InMain): the -timeout flag's deadline,
+// counted from the process's start, less the margin, and false under -timeout 0. It is GiveUpAt for
+// code that has no t, a TestMain or a helper it calls, which hands the moment to a call that takes
+// a deadline or a span (storetest's RunEager bounds its connects by it). It is no later than a
+// test's GiveUpAt, since testing counts the -timeout from when m.Run starts its alarm. Before m.Run
+// the command line is not parsed yet, so it parses it when nothing has yet, as m.Run would; a
+// TestMain that sets a flag's default does so before the first call.
+func MainGiveUpAt() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}

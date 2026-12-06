@@ -176,9 +176,9 @@ export interface CheckStanding {
  * checks of one issue compare with different commits, a `before_merge` check with the pull
  * request's head and an `after_merge` one with the branch it merged into, so a pass at its own
  * check's basis reads Passed whatever newer result another check holds at another commit, as its
- * own fact reads "Up to date" (`check-facts.ts`'s `resultFacts`). A result stands for something
- * at the basis only where nobody withdrew it and its check's words have not moved since it was
- * recorded.
+ * own fact reads "Up to date" (`check-node-facts.ts`'s `resultFacts`). A result stands for
+ * something at the basis only where nobody withdrew it and its check's words have not moved since
+ * it was recorded.
  *
  * **The latest evidence at the basis decides.** A check with no result reads No result, and one
  * whose payload carries no `pass_stands` reads Could not read, as `checkState` reads them. Else,

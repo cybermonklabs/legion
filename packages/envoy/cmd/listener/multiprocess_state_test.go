@@ -278,6 +278,7 @@ func mpNextException(t *testing.T, subscription *natsgo.Subscription, recipient 
 // (cmd/listener/README.md, "When a session can see a message twice"), and here that is this one
 // message; what this row refuses is a second repeat of it and a repeat of anything else.
 func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
+	// Not parallel: the repeat must reach its session within mpHardBound (15 s) of the kill.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -309,6 +310,7 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 // allowed; the held frame was never answered). Without that restart, the durable's 60 s ack wait
 // keeps the message from the standby past that bound.
 func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
+	// Not parallel: the message must reach its session within mpHardBound (15 s) of the kill.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, _ := mpStartPair(t, binary, uri)
@@ -362,6 +364,9 @@ func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 // before it decodes it (durableNeedsDelivery). The fan-out reports that recipient too, on the same
 // lane, so the row reads only the reports to the session on consumer delivery.
 func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
+	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) until the kill: a
+	// pod-b that took it first would acknowledge the message on a connection no lane relay drops,
+	// and the redelivery the row waits for would never come.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
@@ -445,7 +450,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 // A send and a role claim through the pod whose cache trails: the standby sits behind a 150 ms slow
 // link, a session registers through the active pod, and at once a POST /v1/messages/send to it, and
 // for another such session a role set, go to the standby. Both answer 200, read from the bucket.
-// Before INFRA-557 the standby answers from its cache alone, which has not seen the registration:
+// It catches a standby that answers from its cache alone, which has not seen the registration:
 // 404 "no live session" and 404 "session is not registered".
 //
 // The 150 ms is this rig's means to make the standby's cache trail: it delays every byte the server
@@ -458,6 +463,8 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 // server's speed moves; the link alone would not tell an eleventh, which at 150 ms lands at 1.65 s,
 // well before that claim's own tries' end at (7 s + 6 x 0.15 s)/3 = 2.63 s.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
+	// Not parallel: the role set's round trips over the standby's 150 ms link must land before the
+	// claim's tries end, 2.53 s after it begins.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -497,8 +504,11 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 // heartbeat on the standby within that window, of a process that does not drive the session,
 // keeps the driving claim written through the active pod; a heartbeat on the standby keeps a topic
 // added through the active pod; and a role set on the standby keeps the newer host recorded
-// through the active pod. Before INFRA-557 the standby wrote its stale copy over each.
+// through the active pod. It catches a standby that writes its stale copy over each.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
+	// Not parallel: the role set's round trips over the standby's 250 ms link must land before the
+	// claim's tries end, 2.5 s after it begins, while the standby's cache still trails the write
+	// through the active pod.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -534,7 +544,7 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 		})
 		register("example-host-b")
 		// The standby's cache must still hold example-host-a as the role set begins, the entry the
-		// claim reads its claimant from (liveSessionEntry): with the cache caught up, the role set
+		// claim reads its claimant from: with the cache caught up, the role set
 		// would keep the newer host with nothing trailing, and the row would show nothing. The check
 		// reads the cache at the role set's start, not at its write: the write follows the refresh's
 		// leader read, by when the cache can hold example-host-b, and the role set keeps the newer
@@ -564,11 +574,13 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 //
 // The holder's process (`client_instance_id`) is the claim record's own, which lives in the
 // shared role bucket, so the pod that never took the claim answers it as the pod that did: no
-// pod answers a process out of its own memory. Before INFRA-557 the lookup released the claim
-// and each pod counted its grace from its own start, so the pod that started after the claim
-// retained it while the other released it; the grace that reaper now holds a restored claim for
-// is the machine's own service start (internal/store's grace_test.go).
+// pod answers a process out of its own memory. It catches a lookup that releases the claim, and
+// pods that each count the grace from their own start, so that the pod that started after the
+// claim retains it while the other releases it; the grace the reaper holds a restored claim for is
+// the machine's own service start (internal/store's grace_test.go).
 func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
+	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) throughout, or
+	// pod-b, started after it, takes the lease and is no standby.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)
@@ -608,6 +620,8 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 // registration expires within the row. A last-seen time kept only in the memory of the
 // pod whose cache held the session would leave the standby none to report.
 func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
+	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) throughout, or
+	// pod-b, started after it, takes the lease and is no standby.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)
@@ -656,6 +670,8 @@ func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 // drop that loses the acknowledgement leaves no pod able to say the session took it. Everything
 // published after the take-over arrives exactly once.
 func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLostTakeOver(t *testing.T) {
+	// Not parallel: the standby must take the lease, and every message published after it reach
+	// its session, within mpHardBound (15 s) of the cut of pod-a's receive connection.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
@@ -745,6 +761,8 @@ func (p *mpPod) sessionState(t *testing.T, sessionID string) (string, int64) {
 // horizon sets it, and both reapers' periods are set past the row, so nothing but the record's
 // own age moves a state here.
 func TestTwoPodsReportOneSessionStateAndLastSeen(t *testing.T) {
+	// Not parallel: both pods must read the session live inside its 5 s live window
+	// (ENVOY_SESSION_LIVE_WINDOW) from its registration.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)

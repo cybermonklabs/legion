@@ -19,6 +19,8 @@ import (
 // try met a refusal. The README says the start then ends with exit 1, its last line naming the
 // credential (`nkey user <public key>`), as the later connects already do (openStartConnection).
 func TestACredentialRefusedAfterTheStartupBoundStillNamesTheUser(t *testing.T) {
+	// Not parallel: its child run sets NATS_NKEY_SEED for the whole process (t.Setenv), the
+	// variable the start's last line reads the credential's name from (startFailureLine).
 	const childURL = "ENVOY_TEST_LATE_REFUSAL_URL"
 	const childSeed = "ENVOY_TEST_LATE_REFUSAL_SEED"
 	if uri := os.Getenv(childURL); uri != "" {

@@ -91,8 +91,8 @@ const joinOutlived = 400 * time.Millisecond
 // the shutdown's os.Exit skips its deferred cancel, and the stop did not wait for it: a join that
 // completed after the stop took the record and renewed it until the exit, and the standby waited it
 // out as an expired one, a hard take-over after a graceful stop.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 
 	t.Run("a join the stop ended takes no lease", func(t *testing.T) {
@@ -221,8 +221,8 @@ const joinRefusedStopBound = time.Second
 // durableRefusedRetryCap and so past the shutdown's 10 s, and a join that woke once the stop had
 // given up opened the bucket a grant applied meanwhile let through, took the record and renewed
 // it until the exit.
-// It must not run in parallel: its stop must return within joinRefusedStopBound, 1 s.
 func TestAStopEndsALeaseJoinWaitingOutTheGrantsRefusal(t *testing.T) {
+	// Not parallel: its stop must return within joinRefusedStopBound, 1 s.
 	const machineID = "box-join-refused"
 	rig, conn := startRefusedJoinRig(t, machineID)
 	tried := joinAsMain(rig, conn, machineID)
@@ -269,9 +269,9 @@ var joinTryEndLines = []string{listenerStateRefusedLine, clusterStateLine, liste
 // Before, the join read ctx only once an open had succeeded: an open the stop failed was read as
 // the grant's refusal or as a failed open, and the pod logged listenerStateRefusedLine at ERROR, or
 // listenerStateOpenFailedLine at WARN, each with a retry_in, as it stopped.
-// It must not run in parallel: the stop must follow the open's first request by well under the
-// open's 6 s, and the row reads the log for the open's end only just before it stops the pod.
 func TestAStopThatCutsALeaseJoinsOpenLogsNoRetry(t *testing.T) {
+	// Not parallel: the stop must follow the open's first request by well under the open's 6 s, and
+	// the row reads the log for the open's end only just before it stops the pod.
 	const machineID = "box-join-cut"
 	rig, conn := startRefusedJoinRig(t, machineID)
 	sentBefore := conn.Stats().OutMsgs
@@ -323,8 +323,8 @@ const joinShutdownRounds = 16
 // handed to the lease (joinTerm), and the loop returned at the shutdown before it served the
 // lease's term, so nothing drained or NAKed and the stop released the lease with the pod's
 // subscription still open. A round the wait sends to the join logs leaseJoinedHolderLine.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAShutdownThatComesAsTheLeaseJoinsEndsTheTermItReceivedOn(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	for round := range joinShutdownRounds {
 		if !t.Run(fmt.Sprintf("round %d", round), func(t *testing.T) {
@@ -412,8 +412,8 @@ func (h *heldLogLine) Write(p []byte) (int, error) {
 // Before, the loop returned at the shutdown before it served the lease's term (run), so the term
 // was never ended: its subscription stayed open, nothing was handed back, and the stop released the
 // lease under it.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
 	rig := startJoiningReceiverRig(t, uri, "box-join-taken", func(rig *receiverRig, options *durableReceiverOptions) {
@@ -461,8 +461,8 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 // term there, and only then lets the loop go on to the adopt. That term must have the joined
 // lease's loss deadline still ahead: lease.UntilLoss answers 0 for a term the lease does not hold,
 // so a bound read from any other term fails the row as an unbounded one does.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
 	relays := &sessionRelays{logger: logging.NewWithWriter("box-join-bound-relays", io.Discard)}
@@ -597,8 +597,8 @@ func dropAtTheBucketsAge(t *testing.T, rig *receiverRig) {
 // so the join stood down on the dead holder's record: it logged leaseJoinedStandbyLine and ended
 // the term it received on, and a ttl later its own loop took the record as expired, so what the
 // ended term held came back at its ack wait, after newer messages.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
 		name      string
 		machineID string
@@ -727,9 +727,9 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 //
 // Before, the join adopted the term with no hold: the newer messages reached the handler at once,
 // and the held ones a whole ack wait later, after them.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late, and the join
-// must come inside the held messages' 6 s ack wait.
 func TestALateLeaseJoinOverAHolderThatTookMessagesDeliversThoseFirst(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late, and the join must come
+	// inside the held messages' 6 s ack wait.
 	uri := testnats.URL(t)
 	const machineID = "box-join-held"
 	proxy := testnats.StartProxy(t, uri)

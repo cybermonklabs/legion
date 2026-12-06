@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 
+import { buildIssuePath, issueTabForRoute, parseIssuePath } from "../refs/page-routes";
 import {
   buildDispatchReference,
-  buildIssuePath,
-  issueTabForRoute,
   parseDispatchReference,
-  parseIssuePath,
   referenceRouteFromHref,
 } from "../refs/routes";
 
@@ -36,7 +34,9 @@ test("dispatch://<KEY>/dashboard and the tab's page read in text as no reference
   // `text.issueTabReferences` hold none), so neither cites anything here.
   expect(parseDispatchReference("dispatch://ACME-1/dashboard")).toBeUndefined();
   expect(
-    referenceRouteFromHref("https://dispatch.test/issues/ACME-1/dashboard", "https://dispatch.test")
+    referenceRouteFromHref("https://dispatch.test/issues/ACME-1/dashboard", [
+      "https://dispatch.test",
+    ])
   ).toBeUndefined();
 });
 

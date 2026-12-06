@@ -1,17 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A NATS server restart leaves the listener following the interest registry, and a shutdown soon
@@ -22,18 +22,21 @@ import (
 // that window deletes a consumer the server no longer has, which the watcher's end reports at WARN
 // because the consumer is gone either way (kvwatch.Watcher.End, LEGION-278). Every ERROR line
 // fails the test.
-// It must not run in parallel: the cache must list each write within 3 s of it.
 func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "restart-test")
+	// The prompt build redials within milliseconds of each restart rather than on nats.go's next
+	// 1 s ReconnectWait (promptReconnectBuild); the row waits for each reconnect it reads.
+	listener := startListenerProcess(t, promptListenerBinary(t), uri, "restart-test")
 	listener.waitHealthy(t)
+	// ctx is every request's here: a call the listener never answers ends where the waits give up.
+	ctx := testwait.Context(t)
 
 	// writerSession is the session a round's write subscribes.
 	writerSession := func(round int) string { return "ses_restart_writer_" + strconv.Itoa(round) }
 	// subscribe writes an interest through another listener's registry and waits for this
-	// listener's cache to list it, failing as round's write when it does not within 3s of since.
-	subscribe := func(round int, since time.Time) {
+	// listener's cache to list it, failing as round's write when it never does.
+	subscribe := func(round int) {
 		writer := testnats.Connect(t, uri)
 		registry, err := store.Open(t.Context(), writer)
 		if err != nil {
@@ -44,29 +47,22 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 			t.Fatalf("restart %d: subscribe through another listener: %v", round, err)
 		}
 		writer.Close()
-		deadline := time.Now().Add(listenerWaitBound(t))
-		for !listsInterest(t, listener.port, sessionID) {
-			if time.Now().After(deadline) {
-				t.Fatalf("restart %d: %s after the listener reconnected, its interest cache still missed a subscription another listener wrote", round, time.Since(since).Round(time.Millisecond))
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (bool, bool) {
+			listed := listsInterest(t, ctx, listener.port, sessionID)
+			return listed, listed
+		})
 	}
 	// One interest before the first restart, so the read after the reconnect has a row to keep: an
 	// empty bucket's read keeps nothing and would prove nothing.
-	subscribe(0, time.Now())
+	subscribe(0)
 
 	for restart := 1; restart <= 3; restart++ {
 		server.Stop(t)
 		server.Start(t)
-		deadline := time.Now().Add(listenerWaitBound(t))
-		for mainClientReconnects(listener.Output.String()) < restart {
-			if time.Now().After(deadline) {
-				t.Fatalf("restart %d: the listener never reconnected:\n%s", restart, listener.Output.String())
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		reconnectedAt := time.Now()
+		testwait.Until(t, "restart "+strconv.Itoa(restart)+": the listener to reconnect", func() (string, bool) {
+			output := listener.Output.String()
+			return output, mainClientReconnects(output) >= restart
+		})
 
 		// Every watcher a watch installs reads the whole bucket again, and nothing empties the
 		// cache first (kvwatch.Cache): the reconnect hook's Rewatch does not resume after the last
@@ -78,7 +74,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		// the warm-up line, so it cannot land inside the read and be counted in it.
 		kept := func() {
 			for round := range restart {
-				if id := writerSession(round); !listsInterest(t, listener.port, id) {
+				if id := writerSession(round); !listsInterest(t, ctx, listener.port, id) {
 					t.Fatalf("restart %d: while its bucket was read again, the interest cache stopped listing %s, written before the restart", restart, id)
 				}
 			}
@@ -89,7 +85,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		}
 		kept()
 
-		subscribe(restart, reconnectedAt)
+		subscribe(restart)
 	}
 
 	listener.Terminate(t)
@@ -109,30 +105,29 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 // cache answers while the read it waits for runs.
 func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	var warmUp map[string]any
+	testwait.Until(t, "the listener's interest registry warm-up line "+strconv.Itoa(n), func() (string, bool) {
 		while()
-		var lines []map[string]any
-		for line := range strings.SplitSeq(p.Output.String(), "\n") {
+		output := p.Output.String()
+		seen := 0
+		for line := range strings.SplitSeq(output, "\n") {
 			var record map[string]any
 			if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "interest registry cache warm-up" {
-				lines = append(lines, record)
+				if seen++; seen == n {
+					warmUp = record
+					return "", true
+				}
 			}
 		}
-		if len(lines) >= n {
-			return lines[n-1]
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no interest registry warm-up line %d in time:\n%s", n, p.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return output, false
+	})
+	return warmUp
 }
 
 // mainClientReconnectLine matches the reconnect line of the listener's main NATS client alone:
-// named `envoy` before INFRA-557 and `envoy-listener <instance>` since, while the lease's own
-// connection (`envoy-listener-lease <instance>`), the role lane's (`envoy-role-lane`) and the
-// session consumers' (`envoy-session-consumers`) log the same message.
+// named `envoy` in a pre-lease build and `envoy-listener <instance>` in this one, while the
+// lease's own connection (`envoy-listener-lease <instance>`), the role lane's (`envoy-role-lane`)
+// and the session consumers' (`envoy-session-consumers`) log the same message.
 var mainClientReconnectLine = regexp.MustCompile(`envoy nats reconnected name=(envoy |"envoy-listener )`)
 
 // mainClientReconnects counts the main client's reconnect lines in a listener's output.
@@ -141,10 +136,10 @@ func mainClientReconnects(output string) int {
 }
 
 // listsInterest reports whether the listener's GET /v1/interests/, which answers from its cache,
-// lists the session.
-func listsInterest(t *testing.T, port int, sessionID string) bool {
+// lists the session. The request carries ctx, the caller's testwait.Context.
+func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string) bool {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/", nil)
 	if err != nil {
 		t.Fatalf("interests request: %v", err)
 	}

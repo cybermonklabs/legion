@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -21,7 +22,14 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { forgetBrokerClients } from "../broker-credential";
-import { cliRefusals, type DispatchCliIo, fitOutput, runDispatchCli } from "../dispatch-cli";
+import {
+  cliRefusals,
+  DISPATCH_COMMAND_SOURCE_USER_AGENT,
+  type DispatchCliIo,
+  dispatchCommandUserAgent,
+  fitOutput,
+  runDispatchCli,
+} from "../dispatch-cli";
 import { DRY_RUN_HELP } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
@@ -50,6 +58,8 @@ const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const requests: Recorded[] = [];
+/** Each request's `User-Agent`, in the order the requests came. */
+const userAgents: (string | null)[] = [];
 let triage = false;
 /** The length of the reply body the long message thread carries. */
 let replyLength = 1;
@@ -126,6 +136,38 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
+/** The reads Dispatch recorded of ACME's CI-results runs at SPEC_COMMIT, newest first, as the
+ *  read answers them beside the results: a refusal whose words hold a line break and a `##[`,
+ *  which print by the rule of a runner's log, and the recorded read that wrote the two results. */
+const storedRunReads = [
+  {
+    repository: "example-org/example-repo",
+    run_id: "4243",
+    attempt: 1,
+    workflow_path: ".github/workflows/ci-results-push.yaml",
+    event: "push",
+    outcome: "refused",
+    reason_code: "CALLER_NOT_THE_SHAPE",
+    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
+    results: 0,
+    read_at: "2026-11-16T10:05:00Z",
+  },
+  {
+    repository: "example-org/example-repo",
+    run_id: "4242",
+    attempt: 2,
+    workflow_path: ".github/workflows/ci-results.yaml",
+    event: "push",
+    outcome: "recorded",
+    reason_code: "",
+    reason: "",
+    results: 2,
+    read_at: "2026-11-16T10:00:00.5Z",
+  },
+];
+/** The run_reads the stand-in answers beside storedSpecResults, omitted when undefined to
+ *  exercise a Dispatch server that does not answer run_reads. */
+let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 /** The query of each search the stand-in was asked. */
 const searchQueries: string[] = [];
@@ -282,8 +324,8 @@ const codeIssue = {
   ],
 };
 
-/** DSP-3 as a Dispatch server from before the repository fields and before priorities answers
- *  it: no repo, resolved_repo, advances or advances_revision at all. */
+/** DSP-3 as a Dispatch server from before the repository fields, before priorities and before due
+ *  dates answers it: no repo, resolved_repo, advances, advances_revision or due_date at all. */
 const olderServerIssue = {
   key: "DSP-3",
   title: "Read from an older server",
@@ -297,6 +339,18 @@ const olderServerIssue = {
   last_seq: 0,
   external_links: [],
   labels: [],
+};
+
+/** DSP-6 as a Dispatch server from before due dates, and after the repository fields and
+ *  priorities, answers it: every field DSP-3 lacks but due_date. */
+const beforeDueDatesIssue = {
+  ...olderServerIssue,
+  key: "DSP-6",
+  title: "Read from a server older than due dates",
+  repo: null,
+  resolved_repo: null,
+  advances: [],
+  advances_revision: 0,
 };
 
 /** How the DSP-2 routes answer: a Dispatch older than the table listing omits `table`. */
@@ -337,6 +391,7 @@ const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
     const { pathname, search, searchParams } = new URL(request.url);
+    userAgents.push(request.headers.get("user-agent"));
     // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     // An upload is multipart where it carries a file and JSON where it carries inline content,
@@ -445,7 +500,10 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-3/events") {
+    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+      return Response.json(beforeDueDatesIssue);
+    }
+    if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
     if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
@@ -481,6 +539,7 @@ const server = Bun.serve({
     if (
       pathname === "/api/v1/issues/DSP-3/references" ||
       pathname === "/api/v1/issues/DSP-4/references" ||
+      pathname === "/api/v1/issues/DSP-6/references" ||
       pathname === "/api/v1/references"
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
@@ -588,7 +647,7 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults });
+      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -603,11 +662,13 @@ afterAll(() => server.stop(true));
 let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
+  userAgents.length = 0;
   triage = false;
   blocksServer = { tableRows: true };
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
   specResultQueries.length = 0;
+  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
@@ -1104,7 +1165,7 @@ describe("the dispatch CLI", () => {
       '- --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.',
       '- --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.',
       '- --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.',
-      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111",
+      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'",
       "",
     ].join("\n");
     for (const call of [argv, [...argv, "--dry-run"]]) {
@@ -1252,6 +1313,107 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
+  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
+    const listed = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toBe(
+      [
+        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
+        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
+        "",
+      ].join("\n")
+    );
+
+    const rows = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(rows.code, rows.stdout).toBe(0);
+    expect(rows.stdout).not.toContain("##[");
+    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
+
+    specRunReads = [];
+    const emptyText = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(emptyText.code, emptyText.stdout).toBe(0);
+    expect(emptyText.stdout).toBe(
+      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+    );
+    const emptyJson = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(emptyJson.code, emptyJson.stdout).toBe(0);
+    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
+
+    specRunReads = undefined;
+    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
+    for (const argv of [
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+    ]) {
+      const missing = await run(argv, omp);
+      expect(missing.code, missing.stdout).toBe(0);
+      expect(missing.stdout).toBe(missingNotice);
+    }
+
+    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
+  });
+
+  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
+    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
+    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
+    expect(withoutCommit.stdout).toContain(
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints."
+    );
+    const withCheck = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
+      omp
+    );
+    expect(withCheck.code, withCheck.stdout).toBe(2);
+    expect(withCheck.stdout).toContain("--reads");
+    expect(withCheck.stdout).toContain("--check");
+
+    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
+    expect(withIssue.code, withIssue.stdout).toBe(2);
+    expect(withIssue.stdout).toContain("reads");
+
+    expect(specResultQueries).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
+    const results = Array.from({ length: 65 }, (_, i) =>
+      storedSpecResult(99 - i, "pass", "linux", 1)
+    );
+    const fetchImpl = (async (input, init) => {
+      const url = new URL(new Request(input, init).url);
+      if (url.pathname === "/api/v1/projects/ACME/results") {
+        expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
+        return Response.json({ results, run_reads: storedRunReads });
+      }
+      return fetch(input, init);
+    }) as typeof fetch;
+    const result = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--json"],
+      {
+        DISPATCH_HOST: host,
+        ENVOY_SESSION_ID: host === "claude" ? "ses-1" : undefined,
+        CODEX_THREAD_ID: host === "codex" ? "ses-1" : undefined,
+      },
+      "",
+      { fetchImpl }
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(results);
+  });
+
   // No length check stands between the body and Dispatch: the whole text is posted, and what the
   // person reads is the server's refusal, printed as it came.
   test("a body with a block over the server's bound is posted and refused in the server's words", async () => {
@@ -1293,7 +1455,7 @@ describe("the dispatch CLI", () => {
       expect(code, call.join(" ")).toBe(2);
       expect(stdout.split("\n").slice(0, 2)).toEqual([
         "dispatch artifact was not called: 1 problem",
-        `- a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and "rows.jsonl" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores a file whose path does not end in .md or .markdown as its bytes, unchanged; a document takes a name ending in .md or .markdown or with no extension.`,
+        `- a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and "rows.jsonl" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`,
       ]);
     }
     expect(requests).toEqual([]);
@@ -1376,6 +1538,20 @@ describe("the dispatch CLI", () => {
       expect(code, `${argv.join(" ")}\n${stdout}`).toBe(0);
       expect(JSON.parse(stdout)).toEqual(args);
     }
+    expect(requests).toEqual([]);
+  });
+
+  // INFRA-5491 R10: the call reads a link at another address of its server against the origins
+  // the server names (`GET /api/v1/whoami`), but a dry run asks Dispatch nothing, that read
+  // included: it reads the link against the configured address alone, and refuses it as the
+  // call refuses a link at another server.
+  test("--dry-run of a link at an address the command is not configured with asks no whoami", async () => {
+    const { code, stdout } = await run(
+      ["read", "--ref", "https://b.example.test/issues/DSP-1", "--dry-run"],
+      omp
+    );
+    expect(code, stdout).toBe(2);
+    expect(stdout).toStartWith("dispatch read was not called:");
     expect(requests).toEqual([]);
   });
 
@@ -2556,8 +2732,22 @@ describe("the dispatch CLI", () => {
       [
         "dispatch: warning: Dispatch issue is missing resolved_repo: this Dispatch server predates repository fields, so DSP-3's repository is unknown; upgrade the server",
         "dispatch: warning: Dispatch issue is missing advances: this Dispatch server predates priorities, so the priorities DSP-3 advances are unknown; upgrade the server",
+        "dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so DSP-3's due date is unknown; upgrade the server",
         "",
       ].join("\n")
+    );
+  });
+
+  // A Dispatch server deployed before due dates answers every other field: its issue read prints
+  // the due date unknown, never none, and warns of that field alone.
+  test("a read from a Dispatch server older than due dates answers, warning on stderr", async () => {
+    const { code, stdout, stderr } = await run(["read", "--issue", "DSP-6"], omp);
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain(
+      "\nRepository: none\nDue date: unknown (this Dispatch server predates due dates; upgrade it)\n"
+    );
+    expect(stderr).toBe(
+      "dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so DSP-6's due date is unknown; upgrade the server\n"
     );
   });
 
@@ -3311,11 +3501,13 @@ describe("dispatch api", () => {
 describe("the dispatch entry as its own process", () => {
   const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 
-  /** The entry run as the shell runs it, under the same Bun as this test. */
+  /** The entry (the source's `bin/dispatch.ts`, or a bundle of it) run as the shell runs it, under
+   *  the same Bun as this test. */
   async function spawnDispatch(
-    argv: readonly string[]
+    argv: readonly string[],
+    script = entry
   ): Promise<{ code: number; stdout: string; stderr: string }> {
-    const child = Bun.spawn([process.execPath, entry, ...argv], {
+    const child = Bun.spawn([process.execPath, script, ...argv], {
       cwd: stateDir,
       env: {
         ...CHILD_BUN,
@@ -3421,6 +3613,70 @@ describe("the dispatch entry as its own process", () => {
       expect(stdout, command).toContain(decisionBlockRefusal(2));
     }
   });
+
+  test("run from source, it names itself as no release in every request's User-Agent", async () => {
+    const { code, stdout } = await spawnDispatch(["message", "--issue", "DSP-1", "--body", "hi"]);
+
+    expect(code, stdout).toBe(0);
+    expect(userAgents.length).toBeGreaterThan(0);
+    expect(new Set(userAgents)).toEqual(new Set([DISPATCH_COMMAND_SOURCE_USER_AGENT]));
+  });
+
+  // The bundle a host plugin ships, built as pi-envoy builds it (build-dispatch-cli.sh; claude-envoy
+  // builds its own with Bun.build in its scripts/build.ts), under a manifest of its own: the name it
+  // sends is the plugin's beside the bundle, never envoy-client's, which it was built from.
+  // A record's dry run (`dispatch result --dry-run`) runs through a call of its own, so it is
+  // checked beside the record's.
+  test("a host plugin's bundle names the plugin and its release in every request's User-Agent", async () => {
+    const plugin = makeDirectory();
+    writeFileSync(
+      join(plugin, "package.json"),
+      JSON.stringify({ name: "@example/host-plugin", version: "9.8.7" })
+    );
+    const build = Bun.spawnSync([
+      join(import.meta.dir, "..", "..", "scripts", "build-dispatch-cli.sh"),
+      join(plugin, "dist"),
+    ]);
+    expect(build.exitCode, build.stderr.toString()).toBe(0);
+    const bundle = join(plugin, "dist", "dispatch.js");
+
+    for (const argv of [
+      ["message", "--issue", "DSP-1", "--body", "hi"],
+      [...RESULT_ARGV, "--dry-run"],
+    ]) {
+      userAgents.length = 0;
+      const { code, stdout } = await spawnDispatch(argv, bundle);
+
+      expect(code, `${argv[0]}: ${stdout}`).toBe(0);
+      expect(userAgents.length, argv[0]).toBeGreaterThan(0);
+      expect(new Set(userAgents), argv.join(" ")).toEqual(
+        new Set(["dispatch/9.8.7 (@example/host-plugin)"])
+      );
+    }
+  });
+});
+
+describe("dispatchCommandUserAgent", () => {
+  test("a bundle whose manifest gives no name and version a header can carry names no release", () => {
+    const bundle = (manifest: string | undefined): string => {
+      const plugin = makeDirectory();
+      if (manifest !== undefined) writeFileSync(join(plugin, "package.json"), manifest);
+      return dispatchCommandUserAgent(pathToFileURL(join(plugin, "dist", "dispatch.js")).href);
+    };
+
+    expect(bundle(JSON.stringify({ name: "@example/host-plugin", version: "1.2.3" }))).toBe(
+      "dispatch/1.2.3 (@example/host-plugin)"
+    );
+    for (const manifest of [
+      undefined,
+      "not json",
+      JSON.stringify({ name: "@example/host-plugin" }),
+      JSON.stringify({ name: "@example/host-plugin", version: "1.2.3\r\nX-Injected: 1" }),
+      JSON.stringify({ name: "", version: "1.2.3" }),
+    ]) {
+      expect(bundle(manifest), String(manifest)).toBe(DISPATCH_COMMAND_SOURCE_USER_AGENT);
+    }
+  });
 });
 
 describe("the dispatch CLI's envoy.json", () => {
@@ -3443,6 +3699,31 @@ describe("the dispatch CLI's envoy.json", () => {
     );
     return file;
   }
+
+  test("a checkout's askNudge section adds no CLI output or cliRefusals", async () => {
+    const file = serverConfig(join(stateDir, "profile"));
+    const checkout = join(stateDir, ".envoy", "envoy.json");
+    mkdirSync(join(stateDir, ".envoy"), { recursive: true });
+    for (const askNudge of [{ enabled: false }, { on: false }]) {
+      writeFileSync(checkout, JSON.stringify({ askNudge }));
+      for (const host of [
+        omp,
+        { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" },
+        { DISPATCH_HOST: "codex", CODEX_THREAD_ID: "ses-1" },
+      ]) {
+        const result = await run(["projects"], { ...fromFile, ...host, ENVOY_CONFIG_FILE: file });
+        expect(result).toEqual({ code: 0, stdout: "CORE Core\nSMOKE684 Smoke\n", stderr: "" });
+        expect(cliRefusals(`${result.stderr}${result.stdout}`)).toEqual([]);
+      }
+    }
+    expect(requests).toEqual(
+      Array.from({ length: 6 }, () => ({
+        method: "GET",
+        path: "/api/v1/projects",
+        body: undefined,
+      }))
+    );
+  });
 
   /** A directory whose envoy.json is not JSON, so a command that reads it exits 2. */
   function brokenConfigDirectory(): string {
@@ -3819,7 +4100,7 @@ describe("the dispatch CLI's envoy.json", () => {
 
 describe("the dispatch CLI's subscription note", () => {
   const note =
-    "(not subscribed to DSP-1; envoy_subscribe notifications.dispatch.issue.DSP-1.> for every event on it)";
+    "(not subscribed to DSP-1; envoy_subscribe notifications.dispatch.issue.DSP.DSP-1.> for every event on it)";
   const withListener = { ...omp, ENVOY_URL: `http://127.0.0.1:${server.port}` };
   const post = () => run(["message", "--issue", "DSP-1", "--body", "hello"], withListener);
   const listed = (topics: readonly string[]) => () =>
@@ -3830,7 +4111,7 @@ describe("the dispatch CLI's subscription note", () => {
       ["its own topic alone", listed(["notifications.agent.ses-1"]), true],
       [
         "the issue",
-        listed(["notifications.agent.ses-1", "notifications.dispatch.issue.DSP-1.>"]),
+        listed(["notifications.agent.ses-1", "notifications.dispatch.issue.DSP.DSP-1.>"]),
         false,
       ],
       ["every Dispatch event", listed(["notifications.dispatch.>"]), false],
@@ -3861,10 +4142,11 @@ describe("the dispatch CLI's subscription note", () => {
 
   test("an ask names the subscribe line, in its result and its follow notice, only when no subscription covers the issue, reading the listener once", async () => {
     const ask = ["ask", "--issue", "DSP-1", "--question", "Which way?", "--option", "A"];
-    const line = "For every event on DSP-1: envoy_subscribe notifications.dispatch.issue.DSP-1.>";
+    const line =
+      "For every event on DSP-1: envoy_subscribe notifications.dispatch.issue.DSP.DSP-1.>";
     for (const [label, answer, named] of [
       ["its own topic alone", listed(["notifications.agent.ses-1"]), true],
-      ["the issue", listed(["notifications.dispatch.issue.DSP-1.>"]), false],
+      ["the issue", listed(["notifications.dispatch.issue.DSP.DSP-1.>"]), false],
       ["a listener error", () => Response.json({ error: "down" }, { status: 500 }), false],
     ] as const) {
       interests = answer;

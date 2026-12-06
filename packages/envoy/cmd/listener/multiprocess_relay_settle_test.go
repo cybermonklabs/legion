@@ -109,6 +109,8 @@ func mpStartRelayRow(t *testing.T, sessionID string, hold mpRelayHold, lanes boo
 // no reply inside the receipt wait is probed again and again, so a frame can come back more than
 // once (README, "When a session can see a message twice").
 func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t *testing.T) {
+	// Not parallel: pod-a must renew the lease inside leaseTTL (5 s) across the drop to stay the
+	// one relayer, and the frame's repeat must reach the session within 10 s of the healed link.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
@@ -188,6 +190,9 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 // The session must take it exactly once: a stopping relay that left the frame unacked would have
 // the successor send it again at its restart at the ack floor, and the session take it twice.
 func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor(t *testing.T) {
+	// Not parallel: the session's done, sent 200 ms after the SIGTERM, must reach the stopping
+	// relay inside relaySettleGrace (750 ms) of the term's end, or the successor sends the frame
+	// again; and pod-b must be active within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_term_end_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldGated, false)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
@@ -220,6 +225,9 @@ func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor
 // What the row refuses is a second repeat of it, a repeat of any other message, an event id no
 // message carried, and a stopping pod that says nothing about the frame it cut.
 func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMostOnceWithItsId(t *testing.T) {
+	// Not parallel: the session's done, sent relaySettleGrace (750 ms) and 2 s after the SIGTERM,
+	// must come after the stopping relay's settle bound, or no in-doubt line is written; and pod-b
+	// must be active within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_past_settle_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldGated, false)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
@@ -265,6 +273,7 @@ func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMos
 // production cap at the durable's ack wait and a second, and holds a take-over's first delivery
 // behind a cap of its own. Raise settleCap by 30 s and that row fails.
 func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing.T) {
+	// Not parallel: the frame must reach its session within mpHardBound (15 s) of the kill.
 	const sessionID = "ses_mp_kill_frame_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldNever, false)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
@@ -297,6 +306,9 @@ func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing
 // drops one it has written). The same holds when the term ends for a lost receive connection
 // rather than a stop.
 func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithItsId(t *testing.T) {
+	// Not parallel: the session's done, sent relaySettleGrace (750 ms) and 2 s after the SIGTERM,
+	// must come after the stopping relay's settle grace, and pod-b must be active within
+	// mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_received_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived, false)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
@@ -337,6 +349,8 @@ func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithIt
 // at once. So with relayFormerSettle at zero the row fails at every run, the message taken twice,
 // and with the wait it passes.
 func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenOnce(t *testing.T) {
+	// Not parallel: the session's done, 600 ms after pod-a's release, must come inside
+	// relaySettleGrace (750 ms) of it, and pod-b must take the lease within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_recvlost_grace_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived, true)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
@@ -405,6 +419,8 @@ func mpLineTime(t *testing.T, line string) time.Time {
 // holding one message object, not the server: the architect's rule is that the relay must not
 // try (the settle runs first, and only what it leaves unanswered goes back).
 func TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnce(t *testing.T) {
+	// Not parallel: the session must register through pod-b inside relaySettleGrace (750 ms) of
+	// the SIGTERM, and pod-b must be active within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_move_in_settle"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived, false)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher

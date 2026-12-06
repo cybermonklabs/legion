@@ -25,7 +25,7 @@ func mustBeStored(t *testing.T, c *Cache, dedupeKey, sessionID string, sequence 
 // A pair nothing recorded is not seen.
 func TestCache_FirstDeliveryNotSeen(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	if c.Seen("key-1", "ses-A") {
@@ -36,7 +36,7 @@ func TestCache_FirstDeliveryNotSeen(t *testing.T) {
 // A recorded pair is seen, and Stored answers it with the sequence it was recorded with.
 func TestCache_AfterRecordIsSeen(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -49,7 +49,7 @@ func TestCache_AfterRecordIsSeen(t *testing.T) {
 // Clear drops a recorded pair, which is then not seen.
 func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -64,7 +64,7 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 // A pair recorded for one session is not seen for another session of the same key.
 func TestCache_DifferentSessionsIndependent(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -77,7 +77,7 @@ func TestCache_DifferentSessionsIndependent(t *testing.T) {
 // A pair recorded for one dedupe key is not seen for another key to the same session.
 func TestCache_DifferentKeysIndependent(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -90,7 +90,7 @@ func TestCache_DifferentKeysIndependent(t *testing.T) {
 // A recorded pair is not seen once the TTL has passed.
 func TestCache_ExpiryAfterTTL(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -107,7 +107,7 @@ func TestCache_ExpiryAfterTTL(t *testing.T) {
 // after the TTL.
 func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -135,7 +135,7 @@ func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 	clock := newTestClock()
 	ttl := 10 * time.Minute
-	c := newCache(ttl, clock.Now)
+	c := NewWithClock(ttl, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -157,7 +157,7 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 // A read records nothing: only RecordStored writes a pair, once the delivery is confirmed.
 func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 	clock := newTestClock()
-	c := newCache(10*time.Minute, clock.Now)
+	c := NewWithClock(10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	// Multiple reads without RecordStored
@@ -201,7 +201,7 @@ func TestCache_ConcurrentAccess(t *testing.T) {
 func TestCache_BackgroundCleanup(t *testing.T) {
 	clock := newTestClock()
 	// Short TTL so the real ticker fires quickly.
-	c := newCache(50*time.Millisecond, clock.Now)
+	c := NewWithClock(50*time.Millisecond, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -230,7 +230,7 @@ func TestCache_BackgroundCleanup(t *testing.T) {
 // the reads. That Stop ends the sweep is not observable with a frozen clock, so this row does not
 // assert it; the sweep itself is covered by TestCache_BackgroundCleanup.
 func TestCache_RecordsWorkAfterStop(t *testing.T) {
-	c := newCache(10*time.Millisecond, newTestClock().Now)
+	c := NewWithClock(10*time.Millisecond, newTestClock().Now)
 	c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)

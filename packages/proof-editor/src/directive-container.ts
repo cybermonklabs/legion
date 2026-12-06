@@ -85,23 +85,17 @@ declare module "micromark-util-types" {
   }
 
   interface ContainerState {
-    /** The open directive container this state is the document tokenizer's state of. */
     directive?: DirectiveBlock | undefined;
   }
 
   interface Token {
-    /** The directive container a `directiveContainer` token opens. */
     _directive?: DirectiveBlock | undefined;
   }
 }
 
-/** One directive container, as its start and continuation found it. */
 interface DirectiveBlock {
-  /** How many colons its opening fence holds. */
   fenceSize: number;
-  /** How many columns its opening fence is indented. */
   indent: number;
-  /** How many directive containers stand around it, itself included. */
   depth: number;
   /**
    * How many blocks the document service counts around its content, itself included: quotes,
@@ -109,15 +103,8 @@ interface DirectiveBlock {
    * ./block-nesting.ts).
    */
   blocks: number;
-  /** The line its opening fence is on. */
   line: number;
-  /** Whether a closing fence has closed it. */
   closed: boolean;
-  /**
-   * By line, counted from `line`, the offset at which its content starts on each line its
-   * continuation passed without closing it: after the prefixes of the containers around it and its
-   * own indentation.
-   */
   contentStarts: number[];
 }
 
@@ -129,18 +116,12 @@ interface DirectiveBlock {
  * `blocksAround` (sjawhar/legion#2519).
  */
 interface DirectiveParse {
-  /** The depth of the innermost directive container that is open and not closed. */
   openDirectives: number;
-  /**
-   * The line on which the continuation of a closed directive container, still on the container
-   * stack, last ran: every container around it went on there. It is 0 once that block exits.
-   */
   reachedClosedDirective: number;
 }
 
 const parses = new WeakMap<ParseContext, DirectiveParse>();
 
-/** The record of `context`'s parse, made on the first call. */
 function directiveParse(context: TokenizeContext): DirectiveParse {
   let parse = parses.get(context.parser);
   if (parse === undefined) {
@@ -281,8 +262,6 @@ function resolveFenceLineEndings(events: Event[]): void {
  * container's event, so this stays linear in the events.
  */
 function resolveContentExits(events: Event[], context: TokenizeContext): void {
-  // The open containers, outermost first, and the position in `open` of the innermost directive
-  // container around each, or -1.
   const open: Token[] = [];
   const owners: number[] = [];
   // The index of the last `chunkFlow` exit: the end of the last line's content.
@@ -328,7 +307,6 @@ function resolveContentExits(events: Event[], context: TokenizeContext): void {
         chunk.end.offset - chunk.start.offset <= 2 &&
         context.sliceStream(chunk).length === 1,
       nextLine,
-      // Whether that line was lazy for the flow construct: the rules below all read it.
       lazyLine: aLazyLine(events, context, end, nextLine),
     };
     const gaps: number[] = new Array(end - index);
@@ -374,31 +352,20 @@ function resolveContentExits(events: Event[], context: TokenizeContext): void {
   }
 }
 
-/** One run of container exits, innermost first, and the line after the content before it. */
 interface ExitRun {
   events: Event[];
   context: TokenizeContext;
-  /** The first exit of the run. */
   index: number;
-  /** The gap after its last exit. */
   end: number;
-  /** The index of the last `chunkFlow` exit: the end of the last line's content. */
   lastChunk: number;
-  /** That content, or undefined where no line has ended yet. */
   chunk: Token | undefined;
-  /** Whether that content is only a line ending. */
   bareChunk: boolean;
-  /** The line after it, when it ends in a line ending, or -1. */
   nextLine: number;
-  /** Whether that line was lazy for the flow construct (`aLazyLine`). */
   lazyLine: boolean;
 }
 
-/** Where one exit of a run goes. */
 interface ExitPlacement {
-  /** The gap it goes in: before the event at this index. */
   gap: number;
-  /** Whether it settles where it is put (`placeExits`). */
   settled: boolean;
 }
 
@@ -483,10 +450,6 @@ function exitsOfALazyLine({ lastChunk }: ExitRun): ExitPlacement {
   return { gap: lastChunk + 1, settled: false };
 }
 
-/**
- * Whether the line after a run's last content is such a line: `run.lazyLine`, which every rule
- * above reads as well, so it is read once for the run.
- */
 function aLazyLine(
   events: Event[],
   context: TokenizeContext,
@@ -505,12 +468,6 @@ function aLazyLine(
   );
 }
 
-/**
- * Moves each exit of the run to the gap its rule chose, and settles the exits that go exactly
- * where they are put, unless an exit would move over another container's event.
- * It answers where the driver goes on: the last `chunkFlow` exit, which a move can have shifted,
- * and the end of the window it rebuilt.
- */
 function placeExits(
   run: ExitRun,
   gaps: number[],
@@ -721,8 +678,6 @@ function tokenizeDirectiveContainerContinuation(
     }
     recordDirectivesAround(self, block.depth);
     recordContinued(self, block.blocks);
-    // Only a line that opens with a colon or a blank can hold a closing fence, and an attempt on
-    // every line at every level is what nesting costs.
     if (code !== 58 && !markdownSpace(code)) return content(code);
     return effects.attempt(closingFence, closed, unclosed)(code);
   }
@@ -820,7 +775,6 @@ function blockQuoteOpenInside(events: Event[], block: DirectiveBlock): boolean {
   return false;
 }
 
-/** The container state of a directive container that opened: `openAfter` put its block on it. */
 interface DirectiveState extends ContainerState {
   directive: DirectiveBlock;
 }

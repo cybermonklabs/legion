@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each line ProjectComplete answers ends with its class's cure. Here an issue's node names neither
@@ -132,12 +133,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal: %v", err)
 	}
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the batch did not answer within 30s of the removal's commit")
-	}
+	got := testwait.Receive(t, "the batch's answer once the removal committed", answered)
 	if got.err != nil || got.written.Nodes != 0 {
 		t.Errorf("the batch answered %+v, %v; want no node written for a row the removal took", got.written, got.err)
 	}

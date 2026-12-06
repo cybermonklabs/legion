@@ -14,8 +14,8 @@ import (
 
 // The same hand-over on running leases, at production timing: the standby holds within a poll of
 // the release, far inside the ttl it would wait for an unreleased record.
-// It must not run in parallel: the standby must hold within 1.5 s of the release it times.
 func TestLeaseRunningStandbyTakesAReleasedLeaseWithoutTheTTL(t *testing.T) {
+	// Not parallel: the standby must hold within 1.5 s of the release it times.
 	kv := leaseBucket(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

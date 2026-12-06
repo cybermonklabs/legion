@@ -54,13 +54,6 @@ export function leadTimeMinutes(pr: DeliveryPR): number | undefined {
   return (Date.parse(pr.deployed_at) - Date.parse(pr.merged_at)) / 60_000;
 }
 
-/** Minutes as the page shows durations: "45m", "3.5h", "2.1d". */
-export function formatMinutes(minutes: number): string {
-  if (minutes < 60) return `${Math.round(minutes)}m`;
-  if (minutes < 1440) return `${(minutes / 60).toFixed(1)}h`;
-  return `${(minutes / 1440).toFixed(1)}d`;
-}
-
 /** A PR's issue with the priority it works at, as the list's Issue cell and the drill-down's
  *  Priority row say it: "ACME-100 · P1", "ACME-100 · P0 · from ACME-1" where the issue inherits
  *  it (`priority_from`), "ACME-100 · No priority", or "No issue". `priority` is already the
@@ -113,37 +106,6 @@ export function compareIssueSort(a: IssueSortKey, b: IssueSortKey): number {
   );
 }
 
-/** Every body row of the list is this tall, so the rows on screen are arithmetic, with no
- *  measuring. The sticky header row is the same height. */
+/** How tall each body row of the list is drawn, which the shared table's virtualizer counts a
+ *  row as until it has measured it. The sticky header row is the same height. */
 export const ROW_HEIGHT_PX = 36;
-/** Rows rendered past each edge of the scrolled-to window. */
-export const OVERSCAN_ROWS = 12;
-
-/** The rows `[first, last)` of `rowCount` the list renders when scrolled to `scrollTop` in a
- *  viewport `viewportHeight` tall: those on screen plus OVERSCAN_ROWS each side. */
-export function visibleRowRange(
-  scrollTop: number,
-  viewportHeight: number,
-  rowCount: number
-): { first: number; last: number } {
-  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS);
-  const last = Math.min(
-    rowCount,
-    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT_PX) + OVERSCAN_ROWS
-  );
-  return { first, last };
-}
-
-/** The scroll offset that keeps row `index` fully in view below the sticky header, moving as
- *  little as possible from `scrollTop`. */
-export function scrollTopToShowRow(
-  index: number,
-  scrollTop: number,
-  viewportHeight: number
-): number {
-  const rowTop = index * ROW_HEIGHT_PX;
-  const bodyHeight = Math.max(ROW_HEIGHT_PX, viewportHeight - ROW_HEIGHT_PX);
-  if (rowTop < scrollTop) return rowTop;
-  if (rowTop + ROW_HEIGHT_PX > scrollTop + bodyHeight) return rowTop + ROW_HEIGHT_PX - bodyHeight;
-  return scrollTop;
-}

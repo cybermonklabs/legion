@@ -98,10 +98,10 @@ func TestConstructPreviewWithNoDryRunLeavesServiceAccountUidUnknown(t *testing.T
 }
 
 // In an update, a ServiceAccount the API server gave no uid fails the apply, naming the account,
-// since no grant can name it by uid. Only the app's account answers no uid here, so the refusal
-// names it and not the listener's.
+// since neither a grant by uid nor the component's output of its uid can name it. Only the app's
+// account answers no uid here, so the refusal names it and not the listener's.
 func TestDispatchRefusesAnAccountWithNoUIDInAnUpdate(t *testing.T) {
 	m := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch")
 	err := runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
-	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: ServiceAccount example-dispatch has no uid, so no grant can name it by uid")
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: ServiceAccount example-dispatch has no uid, so neither a grant by uid nor the component's output of its uid can name it")
 }

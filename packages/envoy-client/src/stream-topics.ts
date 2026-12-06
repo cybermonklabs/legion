@@ -136,10 +136,10 @@ export function reachesPrivateStreamSubject(
  * session's consumer filter, and the consumer would move past every message stored on it. The
  * listener keeps a topic no stream subject captures in the row (`uncapturedTopicWarning` in
  * `@legion/contracts`). No older listener this plugin works with
- * refuses a registration for such a topic. A listener built from #2603 until it kept them leaves
- * the topic out with a warning of its own and stores the rest of the registration. One built from
- * #2446 (the oldest this plugin needs) until #2603 stores the topic and filters the consumer only
- * on what its own compiled subjects capture.
+ * refuses a registration for such a topic. A listener from `legion-envoy-v30.8.0` until it kept
+ * them leaves the topic out with a warning of its own and stores the rest of the registration. One
+ * from `legion-envoy-v27.1.0` (the oldest this plugin needs) until `legion-envoy-v30.8.0` stores
+ * the topic and filters the consumer only on what its own compiled subjects capture.
  */
 export function registrationTopics(
   ownAgentSubject: string,

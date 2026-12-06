@@ -122,7 +122,7 @@ func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnsw
 			return errors.Is(err, credential.ErrUnavailable)
 		})
 	status := rig.h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog"}, nil)
+		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
 	refused(t, status, http.StatusForbidden, "GRANT_UNAVAILABLE")
 	if len(rig.statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %+v, want none from a revoked controller grant", rig.statuses.writes)
@@ -165,7 +165,7 @@ func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing
 		}
 	}
 	status := rig.h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog"}, nil)
+		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
 	if status.Code != http.StatusOK {
 		t.Fatalf("issue status with the newer session's grant = %d; body %s", status.Code, status.Body)
 	}

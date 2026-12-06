@@ -31,8 +31,10 @@ type deliveryExceptionPayload struct {
 
 // isControlTopic reports whether topic is a role lane, whose undeliverable message raises a
 // delivery exception whatever its outcome names. A message on an agent subject raises none: the
-// session's own consumer delivers it, and the listener reports a session with no record by its
-// wake (noRecordAgentDelivery).
+// session's own consumer delivers it, and the listener decides one for a session with no record
+// (decideNoRecordAgentMessage): it offers the message to that session's stopped Legion agent's
+// daemon first, and reports the session's wake only where it hands nothing off; a hand-off,
+// published or failed, reports no wake.
 func isControlTopic(topic string) bool {
 	return strings.HasPrefix(topic, contracts.RoleTopicPrefix)
 }
@@ -102,12 +104,13 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 
 // publishDeliveryException publishes item's delivery exception for reason, on the transport its
 // own lane takes (bus.Client.Publish): the stream stores the lane of a team topic, and a role
-// lane's exception keeps core NATS, since no stream subject captures it. Every fanout refusal took
-// core NATS until team topics were stored, which keeps nothing: the report of a team message
-// reached only a reader subscribed at that moment, where the stream's copy reaches a session's
-// consumer whenever that session comes back. No message on an agent subject raises one: the
-// session's own consumer delivers it, and a session with no record is reported by its wake
-// (agentSubjectDelivery).
+// lane's exception keeps core NATS, since no stream subject captures it. Core NATS keeps nothing:
+// on it the report of a team message would reach only a reader subscribed at that moment, where
+// the stream's copy reaches a session's consumer whenever that session comes back. No message on
+// an agent subject raises one: the session's own consumer delivers it, and one for a session with
+// no record is offered to that session's stopped Legion agent's daemon first, with the session's
+// wake reported only where nothing is handed off; a hand-off, published or failed, reports no
+// wake (decideNoRecordAgentMessage).
 //
 // Publish judges the lane's transport once, on the deployed stream's subjects, read again where
 // the subjects the client holds leave the lane uncaptured (bus.Client.PublishTakesJetStream), and

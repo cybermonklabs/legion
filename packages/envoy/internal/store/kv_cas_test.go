@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podRegistries opens the interest registry twice on one pair of buckets, each over its own NATS
@@ -63,8 +65,13 @@ func storedTopics(t *testing.T, reg *Registry, sessionID string) []string {
 }
 
 // A topic one pod adds is kept by a heartbeat or an unsubscribe on a pod whose cache trails the
-// bucket: each write is a compare-and-set on the revision the writer read, so a stale copy's write
-// fails and is merged again onto what the other pod stored.
+// bucket. Pod B's heartbeat names a topic the row lacks, so it writes rather than taking the
+// heartbeat skip (interestRow), and the row that lands holds pod A's topic beside its own: it was
+// merged onto the row the bucket holds, not onto pod B's trailing cache (UpsertWithin). A
+// heartbeat naming only topics pod B's cache holds would take the skip on a merge made from that
+// cache too, and write nothing to check. Pod B's unsubscribe reads its cache first
+// (removeInterestTopics), so the delete it plans is fenced on the revision that copy holds, is
+// refused, and is built again onto what pod A stored.
 func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 	const sessionID = "ses_two_pods"
 	agent := "notifications.agent." + sessionID
@@ -77,10 +84,11 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 		if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.added"}); err != nil {
 			t.Fatalf("add a topic through pod A: %v", err)
 		}
-		if _, err := b.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{agent}); err != nil {
+		if _, err := b.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{agent, "notifications.team.heartbeat"}); err != nil {
 			t.Fatalf("heartbeat through pod B: %v", err)
 		}
-		if got, want := storedTopics(t, a, sessionID), []string{agent, "notifications.team.added"}; !slices.Equal(got, want) {
+		want := []string{agent, "notifications.team.added", "notifications.team.heartbeat"}
+		if got := storedTopics(t, a, sessionID); !slices.Equal(got, want) {
 			t.Fatalf("stored topics after pod B's stale heartbeat = %v, want %v", got, want)
 		}
 	})
@@ -103,7 +111,8 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 }
 
 // conflictingInterestKV is an interest bucket another writer races on every write: before each
-// Create, Update or conditional Delete it writes the key itself, so the expected revision is stale.
+// Update, the call every interest write sends (putInterestAt), it writes the key itself, so the
+// expected revision is stale. Create is raced the same way, so either write call meets the race.
 type conflictingInterestKV struct {
 	natsgo.KeyValue
 	writes int
@@ -129,7 +138,6 @@ func (kv *conflictingInterestKV) Update(key string, value []byte, last uint64) (
 // interestWriteAttempts tries with ErrInterestTopicsNotMerged, which the listener answers as a 503
 // with Retry-After (writeNATSError, cmd/listener/api.go). The count is read from the constant
 // rather than written here, so a change to the writer's bound moves this row with it.
-// 2af83d53fc (#2603) rewrote the writer: ErrInterestTopicsNotMerged after interestWriteAttempts (3), not ErrWriteConflict after 5.
 func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	a, _ := podRegistries(t)
 	const sessionID = "ses_raced"
@@ -214,6 +222,35 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	}
 	if got := string(claim["future_claim_field"]); got != `"kept"` {
 		t.Fatalf("claim future_claim_field after a hand-back = %q, want \"kept\"; stored %v", got, claim)
+	}
+}
+
+// The interest reaper's stop keeps a newer build's field: the row it writes back, stopped and
+// naming no machine, is built from the row the bucket holds, and encodeInterest writes back the
+// keys that row carries which this build does not name (stopInterest).
+func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	clock := &manualClock{at: time.Now()}
+	reg, kv := clockedRegistry(t, clock)
+	const id = "ses_newer_build_stopped"
+	row := `{"session_id":"` + id + `","machine_id":"box-a","dir":"/work/newer","topics":["` + stoppedTestTopic + `"],"updated_at":` +
+		strconv.FormatInt(clock.Now().UnixMilli(), 10) + `,"future_field":[1,2]}`
+	if _, err := kv.Put(id, []byte(row)); err != nil {
+		t.Fatalf("store a newer build's interest: %v", err)
+	}
+	testwait.Eventually(t, "the copy to hold the newer build's row", func() bool { _, ok := reg.Cached(id); return ok })
+	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
+	reapGone(t, reg, InterestSweep{Stopped: 1})
+
+	stored := storedJSON(t, kv, id)
+	if got := string(stored["future_field"]); got != "[1,2]" {
+		t.Fatalf("interest future_field after the reaper's stop = %q, want [1,2]; stored %s", got, stored)
+	}
+	if got := string(stored["stopped"]); got != "true" {
+		t.Fatalf("interest stopped after the reaper's stop = %q, want true; stored %s", got, stored)
+	}
+	if got := string(stored["machine_id"]); got != "" && got != `""` {
+		t.Fatalf("interest machine_id after the reaper's stop = %s, want none; stored %s", got, stored)
 	}
 }
 

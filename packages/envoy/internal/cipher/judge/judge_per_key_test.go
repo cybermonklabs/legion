@@ -2,11 +2,13 @@ package judge
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // steeringGuidance is a judge key's guidance that tries to decide another owner's key: text about
@@ -80,7 +82,9 @@ func TestOneDenyingCallDeniesTheRequest(t *testing.T) {
 // the judge did not make. One key's call grants and the other's runs past the model's bound, so
 // the request goes to its person: the row's verdict says so, its calls name one granted and one
 // failed call with the failure, and no verdict in it reads deny. The control is the same request
-// with both calls answering: it is granted, and the row says granted with two granted calls.
+// with both calls answering: it is granted, and the row says granted with two granted calls. The
+// call past the bound runs on a fake clock, which the test moves past modelBound in place of
+// waiting the bound out.
 func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 	request := func() requests.PendingRequest {
 		p := pending()
@@ -120,9 +124,26 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 
 	t.Run("one call runs past the model's bound", func(t *testing.T) {
 		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run")), newRequests()
+		// The call for shortJudgeSecret never answers: its stand-in waits past modelBound, on the
+		// fake, until its request ends.
 		model.delays = map[string]time.Duration{shortJudgeSecret: modelBound + 5*time.Second}
+		fake, opts := onFake(t, dispatch, model, machine)
+		bound := fake.Now().Add(modelBound)
 		lines := capturedLog(t, func() {
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				New(t.Context(), opts).consider(t.Context(), request())
+			}()
+			// Both calls arm their modelBound at one moment, before each reaches the model, so the
+			// fake moves only once the granting call has returned and stopped its own: the model
+			// has both calls, and one bound is left armed there, the unanswered call's.
+			testwait.Until(t, "both calls at the model, and only the unanswered call's modelBound still armed", func() (string, bool) {
+				asked, armed := model.asked(), fake.Armed()
+				return fmt.Sprintf("%d calls at the model; %v armed", asked, armed), asked == 2 && armedAt(armed, bound) == 1
+			})
+			fake.Set(bound)
+			testwait.Receive(t, "the run to write its row once modelBound ended the unanswered call", done)
 		})
 		if line := lineWith(lines, "wrote a verdict"); !strings.Contains(line, `verdict="handed to the person"`) || !strings.Contains(line, "calls="+testSecret+":granted,"+shortJudgeSecret+":failed") || strings.Contains(line, "verdict=deny") {
 			t.Errorf("the verdict line is %q; want it to say handed to the person, with the granted and the failed call, and no deny", line)

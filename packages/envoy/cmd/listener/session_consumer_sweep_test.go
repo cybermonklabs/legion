@@ -149,7 +149,7 @@ func TestTheSweepKeepsTheConsumerOfASessionOnAnotherMachine(t *testing.T) {
 // (sessionRelays.owned, the same ownership the relays follow), so it sweeps none: its pass does
 // nothing, however plainly its copy of the bucket says the session has ended. Every other row
 // of this file holds that ownership, so without this one the whole cmd/listener suite passes
-// with that gate taken out of sessionConsumerSweep.trusted (measured at 726f91df8).
+// with that gate taken out of sessionConsumerSweep.trusted (measured).
 func TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding(t *testing.T) {
 	t.Parallel()
 	rig := newSweepRig(t)

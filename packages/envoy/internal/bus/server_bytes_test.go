@@ -54,6 +54,7 @@ func fakeNATS(t *testing.T, after string) string {
 // those bytes; no line the bus logs for the client holds it. The control is the same server sending
 // a valid PING: the connection stays up, and no disconnect is logged.
 func TestAServersUnreadableBytesReachNoBusLine(t *testing.T) {
+	t.Parallel()
 	const marker = "madeUpServerBytesMarker0123456789"
 	for _, tc := range []struct {
 		name, after string
@@ -108,6 +109,7 @@ func TestAServersUnreadableBytesReachNoBusLine(t *testing.T) {
 // class for, prints none of its text, and nats.go's own fixed words print as they are. The control
 // is the slow consumer's error, which prints whole.
 func TestTheAsyncErrorLinePrintsItsClass(t *testing.T) {
+	t.Parallel()
 	const marker = "madeUpAsyncErrorMarker0123456789"
 	for _, tc := range []struct {
 		name string
@@ -121,9 +123,10 @@ func TestTheAsyncErrorLinePrintsItsClass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureLogs()
 			name := "async-class-" + strings.ReplaceAll(tc.name, " ", "-")
-			options(logs.logger, name, []string{"nats://127.0.0.1:4222"}, connectCallbacks{}, nil).AsyncErrorCB(nil, nil, tc.err)
+			lines := newCallbackLines(logs.logger, name)
+			options(lines, name, []string{"nats://127.0.0.1:4222"}, connectCallbacks{}, nil).AsyncErrorCB(nil, nil, tc.err)
 			var line map[string]any
-			for _, record := range logs.records(t) {
+			for _, record := range recordsHandedBefore(t, lines, logs, name) {
 				if record["name"] == name && record["msg"] == "envoy nats async error" {
 					line = record
 				}

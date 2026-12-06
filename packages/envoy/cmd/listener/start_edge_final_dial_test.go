@@ -2,40 +2,43 @@ package main
 
 import (
 	"os"
-	"path/filepath"
+	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The first server takes the nkey but denies the stream read. The later dials reach a server
 // without nkey support. The prior grant refusal stays in the diagnostic, but must not turn the
-// final dial error into a grant retry.
+// final dial error into a grant retry. The start rule ends the process on that error
+// (connectListener), so the test runs this test binary again as the edge listener's start, with a
+// credential wait of shortCredentialWait, and reads that child's exit and lines.
 func TestAnEdgeListenerEndsOnAnUnsupportedNkeyAfterAGrantRefusal(t *testing.T) {
+	t.Parallel()
+	const childURL = "ENVOY_TEST_EDGE_FINAL_DIAL_URL"
+	const childSeed = "ENVOY_TEST_EDGE_FINAL_DIAL_SEED"
+	if uri := os.Getenv(childURL); uri != "" {
+		start := newNATSStart(shortCredentialWait)
+		start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(os.Getenv(childSeed))))
+		cfg, edge := edgeStartRun(t, uri)
+		client := connectListener(cfg, edge, listenerTryInstance, logging.NewWithWriter("test", os.Stderr), start)
+		client.Close()
+		t.Fatal("the edge listener connected through a server without nkey support")
+	}
 	rig := startEdgeStartServer(t, func(public, fallback string) string {
 		return nkeyAuthorization(fallback, nkeyUserDenied(public, streamInfoSubject))
 	})
 	_, noUsers := testnats.Start(t)
 	forwarder := startRotatingForwarder(t, append([]string{rig.uri}, slices.Repeat([]string{noUsers}, 32)...))
-	broker := ciphertokentest.NewStubBroker(t)
-	account := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(account, []byte("edge-listener-account-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	child := startListenerChild(t, forwarder.url(), rig.seed, edgeStartMachine, func(port int) []string {
-		return []string{
-			config.EdgeProjectsEnvVar + "=" + edgeProject,
-			EnvBrokerURL + "=" + broker.Server.URL,
-			EnvBrokerAccountTokenFile + "=" + account,
-			EnvPublicURL + "=http://127.0.0.1:" + strconv.Itoa(port),
-		}
-	})
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAnEdgeListenerEndsOnAnUnsupportedNkeyAfterAGrantRefusal$", "-test.timeout=1m")
+	cmd.Env = append(os.Environ(), childURL+"="+forwarder.url(), childSeed+"="+rig.seed)
+	child := cmdtest.Start(t, "the edge listener's start", cmd)
 	const unsupported = "nkeys not supported by the server"
 	testwait.Until(t, "the edge start to classify the final dial error", func() (string, bool) {
 		output := child.Output.String()

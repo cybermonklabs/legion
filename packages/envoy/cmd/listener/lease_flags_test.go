@@ -421,8 +421,8 @@ func TestLeaseReceivingIsWrittenAndAGracefulReleaseCarriesUnsettled(t *testing.T
 
 // A running lease writes receiving at once on SetReceiving rather than at its next renewal, so a
 // pod that stopped gracefully lets go of the deliver subject a renewal sooner.
-// It must not run in parallel: the record must say receiving within 500 ms of SetReceiving.
 func TestLeaseSetReceivingIsWrittenAtOnce(t *testing.T) {
+	// Not parallel: the record must say receiving within 500 ms of SetReceiving.
 	kv := leaseBucket(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

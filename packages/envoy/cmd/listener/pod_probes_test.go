@@ -185,10 +185,10 @@ func rigHealth(t *testing.T, rig *listRig) (int, string) {
 // out: with that read held (newListRig), GET /v1/interests/<session_id> answers 200 from the bucket,
 // so /v1 is open, while the list answers the refilling 503 and /metrics has no sample, and the
 // probe exits 22, /healthz answering 503 "starting"; once the read completes the list answers 200
-// and the probe passes. cybermonklabs/legion#4534 held both gates in the startup probe, a scrape of
-// /metrics with 60 failures allowed; here the readiness probe holds them, because a listener whose
-// NATS refuses or does not answer at its start stays up and not ready for as long as that lasts,
-// which such a startup probe would end with a restart every ten minutes
+// and the probe passes. The readiness probe holds both gates, not a startup probe such as a scrape
+// of /metrics with 60 failures allowed, because a listener whose NATS refuses or does not answer
+// at its start stays up and not ready for as long as that lasts, which such a startup probe would
+// end with a restart every ten minutes
 // (TestHubListenerProbesNeverRestartAListenerWhoseNATSRefusesItsStart).
 func TestHubListenerIsReadyOnlyOnceItsV1Serves(t *testing.T) {
 	t.Parallel()
@@ -359,8 +359,8 @@ func TestAReadyListenerStaysReadyWhileItsInterestCopyReadsAgainAfterAReconnect(t
 	}
 }
 
-// hubProbeWindow is the count of tries cybermonklabs/legion#4534's startup probe allowed /v1 to
-// open in, 60 tries 10 s apart, after which the kubelet restarts the container.
+// hubProbeWindow is the count of tries, 10 s apart, that a startup probe allowing 60 failures
+// gives /v1 to open in, after which the kubelet restarts the container.
 const hubProbeWindow = 60
 
 // A listener whose NATS refuses its start stays up and not ready for as long as the refusal lasts

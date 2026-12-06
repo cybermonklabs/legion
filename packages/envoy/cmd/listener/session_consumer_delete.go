@@ -173,8 +173,8 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) f
 // nothing, and the registration's own read, which is after that entry write and so after this
 // delete took the consumer, finds the consumer gone and creates it again itself.
 //
-// One budget covers the record read, the delete and the resume record it writes first, and the
-// record read and create that may follow them, as one budget covers a registration's whole pass.
+// One budget on the delivery's clock covers the record read, the delete and the resume record it
+// writes first, and the record read and create that may follow them.
 //
 // term is the relay set whose receive term holds a delete made by a loop that runs on the pod
 // holding the machine's lease alone (holderLoops, main.go): the sweep's and the session
@@ -207,7 +207,7 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	// to the sweep.
 	unlock := m.locks.lock(sessionID)
 	defer unlock()
-	ctx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+	ctx, cancel := m.clk().WithTimeout(ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
 	case errors.Is(err, nats.ErrKeyNotFound):

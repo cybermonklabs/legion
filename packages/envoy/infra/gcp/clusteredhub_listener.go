@@ -44,30 +44,52 @@ const (
 	// its wait for the durable this one holds. A longer grace costs nothing on a normal stop,
 	// because the kubelet proceeds as soon as the container exits.
 	clusteredHubListenerGraceSeconds = clusteredHubListenerPreStopSeconds + clusteredHubListenerShutdownSeconds + 7
-
-	// The listener pod's seed volume and where its container mounts it: its NATS seed from the
-	// operator's Secret, by reference.
-	clusteredHubListenerSeedMount = "/var/run/secrets/envoy"
-	clusteredHubListenerSeedFile  = "nats-seed"
 )
 
 // clusteredHubListenerEnv is the listener container's environment: the resolver's rendering of
-// core.ListenerConfig, in its order, the seed file mounted from the operator's Secret, and then how
-// the API admits a caller. No ENVOY_API_TOKEN either way. A listener with a credential renders its
-// token check, ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_OIDC_ACCOUNTS, and every caller
-// presents a projected ServiceAccount token of a listed subject, whatever the NetworkPolicy
-// admits. One without, a tailnet.listener with no clientNamespaces, renders the flag that lets
-// the API serve /v1 with no credential: its NetworkPolicy admits the tailnet entry's pods alone,
-// and that is what keeps /v1 to its callers, since the listener serves on every address of its
-// pod, where its API refuses to start with no bearer unless ENVOY_API_ALLOW_UNAUTHENTICATED is set
-// (packages/envoy/cmd/listener/apiauth.go). The two never render together.
-func clusteredHubListenerEnv(l *clusteredHubListener) corev1.EnvVarArray {
-	env := append(envVars(l.env), valueEnv("NATS_NKEY_SEED_FILE", clusteredHubListenerSeedMount+"/"+clusteredHubListenerSeedFile))
+// core.ListenerConfig, in its order, then natsCredential, the one variable naming the listener's
+// NATS credential's file (clusteredHubListenerNATSCredential), and then how the API admits a
+// caller. That is the seed file mounted from the operator's Secret (NATS_NKEY_SEED_FILE) in the
+// seeded mode, and in the token mode, in the same place, the file of the projected token for
+// natsAudience (bus.ServiceTokenFileEnvVar), which the listener presents to the auth service as
+// user "service" (internal/bus, credential). No ENVOY_API_TOKEN either way.
+// A listener with a credential renders its token check, ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and
+// ENVOY_OIDC_ACCOUNTS, and every caller presents a projected ServiceAccount token of a listed
+// subject, whatever the NetworkPolicy admits. One without, a tailnet.listener with no
+// clientNamespaces, renders the flag that lets the API serve /v1 with no credential: its
+// NetworkPolicy admits the tailnet entry's pods alone, and that is what keeps /v1 to its callers,
+// since the listener serves on every address of its pod, where its API refuses to start with no
+// bearer unless ENVOY_API_ALLOW_UNAUTHENTICATED is set (packages/envoy/cmd/listener/apiauth.go).
+// The two never render together.
+func clusteredHubListenerEnv(l *clusteredHubListener, natsCredential corev1.EnvVarArgs) corev1.EnvVarArray {
+	env := append(envVars(l.env), natsCredential)
 	if c := l.credential; c != nil {
 		return append(env, valueEnv("ENVOY_OIDC_ISSUER", c.issuer), valueEnv("ENVOY_OIDC_AUDIENCE", c.audience),
 			valueEnv("ENVOY_OIDC_ACCOUNTS", strings.Join(c.accounts, ",")))
 	}
 	return append(env, valueEnv("ENVOY_API_ALLOW_UNAUTHENTICATED", "1"))
+}
+
+// clusteredHubListenerNATSCredential is the listener's one NATS credential: the variable naming its
+// file, which clusteredHubListenerEnv renders, the container's read-only mount of it at
+// natsCredentialDir, and the pod's volume holding it. In the seeded mode that is the seed from the
+// operator's Secret, by reference, and in the token mode a projected token of the pod's own
+// ServiceAccount for natsAudience, which the kubelet keeps fresh (natsTokenCredential).
+func clusteredHubListenerNATSCredential(l *clusteredHubListener) (corev1.EnvVarArgs, corev1.VolumeMountArgs, corev1.VolumeArgs) {
+	var env corev1.EnvVarArgs
+	var volume corev1.VolumeArgs
+	if l.natsAudience != "" {
+		env, volume = natsTokenCredential(l.natsAudience)
+	} else {
+		env = natsSeedEnv()
+		volume = corev1.VolumeArgs{Name: pulumi.String(natsSeedFile), Secret: &corev1.SecretVolumeSourceArgs{
+			SecretName: pulumi.String(l.seedSecretName),
+			Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{
+				Key: pulumi.String(l.seedSecretKey), Path: pulumi.String(natsSeedFile),
+			}},
+		}}
+	}
+	return env, natsCredentialMount(volume), volume
 }
 
 // clusteredHubListenerSelector is the selector labels of the hub's session listener, the pod the
@@ -90,22 +112,25 @@ func clusteredHubListenerName(release string) string {
 	return release + "-listener"
 }
 
-// clusteredHubListenerPod is the session listener's pod: the listener container alone, with the
-// NATS seed mounted from the operator's Secret by reference. It runs as clusteredHubTailnetUID,
-// the uid its image's own user has, and stops inside clusteredHubListenerGraceSeconds, which
-// holds the preStop wait and the listener's own stop. Its three probes read two routes. Startup
-// and liveness are answersProbe, curl -sS of /livez, which the listener answers 204 from its
-// first answer on without touching NATS: they are status-blind, so only a listener that answers
-// nothing at all is restarted. A listener whose NATS does not answer, answers from its cluster's
-// state or refuses a grant at its start stays up and not ready for as long as that lasts
-// (packages/envoy/cmd/listener/README.md, "Start: what ends it and what it waits out"), and these
-// probes leave it running, with no restart and no restart backoff, so it serves the moment its
-// NATS lets it; one whose bus goes down later keeps its warm caches and repairs itself. Readiness
-// is readyProbe, curl -fsS of /healthz, which reads the HTTP status and never the body, and is the
-// pod's gate into its Service: the listener answers /healthz 503 "starting" until its /v1 gate is
-// open, its receive loop has started and its interest copy has completed its first read
-// (listenerHealth and interestCopyRead, packages/envoy/cmd/listener/main.go). So a new pod stays
-// out of its Service until its /v1 serves its interest list, and the rolling update
+// clusteredHubListenerPod is the session listener's pod: the listener container alone, with its
+// one NATS credential mounted read-only (clusteredHubListenerNATSCredential): the seed from the
+// operator's Secret by reference in the seeded mode, and in the token mode a projected token of the
+// pod's own ServiceAccount for natsAudience, with no Secret at all. It runs as
+// clusteredHubTailnetUID, the uid its image's own user has, and stops inside
+// clusteredHubListenerGraceSeconds, which holds the preStop wait and the listener's own stop. Its
+// three probes read two routes. Startup and liveness are answersProbe, curl -sS of /livez, which
+// the listener answers 204 from its first answer on without touching NATS: they are status-blind,
+// so only a listener that answers nothing at all is restarted. A listener whose NATS does not
+// answer, answers from its cluster's state or refuses a grant at its start stays up and not ready
+// for as long as that lasts (packages/envoy/cmd/listener/README.md, "Start: what ends it and what
+// it waits out"), and these probes leave it running, with no restart and no restart backoff, so it
+// serves the moment its NATS lets it; one whose bus goes down later keeps its warm caches and
+// repairs itself. Readiness is readyProbe, curl -fsS of /healthz, which reads the HTTP status and
+// never the body, and is the pod's gate into its Service: the listener answers /healthz 503
+// "starting" until its /v1 gate is open, its receive loop has started and its interest copy has
+// completed its first read (listenerHealth and interestCopyRead,
+// packages/envoy/cmd/listener/main.go). So a new pod stays out of its Service until its /v1 serves
+// its interest list, and the rolling update
 // newClusteredHubListener sets while replaceUnderHold is unset or false (maxSurge 1,
 // maxUnavailable 0) keeps the old pod serving until the new one is Ready, which the Deployment
 // controller holds. The new pod opens /v1 without waiting for the delivery lease the old pod
@@ -116,18 +141,17 @@ func clusteredHubListenerName(release string) string {
 // probes through a refusal.
 func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	l := s.listener
+	natsCredential, mount, volume := clusteredHubListenerNATSCredential(l)
 	pod := corev1.PodSpecArgs{
 		ServiceAccountName:            pulumi.String(clusteredHubListenerName(s.name)),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(clusteredHubListenerGraceSeconds),
-		SecurityContext:               tailnetPodSecurity(clusteredHubTailnetUID),
+		SecurityContext:               restrictedPodSecurity(clusteredHubTailnetUID),
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("listener"), Image: pulumi.String(l.image),
-			Env:       clusteredHubListenerEnv(l),
-			Resources: resources(l.cpu, l.memory),
-			VolumeMounts: corev1.VolumeMountArray{corev1.VolumeMountArgs{
-				Name: pulumi.String("nats-seed"), MountPath: pulumi.String(clusteredHubListenerSeedMount), ReadOnly: pulumi.Bool(true),
-			}},
+			Env:          clusteredHubListenerEnv(l, natsCredential),
+			Resources:    resources(l.cpu, l.memory),
+			VolumeMounts: corev1.VolumeMountArray{mount},
 			// The pod keeps answering while its removal from the Service reaches every node's
 			// proxy, then stops on its SIGTERM; the image (debian:bookworm-slim) carries
 			// /bin/sleep.
@@ -137,14 +161,9 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 			StartupProbe:    answersProbe(core.DefaultListenerPort, 5, 24),
 			LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
 			ReadinessProbe:  readyProbe(core.DefaultListenerPort, 5, 6, 2),
-			SecurityContext: tailnetContainerSecurity(),
+			SecurityContext: restrictedContainerSecurity(),
 		}},
-		Volumes: corev1.VolumeArray{corev1.VolumeArgs{Name: pulumi.String("nats-seed"), Secret: &corev1.SecretVolumeSourceArgs{
-			SecretName: pulumi.String(l.seedSecretName),
-			Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{
-				Key: pulumi.String(l.seedSecretKey), Path: pulumi.String(clusteredHubListenerSeedFile),
-			}},
-		}}},
+		Volumes: corev1.VolumeArray{volume},
 	}
 	// One pod, so there is nothing to spread: no topology spread constraint and no affinity.
 	if s.priorityClassName != "" {
@@ -155,11 +174,12 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 
 // newClusteredHubListener registers the session listener, each object the component's child on
 // its Kubernetes provider (opts), in the hub's namespace and all under one name
-// (clusteredHubListenerName): ServiceAccount, which mounts no token, since the listener calls no
-// Kubernetes API; Deployment, which waits on the account and on classRead, the priority class
-// read, when there is one; the Service the tailnet hosts forward to and the pods of
-// clientNamespaces dial; the NetworkPolicy fencing that Service's port; and the
-// PodDisruptionBudget.
+// (clusteredHubListenerName): ServiceAccount, which automounts no token, since the listener calls
+// no Kubernetes API, and of which the pod projects one token in the token mode, for natsAudience,
+// its NATS credential, which no Kubernetes API takes (clusteredHubListenerNATSCredential);
+// Deployment, which waits on the account and on classRead, the priority class read, when there is
+// one; the Service the tailnet hosts forward to and the pods of clientNamespaces dial; the
+// NetworkPolicy fencing that Service's port; and the PodDisruptionBudget.
 func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classRead []pulumi.Resource, opts ...pulumi.ResourceOption) error {
 	name := clusteredHubListenerName(s.name)
 	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{
@@ -171,9 +191,9 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 	}
 	pods := pulumi.ToStringMap(clusteredHubListenerSelector(s.name))
 	// One pod, and the component writes the count with no input behind it. A further copy of a
-	// listener with the delivery lease (cybermonklabs/legion#2404) stands by and takes delivery
-	// over within seconds of the first pod's stop, where one from before it waited the durable
-	// out, gave up and restarted; raising the count is the deployment's change. With
+	// listener with the delivery lease stands by and takes delivery over within seconds of the
+	// first pod's stop, where a copy of a pre-lease build waits the durable out, gives up and
+	// restarts; raising the count is the deployment's change. With
 	// replaceUnderHold unset or false, the new pod is surged in before the old one goes, so the
 	// rollout is a handover rather than a gap. Under the writer hold the hold refuses the new pod's
 	// NATS connection, so its readiness probe (readyProbe) never passes and it never becomes Ready,

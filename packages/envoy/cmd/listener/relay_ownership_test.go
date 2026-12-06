@@ -50,8 +50,8 @@ func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, han
 // A lease lost between an unbound probe and the resubscribe that follows it leaves the pod not
 // relaying: its term is over, and the resubscribe that reports success for a pod with no term
 // elects nobody.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-relay-ownership-lost"
 	handle, _ := recordingHandler()
@@ -94,8 +94,8 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 // resubscribes after it: the durable's binding is repaired by the receive loop as well (repair),
 // and a rebuild whose probe then finds the durable bound returns without resubscribing. Neither
 // says anything about the term, which is what elects this pod.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-relay-ownership-live"
 	handle, _ := recordingHandler()
@@ -244,8 +244,8 @@ func TestARelayRestartAfterTheLeaseSteppedDownDoesNotRestartTheConsumer(t *testi
 // A call it had already sent can still land, which termContext's doc bounds. The
 // session-consumer connection goes through a proxy that the restart's read of the session's row
 // freezes, so the call waits with no answer until its context ends.
-// It must not run in parallel: the restart must end within 1 s of the loss deadline it times.
 func TestARelayRestartStartedJustBeforeTheLeasesLossDeadlineIsCutOffAtIt(t *testing.T) {
+	// Not parallel: the restart must end within 1 s of the loss deadline it times.
 	server := testnats.URL(t)
 	proxy := testnats.StartProxy(t, server)
 	client, err := bus.ConnectOwningStream([]string{server}, bus.WithReplicas(1))
@@ -406,8 +406,8 @@ func heldLongLease(t *testing.T, clock *fakeLeaseClock) (*lease, bus.KeyValue, u
 // its reply take milliseconds. A message handed to the old pod's request instead comes back only
 // after the consumer's 60 s ack wait, since nothing restarts the consumer after the next holder's
 // own restart.
-// It must not run in parallel: the old pull must leave the consumer within 2 s of the term's end.
 func TestARelayUnsubscribesItsPullWhenItsTermEndsSoTheNextHolderTakesEachMessage(t *testing.T) {
+	// Not parallel: the old pull must leave the consumer within 2 s of the term's end.
 	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	next := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	sessionID := "ses_pull_unsubscribed_" + id.New()
@@ -466,8 +466,8 @@ func TestARelayUnsubscribesItsPullWhenItsTermEndsSoTheNextHolderTakesEachMessage
 // cancelled. That holds open the gap between a term's end and the unsubscribe that follows it
 // (relayNATS), in which the old pod's pull request still waits at the consumer, so the server
 // delivers the message to the old pod.
-// It must not run in parallel: the old pull must take the message within the 1 s the row watches.
 func TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder(t *testing.T) {
+	// Not parallel: the old pull must take the message within the 1 s the row watches.
 	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	sessionID := "ses_after_term_end_" + id.New()
 	standIn := startSessionStandIn(t, old.url, sessionID, answerDone)

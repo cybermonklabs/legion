@@ -7,6 +7,7 @@
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
 import type { paths } from "@legion/contracts";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */
@@ -101,7 +102,14 @@ function pathSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function pathWithQuery(path: string, values: object): string {
+/**
+ * The query string `values` makes: an array's items are repeated under one name, a string,
+ * number or boolean is written once, and anything else (an absent value) says nothing. The
+ * names are the server's own, so this is a request's query rather than a page's address
+ * (`lib/page-address.ts` holds that one): the Delivery page builds the filtered read it
+ * subscribes to through this, under the names `GET /api/v1/delivery` reads.
+ */
+export function queryString(values: object): string {
   const query = new URLSearchParams();
 
   for (const [key, value] of Object.entries(values)) {
@@ -118,7 +126,11 @@ function pathWithQuery(path: string, values: object): string {
     }
   }
 
-  const search = query.toString();
+  return query.toString();
+}
+
+function pathWithQuery(path: string, values: object): string {
+  const search = queryString(values);
   return search ? `${path}?${search}` : path;
 }
 
@@ -143,13 +155,14 @@ export function routeUrl(pattern: string, params: object, query?: object): strin
   return query === undefined ? path : pathWithQuery(path, query);
 }
 
-/** `owner/name` as the two path parameters every route that addresses a repository names it in.
- *  Anything else throws: a repository that is not exactly two non-empty segments would build a
- *  URL addressing another repository or none. */
+/** `owner/name` as the two path parameters every route that addresses a repository names it in,
+ *  read by the server's own rule (`parseGitHubRepository`): each half as the server stores it, in
+ *  lower case and the name with one trailing `.git` trimmed. Anything the server would refuse
+ *  throws, since it would build a URL addressing another repository or none. */
 export function repoParams(repo: string): { owner: string; repo: string } {
-  const [owner, name, ...rest] = repo.split("/");
-  if (owner === "" || name === "" || rest.length !== 0) {
+  const repository = parseGitHubRepository(repo);
+  if (repository === undefined) {
     throw new Error("repository must be formatted as owner/repo");
   }
-  return { owner, repo: name };
+  return { owner: repository.owner, repo: repository.name };
 }

@@ -14,7 +14,7 @@ func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 		Targets:        []ChangedReference{{Kind: "issue", ID: "CORE-1"}},
 		TruncatedKinds: []string{"artifact"},
 	}
-	encoded, err := json.Marshal(NewAskEventPayload(Ask{ID: "ask-1"}, changes))
+	encoded, err := json.Marshal(NewAskEventPayload(Ask{ID: "ask-1"}, changes, ""))
 	if err != nil {
 		t.Fatalf("encode typed payload: %v", err)
 	}

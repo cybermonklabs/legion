@@ -445,6 +445,8 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 		now = m.Now
 	}
 	served := make([]StoredInstallation, 0, len(scope.Accounts))
+	// accounts is the account of each token served, and leftOut what each one's cut left out.
+	var accounts []string
 	var leftOut map[string][]string
 	var expires time.Time
 	for _, account := range scope.Accounts {
@@ -476,6 +478,7 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 			leftOut[account] = cutOut
 		}
 		served = append(served, stored)
+		accounts = append(accounts, account)
 	}
 	if len(served) == 0 {
 		// ErrMintNoInstallation's words, "has no installation on", are the ones a released client
@@ -491,8 +494,10 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	if req.Check {
 		return Minted{}, nil
 	}
+	slices.Sort(accounts)
+	accounts = slices.Compact(accounts)
 	if scope.Value == githubname.ValueToken {
-		return Minted{Value: served[0].Token, Expires: expires, LeftOut: leftOut}, nil
+		return Minted{Value: served[0].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
 	}
 	release := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(served))}
 	for _, stored := range served {
@@ -500,7 +505,7 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	// Marshalling a map of strings, numbers and times cannot fail.
 	encoded, _ := json.Marshal(release)
-	return Minted{Value: string(encoded), Expires: expires, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
 }
 
 // repositoriesMismatch says how the repositories the token stored for account reaches differ from

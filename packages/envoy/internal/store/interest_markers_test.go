@@ -248,12 +248,12 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 
 // A late interest write planned before a delete stays refused while the delete's marker is
 // younger than the purge age (interestMarkerPurgeAge). An interest write is one Update at the
-// revision its plan read (putInterestAt): a plan over a key that held no row writes at 0, which
-// the bucket refuses while the key's newest message is the marker, and takes once the marker is
-// purged, storing again the row the delete removed. Here every live key is written after the
-// marker, so the floor alone would purge it at the first pass, as the collector did before it
-// held a purge age. Once the oldest live key's write is the purge age older than the newest, a
-// pass purges the marker after all, shown on an age the row can wait out.
+// revision its plan read (putInterestAt): a plan over a key that held no entry at all writes at 0,
+// which the bucket refuses while the key's newest message is the marker, and takes once the marker
+// is purged, storing again the row the delete removed. Here every live key is written after the
+// marker, so the floor alone would purge it at the first pass. Once the oldest live key's write is
+// the purge age older than the newest, a pass purges the marker after all, shown on an age the row
+// can wait out.
 func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanThePurgeAge(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -262,7 +262,7 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const key = "ses_late_write"
-	// The plan: the key holds no row, so the write it plans is at revision 0.
+	// The plan: the key holds no entry at all, so the write it plans is at revision 0.
 	if _, revision, err := registry.getLatest(ctx, key, readBucket); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
 		t.Fatalf("the plan's read of %s answered revision %d (%v), want no row at all", key, revision, err)
 	}
@@ -305,6 +305,56 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 	}
 	if op, ok := bucketOps(t, kv)[key]; ok {
 		t.Fatalf("%s still has a message (%v) after the pass, want its marker purged", key, op)
+	}
+}
+
+// The collector the listener runs (StartInterestMarkerCollector, cmd/listener's main) holds the
+// purge age (interestMarkerPurgeAge): its first pass, made as it starts, purges no delete marker
+// younger than that age, though every live key was written after the marker, so the floor alone
+// would purge it and a late write planned before the delete would land.
+func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.T) {
+	logs := captureJSONLogs(t)
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	js, kv := rawInterestBucket(t, conn)
+	const key = "ses_young_marker"
+	if _, err := kv.Put(key, []byte(liveRow(key))); err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+	if err := kv.Delete(key); err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+	seedLive(t, kv, 1)
+	registry := openRegistry(t, conn)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return js }, time.Hour)
+	var ended map[string]any
+	for deadline := time.Now().Add(30 * time.Second); ended == nil && time.Now().Before(deadline); {
+		for _, record := range logs() {
+			switch record["msg"] {
+			case "interest marker collection refused", "interest markers collected", "interest marker collection could not purge the bucket":
+				ended = record
+			}
+		}
+		if ended == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the collector never ended after its context")
+	}
+	if ended == nil {
+		t.Fatal("the running collector's first pass logged no end within 30s")
+	}
+	if op, ok := bucketOps(t, kv)[key]; !ok || op != natsgo.KeyValueDelete {
+		t.Fatalf("%s holds %v (a message: %v) after the running collector's first pass, which logged %v: it purged a marker seconds old, younger than the purge age %s", key, op, ok, ended, interestMarkerPurgeAge)
+	}
+	if reason := ended["reason"]; reason != "the oldest live key was written less than the purge age before the newest" {
+		t.Fatalf("the running collector's first pass logged %v, want the refusal for the purge age", ended)
 	}
 }
 

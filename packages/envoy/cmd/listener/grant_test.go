@@ -527,8 +527,8 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 // 503 and /livez 204: unready while the refusal lasts, and never restarted for it, so it recovers
 // at its next try once the grant is fixed. The infra live row
 // TestHostPermissionsOnRealServers/*/without_its_durable's_consumer_create_the_listener_never_reaches_healthy
-// watches it the same way for a minute. Before, #4343's start exited 1 at the refusal, and before
-// that a holder answered 200 "degraded" while it retried, which kept it ready.
+// watches it the same way for a minute. It catches a start that exits 1 at the refusal, and a
+// holder that answers 200 "degraded" while it retries, which keeps it ready.
 func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testing.T) {
 	t.Parallel()
 	const (
@@ -595,8 +595,8 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 // subscription and keeps _INBOX.<id>.*, the one every request's replies come on, since the server
 // matches a subscription's > as a token any * of the grant takes; so a relay (startGate) answers
 // the session consumers' subscription as a server whose grant does not carry it answers, with its
-// violation. Before, the start read no refusal of the subscription and served with a relay no
-// reply reached.
+// violation. It catches a start that reads no refusal of the subscription and serves with a relay
+// no reply reaches.
 func TestAListenerWhoseRelaysReplySubscriptionIsRefusedNamesItAtEachTryAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	gate := startStartGate(t, testnats.URL(t))

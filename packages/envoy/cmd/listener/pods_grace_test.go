@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -103,9 +104,9 @@ func (pod stateTestPod) claim(t *testing.T, role, holder string) {
 // started, and no lookup releases its claim whatever its holder's state. The release is the role
 // claim reaper's alone, and the grace it holds a claim for counts from the service start in the
 // delivery lease record, which each pod's lease reads: asked to release the same claim, every pod
-// answers the same. Before, each pod counted that grace from its own start, so a pod that had run
-// for long released a claim from before the machine's pods began serving again, and one that
-// started a moment ago kept a claim made long after the machine's service began.
+// answers the same. It catches a pod that counts that grace from its own start: one that has run
+// for long would release a claim from before the machine's pods began serving again, and one that
+// started a moment ago would keep a claim made long after the machine's service began.
 func TestEveryPodAnswersARoleWhoseHolderLapsedAlike(t *testing.T) {
 	t.Parallel()
 	t.Run("the machine has served since long before the claim", func(t *testing.T) {
@@ -241,7 +242,7 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	answered := make(chan passAnswer, 1)
 	go func() {
 		sweep, err := a.deps.registry.ReapRoleClaims(loopCtx, func(sessionID string) bool {
-			return roleHolderMayBeLive(logging.New("test"), a.deps.sessions, sessionID)
+			return roleHolderMayBeLive(logging.New("test"), clock.Real(), a.deps.sessions, sessionID)
 		}, live, live)
 		answered <- passAnswer{sweep: sweep, err: err}
 	}()

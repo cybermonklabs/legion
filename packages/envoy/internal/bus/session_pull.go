@@ -76,11 +76,12 @@ const (
 // message and no heartbeat, for twice sessionPullHeartbeat.
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
 
-// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose connection reconnected: the
-// server drops a pull request with the connection it was sent on, and the pull would hear nothing
-// on the new one, so it ends as soon as the client reports a connection event
-// (Client.ConnectionChanged) rather than after the twice sessionPullHeartbeat of silence that
-// would otherwise find it.
+// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request a connection event of the
+// client (Client.ConnectionChanged) lost: a reconnect in place, a close, or a connection dialled
+// to replace a closed one (connWatch.lostRequest). The server drops a pull request with the
+// connection it was sent on, so the pull would hear nothing more for it. A disconnect alone ends
+// no pull: the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has
+// heard nothing for twice sessionPullHeartbeat.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
 
 // PullBound is how long a pull (SessionConsumers.Pull) may still take messages, read before each
@@ -140,9 +141,10 @@ type SessionPull struct {
 	remaining int
 	// heartbeat is the pull requests' idle heartbeat (sessionPullHeartbeat).
 	heartbeat time.Duration
-	// clock is what heard is read on and what take times its wait by, the stall's and the
-	// bound's alike (the shorter of the two): SessionConsumers.pullClock, or the real clock where
-	// that is nil. The bound itself (PullBound) is read on its caller's clock, not on this one.
+	// clock is what heard is read on, what take times its wait by, the stall's and the bound's
+	// alike (the shorter of the two), and what the minute of the line for a dropped message is read
+	// on (drop): SessionConsumers.pullClock, or the real clock where that is nil. The bound itself
+	// (PullBound) is read on its caller's clock, not on this one.
 	clock clock.Clock
 	// wake holds a token once receive has queued a message for Next.
 	wake chan struct{}
@@ -160,7 +162,7 @@ type SessionPull struct {
 	// heard is when the server last sent anything on the inbox, or the pull last sent a request,
 	// on clock.
 	heard time.Time
-	// droppedLoggedAt is when receive last wrote its line for a message it dropped, and
+	// droppedLoggedAt is when receive last wrote its line for a message it dropped, on clock, and
 	// droppedHeld how many it has dropped since without one (sessionPullDroppedLogEvery).
 	droppedLoggedAt time.Time
 	droppedHeld     int
@@ -264,11 +266,11 @@ func (p *SessionPull) pastBound() bool {
 }
 
 // drop counts a message receive will not queue and writes its WARN line: the first, then at most
-// one every sessionPullDroppedLogEvery, each saying how many it held back since the line before,
-// since whoever publishes into the inbox can do so as fast as it likes. A dropped message is not
-// the server's, so it does not mark the pull heard.
+// one every sessionPullDroppedLogEvery on the pull's clock, each saying how many it held back since
+// the line before, since whoever publishes into the inbox can do so as fast as it likes. A dropped
+// message is not the server's, so it does not mark the pull heard.
 func (p *SessionPull) drop(msg *nats.Msg) {
-	now := time.Now()
+	now := p.clock.Now()
 	p.mu.Lock()
 	logLine := p.droppedLoggedAt.IsZero() || now.Sub(p.droppedLoggedAt) >= sessionPullDroppedLogEvery
 	held := p.droppedHeld

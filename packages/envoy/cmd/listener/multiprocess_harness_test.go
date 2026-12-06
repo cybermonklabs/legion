@@ -1,7 +1,7 @@
 //go:build multiprocess
 
 // Two listener processes for one machine id, which is what a machine runs once it has an active
-// pod and a standby (INFRA-557). This file is the suite's harness; its rows are in
+// pod and a standby. This file is the suite's harness; its rows are in
 // multiprocess_takeover_test.go, multiprocess_state_test.go, multiprocess_handback_test.go and
 // multiprocess_relay_settle_test.go, under the same build tag. Every row of the suite starts real
 // cmd/listener binaries against one in-process NATS server, each behind a listenerRelay of its
@@ -61,7 +61,7 @@ const (
 	mpToken = "multiprocess-listener-token"
 	// mpPoll is how often a row reads a pod's /healthz or /v1/sessions while it watches it.
 	mpPoll = 250 * time.Millisecond
-	// mpGracefulBound and mpHardBound are the take-over bounds (architect, 2026-10-27): after a
+	// mpGracefulBound and mpHardBound are the take-over bounds: after a
 	// graceful stop every message reaches its session within 10 s of its publish; after a SIGKILL
 	// or a lost node within 15 s, in per-session publish order.
 	mpGracefulBound = 10 * time.Second
@@ -717,10 +717,11 @@ func mpNATSRegistration(t *testing.T, _ *mpNATSSession, sessionID string, topics
 }
 
 // mpOnConsumer is body, a registration naming session_id, asking for consumer delivery as
-// mpNATSRegistration does, with the same epoch, and otherwise unchanged. Since #2603 (2af83d53fc)
-// the listener refuses 409 not_requested every registration that asks for no session consumer
-// (sessionDelivery.consumerFor), so a row whose subject is not how a session receives, and that
-// only needs the session registered, registers it through this.
+// mpNATSRegistration does, with the same epoch, and otherwise unchanged. The listener refuses 409
+// not_requested every registration of this harness that asks for no session consumer
+// (sessionDelivery.consumerFor; the harness names no plugin, so it is no client readsUnaskedRelay
+// gives a consumer unasked), so a row whose subject is not how a session receives, and that only
+// needs the session registered, registers it through this.
 func mpOnConsumer(t *testing.T, body string) string {
 	t.Helper()
 	var registration map[string]any
@@ -1286,9 +1287,8 @@ func (p *mpPublisher) ackPending() int {
 
 // sessionAckPending is how many messages sessionID's own consumer has had delivered and not
 // acknowledged: what the relay of that consumer holds, where ackPending above is the machine's
-// durable. A session on consumer delivery holds its stored messages in its own consumer since
-// INFRA-557 took main's per-session consumers in, so a row that waits for a pod to hold a
-// message in hand waits here.
+// durable. A session on consumer delivery holds its stored messages in its own consumer, so a row
+// that waits for a pod to hold a message in hand waits here.
 func (p *mpPublisher) sessionAckPending(sessionID string) int {
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
@@ -1420,10 +1420,10 @@ func mpTail(text string, n int) string {
 // The row's delivery journal.
 //
 // Every row of this suite publishes tens to hundreds of messages and asserts that each one
-// reached its session. When one did not, the row's output said which message was missing and
-// nothing else: the two lines a listener logs for every delivery are stripped out of the pods'
-// own output (mpLinesWithout), since a hundred messages' worth of them would bury everything
-// else, so a run that lost a message could not be told from one that was merely late with it.
+// reached its session. The two lines a listener logs for every delivery are stripped out of the
+// pods' own output (mpLinesWithout), since a hundred messages' worth of them would bury
+// everything else, so without the journal a failed row names the missing message and nothing
+// else, and a run that lost a message cannot be told from one that was merely late with it.
 //
 // The journal is what the harness saw of each message: the publish, every frame the serving
 // port answered for it, and - for a message the port did not take exactly once - the sequence
@@ -1443,7 +1443,7 @@ func mpTail(text string, n int) string {
 // back one ack wait later and this reading should find none (durable_backlog_cut_test.go).
 // The durable's own count of redeliveries rises by one for each message it loses that way.
 //
-// It is printed when the row fails, and only then: a row that passes is as quiet as before.
+// It is printed when the row fails, and only then: a row that passes prints none of it.
 
 // mpFrameTaken and the three beside it are what a session answered one frame, as the
 // journal records it (mpNATSSession.receive).

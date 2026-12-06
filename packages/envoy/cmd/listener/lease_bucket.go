@@ -17,10 +17,10 @@ import (
 // again. The bucket holds the lease, the hand-back marks and the ledger alone: the sessions'
 // last-seen records, which must outlive the session's last-seen window, are in a bucket of their
 // own (bus.LastSeenBucket, last_seen_bucket.go), so no record of this bucket stands longer than
-// its 20 minutes. A pod that starts between an earlier build's 10 minutes and 20 minutes after a
-// killed holder's last renewal now finds that holder's record rather than none: it waits the
+// its 20 minutes. A pod that starts between 10 minutes, an earlier build's age, and 20 minutes
+// after a killed holder's last renewal finds that holder's record rather than none: it waits the
 // lease's ttl and takes the lease as expired, with a settle hold and the ack wait that term owes
-// its successor, where it took an absent record at once and settled nothing.
+// its successor, rather than taking an absent record at once and settling nothing.
 //
 // listenerStateRequestWait is the JetStream wait of every request on the bucket's handle: a
 // renewal that hangs must give up well inside the holder's validity (leaseTTL - leaseMargin) so

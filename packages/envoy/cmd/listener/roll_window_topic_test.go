@@ -108,8 +108,8 @@ func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 //
 // Before that rule, the route judged a topic uncaptured on the subjects it held inside the gap,
 // and refused the publish 400, "no stream subject captures", for a topic the stream stores.
-// It must not run in parallel: the subject must land within 200 ms, inside the 250 ms reread gap.
 func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *testing.T) {
+	// Not parallel: the newer build's subject must land within 200 ms, inside the 250 ms reread gap.
 	const uncaptured = "notifications.lxspec.probe.gap"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -179,6 +179,7 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 // on a read that started after the publish asked, and it stands under either rule.
 // It must not run in parallel: it sets NATS_NKEY_SEED with t.Setenv.
 func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *testing.T) {
+	// Not parallel: it sets NATS_NKEY_SEED with t.Setenv.
 	const machineID = "box-no-stream-info"
 	seed, public := testnats.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
@@ -261,8 +262,8 @@ func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []stri
 // consumer past the message (nats-server v2.15.1 consumer.go:5066-5073), and the next
 // registration's wider filter kept that position (consumer.go:2695-2754): the message was never
 // delivered.
-// It must not run in parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.T) {
+	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 	const sessionID = "ses_roll_empty_pull"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -287,8 +288,8 @@ func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.
 // Before the filter kept such a topic, the pull delivered the agent subject's message alone, which
 // moved the consumer past the message on the topic, and the next registration's wider filter kept
 // that position: the message on the topic was never delivered.
-// It must not run in parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAMessageDeliveredBeforeTheNextRegistration(t *testing.T) {
+	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 	const sessionID = "ses_roll_delivered_between"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -337,8 +338,8 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 		if want := []string{own, topic}; !slices.Equal(stored.Topics, want) {
 			t.Fatalf("registration %d stored %v, want %v: the topic no stream subject captures is kept", registration+1, stored.Topics, want)
 		}
-		// The filter carries every form of each subject (bus.SessionConsumerFilters, 2200c28e #4134
-		// added the agent subject's new form, notifications.agent.*.<session>), the kept topic among them.
+		// The filter carries every form of each subject (bus.SessionConsumerFilters), the kept topic
+		// among them.
 		if want := bus.SessionConsumerFilters([]string{own, topic}); !slices.Equal(rig.filters(t, sessionID), want) {
 			t.Fatalf("registration %d left the consumer of %s filtering on %v, want %v", registration+1, sessionID, rig.filters(t, sessionID), want)
 		}
@@ -358,6 +359,39 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 	}
 }
 
+// A session follows a topic no stream subject captures yet, its process is released, and the
+// reaper stops its row past the grace: the stopped row keeps the topic, which a consumer can filter
+// on (store.keptTopics, bus.CanFilterOn). Once the newer build's start adds the subject that
+// captures the topic, a message stored on it wakes the session once, on that topic
+// (store.Registry.MatchStopped, reportFollowedWakes).
+//
+// Before the stopped row kept such a topic, the reaper kept only a topic a subject this build
+// compiles into the stream captures (bus.StreamCaptures): the row had nothing left to keep, the
+// reaper deleted it, and the message stored on the topic once a subject captured it woke no one.
+func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_roll_stopped_follower"
+	url := testnats.URL(t)
+	rig, js := rollWindowRig(t, url, url)
+
+	releaseFollowedSession(t, rig, sessionID, rollTopic)
+	reapFollowedSession(t, rig, sessionID)
+	// Not fatal: the wake below is asked for too, so a run whose reaper deleted the row also shows
+	// that no wake came.
+	row, held := rig.harness.registry.Cached(sessionID)
+	if !held || !row.Stopped || row.MachineID != "" || !slices.Equal(row.Topics, []string{rollTopic}) {
+		t.Errorf("past the grace the reaper left %s with row %+v (held %t), want a stopped row naming no listener and keeping %s, which no stream subject captures yet",
+			sessionID, row, held, rollTopic)
+	}
+
+	addStreamSubject(t, js, rollNewerSubject)
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, rig.harness.config))
+	conn := rig.harness.client.Conn
+	reports := subscribeWakes(t, conn)
+	handFollowedMessage(t, rig.harness.client, handler, rig.store(t, rollTopic))
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), rollTopic, sessionID)
+}
+
 // A followed topic whose second form only a newer build's subject captures is in the session's
 // consumer filter in both forms from its registration on, and a message stored on that second form
 // once the newer build has added the subject is delivered. The filter is the join of two steps: the
@@ -367,14 +401,14 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 // an older build's whose one issue subject captures the issue's old form,
 // notifications.dispatch.issue.INFRA-12.>, and the newer build's start adds
 // notifications.dispatch.issue.INFRA.>, which captures the form with the project first that a
-// producer moving to the new names (dispatch://INFRA-3884) publishes on.
+// producer moving to the new names publishes on.
 //
 // A filter that judged each form on the deployed stream's subjects as this listener last read them
 // would leave the new form out at the registration, and the consumer, which moves past a message
 // its filter does not match, would skip what the stream stores on that form after the newer
 // build's start until a later write of the filter took the form in.
-// It must not run in parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInTheFilter(t *testing.T) {
+	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 	const (
 		sessionID   = "ses_roll_second_form"
 		olderIssues = "notifications.dispatch.issue.INFRA-12.>"

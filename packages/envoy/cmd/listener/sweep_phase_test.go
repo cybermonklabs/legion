@@ -5,6 +5,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each shared listener's sweep passed once as it started and every interval after, so two listeners
@@ -16,9 +19,7 @@ import (
 // The control is two sweeps of one name, started at the same instant: they pass together, so the
 // reading tells passes in phase from passes apart.
 func TestTwoListenersStartedTogetherSweepOutOfPhase(t *testing.T) {
-	// Not parallel: on the wall clock it requires two sweeps of one phase to pass within about
-	// 0.67 s of each other, and two whose phases lie 1.34 s apart to pass at least that far apart
-	// (half the phases' distance in a 4 s interval).
+	t.Parallel()
 	const interval = 4 * time.Second
 	pods := [2]string{"listener-6c9d8f7b5-q2x7k", "listener-6c9d8f7b5-w7r3t"}
 	phases := [2]time.Duration{}
@@ -29,8 +30,15 @@ func TestTwoListenersStartedTogetherSweepOutOfPhase(t *testing.T) {
 	if apart < interval/4 {
 		t.Fatalf("the two pods' phases are %s and %s, %s apart in %s: the row needs two names whose phases lie at least a quarter of the interval apart", phases[0], phases[1], apart, interval)
 	}
+	// passTimes starts two sweeps at one instant of a fake clock (startSweep's clk) and returns the
+	// moment of each one's first pass. The fake stands at a moment on no whole interval, so where
+	// the passes fall is read from the phases and not from the start, and moves only to the
+	// deadline of a wait a sweep armed, after the pass before it was taken, so each pass reads the
+	// moment its own wait was due.
 	passTimes := func(phases [2]time.Duration) [2]time.Time {
 		t.Helper()
+		start := time.Date(2026, 11, 28, 9, 30, 1, 250_000_000, time.UTC)
+		fake := clocktest.New(start)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var mu sync.Mutex
@@ -38,36 +46,42 @@ func TestTwoListenersStartedTogetherSweepOutOfPhase(t *testing.T) {
 		passed := make(chan struct{}, 2)
 		var loops []<-chan struct{}
 		for i, phase := range phases {
-			loops = append(loops, startSweep(ctx, interval, phase, func(context.Context) {
+			loops = append(loops, startSweep(ctx, fake, interval, phase, func(context.Context) {
 				mu.Lock()
 				defer mu.Unlock()
 				if first[i].IsZero() {
-					first[i] = time.Now()
+					first[i] = fake.Now()
 					passed <- struct{}{}
 				}
 			}))
 		}
-		for range phases {
-			select {
-			case <-passed:
-			case <-time.After(3 * interval):
-				t.Fatalf("a sweep made no pass within %s of its start", 3*interval)
+		// The two first waits, earliest first; two waits due together are fired by one move. Each
+		// falls inside the sweep's first interval.
+		for _, at := range fake.AwaitArmed(t, "each sweep to arm the wait for its first pass", 2) {
+			if wait := at.Sub(start); wait <= 0 || wait > interval {
+				t.Fatalf("a sweep armed its first pass %s after its start, want within its first interval of %s", wait, interval)
 			}
+			if fake.Now().Before(at) {
+				fake.Set(at)
+			}
+			testwait.Receive(t, "a sweep's first pass at "+at.Format(time.RFC3339Nano), passed)
 		}
 		cancel()
 		for _, done := range loops {
-			<-done
+			testwait.Receive(t, "a sweep to return once its context ended", done)
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		return first
 	}
 	gap := func(times [2]time.Time) time.Duration {
 		return circularDistance(times[0].Sub(times[1]), 0, interval)
 	}
 
-	if got := gap(passTimes(phases)); got < apart/2 {
-		t.Fatalf("two sweeps started together passed %s apart, want about %s, the distance of their phases", got, apart)
+	if got := gap(passTimes(phases)); got != apart {
+		t.Fatalf("two sweeps started together passed %s apart, want %s, the distance of their phases", got, apart)
 	}
-	if got := gap(passTimes([2]time.Duration{phases[0], phases[0]})); got >= apart/2 {
+	if got := gap(passTimes([2]time.Duration{phases[0], phases[0]})); got != 0 {
 		t.Fatalf("control: two sweeps of one phase started together passed %s apart, want together", got)
 	}
 }

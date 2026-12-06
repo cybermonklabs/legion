@@ -42,8 +42,8 @@ const relayFrameP99Bound = relaySettleGrace / 2
 // single round trip 520.1 ms, and the other 39 runs' slowest stayed under 169 ms. So the grace is
 // many times the round trip it covers, and the bound this row gates on is many times the p99 that
 // was measured.
-// It must not run in parallel: its p99 round trip must stay under 375 ms (relayFrameP99Bound).
 func TestAFramesRoundTripIsFarInsideTheRelaysSettleGrace(t *testing.T) {
+	// Not parallel: its p99 round trip must stay under 375 ms (relayFrameP99Bound).
 	rig := newRelayRig(t)
 	const sessionID = "ses_frame_latency"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)

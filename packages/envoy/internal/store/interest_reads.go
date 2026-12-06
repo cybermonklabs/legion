@@ -1,13 +1,15 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
@@ -17,9 +19,10 @@ import (
 var ErrMalformedInterest = errors.New("malformed interest record")
 
 // ErrInterestUnbound is an interest record that is no session's row of the key it is stored
-// under: one naming another session (Interest.SessionID), no machine or no update time. The server
-// itself stores such a record when a request names the key's subject as its reply subject: a copy
-// of another session's row, or a JetStream answer naming none. No reader takes its topics: the
+// under: one naming another session (Interest.SessionID), no machine without the stopped mark,
+// a machine with the stopped mark, or no update time. The server itself can store an unbound
+// record when a request names the key's subject as its reply subject: a copy of another
+// session's row, or a JetStream answer naming none. No reader takes its topics: the
 // cache keeps no such row (decodeStoredLocked), and a bucket read answers it as ErrMalformedInterest
 // wrapping this error, so every writer replaces it with the session's own row, under the
 // session's own key, as it replaces a record it cannot decode.
@@ -27,7 +30,8 @@ var ErrInterestUnbound = errors.New("the interest record is no row of its key")
 
 // boundInterest decodes value, the record stored under key, as key's interest row, keeping the
 // keys this build does not name (decodeInterestValue): a value that does not decode is the decode
-// error, and one naming another session, no machine or no update time is ErrInterestUnbound.
+// error. A row naming another session, no machine without the stopped mark, a machine with the
+// stopped mark, or no update time is ErrInterestUnbound.
 func boundInterest(key string, value []byte) (Interest, error) {
 	item, err := decodeInterestValue(value)
 	if err != nil {
@@ -36,8 +40,10 @@ func boundInterest(key string, value []byte) (Interest, error) {
 	switch {
 	case item.SessionID != key:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names session %q", ErrInterestUnbound, key, item.SessionID)
-	case item.MachineID == "":
+	case item.MachineID == "" && !item.Stopped:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no machine", ErrInterestUnbound, key)
+	case item.Stopped && item.MachineID != "":
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is marked stopped but names machine %q", ErrInterestUnbound, key, item.MachineID)
 	case item.UpdatedAt <= 0:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no update time", ErrInterestUnbound, key)
 	}
@@ -119,8 +125,9 @@ func (r *Registry) getWithRevision(ctx context.Context, sessionID string, read i
 //
 // read says where the row is read from (interestRead). readBucket reads the bucket even when the
 // cache holds the record, for a caller whose cache may be behind a write its answer must hold: one
-// reading the topics a registration on another listener has just stored (RefreshAt), and the
-// planned write's own read of the row it is fenced on (UpsertPlanned).
+// reading the topics a registration on another listener has just stored (RefreshAt). The planned
+// write's own read of the row it is fenced on (UpsertPlanned) reads the bucket so too, through
+// getLatest.
 //
 // A record the direct get answers that is no row of the session's is read again from the stream's
 // leader (bus.KeyValue.GetFromLeader), and that read is what this answers, its revision included.
@@ -150,17 +157,19 @@ func (r *Registry) readRow(ctx context.Context, sessionID string, read interestR
 
 // getLatest is readRow for a caller that plans a write over what it read, a record it found
 // missing included (UpsertWithin, PlanInterest, UpsertPlanned): a bucket read that finds no record
-// answers the revision of the key's newest entry beside nats.ErrKeyNotFound
-// (bus.KeyValue.GetLatest). That is a delete or purge marker's for a record one ended, and 0 only
-// for a session whose key holds no entry at all. A write planned on a deleted record therefore
-// lands only over that very delete, and one planned on no entry only where none was stored since:
-// a write at revision 0 is refused over any entry, a marker included (putInterestAt), so a plan
-// that read a marker as revision 0 would be refused until it read the leader. The marker costs a
-// second read of the bucket on every miss, and a failure of that read fails the whole read, which
-// is why a caller that writes nothing over a missing record reads readRow instead. A direct get's
-// marker read reports a marker the server copied from another key's at that key's sequence, as it
-// reports a copied row; the write fenced there is refused, and the plan made again reads the
-// leader (readLeader), which reports the sequence the marker is stored at.
+// answers a revision beside nats.ErrKeyNotFound. GetLatest's (bus.KeyValue.GetLatest) is a delete
+// or purge marker's for a record one ended, and 0 for a session whose key holds no entry at all;
+// latestStored's leader read, made where GetLatest found a value that is no row of the session's,
+// answers 0 over a marker; and readLeader's is a marker's own sequence, and 0 for a key the stream
+// holds no message for. A write planned on a deleted record therefore lands only over that very
+// delete, and one planned on no entry only where none was stored since: a write at revision 0 is
+// refused over any entry, a marker included (putInterestAt), so a plan that read a marker as
+// revision 0 would be refused until it read the leader. The marker costs a second read of the
+// bucket on every miss, and a failure of that read fails the whole read, which is why a caller
+// that writes nothing over a missing record reads readRow instead. A direct get's marker read
+// reports a marker the server copied from another key's at that key's sequence, as it reports a
+// copied row; the write fenced there is refused, and the plan made again reads the leader
+// (readLeader), which reports the sequence the marker is stored at.
 func (r *Registry) getLatest(ctx context.Context, sessionID string, read interestRead) (storedRow, uint64, error) {
 	return r.readInterest(ctx, sessionID, read, true)
 }
@@ -268,14 +277,46 @@ func (r *Registry) Match(machineID string, topic string) []Interest {
 	return r.matchLocked(func(visit func(string)) { r.index.match(machineID, topic, visit) })
 }
 
-// MatchAllMachines returns the cached interests whose topics match topic on every machine, each
-// session once however many of its topics match: the sessions a publish to topic is for, wherever
-// they registered, which a publish's recipient count reads (cmd/listener). Delivery reads Match,
-// a machine's own sessions; nothing delivers by this walk.
+// MatchAllMachines returns the cached interests whose topics match topic on every machine, with
+// stopped rows included. It returns each session once however many of its topics match: the
+// sessions a publish to topic is for, wherever they registered, which a publish's recipient
+// count reads (cmd/listener). Delivery reads Match, a machine's own sessions; nothing delivers
+// by this walk.
 func (r *Registry) MatchAllMachines(topic string) []Interest {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.matchLocked(func(visit func(string)) { r.index.matchAllMachines(topic, visit) })
+}
+
+// MatchStopped returns the cached stopped rows (Interest.Stopped) whose topics match topic.
+// A stopped row names no listener, so the subject index files it under the empty machine id,
+// which no listener has (ENVOY_MACHINE_ID is required). The walk reads that tree alone and
+// leaves out a row there that is not stopped.
+func (r *Registry) MatchStopped(topic string) []Interest {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.DeleteFunc(r.matchLocked(func(visit func(string)) { r.index.match("", topic, visit) }),
+		func(item Interest) bool { return !item.Stopped })
+}
+
+// AnyStopped reports whether a cached stopped row follows topic and satisfies match.
+// It collects no rows, and calls match under the registry's read lock, possibly more than
+// once for a session with multiple matching patterns.
+func (r *Registry) AnyStopped(topic string, match func(sessionID string) bool) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.index == nil {
+		return false
+	}
+	found := false
+	r.index.match("", topic, func(key string) {
+		if !found {
+			if row, ok := r.cache.Get(key); ok && row.Stopped {
+				found = match(row.SessionID)
+			}
+		}
+	})
+	return found
 }
 
 // matchLocked collects the cached interests walk visits, once each (oncePerKey): a session's
@@ -299,17 +340,50 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 // kvwatch.ErrRefilling while the copy cannot be served (Servable): before its first complete read
 // of the bucket, and once it has not followed the bucket for longer than the stale bound.
 func (r *Registry) List() ([]Interest, error) {
+	return r.ListMatching("")
+}
+
+// ListMatching returns cached interests whose topics match any form of subject on any machine,
+// including stopped rows. An empty subject lists every row. Like List, it returns each session
+// once, in SessionID order, or refuses while the copy cannot be served.
+func (r *Registry) ListMatching(subject string) ([]Interest, error) {
 	if err := r.Servable(); err != nil {
 		return nil, err
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Interest, 0, r.cache.Len())
-	for _, item := range r.cache.All() {
-		out = append(out, item.Interest)
+	var out []Interest
+	if subject == "" {
+		out = make([]Interest, 0, r.cache.Len())
+		for _, item := range r.cache.All() {
+			out = append(out, item.Interest)
+		}
+	} else {
+		out = r.matchLocked(func(visit func(string)) {
+			for _, form := range contracts.TopicForms(subject) {
+				r.index.matchAllMachines(form, visit)
+			}
+		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].SessionID < out[j].SessionID
+	r.mu.RUnlock()
+	slices.SortFunc(out, func(a, b Interest) int {
+		return cmp.Compare(a.SessionID, b.SessionID)
 	})
 	return out, nil
+}
+
+// CountInterests counts the cached rows whose stopped mark matches stopped. It answers
+// kvwatch.ErrRefilling under the same conditions as List, without sorting or copying the rows.
+func (r *Registry) CountInterests(stopped bool) (int, error) {
+	if err := r.Servable(); err != nil {
+		return 0, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	count := 0
+	for _, row := range r.cache.All() {
+		if row.Stopped == stopped {
+			count++
+		}
+	}
+	return count, nil
 }

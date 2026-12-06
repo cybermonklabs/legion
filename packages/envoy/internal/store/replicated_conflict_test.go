@@ -194,8 +194,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 // The role reaper's delete of a claim it cannot read that loses to a write of that claim still being
 // replicated, on a bucket of three copies, is read as the lost compare-and-swap it is: the bucket
 // answers it 10164, which nats.ErrKeyExists does not match. The pass keeps the claim, logs it as
-// rewritten since its scan, and counts it neither reaped nor skipped. Before, it logged a failed
-// delete and counted the role skipped.
+// rewritten since its scan, and counts it neither reaped nor skipped.
 func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
 	logs := captureRegistryLogs(t)
 	cluster, reg := openReplicatedRegistry(t)

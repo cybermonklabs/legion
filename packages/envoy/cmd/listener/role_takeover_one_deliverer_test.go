@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -784,7 +785,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	// The configuration newListenerDeliveryHarnessOn builds, which takes a *testing.T.
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client),
+		forwardRole:         startRoleForward(client, clock.Real()),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",
@@ -802,6 +803,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		keepPublish:         client.PublishStoredAck,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
 	})
@@ -812,6 +814,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		b.Fatalf("open the session-consumer connection: %v", err)
 	}
 	b.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(b, delivery)
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
 	relays, err := startSessionRelays(delivery, cfg)
 	if err != nil {

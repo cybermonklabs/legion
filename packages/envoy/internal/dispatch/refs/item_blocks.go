@@ -159,10 +159,10 @@ func ParseItemBlockNode(nodeID string) (kind ItemKind, itemID, blockID string, o
 	return kind, itemID, blockID, true
 }
 
-// CarriedEdit is the block ids an edit of a comment carries (PATCH /api/v1/comments/{id}'s
-// `blocks` and `base_revision`): the comment's revision the editor read its blocks at, and each
-// carried block's id with its From in UTF-16 code units into the body the edit writes, in body
-// order.
+// CarriedEdit is the block ids an edit of a comment carries (PATCH /api/v1/comments/{id}'s and
+// PATCH /api/v2/comments/{id}'s `blocks` and `base_revision`): the comment's revision the editor
+// read its blocks at, and each carried block's id with its From in UTF-16 code units into the body
+// the edit writes, in body order.
 type CarriedEdit struct {
 	BaseRevision int
 	Blocks       []itemblocks.Carried
@@ -210,13 +210,14 @@ type CarriedEdit struct {
 // owed_at.
 //
 // It returns the targets of the block mentions it inserted or deleted, which the caller's event
-// counts (ItemIndexing.Moved). serverURL is the deployment whose dashboard URLs each block's
+// counts (ItemIndexing.Moved). origins are the server's, whose dashboard URLs each block's
 // excerpt is cut around (BlockExcerpt).
 func IndexItem(
 	ctx context.Context,
 	tx pgx.Tx,
 	kind ItemKind,
-	itemID, body, serverURL string,
+	itemID, body string,
+	origins text.Origins,
 	at time.Time,
 	located []text.Located,
 	carried *CarriedEdit,
@@ -225,7 +226,7 @@ func IndexItem(
 	if err != nil {
 		return nil, err
 	}
-	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, serverURL, located, carried))
+	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 	if err != nil {
 		return nil, err
 	}
@@ -239,31 +240,31 @@ func IndexItem(
 }
 
 // itemBlockSource is one reading of an item's blocks, which the index writes: the blocks in
-// order, the sum of the text they were read from (the state row's body_sha256), the deployment
-// whose dashboard URLs each block's excerpt is cut around, how each takes its id against the
+// order, the sum of the text they were read from (the state row's body_sha256), the server's
+// origins, whose dashboard URLs each block's excerpt is cut around, how each takes its id against the
 // blocks the item holds, the maker each records (made_by, for a kind whose blocks have one: nil,
 // or an entry per block, null where the item's own author made it), and the links the blocks hold
 // once their ids are known. The context the blocks are embedded with is not read here: the index
 // records the blocks alone, and the window arm reads that context for itself when it writes the
 // windows (itemWindowText).
 type itemBlockSource struct {
-	blocks    []itemblocks.Block
-	bodySum   string
-	serverURL string
-	ids       func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
-	madeBy    []*string
-	pairs     func(next []itemblocks.Block, ids []string) []blockPair
+	blocks  []itemblocks.Block
+	bodySum string
+	origins text.Origins
+	ids     func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
+	madeBy  []*string
+	pairs   func(next []itemblocks.Block, ids []string) []blockPair
 }
 
 // itemBodySource is the reading of an item's blocks that a body makes, which IndexItem writes and
 // PlanItemIndex plans: the blocks body splits into, the sum its state row records, the ids the
 // carried spans or the text give them, and the links the mentions of located write. A comment's
 // and a message's blocks record no maker of their own, so the source names none.
-func itemBodySource(kind ItemKind, body, serverURL string, located []text.Located, carried *CarriedEdit) itemBlockSource {
+func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
 	return itemBlockSource{
-		blocks:    itemblocks.Split(body),
-		bodySum:   itemblocks.BodySHA256(body),
-		serverURL: serverURL,
+		blocks:  itemblocks.Split(body),
+		bodySum: itemblocks.BodySHA256(body),
+		origins: origins,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
 			if carried != nil && kind == ItemComment && carried.BaseRevision == revision {
 				spans, err := itemblocks.ReadCarried(stored, body, carried.Blocks)
@@ -435,20 +436,62 @@ type ItemIndexing struct {
 
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
 // index, what its block index holds (ReadItemIndex): the blocks, their ids, the links their
-// mentions write, the excerpt each block stores, cut around the dashboard URLs of the deployment
-// at serverURL (BlockExcerpt), and the targets they move. It reads nothing, and it is where the
+// mentions write, the excerpt each block stores, cut around the dashboard URLs of origins, the
+// server's (BlockExcerpt), and the targets they move. It reads nothing, and it is where the
 // excerpts are cut: a writer plans in its read phase, before its write phase holds a transaction
 // id. A carried id it refuses returns a *itemblocks.CarriedError. An ask's parts are planned from
 // their own reading of its blocks through the same core (PlanAskParts, planItemBlocks).
 func PlanItemIndex(
 	index ItemIndex,
 	kind ItemKind,
-	itemID, body, serverURL string,
+	itemID, body string,
+	origins text.Origins,
 	at time.Time,
 	located []text.Located,
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
-	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, serverURL, located, carried))
+	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
+}
+
+// NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
+// id and no time: the blocks the body splits into, their ids, their sums and excerpts, and the
+// links located's mentions write. For binds it to each new item it indexes. It is for a write that
+// makes many items of one body, a broadcast's copies, to plan that body once, before its
+// transaction takes a transaction id, rather than once an item after each insert: a write holds
+// its transaction id only for its database statements (INFRA-636). Its caller is the api piece's
+// broadcast, which today still calls IndexItem once a message (api/broadcasts.go).
+type NewItemPlan struct {
+	indexing ItemIndexing
+}
+
+// PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet: the
+// index ReadItemIndex reads of an item whose insert the calling transaction has just made, never
+// indexed, with no block and no block mention. It reads nothing and writes nothing; its document
+// work - the split of body, the excerpts cut around the dashboard URLs of origins, the server's
+// (BlockExcerpt), and the extraction located came from - is all of the index's, so binding the
+// plan does none.
+func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
+	fresh := ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
+	if err != nil {
+		return NewItemPlan{}, err
+	}
+	return NewItemPlan{indexing: indexing}, nil
+}
+
+// For is the plan bound to itemID, a new item written at `at`: the ItemIndexing PlanItemIndex
+// plans for that item against the never-indexed index ReadItemIndex reads of it, which Queue
+// writes. Binding sets the item and its time and nothing else: it parses, renders and extracts
+// nothing.
+func (p NewItemPlan) For(itemID string, at time.Time) ItemIndexing {
+	indexing := p.indexing
+	indexing.itemID, indexing.at = itemID, at
+	// The plan's blocks record its own time as their making time (planItemBlocks), which is the
+	// item's here.
+	if indexing.madeAt != nil {
+		indexing.madeAt = &at
+	}
+	return indexing
 }
 
 // planItemBlocks plans the index of source, read at `at`, of item itemID against index, what its
@@ -493,7 +536,7 @@ func planItemBlocks(
 	for position, block := range next {
 		row := itemBlockRow{
 			id: ids[position], position: position, nodeType: block.Type, sum: block.Hash,
-			excerpt: BlockExcerpt(block.Text, source.serverURL), text: block.Text,
+			excerpt: BlockExcerpt(block.Text, source.origins), text: block.Text,
 		}
 		if position < len(source.madeBy) {
 			row.madeBy = source.madeBy[position]
@@ -702,7 +745,7 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // leaves the item owed its windows rather than silently windowless.
 //
 // An item indexed to no block is marked like any other, and the arm lists it: a comment whose
-// body is empty holds none (api's createCommentFor takes such a comment when it carries a
+// body is empty holds none (api's writeComment takes such a comment when it carries a
 // suggestion), and so does one whose last block an edit removed, which still holds the windows
 // of the text it had. The sum written here is what the arm finds it by, since it has no current
 // block row to be found by (ItemsOwedWindows, INFRA-988).
@@ -971,8 +1014,9 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 		} else {
 			// A message records no revisions, so a block it writes takes the time of the write
 			// as its made_at and its changed_at: the moment the message was sent, or the edit
-			// that added it (PATCH /api/v1/messages/{id}, indexed at edited_at). A block an edit
-			// rewrote keeps the made_at it was written with and takes the edit as its changed_at;
+			// that added it (PATCH /api/v1/messages/{id} or PATCH /api/v2/messages/{id}, indexed at
+			// edited_at). A block an edit rewrote keeps the made_at it was written with and takes
+			// the edit as its changed_at;
 			// a reindex under another parser moves only those of new text. A message stored
 			// before blocks existed and edited before its first index was never indexed at the
 			// moment it was sent, so every block of that first index is made at the edit, the
@@ -1123,8 +1167,9 @@ func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock,
 // every writer of the item takes, and reads the item in the statement after it, so a write
 // committed while it waited is seen; a direct message, whose conversation is no owner, has no
 // such lock and needs none, since nothing ever rewrites a direct message's body: only an issue
-// message is edited or deleted (PATCH and DELETE /api/v1/messages/{id}). It takes no item row: a
-// row lock would assign the transaction a transaction id to hold through everything it reads and
+// message is edited or deleted (PATCH and DELETE /api/v1/messages/{id} and
+// /api/v2/messages/{id}). It takes no item row: a row lock would assign the transaction a
+// transaction id to hold through everything it reads and
 // plans, and what it would exclude beyond the owner lock is a writer of the item row that takes
 // no owner lock, which no writer a server runs is: api's lock table holds behind a held owner
 // lock the serving writers of these rows that open their own transaction
@@ -1135,9 +1180,9 @@ func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock,
 // Reading and planning come first and its writes follow back to back (IndexItemIfOwed). A new
 // block and a new mention take the time the item's text was written, read the same way for all
 // three kinds: the row's coalesce(edited_at, created_at), a message's edited_at among them since
-// PATCH /api/v1/messages/{id}. An item a write site indexed since it was listed is no longer owed
-// and is left alone; one deleted since, before the lock or while it waited, took its state row
-// with it (on delete cascade), so nothing is owed.
+// an issue message could be edited. An item a write site indexed since it was listed is no
+// longer owed and is left alone; one deleted since, before the lock or while it waited, took its
+// state row with it (on delete cascade), so nothing is owed.
 //
 // It runs from the block-index reconciliation (docs.(*Service).ReconcileBlockIndex) and indexes
 // through IndexItemIfOwed, which indexes nothing unless the item's index is owed, so every
@@ -1148,7 +1193,7 @@ func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock,
 // item's own references, an ask's question's after its parts - so it settles what the forms queue
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
-func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, serverURL string) (bool, error) {
+func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
 	tables, err := item.Kind.tables()
 	if err != nil {
 		return false, err
@@ -1164,7 +1209,7 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ser
 	if err != nil || !found {
 		return false, err
 	}
-	indexed, err := IndexItemIfOwed(ctx, tx, item.Kind, item.ID, serverURL)
+	indexed, err := IndexItemIfOwed(ctx, tx, item.Kind, item.ID, origins)
 	if err != nil {
 		return false, err
 	}
@@ -1414,7 +1459,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // does (documentsOwedWindowsQuery): an item the block index has reached - its state row
 // carries the sum of the text it was indexed from - and an item holding a current block, which
 // an index older than that sum left behind. An item indexed to no block at all is the first
-// kind and not the second: a comment whose body is empty, which api's createCommentFor takes
+// kind and not the second: a comment whose body is empty, which api's writeComment takes
 // when the comment carries a suggestion, and an item whose last block an edit removed, whose
 // block rows all read `position is null`. The arm windows such an item to no window, which
 // deletes the windows its old text left and clears the marker in the one statement

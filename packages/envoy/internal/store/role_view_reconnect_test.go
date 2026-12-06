@@ -22,11 +22,9 @@ import (
 
 // A role claim view read across a reconnect is not missing a claim and keeps none that the server
 // it now reads does not hold, and nothing in the registry's open or follow path fails over it. The
-// row ports the first case of main's TestARoleClaimScanThatSpansAReconnectRunsAgain (#4973), the
-// morning of 2026-11-22, when the Service in front of the hub moved the listener's connection to
-// another server: the forwarder in front of the client points at server A and then at server B,
-// whose role buckets differ in three claims (twoRoleViewServers), and what the registry keeps must
-// be B's alone. The registry is opened on the listener's own client (bus.Connect) with the
+// forwarder in front of the client points at server A and then at server B, whose role buckets
+// differ in three claims (twoRoleViewServers), and what the registry keeps must be B's alone. The
+// registry is opened on the listener's own client (bus.Connect) with the
 // listener's hooks on it (cmd/listener hookListenerKVWatchers): the disconnect stops the copy
 // following its bucket (Registry.Disconnected), and the reconnect hook moves both watchers onto the
 // reconnected connection (Registry.Rewatch), whose read of B is the one the view follows. Once the
@@ -259,10 +257,9 @@ func twoRoleViewServers(t *testing.T) (a, b roleViewServer) {
 	return a, b
 }
 
-// roleViewForwarder is the TCP forwarder the row puts between its client and a NATS server, as the
-// Service in front of the hub was on 2026-11-22. It relays each connection it accepts to the server
-// it points at; switchTo points it at another server and drops every connection it relays, as the
-// Service's switch reset them, so the client's reconnect reaches the other server.
+// roleViewForwarder is the TCP forwarder the row puts between its client and a NATS server. It
+// relays each connection it accepts to the server it points at; switchTo points it at another
+// server and drops every connection it relays, so the client's reconnect reaches the other server.
 type roleViewForwarder struct {
 	listener net.Listener
 

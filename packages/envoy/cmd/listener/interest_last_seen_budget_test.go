@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -37,8 +38,8 @@ func (k hangingSeenKV) Get(string) (natsgo.KeyValueEntry, error) {
 // Each read waits no longer than the request's own context (session.SessionRegistry.LastSeen,
 // bus.BoundedOn); a read with no such bound would have the whole list wait out the JetStream
 // MaxWait once per lapsed row, well past this listener's HTTP write timeout.
-// It must not run in parallel: the list must answer within 2 s past sendRequestBudget.
 func TestTheInterestsListAnswersWithinItsBudgetWhileTheLastSeenBucketHangs(t *testing.T) {
+	// Not parallel: the list must answer within 2 s past sendRequestBudget.
 	const lapsed = "ses_interests_last_seen_hangs"
 	released := make(chan struct{})
 	t.Cleanup(func() { close(released) })
@@ -78,7 +79,7 @@ func TestTheInterestsListAnswersWithinItsBudgetWhileTheLastSeenBucketHangs(t *te
 	started := time.Now()
 	go func() {
 		recorder := httptest.NewRecorder()
-		adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/interests/", nil))
+		adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/interests/", nil))
 		answered <- recorder
 	}()
 	var recorder *httptest.ResponseRecorder

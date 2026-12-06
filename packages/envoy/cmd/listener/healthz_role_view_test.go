@@ -11,8 +11,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // healthzRoleViewRig is a listener's /healthz over a live bus, a complete role claim view and the
@@ -24,22 +26,21 @@ func healthzRoleViewRig(t *testing.T, machineID string) (func() (int, map[string
 	client := setupTestNATS(t)
 	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	ctx := testwait.Context(t)
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer readyCancel()
-	if err := registry.WaitForCacheReady(readyCtx); err != nil {
+	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
-	if err := sessions.WaitForCacheReady(readyCtx); err != nil {
+	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 	subscribeRoleLane(t, client)
@@ -73,8 +74,8 @@ func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 // own rescan - a 503 here would take a serving listener out of a load balancer for a state that
 // repairs itself. The answer keeps the fields the healthy one carries, so a reader of the session
 // counts or the durable's backlog loses none of them while the view fills.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, registry, _, _ := healthzRoleViewRig(t, "healthz-role-view")
 	breakRoleClaimView(t, registry)
 
@@ -97,11 +98,13 @@ func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 // view is incomplete must still report the durable as unhealthy: a readiness check passes a 200,
 // so reporting that fault as the view's degraded 200 would leave a listener that receives nothing
 // in service. The view is therefore reported last, after every check that answers 503.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, registry, client, consumer := healthzRoleViewRig(t, "healthz-role-view-durable")
 	breakRoleClaimView(t, registry)
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("delete the durable: %v", err)
 	}
 

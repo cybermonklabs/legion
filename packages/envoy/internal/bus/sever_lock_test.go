@@ -28,8 +28,8 @@ import (
 // connection of its own again, a second marker published and flushed on it is the first the
 // subscriber receives.
 func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
-	// Serial (busTestParallelism): it reads back something the whole process shares, every
-	// goroutine's stack, which HoldStalledWrite reads to find its stalled write.
+	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
+	// which HoldStalledWrite reads to find its stalled write.
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.locked-marker"
 	for _, withRead := range []bool{false, true} {
@@ -109,6 +109,8 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 // stream. A dialer that kept every socket until nats.go closed it kept these for the life of the
 // process, one descriptor per refused attempt.
 func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
+	// Not parallel: it runs the whole process's garbage collector in a loop (runtime.GC) until
+	// the finalizers of its dropped sockets have closed them.
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)

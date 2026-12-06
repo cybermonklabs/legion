@@ -56,7 +56,7 @@ func (l *uncheckedListener) tries() ([]string, []time.Time) {
 // role that the listener answers so twice and then takes is delivered, about two seconds after it
 // began, with all three tries on Dispatch's identity and none on the shared token. A listener
 // that keeps answering so ends the call inside the window with that 503, as ErrUnavailable. A 503
-// without that code - one a route gave after it ran - is answered after one try, as before.
+// without that code - one a route gave after it ran - is answered after one try.
 func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	identity := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))

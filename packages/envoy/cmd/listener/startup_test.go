@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -57,8 +59,16 @@ func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), machineID,
+	// The pod that takes the lease reads the old build's push binding again every durableBindPoll
+	// while it waits (durableReceiver.awaitUnbound), so it receives within that of the old task's
+	// exit below; the row waits for the receive it reads, never for a span.
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
 	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
 
 	body := []byte(`{"ref":"refs/heads/main","after":"` + strings.Repeat("b", 40) + `","before":"` + strings.Repeat("a", 40) + `",` +
@@ -126,13 +136,9 @@ func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 	if err := client.Publish(onLane); err != nil {
 		t.Fatalf("publish a role message onto the lane while another task holds the durable: %v", err)
 	}
-	select {
-	case forwarded := <-frames:
-		if forwarded.Topic != contracts.RoleTopicPrefix+role || !strings.HasPrefix(forwarded.DedupeKey, roleForwardDedupePrefix) {
-			t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
-		}
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatalf("the role holder received no forward while another task holds the durable:\n%s", listener.Output.String())
+	forwarded := testwait.Receive(t, "the role holder to receive a forward while another task holds the durable", frames)
+	if forwarded.Topic != contracts.RoleTopicPrefix+role || !strings.HasPrefix(forwarded.DedupeKey, roleForwardDedupePrefix) {
+		t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
 	}
 
 	// The waiting pod is ready, a degraded standby until it receives: it holds the lease and
@@ -167,7 +173,7 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 }
 
 // A listener started before its NATS answers waits for it, however long that takes: the process
-// stays up past the ten connect tries that once ended the start, /healthz answers 503 "starting"
+// stays up past the ten connect tries, /healthz answers 503 "starting"
 // and /v1 503 "service starting" meanwhile, and once NATS answers the listener is ready, 200 as
 // the machine's active pod, within 10 s. A second pod of the machine started then is ready too,
 // 200 as the standby naming the first.
@@ -177,7 +183,7 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	server.Stop(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	listener := startListenerProcess(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
-	// The first retry comes after the connect's own ten tries, where the start used to exit.
+	// The first retry comes after the connect's own ten tries.
 	listener.WaitForOutput(t, "NATS connect failed; retrying")
 	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(250 * time.Millisecond) {
 		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {
@@ -251,9 +257,7 @@ func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 // listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateLine at ERROR at
 // each try, naming the stream, the setting and the server's text, after a wait of 1 s and then 2 s
 // (nextRefusedWait), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
-// server joins, a later try creates the stream at three copies and the listener is ready. Before,
-// the start exited 1 at the refusal (connectListener): the answer is a 400, which
-// natsConnectionError does not retry.
+// server joins, a later try creates the stream at three copies and the listener is ready.
 func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJoin(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartClusterPart(t, 3, 2)
@@ -313,7 +317,7 @@ func publishDeniedConfig(user string, deny ...string) string {
 // open again (openStartStore), naming the refusal at ERROR at each try (storeBucketRefusedLine)
 // with the bucket, the grant that lacks it, the refused subject and the server's text, after a
 // wait of 1 s and then 2 s (nextRefusedWait). (The listener state bucket is the exception: without
-// it the listener delivers without a lease.) Before, the start exited 1 at the refusal.
+// it the listener delivers without a lease.)
 func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -353,7 +357,6 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready(t
 // refused read and the server's text, after a wait of 1 s and then 2 s (nextRefusedWait). Every pod
 // of a machine connects as the same NATS user, so each would be refused alike. Once the server
 // restarts with a grant that has them, a later try creates the stream and the listener is ready.
-// Before, the start exited 1 at the refusal, logging "NATS connect failed".
 func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGrantHasIt(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -391,8 +394,7 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 // the session consumers' connection, then of the role lane's, until the test lets each through:
 // the listener stays up and not ready, /livez 204 and /healthz 503 "starting", past the eleventh
 // refused dial of each, logs the failure at WARN after each ten dials with the 2 s wait
-// (startRetry), and is ready once both have connected. Before, the start exited 1 after either
-// connection's tenth dial.
+// (startRetry), and is ready once both have connected.
 func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testing.T) {
 	t.Parallel()
 	gate := startStartGate(t, testnats.URL(t))
@@ -435,7 +437,7 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 // answers 204, /healthz 503 "starting" and /v1 503 "service starting"; no connection of it
 // subscribes the role lane or a relay's replies, and the stream holds no consumer, its durable's
 // or a session's, so nothing is delivered. Once the relay reports the server's own release, a later
-// try connects and the listener is ready. Before, the start exited 1 at the refusal.
+// try connects and the listener is ready.
 func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOneItTakes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -483,7 +485,7 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 // the one left answers the start's stream lookup 10008: the listener logs clusterStateLine at WARN
 // at each try after a wait of 1 s, 2 s, 4 s, 8 s and 16 s, then at ERROR at the two tries after,
 // each 30 s or more after the first answer and with a wait of 30 s, and stays up and not ready
-// throughout. Before, every such answer was logged at ERROR, the first included.
+// throughout.
 func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -831,7 +833,9 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	binary := cmdtest.Build(t, "envoy-listener")
+	// The replacement takes the lease the old task releases as it exits at the end, and receives
+	// then; the row waits for the receive it reads, never for a span.
+	binary := promptListenerBinary(t)
 	uri := client.Conn.ConnectedUrl()
 	old := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=task-old")
 	old.waitHealthy(t)
@@ -863,39 +867,109 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		}
 		return item
 	}
-	for index := range messages {
-		publish("publish.two-tasks-" + strconv.Itoa(index))
-	}
-	keys := map[string]int{}
-	for received := range messages {
-		select {
-		case frame := <-frames:
-			if !strings.HasPrefix(frame.DedupeKey, roleForwardDedupePrefix) {
-				t.Fatalf("the holder received dedupe key %q, want one prefixed %s", frame.DedupeKey, roleForwardDedupePrefix)
-			}
-			keys[frame.DedupeKey]++
-		case <-time.After(listenerWaitBound(t)):
-			t.Fatalf("the holder received %d of %d role messages", received, messages)
+	tasks := []*listenerProcess{old, replacement}
+	// ofEvents accepts a record of one of ids' events.
+	ofEvents := func(ids map[string]bool) func(map[string]any) bool {
+		return func(record map[string]any) bool {
+			id, _ := record["event_id"].(string)
+			return ids[id]
 		}
 	}
-	select {
-	case frame := <-frames:
-		t.Fatalf("the holder received a frame past the %d published: %+v", messages, frame)
-	// A quiet window: the second this waits is what the row asserts, that no frame comes past the
-	// ones published, so it keeps its own span.
-	case <-time.After(time.Second):
+	// forwardsOf counts p's records of a delivered forward of one of events, and fails the test at
+	// once on a record of a forward of one of them that failed: its frame may have reached the
+	// holder with no delivered record of it.
+	forwardsOf := func(p *listenerProcess, events map[string]bool) int {
+		t.Helper()
+		match := ofEvents(events)
+		if failed := countRecords(p, "listener role forward failed", match); failed > 0 {
+			t.Fatalf("a task logged %d failed role forwards of the messages it counts", failed)
+		}
+		return countRecords(p, "listener role forwarded", match)
 	}
+	// settled proves from the tasks' own state, rather than a quiet window, that neither task will
+	// forward anything more of what was published before it, and that this test reads each task's
+	// record of every forward it made. A task's lane takes the messages in the order they were
+	// published, one at a time, and logs a message of the holder's own as an echo as it takes it
+	// (echoEach), so by its echo it has taken every message before it and handed each forward it
+	// makes of them to its forwarder (roleForwarder.enqueue). Then each task's
+	// envoy_role_forwards_outstanding reads 0: a forward leaves that count only once its outcome is
+	// logged (roleForwarder.finish). An echo each task logs after that read follows every one of
+	// those records in its output, so once the test has read it, it has read them. Every frame the
+	// holder receives is a forward one of the tasks published, and every published forward logs its
+	// outcome, so after settled the records count every frame that will ever reach the holder of
+	// what came before it.
+	echoes := 0
+	// echoEach publishes the holder's own messages onto the lane, one at a time, each once a task
+	// has logged the one before as an echo, until each task has logged one of them.
+	echoEach := func() {
+		t.Helper()
+		sent := map[string]bool{}
+		ofSent := ofEvents(sent)
+		echoed := map[*listenerProcess]bool{}
+		for len(echoed) < len(tasks) {
+			echo := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "two-tasks-echo-"+strconv.Itoa(echoes))
+			echoes++
+			echo.SourceSession = holderID
+			if err := client.Publish(echo); err != nil {
+				t.Fatalf("publish the holder's own %s onto the role lane: %v", echo.DedupeKey, err)
+			}
+			sent[echo.EventID] = true
+			testwait.Until(t, "a task to skip "+echo.DedupeKey+" as the holder's own echo", func() (int, bool) {
+				took := false
+				for _, p := range tasks {
+					// One scan of p's echo records reads both: whether one is this echo's, and
+					// whether one is of any echo sent, this one among them.
+					if countRecords(p, "listener skip role echo", func(record map[string]any) bool {
+						took = took || record["event_id"] == echo.EventID
+						return ofSent(record)
+					}) > 0 {
+						echoed[p] = true
+					}
+				}
+				return len(echoed), took || len(echoed) == len(tasks)
+			})
+		}
+	}
+	// ctx is the /metrics scrapes': a scrape the listener never answers ends where the waits give up.
+	ctx := testwait.Context(t)
+	settled := func() {
+		t.Helper()
+		echoEach()
+		for _, p := range tasks {
+			url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/metrics"
+			testwait.Until(t, "the task on port "+strconv.Itoa(p.port)+" to hold no role forward without its outcome", func() (string, bool) {
+				status, scrape := do(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				for line := range strings.SplitSeq(scrape, "\n") {
+					if strings.HasPrefix(line, "envoy_role_forwards_outstanding ") {
+						return line, status == http.StatusOK && line == "envoy_role_forwards_outstanding 0"
+					}
+				}
+				return "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample", false
+			})
+		}
+		echoEach()
+	}
+	published := map[string]bool{}
+	for index := range messages {
+		published[publish("publish.two-tasks-"+strconv.Itoa(index)).EventID] = true
+	}
+	keys := map[string]int{}
+	for range messages {
+		frame := testwait.Receive(t, "the holder to receive each of the role messages", frames)
+		if !strings.HasPrefix(frame.DedupeKey, roleForwardDedupePrefix) {
+			t.Fatalf("the holder received dedupe key %q, want one prefixed %s", frame.DedupeKey, roleForwardDedupePrefix)
+		}
+		keys[frame.DedupeKey]++
+	}
+	settled()
 	if len(keys) != messages {
 		t.Fatalf("the holder received %d distinct dedupe keys over %d frames, want %d: a publish was forwarded twice", len(keys), messages, messages)
 	}
-	roleForwards := func(p *listenerProcess) int {
-		return countRecords(p, "listener role forwarded", func(record map[string]any) bool {
-			return record["topic"] == contracts.RoleTopicPrefix+role
-		})
-	}
-	byOld, byReplacement := roleForwards(old), roleForwards(replacement)
+	// The holder has received a frame for each of the 64, and each further frame would be a
+	// further forward, which settled has counted.
+	byOld, byReplacement := forwardsOf(old, published), forwardsOf(replacement, published)
 	if byOld+byReplacement != messages {
-		t.Fatalf("the two tasks logged %d + %d role forwards, want %d in all", byOld, byReplacement, messages)
+		t.Fatalf("the two tasks logged %d + %d role forwards, want %d in all: each forward past them is a frame past the %d published that the holder receives", byOld, byReplacement, messages, messages)
 	}
 	// NATS spreads a group's messages over its members; all 64 on one has probability 2^-63.
 	if byOld == 0 || byReplacement == 0 {
@@ -909,28 +983,20 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	const repeatKey = "two-tasks-repeat"
 	events := map[string]bool{}
 	for range 2 {
-		published := publish(repeatKey)
-		events[published.EventID] = true
+		events[publish(repeatKey).EventID] = true
 	}
-	ofRepeat := func(record map[string]any) bool { return events[record["event_id"].(string)] }
-	handled := func() int {
-		total := 0
-		for _, p := range []*listenerProcess{old, replacement} {
-			total += countRecords(p, "listener role forwarded", ofRepeat) + countRecords(p, "listener role dedupe skip", ofRepeat)
-		}
-		return total
+	settled()
+	ofRepeat := ofEvents(events)
+	repeats := forwardsOf(old, events) + forwardsOf(replacement, events)
+	skipped := countRecords(old, "listener role dedupe skip", ofRepeat) + countRecords(replacement, "listener role dedupe skip", ofRepeat)
+	if repeats+skipped != 2 {
+		t.Fatalf("the two tasks handled the repeated key %d times (%d forwards, %d dedupe skips), want each of its 2 copies handled once", repeats+skipped, repeats, skipped)
 	}
-	waitFor(t, "the two tasks to handle the repeated key twice", func() bool { return handled() == 2 })
-	repeats := 0
-	for collecting := true; collecting; {
-		select {
-		case frame := <-frames:
-			if frame.DedupeKey != roleForwardDedupePrefix+repeatKey {
-				t.Fatalf("the holder received dedupe key %q, want %s", frame.DedupeKey, roleForwardDedupePrefix+repeatKey)
-			}
-			repeats++
-		case <-time.After(time.Second):
-			collecting = false
+	// Each forward of the repeated key is the one frame of it the holder receives.
+	for range repeats {
+		frame := testwait.Receive(t, "the holder to receive each forward of the repeated key", frames)
+		if frame.DedupeKey != roleForwardDedupePrefix+repeatKey {
+			t.Fatalf("the holder received dedupe key %q, want %s", frame.DedupeKey, roleForwardDedupePrefix+repeatKey)
 		}
 	}
 	if repeats != 1 {
@@ -964,34 +1030,30 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 }
 
 // callListener calls a listener /v1 route as the test's shared-token caller and returns its status
-// and body.
+// and body (callListenerWithinTest), on a context of the call's own (callContext).
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return callListenerWithinTest(t, ctx, port, method, path, body)
+}
+
+// callContext is the context one request of a test is sent on: it ends where every wait gives up
+// (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
+// never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
+// timer armed and registers no cleanup that outlives it, as testwait.Context's would.
+func callContext(t testing.TB) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return context.WithDeadline(context.Background(), end)
 	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	return do(t, request)
+	return context.WithCancel(context.Background())
 }
 
 // countRecords counts the JSON records in the listener's output whose msg is name and that match
-// accepts.
+// accepts (logRecords).
 func countRecords(p *listenerProcess, name string, match func(map[string]any) bool) int {
-	count := 0
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != name {
-			continue
-		}
-		if match(record) {
-			count++
-		}
-	}
-	return count
+	return logRecords(p.Output.String(), name, match)
 }
 
 // A listener built before the KV key check stored role claims, interests, sessions and CI records
@@ -1091,17 +1153,17 @@ func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha 
 // ciChecksSubject is the settlement topic of seedDueCIRecord's commit.
 var ciChecksSubject = contracts.GithubSubject("acme", "widgets", "pr.7.checks")
 
-// ciSettled reports whether the stream holds a settlement of seedDueCIRecord's commit.
-func ciSettled(t *testing.T, client *bus.Client) bool {
+// ciSettlement is the stream's settlement of seedDueCIRecord's commit, and whether it holds one.
+func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool) {
 	t.Helper()
-	_, err := client.JS().GetLastMsg(bus.Stream, ciChecksSubject)
+	message, err := client.JS().GetLastMsg(bus.Stream, ciChecksSubject)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return false
+		return nil, false
 	}
 	if err != nil {
 		t.Fatalf("read the stream's last %s: %v", ciChecksSubject, err)
 	}
-	return true
+	return message, true
 }
 
 // A listener that mounts no GitHub webhook route receives no check webhook, so it has nothing to
@@ -1115,23 +1177,29 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	client := setupTestNATS(t)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), "no-github-route")
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
 	listener.waitHealthy(t)
-	// The positive control, TestAListenerWithAGitHubRouteSettlesTheCIBucket, settles this seed
-	// within a few one-second ticks of turning healthy; five seconds covers them. This loop's only
-	// exit is its deadline, so what it proves is an absence and the five seconds are the row's
-	// subject: it keeps its own span, as the quiet windows do.
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
-		consumers := 0
-		for range client.JS().ConsumerNames("KV_" + bus.CIStateBucket) {
-			consumers++
-		}
-		if consumers != 0 {
-			t.Fatalf("the CI bucket's stream has %d consumers under a listener with no GitHub route, want 0: it watches the bucket\n%s", consumers, listener.Output.String())
-		}
-		if ciSettled(t, client) {
-			t.Fatalf("a listener with no GitHub route published a settlement on %s: it runs the CI summary loop\n%s", ciChecksSubject, listener.Output.String())
-		}
+	// The positive control, TestAListenerWithAGitHubRouteSettlesTheCIBucket, settles this seed on
+	// its summary loop's first pass, in a listener of the same build. What proves the absence here
+	// is the state the start left, read once the start is past the point where a listener with the
+	// route starts that loop (Phase 6b2): it writes its legacy-subjects line just after
+	// (startLegacySubjectsLog). A summary loop runs only over the CI store, and the start opened
+	// none: it says so, no watch reads the bucket (its stream has no consumer), /healthz calls the
+	// CI cache not applicable (the store it reads is the one the loop would run over), and nothing
+	// settled or wrote the seed.
+	listener.WaitForOutput(t, `"msg":"`+legacySubjectsLogLine+`"`)
+	if output := listener.Output.String(); !strings.Contains(output, "CI store not opened") {
+		t.Fatalf("a listener with no GitHub route did not say it opened no CI store, so it may run the CI summary loop:\n%s", output)
+	}
+	consumers := 0
+	for range client.JS().ConsumerNames("KV_" + bus.CIStateBucket) {
+		consumers++
+	}
+	if consumers != 0 {
+		t.Fatalf("the CI bucket's stream has %d consumers under a listener with no GitHub route, want 0: it watches the bucket\n%s", consumers, listener.Output.String())
+	}
+	if _, settled := ciSettlement(t, client); settled {
+		t.Fatalf("a listener with no GitHub route published a settlement on %s: it runs the CI summary loop\n%s", ciChecksSubject, listener.Output.String())
 	}
 	entry, err := kv.Get(key)
 	if err != nil {
@@ -1158,17 +1226,32 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	client := setupTestNATS(t)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
 	listener.waitHealthy(t)
-	healthy := time.Now()
-	for !ciSettled(t, client) {
-		if time.Since(healthy) > 15*time.Second {
-			t.Fatalf("a listener with the GitHub route published no settlement on %s within 15s of turning healthy\n%s", ciChecksSubject, listener.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
+	settlement := testwait.Until(t, "a listener with the GitHub route to publish a settlement on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
+		return ciSettlement(t, client)
+	})
+	// It settles within 15 s of turning healthy, read on the listener's own clock: from its record
+	// of the durable's receive start ("durable receiving"), which /healthz waits for, to its
+	// settlement's issued_at.
+	var settled contracts.Envelope
+	if err := json.Unmarshal(settlement.Data, &settled); err != nil {
+		t.Fatalf("decode the settlement on %s: %v", ciChecksSubject, err)
 	}
-	t.Logf("settled %s after turning healthy", time.Since(healthy).Round(10*time.Millisecond))
-	for deadline := time.Now().Add(listenerWaitBound(t)); ; time.Sleep(100 * time.Millisecond) {
+	var bound map[string]any
+	testwait.Until(t, "the listener's record of its durable's receive start", func() (string, bool) {
+		bound = listenerJSONRecord(t, listener, "durable receiving")
+		return listener.Output.String(), bound != nil
+	})
+	stamp, _ := bound["time"].(string)
+	boundAt, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		t.Fatalf("the listener's durable receiving record %v carries no time it stamped: %v", bound, err)
+	}
+	if after := time.UnixMilli(settled.IssuedAt).Sub(boundAt); after > 15*time.Second {
+		t.Fatalf("a listener with the GitHub route published its settlement on %s %s after turning healthy, by its own clock, want within 15s\n%s", ciChecksSubject, after, listener.Output.String())
+	}
+	testwait.Until(t, "the settled CI record to be marked settled", func() (string, bool) {
 		entry, err := kv.Get(key)
 		if err != nil {
 			t.Fatalf("read the seeded CI record: %v", err)
@@ -1177,13 +1260,8 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			t.Fatalf("decode the seeded CI record: %v", err)
 		}
-		if state.SettledEmitted {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the settled CI record is not marked settled: %s", entry.Value())
-		}
-	}
+		return string(entry.Value()), state.SettledEmitted
+	})
 	if _, health := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz")); strings.Contains(health, "ci_cache") {
 		t.Fatalf("/healthz under a listener with the GitHub route: %s, want no ci_cache field, as before", health)
 	}
@@ -1240,14 +1318,11 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	// cache's readiness is not on the healthy path, so its line can arrive just after.
 	for _, cache := range []string{"interest registry", "session registry", "cistore"} {
 		msg := cache + " cache warm-up"
-		warmUp := listenerJSONRecord(t, listener, msg)
-		for deadline := time.Now().Add(listenerWaitBound(t)); warmUp == nil && time.Now().Before(deadline); {
-			time.Sleep(100 * time.Millisecond)
+		var warmUp map[string]any
+		testwait.Until(t, "internal/kvwatch's "+strconv.Quote(msg)+" line as a JSON record in the listener's output", func() (string, bool) {
 			warmUp = listenerJSONRecord(t, listener, msg)
-		}
-		if warmUp == nil {
-			t.Fatalf("internal/kvwatch's %q line is not a JSON record in the listener's output:\n%s", msg, listener.Output.String())
-		}
+			return listener.Output.String(), warmUp != nil
+		})
 		if warmUp["machine_id"] != machineID || warmUp["instance"] != instance {
 			t.Fatalf("the %q record's machine_id, instance = %v, %v, want %q, %q", msg, warmUp["machine_id"], warmUp["instance"], machineID, instance)
 		}
@@ -1256,23 +1331,25 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	// internal/bus logs its connection lines through the default logger. Taking the server away is
 	// how this test gets one to read.
 	server.Stop(t)
-	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for !textLine.MatchString(listener.Output.String()) {
-		if time.Now().After(deadline) {
-			if listenerJSONRecord(t, listener, "envoy nats disconnected") != nil {
-				t.Fatalf("internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n%s", listener.Output.String())
-			}
-			t.Fatalf("no disconnect line in Go's text format after the server stopped:\n%s", listener.Output.String())
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 	// The text line keeps its shape (date, time, then the message), since the deployed filters are
-	// positional; the process is named there by its NATS client name.
+	// positional; the process is named there by its NATS client name. The poll waits for the main
+	// client's own line: the listener's other clients log their disconnects too, and one of theirs
+	// can come first.
+	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
 	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
-	if !instanceLine.MatchString(listener.Output.String()) {
-		t.Fatalf("internal/bus's disconnect line is not date, time, message, or does not name the client envoy-listener %s:\n%s", instance, listener.Output.String())
-	}
+	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
+		output := listener.Output.String()
+		if instanceLine.MatchString(output) {
+			return "", true
+		}
+		if listenerJSONRecord(t, listener, "envoy nats disconnected") != nil {
+			return "internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n" + output, false
+		}
+		if !textLine.MatchString(output) {
+			return "no disconnect line in Go's text format:\n" + output, false
+		}
+		return "no disconnect line in Go's text format names the client envoy-listener " + instance + ":\n" + output, false
+	})
 }
 
 // listenerJSONRecord is the first line of the listener's output that parses as a JSON object whose
@@ -1328,11 +1405,10 @@ const v1OpenWithoutTheBucket = 5000
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
 // production applies them in - with no restart.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv of
-	// NATS_NKEY_SEED).
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
-	t.Setenv("NATS_NKEY_SEED", seed)
+	// The child takes its seed in its own environment; nothing in this process reads it.
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, "test-machine", "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {

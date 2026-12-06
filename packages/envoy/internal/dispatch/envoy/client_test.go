@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +31,7 @@ import (
 // than as a string, and today client.go flattens the cause with %v so errors.Is sees nothing.
 // A refusal is the discriminating control: nothing landed, and it must not read as a timeout.
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
-	held := make(chan struct{})
+	held, reached := make(chan struct{}), make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			IdempotencyKey string `json:"idempotency_key"`
@@ -39,6 +44,7 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"listener refused the send"}`))
 			return
 		}
+		reached <- struct{}{}
 		<-held
 	}))
 	defer func() {
@@ -46,9 +52,21 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 		listener.Close()
 	}()
 
-	_, err := New(listener.URL, WithTimeout(150*time.Millisecond)).Send(context.Background(), SendInput{
-		TargetSession: "s1", Message: "held past the window", IdempotencyKey: "held:steer",
-	})
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := New(listener.URL, WithClock(fake)).Send(context.Background(), SendInput{
+			TargetSession: "s1", Message: "held past the window", IdempotencyKey: "held:steer",
+		})
+		answered <- err
+	}()
+	testwait.Receive(t, "the held send to reach the listener", reached)
+	if armed := fake.AwaitArmed(t, "the send's window", 1); !armed[0].Equal(start.Add(CallWindow)) {
+		t.Fatalf("the send's window ends at %v, want %v, the window every call gets", armed[0], start.Add(CallWindow))
+	}
+	fake.Advance(CallWindow)
+	err := testwait.Receive(t, "the held send to end at its window", answered)
 	if !errors.Is(err, ErrReceiptTimeout) {
 		t.Fatalf("send that missed the window = %v, want ErrReceiptTimeout", err)
 	}
@@ -56,7 +74,9 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 		t.Fatalf("a receipt timeout is still a listener failure: %v", err)
 	}
 
-	_, err = New(listener.URL, WithTimeout(5*time.Second)).Send(context.Background(), SendInput{
+	// The refused send's window ends when the row's own waits give up, so on a slow machine the
+	// row still reads the listener's refusal, never a window that ended before it.
+	_, err = New(listener.URL, WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "refused outright", IdempotencyKey: "refused:steer",
 	})
 	if err == nil || errors.Is(err, ErrReceiptTimeout) {
@@ -247,12 +267,28 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	// 203.0.113.0/24 is TEST-NET-3: reserved, routed nowhere. The dial either times out or is
 	// refused outright; both mean nothing was written, and neither may read as a receipt
-	// timeout.
-	_, err := New("http://203.0.113.1:9", WithTimeout(200*time.Millisecond)).Send(
-		context.Background(), SendInput{
+	// timeout. The window ends when the test moves the clock past it, whichever comes first.
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	answered := make(chan error, 1)
+	go func() {
+		_, err := New("http://203.0.113.1:9", WithClock(fake)).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "never left the building", IdempotencyKey: "m1:steer",
-		},
-	)
+		})
+		answered <- err
+	}()
+	var err error
+	testwait.Until(t, "the send to an unroutable address to fail", func() (string, bool) {
+		select {
+		case err = <-answered:
+			return fmt.Sprintf("the send answered %v", err), true
+		default:
+		}
+		armed := fake.Armed()
+		if len(armed) > 0 {
+			fake.Advance(CallWindow)
+		}
+		return fmt.Sprintf("no answer yet; the send's clock had %v armed", armed), false
+	})
 	if err == nil {
 		t.Fatal("a send to an unroutable address must fail")
 	}
@@ -261,6 +297,79 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	}
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("connect failure = %v, want it still reported as a listener failure", err)
+	}
+}
+
+// callerMark is the key of a value a row puts on a call's context, for the transport WithHTTPClient
+// names to read back from the request it is handed.
+type callerMark struct{}
+
+// handedTransport is a listener in memory: it answers a send and a sessions read 200, and records
+// each request it is handed as its method, its path and the callerMark its context carries.
+type handedTransport struct {
+	mu     sync.Mutex
+	handed []string
+}
+
+func (h *handedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	mark, _ := request.Context().Value(callerMark{}).(string)
+	h.mu.Lock()
+	h.handed = append(h.handed, request.Method+" "+request.URL.Path+": "+mark)
+	h.mu.Unlock()
+	answer := httptest.NewRecorder()
+	if request.URL.Path == "/v1/sessions" {
+		_, _ = answer.WriteString(`[]`)
+	} else {
+		_, _ = answer.WriteString(`{"event_id":"envelope-1","recipient":"s1"}`)
+	}
+	return answer.Result(), nil
+}
+
+func (h *handedTransport) requests() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.handed)
+}
+
+// Every listener call is sent through the HTTP client WithHTTPClient names, whose transport is
+// handed each request with the caller's context under it, so it reads what the caller put there.
+// The listener's address refuses every connection, so a call that went around that client fails.
+func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
+	transport := &handedTransport{}
+	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}))
+	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
+	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
+		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+	}
+	if _, err := client.Sessions(ctx); err != nil {
+		t.Fatalf("a sessions read through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+	}
+	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
+	if got := transport.requests(); !slices.Equal(got, want) {
+		t.Fatalf("the transport WithHTTPClient names was handed %q, want %q", got, want)
+	}
+}
+
+// A send whose request was written and whose answer's read then timed out is a receipt timeout,
+// in either shape net/http gives that one read: the read's own error directly under the client's
+// *url.Error, or that error wrapped first by the transport's read loop as
+// "readLoopPeekFailLocked: %w", which its transport picks by a race between its read and write
+// loops. *url.Error's own Timeout asks only the error it directly wraps, so a rule that stops at
+// it reads the second shape as no timeout, and the send then does not tell a person the message
+// may already be published.
+func TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape(t *testing.T) {
+	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "the read's own error", err: &url.Error{Op: "Post", URL: "http://listener/v1/messages/send", Err: read}},
+		{name: "the read's error wrapped by the transport's read loop", err: &url.Error{Op: "Post", URL: "http://listener/v1/messages/send",
+			Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}},
+	} {
+		if err := sendTransportError(tc.err, true); !errors.Is(err, ErrReceiptTimeout) {
+			t.Errorf("%s (%v): sendTransportError = %v, want ErrReceiptTimeout: a written send whose answer's read timed out may already be published", tc.name, tc.err, err)
+		}
 	}
 }
 
@@ -345,12 +454,15 @@ func TestListInterestsMapsListenerRowsAndDefaultsMissingTopics(t *testing.T) {
 		if r.URL.Path != "/v1/interests/" || r.Method != http.MethodGet {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("whole list request has query %q", r.URL.RawQuery)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[{"session_id":"s1","topics":["notifications.dispatch.issue.T-1","notifications.dispatch.issue.T-1.>"],"updated_at":1700000000000},{"session_id":"s2","updated_at":1700000000001}]`))
 	}))
 	defer listener.Close()
 
-	interests, err := New(listener.URL).ListInterests(context.Background())
+	interests, err := New(listener.URL).ListInterests(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +485,7 @@ func TestListInterestsReportsUnavailableListener(t *testing.T) {
 	}))
 	defer failing.Close()
 
-	if _, err := New(failing.URL).ListInterests(context.Background()); !errors.Is(err, ErrUnavailable) {
+	if _, err := New(failing.URL).ListInterests(context.Background(), ""); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 }
@@ -389,7 +501,7 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 			return err
 		},
 		"interests": func(c *Client) error {
-			_, err := c.ListInterests(context.Background())
+			_, err := c.ListInterests(context.Background(), "")
 			return err
 		},
 	}
@@ -484,7 +596,7 @@ func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode request body: %v", err)
+			t.Errorf("decode request body: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"removed":["notifications.dispatch.issue.T-1.>"]}`))
@@ -529,7 +641,7 @@ func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
 			_, _ = w.Write([]byte(`{"role":"legion-planner","holder":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","capabilities":["aside","btw"],"last_seen":42}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-				t.Fatalf("decode delivery: %v", err)
+				t.Errorf("decode delivery: %v", err)
 			}
 			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
 		default:
@@ -683,6 +795,37 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 			}
 		}
 		listener.Close()
+	}
+}
+
+func TestSessionPluginReadsOnlyTheRegisteredPluginAndVersion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body      string
+		plugin, version string
+		status          int
+		err             error
+	}{
+		{"current registry", `{"id":"s1","plugin":"@legion/stand-in","plugin_version":"1.2.3"}`, "@legion/stand-in", "1.2.3", http.StatusOK, nil},
+		{"old registry", `{"id":"s1"}`, "", "", http.StatusOK, nil},
+		{"missing", `{"error":"not found"}`, "", "", http.StatusNotFound, ErrNotFound},
+		{"unavailable", `{"error":"not ready"}`, "", "", http.StatusServiceUnavailable, ErrUnavailable},
+		{"invalid JSON", `{`, "", "", http.StatusOK, ErrUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != "/v1/registry/s1" || r.URL.Query().Get("include") != "unresponsive" {
+					t.Errorf("unexpected registry request %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(row.status)
+				_, _ = w.Write([]byte(row.body))
+			}))
+			defer listener.Close()
+			plugin, version, err := New(listener.URL).SessionPlugin(t.Context(), "s1")
+			if !errors.Is(err, row.err) || plugin != row.plugin || version != row.version {
+				t.Fatalf("SessionPlugin = %q %q (%v), want %q %q (%v)", plugin, version, err, row.plugin, row.version, row.err)
+			}
+		})
 	}
 }
 
@@ -956,166 +1099,6 @@ func TestSendCarriesTheListenersStateAndAsksConnectedOnlyWhenSet(t *testing.T) {
 	}
 }
 
-const legionAgentRow = `{"session_id":"ses-old","legion_project":"acme","issue":"ACME-448","role":"reviewer",` +
-	`"role_token":"legion-acme-acme-448-reviewer","title":"Legion reviewer · ACME-448","harness":"omp",` +
-	`"started_at":"2026-10-26T01:00:00Z","recorded_at":"2026-10-26T01:00:05Z","live":false,` +
-	`"replaced_by":"ses-new","replaced_at":"2026-10-26T02:00:00Z","added_later":1}`
-
-func wantLegionAgentRow(t *testing.T, got listenerwire.LegionAgentAnswer) {
-	t.Helper()
-	newer, at := "ses-new", "2026-10-26T02:00:00Z"
-	want := listenerwire.LegionAgentAnswer{LegionAgent: listenerwire.LegionAgent{
-		LegionAgentEntry: listenerwire.LegionAgentEntry{
-			SessionID: "ses-old", LegionProject: "acme", Issue: "ACME-448", Role: "reviewer",
-			RoleToken: "legion-acme-acme-448-reviewer", Title: "Legion reviewer · ACME-448", Harness: "omp",
-			StartedAt: "2026-10-26T01:00:00Z", RecordedAt: "2026-10-26T01:00:05Z",
-		},
-		ReplacedBy: &newer, ReplacedAt: &at,
-	}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("agent = %#v, want %#v", got, want)
-	}
-}
-
-// Agent asks the session's route with the listener's bearer and decodes its entry, ignoring a
-// field it does not know.
-func TestAgentDecodesTheRegistryEntry(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/v1/legion/agents/sessions/ses-old" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.EscapedPath())
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer listener-token" {
-			t.Errorf("Authorization = %q, want Bearer listener-token", got)
-		}
-		_, _ = w.Write([]byte(legionAgentRow))
-	}))
-	defer listener.Close()
-	agent, err := New(listener.URL, WithToken("listener-token")).Agent(context.Background(), "ses-old")
-	if err != nil {
-		t.Fatalf("agent: %v", err)
-	}
-	wantLegionAgentRow(t, agent)
-}
-
-// An unknown session, or one the listener refuses as a name, is ErrNotFound: no entry is recorded
-// under it. Every other answer is ErrUnavailable, a 503 carrying the listener's reason.
-func TestAgentSeparatesNoEntryFromNoAnswer(t *testing.T) {
-	const silent = "envoy: the legion agent registry did not answer: context deadline exceeded"
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   error
-		reason string
-	}{
-		{name: "unknown session", status: http.StatusNotFound, body: `{"error":"unknown legion agent ses-old"}`, want: ErrNotFound},
-		{name: "an id the registry refuses", status: http.StatusBadRequest, body: `{"error":"invalid legion agent: session_id"}`, want: ErrNotFound},
-		{name: "an id too long for a key", status: http.StatusRequestEntityTooLarge, body: `{"error":"too large"}`, want: ErrNotFound},
-		{name: "the registry did not answer", status: http.StatusServiceUnavailable, body: `{"error":"` + silent + `"}`, want: ErrUnavailable, reason: silent},
-		{name: "the listener broke", status: http.StatusInternalServerError, want: ErrUnavailable},
-		{name: "a body that does not decode", status: http.StatusOK, body: `{"session_id":`, want: ErrUnavailable},
-	} {
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(tc.status)
-			_, _ = w.Write([]byte(tc.body))
-		}))
-		_, err := New(listener.URL).Agent(context.Background(), "ses-old")
-		listener.Close()
-		if !errors.Is(err, tc.want) {
-			t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
-		}
-		if tc.reason != "" && !strings.Contains(err.Error(), tc.reason) {
-			t.Fatalf("%s: err = %q, want it to carry %q", tc.name, err, tc.reason)
-		}
-	}
-}
-
-// RoleAgents and IssueAgents ask their listing routes, escaping what they name, and decode the
-// entries; an empty listing is no agents, not nil.
-func TestRoleAndIssueAgentsDecodeTheListing(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		path  string
-		query string
-		call  func(*Client) ([]listenerwire.LegionAgentAnswer, error)
-	}{
-		{"by role token", "/v1/legion/agents/roles/legion-acme-acme-448-reviewer", "", func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			return c.RoleAgents(context.Background(), "legion-acme-acme-448-reviewer")
-		}},
-		{"by issue", "/v1/legion/agents", "issue=ACME-448", func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			return c.IssueAgents(context.Background(), "ACME-448")
-		}},
-	} {
-		for _, listing := range []struct {
-			body string
-			want int
-		}{{`{"entries":[` + legionAgentRow + `]}`, 1}, {`{"entries":[]}`, 0}} {
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != tc.path || r.URL.RawQuery != tc.query {
-					t.Errorf("%s: unexpected request %s %s?%s", tc.name, r.Method, r.URL.Path, r.URL.RawQuery)
-				}
-				if got := r.Header.Get("Authorization"); got != "Bearer listener-token" {
-					t.Errorf("%s: Authorization = %q", tc.name, got)
-				}
-				_, _ = w.Write([]byte(listing.body))
-			}))
-			agents, err := tc.call(New(listener.URL, WithToken("listener-token")))
-			listener.Close()
-			if err != nil || agents == nil || len(agents) != listing.want {
-				t.Fatalf("%s: agents = %#v, %v; want %d", tc.name, agents, err, listing.want)
-			}
-			if listing.want == 1 {
-				wantLegionAgentRow(t, agents[0])
-			}
-		}
-	}
-}
-
-// A listing the listener does not answer with a 200, or answers with a body that does not decode,
-// or that cannot be reached, is ErrUnavailable: never an empty list a caller would take for no
-// agents.
-func TestRoleAndIssueAgentsReportAnyOtherAnswerAsUnavailable(t *testing.T) {
-	calls := map[string]func(*Client) ([]listenerwire.LegionAgentAnswer, error){
-		"RoleAgents": func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			return c.RoleAgents(context.Background(), "legion-acme-acme-448-reviewer")
-		},
-		"IssueAgents": func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			return c.IssueAgents(context.Background(), "ACME-448")
-		},
-	}
-	for _, tc := range []struct {
-		status int
-		body   string
-		reason string
-	}{
-		{http.StatusServiceUnavailable, `{"error":"envoy: the legion agent registry did not answer"}`, "did not answer"},
-		{http.StatusBadRequest, `{"error":"invalid legion agent: issue"}`, "invalid legion agent"},
-		{http.StatusNotFound, `{"error":"not found"}`, "not found"},
-		{http.StatusOK, `{"entries":`, ""},
-	} {
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(tc.status)
-			_, _ = w.Write([]byte(tc.body))
-		}))
-		for name, call := range calls {
-			agents, err := call(New(listener.URL))
-			if !errors.Is(err, ErrUnavailable) || agents != nil {
-				t.Fatalf("%s (%d): %v, %v; want ErrUnavailable", name, tc.status, agents, err)
-			}
-			if !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("%s (%d): err = %q, want it to carry %q", name, tc.status, err, tc.reason)
-			}
-		}
-		listener.Close()
-	}
-	closed := "http://" + testport.Refused(t)
-	for name, call := range calls {
-		if _, err := call(New(closed)); !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("%s on an unreachable listener: %v, want ErrUnavailable", name, err)
-		}
-	}
-}
-
 // The successors of a session are the listener's list and the principal it names them for, read
 // from GET /v1/sessions/<session_id>/successors. A 5xx, a listener outage from in front of it (a
 // 408 or a 429, listenerwire.Outage), a body that does not decode and a listener that cannot be
@@ -1251,7 +1234,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 			return err
 		},
 		"interests": func(client *Client) error {
-			_, err := client.ListInterests(context.Background())
+			_, err := client.ListInterests(context.Background(), "")
 			return err
 		},
 		"unsubscribe": func(client *Client) error {

@@ -18,17 +18,16 @@ import (
 // listenerCredentialWait is how long the listener's start waits out a refusal of its NATS
 // credential (bus.WithCredentialWait), counted from its first try to connect, across its connects:
 // the main client's and the stream's reconcile on it, then the role lane's and the session
-// consumers' (natsStart.options). main passes it to runListener, which makes the start with it
-// (newNATSStart). A server refuses a new nkey until it reloads a configuration
-// that names it, and a hub's servers reload only once the kubelet has refreshed each one's mounted
-// configuration. On 2026-11-22 the last of a hub's servers reloaded a session listener's new nkey
-// 64 s after its configuration changed and 71.4 s after the listener's Deployment was created, and
-// the listener, which then exited at the first refusal, exited three times meanwhile. 180 s holds
-// that reading two and a half times over, and an estimate of a kubelet refresh of up to 90 s per
-// server, through one Service address, with about 70 s to spare. It is a chosen tolerance, not a
-// proved bound. While the start waits, /livez answers 204 and /healthz 503 (registerProbeRoutes),
-// so a Deployment's probes must not restart the listener inside it: one whose startup and liveness
-// probes read /livez restarts none.
+// consumers' (natsStart.options). main makes the start with it (newNATSStart). A server
+// refuses a new nkey until it reloads a configuration that names it, and a hub's servers reload
+// only once the kubelet has refreshed each one's mounted configuration. On 2026-11-22 the last of
+// a hub's servers reloaded a session listener's new nkey 64 s after its configuration changed and
+// 71.4 s after the listener's Deployment was created, and the listener, which then exited at the
+// first refusal, exited three times meanwhile. 180 s holds that reading two and a half times over,
+// and an estimate of a kubelet refresh of up to 90 s per server, through one Service address, with
+// about 70 s to spare. It is a chosen tolerance, not a proved bound. While the start waits, /livez
+// answers 204 and /healthz 503 (registerProbeRoutes), so a Deployment's probes must not restart the
+// listener inside it: one whose startup and liveness probes read /livez restarts none.
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
@@ -41,10 +40,12 @@ const listenerCredentialWait = 180 * time.Second
 // from began, the first connect's first try (options), and refusal the last refusal of the
 // credential a connect is waiting out: nil before the first refusal and from the moment that
 // connect gets in (admitted), whatever the step it belongs to does after. clock is the clock the
-// start counts its bound by, and extra the options each of its connects takes after its wait:
+// start counts its bound by, and on which an edge listener's read of the stream arms its deadline
+// (edgeStreamPresent), and extra the options each of its connects takes after its wait:
 // clock.Real and none in main's start (newNATSStart). A test of the start gives it a
 // clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
-// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for.
+// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
+// the read's deadline.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once

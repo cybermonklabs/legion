@@ -5,13 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each fixture is read with the machine id in place of every placeholder: the listener's durable,
-// queue and lease key name the machine, and nothing names the placeholder.
 func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 	t.Parallel()
 	for name, grant := range map[string]Grant{"listener": ListenerGrant(t, "box-a"), "host": HostGrant(t, "box-a")} {
@@ -81,20 +80,16 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	if err := user.Flush(); err != nil {
 		t.Fatalf("flush the user: %v", err)
 	}
-	select {
-	case err := <-errs:
-		if !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), `Publish to "refused.one"`) {
-			t.Fatalf("the server's answer to the refused publish: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the server did not refuse the publish outside the grant")
+	err = testwait.Receive(t, "the server to refuse the publish outside the grant", errs)
+	if !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), `Publish to "refused.one"`) {
+		t.Fatalf("the server's answer to the refused publish: %v", err)
 	}
 	if err := admin.Publish("refused.admin", nil); err != nil {
 		t.Fatalf("the admin's publish: %v", err)
 	}
 	var got []string
 	for range 2 {
-		msg, err := watch.NextMsg(5 * time.Second)
+		msg, err := watch.NextMsgWithContext(testwait.Context(t))
 		if err != nil {
 			t.Fatalf("the admin received %q, then: %v", got, err)
 		}

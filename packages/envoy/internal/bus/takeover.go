@@ -296,10 +296,10 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 }
 
 // TakeoverRecords reads every takeover record the stream holds for role, or for every role when
-// role is empty, sorted by subject: one STREAM.INFO with the lane as its filter, as KeptRoleLanes
-// reads the kept lanes, and one read of the newest message on each subject it names, except a
-// subject whose finished record this client holds (finishedTakeovers). A record no read can decode
-// is left out, since no pass can act on it. Its errors are the stream's own, named with the lane.
+// role is empty, sorted by subject: one STREAM.INFO with the lane as its filter, and one read of
+// the newest message on each subject it names, except a subject whose finished record this client
+// holds (finishedTakeovers). A record no read can decode is left out, since no pass can act on it.
+// Its errors are the stream's own, named with the lane.
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // each stored-message read waits under its own (requestConfirmed): nats.go fails no request whose
 // connection drops, so a read whose answer was lost with its connection fails at the reconnect
@@ -423,9 +423,8 @@ func (f *finishedTakeovers) keepListed(listed map[string]uint64) {
 	}
 }
 
-// ProbeConsumerCalls is SessionConsumers.ProbeConsumerCalls on this client's connection: whether its
-// NATS user may make the session consumers' calls, which a takeover pass's read of the previous
-// holder's floor is one of (SessionReadFloor).
+// ProbeConsumerCalls checks the session consumer grant with a bounded consumer list on this
+// client's connection (SessionConsumers.ProbeConsumerCalls).
 func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 	return sessionConsumersOn(c, 0, nil).ProbeConsumerCalls(ctx)
 }

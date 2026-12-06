@@ -1,0 +1,5 @@
+kind: Added
+body: '`dispatch issue-update --clear-parent` takes an issue out from under its parent: it sends `parent: null` and reports `parent cleared`, and the command refuses it beside `--parent`.'
+time: 2026-11-29T15:52:42Z
+custom:
+    Issue: pr6295

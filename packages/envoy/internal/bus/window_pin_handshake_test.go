@@ -168,9 +168,9 @@ func heardReconnects(client *Client) <-chan struct{} {
 // goroutine runs the client's onDisconnect and queueReconnect, and onDisconnect waits for the
 // client's lock, which a caller may hold while nats.go's lock keeps it waiting: Drain holds it
 // while it reads the connection's reconnect count. So a check that waited for the client to hear of
-// an event let the old window send on the reconnected connection in that gap, and a check that
-// took any client event since the pin for a loss refused the new window's good connection once the
-// client heard.
+// an event would let the old window send on the reconnected connection in that gap, and a check that
+// took any client event since the pin for a loss would refuse the new window's good connection once
+// the client heard.
 //
 // The row holds both gaps open. It holds the client's lock through the drop and the reconnect, as
 // that caller would, so the client has heard of neither; then a disconnect hook, which runs on
@@ -251,9 +251,6 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	}
 }
 
-// Serial: its negative control reads nats.go's status within 100 ms of the wall clock on every
-// send, which parallel load pushed past (#5217).
-//
 // A window does not take a connection that stays connected for a lost one while a write holds
 // nats.go's connection lock: a slow socket holds it for as long as the write takes, and nothing
 // about the connection has changed. A send and a Probe of a window pinned before the write answer
@@ -267,6 +264,8 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
 // dropped.
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
+	// Not parallel: its negative control reads nats.go's status within 100 ms of the wall clock on
+	// every send, which parallel load pushed past (#5217).
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
 	w := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, w, "control: the window's first send to pin the connection before the held write"); err != nil {

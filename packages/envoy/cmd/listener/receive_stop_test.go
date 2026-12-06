@@ -22,8 +22,8 @@ import (
 // released and unsettled, keeping its subscription until the standby receives: the standby takes
 // the lease at its next poll, settles, and delivers the stopped pod's messages in the order they
 // were published once the hand-back delay has run, with no ack wait.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-handover"
 	inHand := make(chan context.Context, 1)
@@ -124,8 +124,8 @@ func (rig *receiverRig) logRecord(t *testing.T, msg string, within time.Duration
 // messages to come back one ack wait later, behind newer ones; a plain drain of the subscription
 // loses one now and then to nats-server, which drops a message whose first delivery is still in its
 // send queue when the deliver subject's last subscriber goes.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopOverASlowLinkHandsBackWhatWasOnTheWire(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-slow-link"
 	relay := startListenerRelay(t, uri)
@@ -182,8 +182,8 @@ func TestAGracefulStopOverASlowLinkHandsBackWhatWasOnTheWire(t *testing.T) {
 // A graceful stop keeps the stopping pod's subscription until the standby's lease record says it
 // receives, so the durable is push-bound at every instant of the hand-over, and ends its linger as
 // soon as the record says so, well before its cap.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-linger"
 	activeHandle, _ := recordingHandler()
@@ -259,8 +259,8 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 // handback.<durable>.<the released revision> in the listener state bucket, naming the pod that
 // wrote it, and it is written after the drain - after the standby is receiving - so the standby
 // reads it inside its settle hold rather than at its subscribe.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-marked-stop"
 	handle, _ := recordingHandler()
@@ -306,8 +306,8 @@ func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
 // nobody once the term stops, so it comes back at its ack wait, long after the successor's 3 s
 // hold would have ended. The successor holds for the ack wait's cap instead, which is what the
 // unwritten mark tells it, and the stop's own line says why it wrote none.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-stuck-handler"
 	// The handler answers neither its delivery's cancel nor the stop: it holds the message past
@@ -362,8 +362,8 @@ func TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack(t *testing.T) {
 // unreceived. The last two reach their gate only with a successor receiving, which is what ends
 // the linger the mark's first gate reads. In each case the pod that takes the record next must
 // settle for an ack wait, and an unwritten mark is what tells it so.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
 		name, machineID string
 		lingerEnd       lingerEnd
@@ -442,8 +442,8 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 // A graceful stop with no other pod to take the lease keeps its subscription for two standby polls
 // after its release, then, the record still its own, drains it and returns, leaving the record
 // released and unsettled, so whichever pod takes it next settles.
-// It must not run in parallel: the stop must end within 1 s past its lingerUntaken wait.
 func TestAGracefulStopWithNoOtherPodEndsItsLingerUntaken(t *testing.T) {
+	// Not parallel: the stop must end within 1 s past its lingerUntaken wait.
 	uri := testnats.URL(t)
 	const machineID = "box-alone"
 	handle, _ := recordingHandler()
@@ -478,8 +478,8 @@ func TestAGracefulStopWithNoOtherPodEndsItsLingerUntaken(t *testing.T) {
 // A graceful stop whose released lease another pod takes but never receives on keeps its
 // subscription to the linger cap, lingerMax after it handed its messages back, then drains it and
 // returns.
-// It must not run in parallel: the stop must end within 1 s past its 3 s linger cap (lingerMax).
 func TestAGracefulStopLingersToItsCapForATakerThatNeverReceives(t *testing.T) {
+	// Not parallel: the stop must end within 1 s past its 3 s linger cap (lingerMax).
 	uri := testnats.URL(t)
 	const machineID = "box-mute-taker"
 	handle, _ := recordingHandler()
@@ -537,8 +537,8 @@ func TestAStoppingPodsLingerHoldsItsFloorThoughItsCapHasRun(t *testing.T) {
 // this machine's and comes back only at its ack wait, so the successor's unmarked 7 s hold is
 // what keeps that message in its held batch, delivered in stream order before the newer one
 // published after it subscribed.
-// It must not run in parallel: pod-b's take must land in the 200 ms before pod-a's linger ends.
 func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *testing.T) {
+	// Not parallel: pod-b's take must land in the 200 ms before pod-a's linger ends.
 	uri := testnats.URL(t)
 	const machineID = "box-late-subscriber"
 	// A flush and a release that both ran to their bounds leave the linger's deadline in the
@@ -630,8 +630,8 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 // pushed meanwhile, which went to no subscriber of this machine's, is waited out. A resubscribe
 // that lands later records the term receiving, which clears no debt, so the record this term
 // releases tells the pod after it to wait an ack wait out too.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-unflushed-sub"
 	relay := startListenerRelay(t, uri)

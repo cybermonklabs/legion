@@ -61,14 +61,14 @@ OUT = HERE.parents[2] / "public" / "media" / "broker" / "walkthrough.mp4"
 W, H, FPS = 1280, 720, 30
 BACKGROUND = "0x272822"  # agg's monokai background, so a terminal's padding is invisible
 AGG = ["agg", "--font-size", "30", "--theme", "monokai", "--idle-time-limit", "3600", "--last-frame-duration", "0"]
-CAPTURE_TOLERANCE = 0.05  # how far a browser recording may fall outside its wall-clock bounds
+CAPTURE_TOLERANCE = 0.05
 CAST_SLACK = 3.0  # how much shorter a cast may be than its section, which ends at the detach that
 # ends the cast: the recorder's start alone, which a loaded machine stretches to a second and a
 # half.
 # How far before a cast's farewell its `end` mark falls: a clip that ends at the farewell can show
 # its cleared screen on its last frame or two (0.067 s).
 FAREWELL_GUARD = 0.2
-DEAD_AIR = 2.0  # seconds of silence over a frozen frame the video may not hold
+DEAD_AIR = 2.0
 # Silence is below SILENCE_DB; a sound shorter than BLIP (a breath, a click) does not end a silence.
 SILENCE_DB, BLIP = -45, 0.3
 # Every docs video's narration loudness, as docs/site/media/walkthrough.ts sets it
@@ -89,7 +89,6 @@ def duration(path: Path) -> float:
 
 
 def video_start(path: Path) -> float:
-    """When the file's first frame shows, in its own seconds."""
     return float(run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", str(path)).strip())
 
 
@@ -104,7 +103,6 @@ def cast_duration(path: Path) -> float:
 
 
 def source_duration(path: Path) -> float:
-    """A footage file's length: a cast's last event time, a recording's container duration."""
     return cast_duration(path) if path.suffix == ".cast" else duration(path)
 
 
@@ -127,8 +125,6 @@ def seconds(source: str, at: At) -> float:
 
 
 class Resolved:
-    """A clip with its marks resolved: its window in source seconds, and each narration part's
-    offset from the clip's start."""
 
     def __init__(self, clip: Clip):
         self.clip = clip
@@ -141,14 +137,11 @@ class Resolved:
         return self.end - self.start
 
     def captions(self) -> list[tuple[float, float, str]]:
-        """Each narration part's caption, in the clip's own seconds: the part's text in
-        narration.json, from the part's start until the next part starts or the clip ends."""
         ends = [offset for _, offset in self.narration[1:]] + [self.span]
         return [(offset, end, TEXT[part]) for (part, offset), end in zip(self.narration, ends)]
 
 
 def normalized(source: str) -> Path:
-    """The source as a 1280x720, 30 fps, silent H.264 file, rendered once into build/."""
     src = RAW / source
     out = BUILD / f"{Path(source).stem}.norm.mp4"
     if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
@@ -246,8 +239,6 @@ def render(r: Resolved, index: int) -> Path:
 
 
 def intervals(log: str, kind: str, total: float) -> list[tuple[float, float]]:
-    """The (start, end) spans ffmpeg's silencedetect or freezedetect logged, `kind` being
-    `silence` or `freeze`; a span still open at the end runs to `total`."""
     starts = [float(s) for s in re.findall(rf"{kind}_start: ([0-9.]+)", log)]
     ends = [float(e) for e in re.findall(rf"{kind}_end: ([0-9.]+)", log)]
     return list(zip(starts, ends + [total] * (len(starts) - len(ends))))
@@ -296,7 +287,6 @@ def vtt_time(seconds: float) -> str:
 
 
 def vtt(resolved: list[Resolved], starts: list[float]) -> str:
-    """WebVTT of every clip's captions, each clip's moved to where it starts in the video."""
     lines = ["WEBVTT", ""]
     for r, start in zip(resolved, starts):
         for begin, end, text in r.captions():

@@ -42,11 +42,12 @@ type stored struct {
 
 // New makes a cache with the given TTL and starts the background sweep that drops expired entries.
 func New(ttl time.Duration) *Cache {
-	return newCache(ttl, time.Now)
+	return NewWithClock(ttl, time.Now)
 }
 
-// newCache is New on the clock clock, which this package's tests set.
-func newCache(ttl time.Duration, clock func() time.Time) *Cache {
+// NewWithClock is New on the clock clock, which this package's tests and a route's test that holds
+// the clock across the TTL set.
+func NewWithClock(ttl time.Duration, clock func() time.Time) *Cache {
 	c := &Cache{
 		entries:  make(map[Key]entry),
 		forwards: make(map[string]stored),

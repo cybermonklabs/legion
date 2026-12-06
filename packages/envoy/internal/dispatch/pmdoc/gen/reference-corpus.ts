@@ -2,6 +2,7 @@
 // differential (differential.sh).
 //
 //   bun reference-corpus.ts <out.jsonl> [count]
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 8000) distinct short documents as {"id", "md"} lines, each a text built
 // from a character before it, a backslash escape or character reference, a piece of text, a second
@@ -13,10 +14,13 @@
 // label at its reference and its definition, in a table cell, or before a line ending. The same
 // arguments write the same file.
 import { writeFileSync } from "node:fs";
+import { parseScriptArgs } from "./args.ts";
 
-const [output, countArgument] = process.argv.slice(2);
+const usage = "usage: bun reference-corpus.ts <out.jsonl> [count]";
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
+const [output, countArgument] = positionals;
 if (!output) {
-  console.error("usage: bun reference-corpus.ts <out.jsonl> [count]");
+  console.error(usage);
   process.exit(2);
 }
 const count = Number(countArgument ?? 8000);

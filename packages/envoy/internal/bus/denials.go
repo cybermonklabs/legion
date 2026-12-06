@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
@@ -20,6 +22,22 @@ import (
 // double quote or a backslash reaches the text escaped, and is recorded under the name the
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
+
+// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
+// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
+// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
+// subject does not unquote is none.
+func RefusedPublishSubject(err error) (string, bool) {
+	match := publishRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return "", false
+	}
+	subject, unquoteErr := strconv.Unquote(match[1])
+	if unquoteErr != nil {
+		return "", false
+	}
+	return subject, true
+}
 
 // publishDenialRetention is how long a recorded violation can still be read (deniedPublish). It
 // outlasts, with room to spare, every wait a publish of this package makes for the answer a denied
@@ -63,12 +81,8 @@ type publishViolation struct {
 // oldest of the subject's own, so a connection refused publishes to ever new subjects, or ever
 // more of one subject, cannot grow the record without bound.
 func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
-	match := publishRefusal.FindStringSubmatch(violation.Error())
-	if match == nil {
-		return false
-	}
-	subject, err := strconv.Unquote(match[1])
-	if err != nil {
+	subject, ok := RefusedPublishSubject(violation)
+	if !ok {
 		return false
 	}
 	at := time.Now()
@@ -242,16 +256,24 @@ func deniedPublishError(subject string, violation error) error {
 // and its create inside itself, so that call has no publish of its own to take an error off and
 // nothing but the connection to name the client by. clientOwning is the read.
 //
-// It holds the clients rather than mapping each connection to its client, so that it is keyed on
-// the Conn a client holds now: a client replaces its connection, in the constructor's install and
-// again for each one ensureConnWithContext dials after a close, and a map written at every such
-// event would both need writing there and hold connections nobody uses until the next one. A
-// client's Conn is read under that client's own lock instead (Connection), so a lookup sees the
-// connection a client had or the one it has and never a half-installed one.
+// It holds the clients, not their connections. A client replaces its connection, in the
+// constructor's install and again for each one ensureConnWithContext dials after a close, and each
+// client keeps its own copy of the connection it holds (Client.severable, which Sever reads too),
+// written in the same step as Conn, under the client's own lock. The lookup reads those copies, so
+// nothing else needs writing at a replacement: the registry changes only when a client is built,
+// closed or drained.
 //
-// Nothing takes liveClientsMu while holding a client's own lock, which is what lets clientOwning
-// read Connection under it: registerClient runs in install once c.mu is released, and
-// forgetClient in Close and Drain outside their own hold of it.
+// The lookup reads the copy rather than Conn, so it sees the connection a client had or the one it
+// has, never a half-installed one, and takes no client's lock (c.mu). A client can hold that lock
+// while it waits for nats.go's connection lock: Close closes Conn under it, and the reconnect
+// callback (onReconnect) reads the connection's reconnect count under it. A lookup that read Conn
+// under the client's lock (Connection) would wait there for nats.go while it holds liveClientsMu,
+// and every other lookup, of any connection, would wait behind it, the first window pin of each new
+// connection among them (lifeOf looks its clock up, clockOwning).
+//
+// Nothing takes liveClientsMu while holding a client's own lock, and nothing waits for nats.go
+// while holding liveClientsMu: registerClient runs in install once c.mu is released, forgetClient
+// in Close and Drain outside their own hold of it, and clientOwning reads only the copies under it.
 var (
 	liveClientsMu sync.Mutex
 	liveClients   = map[*Client]struct{}{}
@@ -275,7 +297,11 @@ func forgetClient(c *Client) {
 
 // clientOwning is the live client whose connection is conn, and nil when no client owns it: a
 // connection a caller opened for itself, which every testnats.Connect in a test is, finds none
-// and reads no record.
+// and reads no record. It reads each live client's copy of its connection (Client.severable),
+// which the client writes in the same step as Conn, so the connection a client dialled in place of
+// a closed one is found with nothing else written; a client whose copy is nil owns no connection.
+// It takes no client's lock, so a client that holds its lock while it waits for nats.go's
+// connection lock delays no lookup.
 func clientOwning(conn *nats.Conn) *Client {
 	if conn == nil {
 		return nil
@@ -283,7 +309,7 @@ func clientOwning(conn *nats.Conn) *Client {
 	liveClientsMu.Lock()
 	defer liveClientsMu.Unlock()
 	for client := range liveClients {
-		if client.Connection() == conn {
+		if owned := client.severable.Load(); owned != nil && owned.conn == conn {
 			return client
 		}
 	}
@@ -294,10 +320,14 @@ func clientOwning(conn *nats.Conn) *Client {
 // writes where slog.Default() points at each line, when no client owns it: where a function given
 // a connection and no client, such as EnsureKeyValue, writes its lines.
 func loggerOwning(conn *nats.Conn) *slog.Logger {
-	if owner := clientOwning(conn); owner != nil {
-		return owner.log()
-	}
-	return followsDefault
+	return clientOwning(conn).log()
+}
+
+// clockOwning is the clock of the client that owns conn (WithClock), and clock.Real when no client
+// owns it: what a function given a connection and no client, such as EnsureKeyValue, or a
+// connection's life check (lifeOf), arms that client's timers on.
+func clockOwning(conn *nats.Conn) clock.Clock {
+	return clientOwning(conn).ownClock()
 }
 
 // refusedBy is send's answer, or the server's refusal of one of subjects, the subjects send

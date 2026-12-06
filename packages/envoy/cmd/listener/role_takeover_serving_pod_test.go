@@ -158,7 +158,9 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 		defer release()
 		ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
 		defer cancel()
-		handOverSweptLane(ctx, sweep, servingRole, records)
+		// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the role
+		// by its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no copy on.
+		handOverSweptLane(ctx, sweep, servingRole, records, false)
 	}()
 	passes.Wait()
 	select {
@@ -176,8 +178,8 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 // stores no copy after that, and its record stands as its last write left it. The holder's sweep
 // then goes on from there, and the new holder receives each message exactly once. The window here is
 // the claimHandoverWindow seam's, 2 s, where the deployed one is roleKeepHandoverWindow.
-// It must not run in parallel: the pass's first copy must land inside its 2 s handover window.
 func TestAClaimRoutePassCutByItsHandoverWindowLeavesTheRestToTheHoldersSweep(t *testing.T) {
+	// Not parallel: the pass's first copy must land inside its 2 s handover window.
 	rig := newCopiesRig(t)
 	const window = 2 * time.Second
 	var claimPass atomic.Bool

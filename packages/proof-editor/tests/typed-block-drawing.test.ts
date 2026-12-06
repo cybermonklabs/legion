@@ -3,10 +3,11 @@
  * breaks its ProseMirror content rule as its literal lines, where Milkdown used to drop it
  * silently with all its text (`createNodeInParserFail`), and keeps the parser's directive
  * refusals (INFRA-565). The live editor draws such a block the same way, and decides typed
- * blocks as the read-only mode does (`liveTypedBlocksRemarkPlugin`): a container directive the
- * block schema refuses is drawn as its lines too, and a paragraph line that opens like a
- * directive stays the text it is, where a refusal thrown from a paste let the browser insert the
- * plain text itself, its lines joined (sjawhar/legion#2433).
+ * blocks as the read-only mode does (`remarkLiveTypedBlocks`, the `'live'` mode of the parse
+ * list's typed-block step in `src/remark-plugins.ts`): a container directive the block schema
+ * refuses is drawn as its lines too, and a paragraph line that opens like a directive stays the
+ * text it is, where a refusal thrown from a paste let the browser insert the plain text itself,
+ * its lines joined (sjawhar/legion#2433).
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -18,12 +19,9 @@ import { pastePlainText, withHTMLElementGlobal } from "./paste";
 
 /** An ask holding a heading, which its `paragraph+ bullet_list?` rule refuses. */
 const HEADING_ASK = ":::ask{#a1}\n# Heading words\n:::\n";
-/** An ask whose paragraph comes after its list, which its rule refuses too. */
 const LIST_THEN_PARAGRAPH_ASK = "Lead\n\n:::ask{#a1}\nQ?\n\n- a\n\nAfter list\n:::\n";
-/** An ask whose heading sits inside a block-level mark span. */
 const MARK_SPAN_HEADING_ASK =
   ':::ask{#a1}\n<span data-dispatch="ask" data-id="x">\n\n# Heading words\n\n</span>\n:::\n';
-/** A valid ask whose question sits inside a block-level mark span. */
 const MARK_SPAN_VALID_ASK =
   ':::ask{#a1}\n<span data-dispatch="ask" data-id="x">\n\nQ?\n\n</span>\n:::\n';
 
@@ -32,7 +30,6 @@ async function defaultParse(markdown: string): Promise<ProseMirrorNode> {
   return proof.parseMarkdown(markdown);
 }
 
-/** The names of every node type in `doc`, at any depth. */
 function nodeTypes(doc: ProseMirrorNode): string[] {
   const types: string[] = [];
   doc.descendants((node) => {
@@ -58,7 +55,6 @@ function withoutMintedIds(doc: ProseMirrorNode): NodeJson {
   return strip(doc.toJSON() as NodeJson);
 }
 
-/** Runs `run` with `console.error` stubbed, and asserts Milkdown logged no parser failure. */
 async function withoutParserErrors(run: () => void | Promise<void>): Promise<void> {
   const consoleError = spyOn(console, "error").mockImplementation(() => {});
   try {
@@ -69,7 +65,6 @@ async function withoutParserErrors(run: () => void | Promise<void>): Promise<voi
   }
 }
 
-/** Asserts `doc` holds an `ask` whose only block is `Q?`, under the `dispatchAsk` mark. */
 function expectMarkSpanAsk(doc: ProseMirrorNode): void {
   let ask: ProseMirrorNode | undefined;
   doc.descendants((node) => {
@@ -229,7 +224,6 @@ test("the live editor decides typed blocks after the mark plugins have run", asy
   );
 });
 
-/** An unknown typed block's source, as a reader copies it from another document. */
 const NOTE_DIRECTIVE = ":::note\nhello world\n:::\n";
 
 test("the live editor draws a pasted unknown typed block as its lines", async () => {

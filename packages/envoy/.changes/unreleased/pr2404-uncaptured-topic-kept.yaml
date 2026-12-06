@@ -11,6 +11,8 @@ body: |-
     <session> on it; follow a notifications.team.<name> topic instead`. The Go function that builds
     the text is now `listenerwire.UncapturedTopicWarning`, in the listener's wire package, generated
     from `uncapturedTopicWarning` in `@legion/contracts`. It was `contracts.UncapturedTopicRefusal`.
+    A released session's stopped interest row keeps such a topic too, so a message stored on it
+    once a subject captures it raises the session's `followed_topic` wake.
 
     The clients (`@legion/envoy-client`, pi-envoy and claude-envoy) no longer refuse a topic that
     no stream subject captures. They send every followed topic, except a topic that reaches a

@@ -2,12 +2,12 @@ kind: Fixed
 body: |-
     During a roll from one listener build to the next, a message could be lost for good. When the
     newer build adds a stream subject, its pod puts that subject on the notification stream as it
-    starts. But the older pod, still the machine's active pod, reads the stream's subjects only
-    when it connects and once a minute after. Until that read, the older pod judged a topic under
-    the new subject as one that no stream captures. It left the topic out of the consumer filter of
-    a session whose relay it ran, and out of a registration made through it, with a warning. A
-    message on that topic published in that window was then never delivered to the session, and
-    the older pod's later read did not bring it back.
+    starts. But the older pod, which still holds the machine's durable, reads the stream's
+    subjects only when it connects and once a minute after. Until that read, the older pod
+    judged a topic under the new subject as one that no stream captures. It left the topic out of
+    the consumer filter of a session whose relay it ran, and out of a registration made through
+    it, with a warning. A message on that topic published in that window was then never delivered
+    to the session, and the older pod's later read did not bring it back.
 
     The listener now keeps a followed topic under the new subject in the session's interest record
     and in its consumer's filter. It does so whatever subjects it last read from the stream. A role
