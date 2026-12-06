@@ -244,9 +244,7 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div

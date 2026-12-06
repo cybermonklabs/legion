@@ -1,3 +1,4 @@
+/** @stack real snooze write; server refusal; server refusals */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";

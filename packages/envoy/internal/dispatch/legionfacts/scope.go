@@ -195,22 +195,7 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 		}
 	}
 	roll := len(stamped) > 1
-	rows, err := q.Query(ctx, `
-		select project.key,
-		       mark.project_key is null,
-		       mark.computed_build is not distinct from $1,
-		       coalesce(mark.computed_at < $2, false),
-		       coalesce(mark.computed_rows > 0, false)
-		           and not exists (select 1 from issue_facts where project_key = project.key),
-		       coalesce(mark.computed_build, ''),
-		       coalesce(mark.computed_at <= $3, false),
-		       coalesce(mark.computed_at <= $4, false)
-		from projects project
-		left join issue_facts_computed mark on mark.project_key = project.key
-		where exists (select 1 from legion_settings where project = project.key)
-		   or exists (select 1 from legion_observations where project = project.key)
-		   or exists (select 1 from issue_facts where project_key = project.key)
-	`, self.build, self.started, now.Add(-registryLag()), rollAt)
+	rows, err := q.Query(ctx, legionProjectsQuery, self.build, self.started, now.Add(-registryLag()), rollAt)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("read the projects Legion works: %w", err)
 	}
@@ -245,6 +230,54 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 	}
 	return projects, rollAt, nil
 }
+
+// legionProjectsQuery is legionProjects' read: every project that holds a Legion daemon setting,
+// a recorded observation or a stored fact row, with the fields of its issue_facts_computed record
+// that legionProjects judges its standing by ($1: this process's build; $2: when this process
+// started; $3: now less registryLag; $4: the roll row's moment).
+//
+// Each of the three membership probes is a scalar subquery inside a lateral rather than
+// an `or`-joined `exists`. Postgres keeps each `exists` under `or` as a subplan and prices it
+// (and any unordered `limit 1` subquery any matching row can satisfy) for the first row it expects,
+// from the share of rows the predicate keeps (one over the column's distinct values). A
+// sequential scan then looks cheap enough to meet a row within a handful of rows, so the planner
+// picks it; for a project holding no row that scan reads the whole table. Ordering by the next
+// column of an index that leads with the project column removes that shortcut, because a
+// sequential scan would have to read and sort every matching row to answer the probe, leaving the
+// index range as the only cheap plan. The `order by` column is there solely for that plan choice
+// and never affects the boolean answer. Each probe is a scalar subquery rather than `exists`
+// because Postgres's simplify_EXISTS_query strips `order by` and `limit` inside `exists`.
+// Only the `legion_observations` and `issue_facts` probes are ordered: the `legion_settings` probe
+// has no order and needs none, because `project` is that table's primary key, so it answers at
+// most one row through it.
+//
+// `offset 0` keeps the planner from pulling the lateral subquery up into the outer query, which
+// would copy `held.stored` into both the select list (`held.stored is null`) and the `where`
+// clause and run the `issue_facts` probe twice per project. With the lateral kept intact, each
+// probe reads one index range of one project: `legion_settings` through its primary key,
+// `legion_observations` through `legion_observations_project_observed_at`, and `issue_facts`
+// through its primary key.
+//
+// An unordered `lateral (... limit 1)` probe gets the same sequential scan, for the same
+// fast-start costing reason. TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex holds the
+// plan.
+const legionProjectsQuery = `
+select project.key,
+       mark.project_key is null,
+       mark.computed_build is not distinct from $1,
+       coalesce(mark.computed_at < $2, false),
+       coalesce(mark.computed_rows > 0, false) and held.stored is null,
+       coalesce(mark.computed_build, ''),
+       coalesce(mark.computed_at <= $3, false),
+       coalesce(mark.computed_at <= $4, false)
+from projects project
+left join issue_facts_computed mark on mark.project_key = project.key
+cross join lateral (
+  select (select true from legion_settings s where s.project = project.key) as daemon,
+         (select true from legion_observations o where o.project = project.key order by o.observed_at limit 1) as observed,
+         (select true from issue_facts f where f.project_key = project.key order by f.issue_key limit 1) as stored
+  offset 0) held
+where held.daemon or held.observed or held.stored`
 
 // releaseCommit is the build a stamped release runs under: the commit the image build stamped
 // into the binary, 40 hex characters (packages/envoy/docker/Dockerfile), which the registry of
