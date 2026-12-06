@@ -1630,6 +1630,35 @@ type Deps struct {
 	// second held wake or a second pod hold. nil writes the claim through the plain write and
 	// records nothing of a pause.
 	PauseStopped func(ctx context.Context, c Claim, stop PauseStop) error
+	// ReleaseWithoutWorkReady reports whether the daemon's prerequisites for releasing a claim
+	// with no work whose process ended through no fault of its own hold now: the idle release is
+	// enabled on Kubernetes over an issue-pod runtime, and the Envoy listener's wake capability
+	// and freshness checks pass (internal/daemon's workflowRuntime.listenerLiveness). When ok is
+	// false, reason names which prerequisite failed. nil means the idle release is not running
+	// ("idle_release_off"), so claims are relaunched as before.
+	ReleaseWithoutWorkReady func(ctx context.Context) (ok bool, reason string)
+	// ClaimMessageMark reads the message mark (claims.message_mark_at) the store holds for token
+	// now, so a decision about to release a claim with no work sees a mark a concurrent listener
+	// report committed before the release write ran. nil reads nothing beyond the machine's
+	// in-memory Claim.MessageMarkAt.
+	ClaimMessageMark func(ctx context.Context, token claim.Token) (time.Time, error)
+	// ReleaseWithoutWorkTx writes a claim released without work in one transaction with the
+	// close of any stale open resume of its role and the arm of an open phase worker's or
+	// accepting owner's backstop, and returns any standing message mark found on the claim row
+	// under that transaction's lock so a concurrent listener report that committed just before
+	// the release write still wakes the claim. A call the store does not take is owed whole: every
+	// claim write of the claim while it stays released is this call again (owedClaimWrite.release,
+	// putOwed), retried at the probe interval until it lands or something replaces the release
+	// (armWindowEnd, supersedeRelease), and a mark any landing call finds owes the claim its wake
+	// (Machine.releaseWakeDue). nil falls back to the plain claim write.
+	ReleaseWithoutWorkTx func(ctx context.Context, c Claim) (markedAt time.Time, err error)
+	// MayWakeReleasedMessage answers whether a MessageMarked event reaching a released claim may
+	// wake it in process now. The daemon returns false while an idle-release mark stands on the
+	// issue, when the issue is out of the workflow or lingering without a retro hold, or when an
+	// outbox start row is already queued to bring the role back; otherwise it cancels the role's
+	// open backstop and returns true. nil allows waking any released claim whose mark stands. An
+	// error leaves the wake owed, tried again at the probe interval (wakeOwedRelease).
+	MayWakeReleasedMessage func(ctx context.Context, c Claim) (bool, error)
 	// WakeLetOut is told the moment a launch of the claim token (of issue's role) stops waiting
 	// for the wake pacing (decision 14). That is its let-out, told at the let-out and never at the
 	// join: the pacer's let-out of the launch's place at its turn (wakeNow), a place the pacer
@@ -1880,6 +1909,19 @@ type Machine struct {
 	// failed write left unchanged — which is the same claim a crash between a decision and its
 	// write has always left behind.
 	owedWrite *owedClaimWrite
+	// releaseWakeDue is when the wake a released claim owes its standing message mark is next
+	// tried, the zero time for none (wakeOwedRelease). A mark a release's own transaction found
+	// under the claim row's lock is owed its wake at once (putRelease): that transaction armed no
+	// backstop over it, and a listener's report that found the row not yet released queued no
+	// start, so the mark is the message's only record. A wake the store failed is owed again at
+	// the probe interval, and a MessageMarked reaching a released claim owes one where none is owed
+	// (messageMarked). The head of every decision tries it once due, and the end of every decision
+	// arms TimerWindowEnd for it (armWindowEnd), since nothing else follows a release. Anything
+	// that replaces the release ends it (supersedeRelease). It is memory only, as owedWrite is: the
+	// next boot wakes every claim restored released with its mark standing (internal/daemon's
+	// wakeMarkedReleasedClaims), and a read of the row after a refused claim write owes the wake
+	// of a row that reads so at the end of the window it opens (reread).
+	releaseWakeDue time.Time
 	// rowState is the state the claim's row holds as far as this machine knows: the state of the
 	// claim it was built from (NewMachine), and then of each claim write that landed — a write of
 	// the claim's row, alone or with a delivery, a retirement, an admission, a release of names and
@@ -2513,7 +2555,7 @@ func (m *Machine) build(c Claim) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite, m.releaseWakeDue = nil, false, "", false, nil, time.Time{}
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.askFirst, m.unansweredAsks = false, 0
@@ -2726,9 +2768,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if m.refusal != nil {
 		return m.refusal.err
 	}
+	// A released claim's owed wake for its standing message mark is tried here once due, right
+	// after the repair, which may have just made the release that owes it (wakeOwedRelease).
+	m.wakeOwedRelease(ctx)
+	if m.refusal != nil {
+		return m.refusal.err
+	}
 	// The end of the window after a refused claim write is decided by the repair above alone, which
 	// made the write a decision in the window left owed, and acted on what that decision held for
-	// its record (TimerWindowEnd, armWindowEnd). Nothing else of a decision is made for it.
+	// its record (TimerWindowEnd, armWindowEnd); so is the retry of an owed release's transaction,
+	// and of a released claim's owed wake, just above. Nothing else of a decision is made for it.
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerWindowEnd {
 		m.windowEnded(timer)
 		return nil
@@ -4120,6 +4169,9 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 	if left, err := m.startLeftWhileParked(ctx, m.pluginRelaunch.waitsUnder(), again); left {
 		return err
 	}
+	// The launch goes ahead, paced or not: it replaces a release of the claim whose transaction or
+	// wake is still owed, for good (supersedeRelease).
+	m.supersedeRelease()
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
 	}, again)
@@ -5439,10 +5491,14 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
 		return nil
 	}
-	relaunching()
 	if outside {
+		if m.decideUnchargedEnd(ctx, "recorded_end_from_outside") == unchargedEndReleased {
+			return m.releaseWithoutWork(ctx)
+		}
+		relaunching()
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}
+	relaunching()
 	return m.relaunchDeath(func() error {
 		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)
 	})
@@ -6017,7 +6073,11 @@ const (
 // the row the machine is built again over still records; a launch's let-go acts on it once the
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
+//
+// Every let-go replaces a release of the claim whose own transaction or message wake is still owed,
+// for good (supersedeRelease): the release that lets go here owes its own afresh, after this.
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	m.supersedeRelease()
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
@@ -6609,10 +6669,11 @@ func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelF
 //
 // A write that lands settles a write the machine owed (settleOwedWrite): it wrote the claim as
 // the machine holds it, which is exactly what the repair would have written, so this write is
-// the repair, whichever decision made it. While a project pause's stop is owed, the write is that
-// stop's transaction instead (putStops, Deps.PauseStopped), so no write of the claim lands
-// without the pause's records. What a decision does outside the machine once its record is
-// written waits for this write's answer (recorded).
+// the repair, whichever decision made it. While a project pause's stop or a release's own
+// transaction is owed, the write is that transaction instead (putOwed: putStops,
+// Deps.PauseStopped; putRelease, Deps.ReleaseWithoutWorkTx), so no write of the claim lands
+// without the pause's records or the release's effects. What a decision does outside the machine
+// once its record is written waits for this write's answer (recorded).
 //
 // While a take-back must be carried (carryTakeBack), the claim is never written alone
 // (carriesPending): the delivery goes in the same transaction (putClaimAndPending), whichever
@@ -6627,8 +6688,8 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return m.putClaimAndPending(ctx)
 	}
 	c := m.stored()
-	if len(m.owedStops()) > 0 {
-		err := m.putStops(ctx, c)
+	if m.owesTransaction() {
+		err := m.putOwed(ctx, c)
 		m.publishAnswered(err)
 		m.recorded(ctx, err)
 		return err
@@ -6729,9 +6790,10 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // retirement, writeCleared's write of what a verdict that found the process running cleared
 // where it changed the pending delivery's marks (reportedProcess), and putClaim and writeCarried
 // while a take-back obliges a claim write to carry the delivery (carriesPending). Each has a
-// pending delivery by the time it calls, which is what this reads. While a pause's stop is owed,
-// the two rows go through that stop's transaction instead (putStops, Deps.PauseStopped), the
-// delivery carried on the claim it is handed.
+// pending delivery by the time it calls, which is what this reads. While a pause's stop or a
+// release's own transaction is owed, the two rows go through that transaction instead (putOwed:
+// putStops, Deps.PauseStopped; putRelease, Deps.ReleaseWithoutWorkTx), the delivery carried on the
+// claim it is handed.
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees
@@ -6741,9 +6803,9 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // refreshStalePlugins).
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
-	if len(m.owedStops()) > 0 {
+	if m.owesTransaction() {
 		c.Pending = &pending
-		err := m.putStops(ctx, c)
+		err := m.putOwed(ctx, c)
 		m.publishAnswered(err)
 		if err == nil {
 			m.wroteCarried()
@@ -6774,13 +6836,16 @@ func (m *Machine) persist(ctx context.Context) error {
 }
 
 // claimWriteMethod is the store call a write of the claim through putClaim makes now, for the
-// lines of its failure: the pause's stop transaction while one is owed (putStops), the claim with
-// its pending delivery while a take-back obliges the write to carry it (carriesPending), and the
-// claim alone otherwise. It is read before the write, which can settle what it reads.
+// lines of its failure: the pause's stop transaction while one is owed (putStops), the release's
+// own transaction while one is owed (owesRelease, putRelease), the claim with its pending delivery
+// while a take-back obliges the write to carry it (carriesPending), and the claim alone otherwise.
+// It is read before the write, which can settle what it reads.
 func (m *Machine) claimWriteMethod() string {
 	switch {
 	case len(m.owedStops()) > 0:
 		return "PauseStopped"
+	case m.owesRelease():
+		return releaseWithoutWorkMethod
 	case m.carriesPending():
 		return "PutClaimAndDelivery"
 	default:
@@ -6789,13 +6854,18 @@ func (m *Machine) claimWriteMethod() string {
 }
 
 // pendingWriteMethod is the store call putClaimAndPending makes now, for the lines of its
-// failure: the pause's stop transaction while one is owed (putStops), and the claim with its
-// pending delivery otherwise. It is read before the write, as claimWriteMethod is.
+// failure: the pause's stop transaction while one is owed (putStops), the release's own
+// transaction while one is owed (owesRelease, putRelease), and the claim with its pending delivery
+// otherwise. It is read before the write, as claimWriteMethod is.
 func (m *Machine) pendingWriteMethod() string {
-	if len(m.owedStops()) > 0 {
+	switch {
+	case len(m.owedStops()) > 0:
 		return "PauseStopped"
+	case m.owesRelease():
+		return releaseWithoutWorkMethod
+	default:
+		return "PutClaimAndDelivery"
 	}
-	return "PutClaimAndDelivery"
 }
 
 // putStep writes the claim's step columns and nothing else (Store.PutClaimStep): what the

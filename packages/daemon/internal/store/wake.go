@@ -152,6 +152,28 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 	return orZero(mark), nil
 }
 
+// ClaimMessageMark reads the message_mark_at column of token's claim row, or the zero time where
+// the claim holds none or does not exist.
+func (s *Store) ClaimMessageMark(ctx context.Context, token claim.Token) (time.Time, error) {
+	return ReadOnly(ctx, s.pool, "read the message mark of "+string(token), func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+		return ClaimMessageMarkTx(ctx, tx, token)
+	})
+}
+
+// ClaimMessageMarkTx reads the message_mark_at column of token's claim row inside tx, or the zero
+// time where the claim holds none or does not exist.
+func ClaimMessageMarkTx(ctx context.Context, tx pgx.Tx, token claim.Token) (time.Time, error) {
+	var mark *time.Time
+	err := tx.QueryRow(ctx, `select message_mark_at from claims where token = $1`, string(token)).Scan(&mark)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the message mark of %s: %w", token, err)
+	}
+	return orZero(mark), nil
+}
+
 // CloseOpenResumes closes every resume of issue no first turn has stamped: what the transaction
 // that marks a release which suspends a role writes, so the role's next wake records a resume of
 // its own rather than meeting the one left open by a pod that has come and gone. A release that

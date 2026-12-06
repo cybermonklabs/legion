@@ -330,6 +330,7 @@ var rebuildFields = map[string]string{
 	"heldSend":               built,
 	"unsaved":                built,
 	"owedWrite":              built,
+	"releaseWakeDue":         built + ", and owed at the window's end for a row read released with its message mark standing (reread)",
 	"rowState":               built,
 	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":            built,

@@ -484,6 +484,18 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
+	if !named.Released() {
+		// Re-read the claim after MarkMessage took the claim row's lock: a concurrent release
+		// without work may have committed StateSuspended / SuspendedByReleased between readNamed
+		// and MarkMessage. If that release committed first, this read sees Released() == true and
+		// wakes the claim in this transaction; if MarkMessage committed first, OnCommit's
+		// MessageMarked event and the release transaction's own mark check wake it instead.
+		if current, ok, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(named.Token)); err != nil {
+			return intake.Result{}, err
+		} else if ok {
+			named = current
+		}
+	}
 	switch {
 	case named.Released():
 		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)

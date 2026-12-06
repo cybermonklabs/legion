@@ -13,9 +13,9 @@ import (
 // the repair runs rather than a copy taken when the write failed (repair), and it names no store
 // method either: which call the repair makes is decided afresh from what the claim holds then,
 // and the method of each failure is in that failure's own log line. What is left is the durable
-// reports those failed decisions never made, the pause stops they never recorded, a retirement
-// whose delete they never made, and what those decisions do outside the machine while the window
-// after a refused write holds their writes back.
+// reports those failed decisions never made, the pause stops they never recorded, a release whose
+// own transaction they never made, a retirement whose delete they never made, and what those
+// decisions do outside the machine while the window after a refused write holds their writes back.
 type owedClaimWrite struct {
 	// reports are the durable reports the failed decisions owed, oldest first, made when the
 	// write they waited on lands — at a repair, or at any claim write of a later decision that
@@ -38,6 +38,24 @@ type owedClaimWrite struct {
 	// transaction lands, so a stop of one pause is never written twice for a later one that
 	// fails.
 	stops []PauseStop
+	// release is whether a release of a claim with no work whose own transaction did not land
+	// (Deps.ReleaseWithoutWorkTx, persistReleaseWithoutWork) is still owed: the claim row written
+	// in one transaction with the close of any stale open resume of its role, the arm of an open
+	// phase worker's or accepting owner's backstop, and the read of a message mark that came while
+	// the release was being made. A plain claim write records none of that, so while the claim
+	// memory holds is still released (owesRelease) every claim write the machine makes is that
+	// transaction (putOwed, after the pause's stops above): the repair, and each write that settles
+	// this mark when it lands — putClaim and putClaimAndPending. A claim write of another kind
+	// that lands while the claim is still released — an admission (revive), a release of names
+	// (ReleaseNames), a retirement (retirePending) — settles the mark's reports and leaves this
+	// (settleOwedWrite), so the next repair makes it. Nothing else follows a release, so the end
+	// of every decision that leaves it owed arms its retry at the probe interval (TimerWindowEnd,
+	// armWindowEnd). Anything that replaces the release ends it for good (supersedeRelease): a
+	// let-go of any kind — another suspension, a stop, a failure, a release, a launch's — and a
+	// launch that goes ahead, paced or not; and a claim another suspension took over owes it no
+	// more either (owesRelease). Its own write is then the plain one, which settles the mark
+	// with this on it.
+	release bool
 	// retire is the id of the delivery a retirement whose write was owed dropped from memory
 	// (retirePending), "" for none. Memory holds the claim retired from that task, so the repair
 	// makes the retirement itself (Store.RetireDelivery, repairRetirement), which deletes the
@@ -156,11 +174,11 @@ func (m *Machine) oweWrite(method string, err error) {
 // over the claim's row (settleRefusal). A nil err is no failure, and is returned nil.
 //
 // It is the rule's form for a write whose failure leaves memory ahead of the row and nothing else
-// to say so: persist, persistStop, a confirmation (confirmCarrying), a provider error's note
-// (providerErrorClears) and a running verdict's write of what it cleared with the delivery whose
-// marks it changed (writeCleared), whose claim and delivery memory both changed first, and a
-// project pause's stop that a retirement writes first (retirePending). A write whose owed failure
-// keeps a mark of its own takes writeFailed instead.
+// to say so: persist, persistStop, persistReleaseWithoutWork, a confirmation (confirmCarrying), a
+// provider error's note (providerErrorClears) and a running verdict's write of what it cleared with
+// the delivery whose marks it changed (writeCleared), whose claim and delivery memory both changed
+// first, and a project pause's stop that a retirement writes first (retirePending). A write whose
+// owed failure keeps a mark of its own takes writeFailed instead.
 func (m *Machine) claimWriteFailed(method string, err error) error {
 	if err != nil && m.sortWriteFailure(method, err) == WriteOwed {
 		m.oweWrite(method, err)
@@ -261,8 +279,14 @@ func (m *Machine) oweDurableState(state ClaimState) {
 // delivery is made whole here, and the settle that follows this call finds nothing unsaved and
 // writes nothing — where two writes would leave the row in between, and the second would have to
 // be owed in its turn. A mark that holds a retirement is made by the retirement itself
-// (repairRetirement), after the pause's stops the mark holds, since those are the transaction
-// every claim write of a stopped claim goes through first.
+// (repairRetirement), after the pause's stops and the release's own transaction the mark holds,
+// since those are the transactions every claim write of a stopped or released claim goes through
+// first (putOwed).
+//
+// A release made here is made whole: its own transaction (putRelease) writes the claim with the
+// close of a stale resume and the arm of a backstop, and a message mark that transaction finds
+// standing is owed its wake at once (Machine.releaseWakeDue), which the head of this same
+// decision tries right after the repair (handle, wakeOwedRelease).
 //
 // It goes through the machine's own write helpers (putClaim, putClaimAndPending), so the write
 // it makes is the write every other decision makes, under the same deadline and normalized the
@@ -283,19 +307,20 @@ func (m *Machine) oweDurableState(state ClaimState) {
 // A failure the rule refuses drops the mark: the store, the server or the driver judged the row
 // memory holds, and would refuse the same write again, so keeping the mark would only buy the same
 // refusal at every decision from here on. The reports the mark held go with it, and the refusal's
-// line carries how many of them there were (droppedReports) and how many of the pause's stops
-// (droppedStops), because that line is the whole record of what was lost: a line naming only the
-// write would leave no trace that anything went with it — the states and the generations those
-// reports carried are gone from the daemon the moment the mark is. Memory does not stay ahead of
-// the row: the refusal stands for the rest of the decision (Machine.refusal), its caller decides
-// nothing more (handle returns the refusal and drops the event, and PublishUpdateAsk publishes
-// nothing and answers a wait), and the decision ends by reading the claim's row and building the
-// machine again over it (settleRefusal), so memory holds what the store holds.
+// line carries how many of them there were (droppedReports), how many of the pause's stops
+// (droppedStops) and whether a release's own transaction (droppedRelease), because that line is
+// the whole record of what was lost: a line naming only the write would leave no trace that
+// anything went with it — the states and the generations those reports carried are gone from the
+// daemon the moment the mark is. Memory does not stay ahead of the row: the refusal stands for the
+// rest of the decision (Machine.refusal), its caller decides nothing more (handle returns the
+// refusal and drops the event, and PublishUpdateAsk publishes nothing and answers a wait), and the
+// decision ends by reading the claim's row and building the machine again over it
+// (settleRefusal), so memory holds what the store holds.
 func (m *Machine) repair(ctx context.Context) {
 	if m.owedWrite == nil {
 		return
 	}
-	if m.owedWrite.retire == "" || len(m.owedWrite.stops) > 0 {
+	if m.owedWrite.retire == "" || m.owesTransaction() {
 		if !m.repairWrite(ctx) {
 			return
 		}
@@ -372,7 +397,8 @@ func (m *Machine) repairFailed(method string, err error) {
 // dropOwedWrite is a repair the store refused: the refusal logged and told once (refusedWrite),
 // with what the dropped mark held on its line, and the mark dropped.
 func (m *Machine) dropOwedWrite(method string, err error) {
-	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
+	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops),
+		"droppedRelease", m.owedWrite.release)
 	m.owedWrite = nil
 }
 
@@ -383,10 +409,13 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 // own claim write, written in the same transaction as the delete, and an admission (revive) and
 // a release of names (ReleaseNames) the claim memory holds — which is exactly what the repair
 // would have written. The row is no longer behind memory, so there is nothing left for a later
-// repair to do, and nothing of the order to get wrong. The one thing a claim write does not make
-// is a retirement the mark holds (owedClaimWrite.retire): the delivery is still in the row, so
+// repair to do, and nothing of the order to get wrong. The two things a claim write does not make
+// are a retirement the mark holds (owedClaimWrite.retire): the delivery is still in the row, so
 // the mark stays for that alone until the retirement lands, and its caller clears it first where
-// it made the retirement.
+// it made the retirement; and a release's own transaction the mark holds while the claim is still
+// released (owedClaimWrite.release, owesRelease): the stale resume and the backstop are not yet
+// written, so the mark stays for that too until the release's transaction lands (putRelease),
+// which clears it first, or something replaces the release (supersedeRelease, owesRelease).
 //
 // That order is why the owed reports are made here rather than left to the next repair. They are
 // made before the landing decision's own report, which follows its own write, so the daemon is
@@ -412,10 +441,10 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 		return
 	}
 	// The reports and the acts are taken before the mark goes, since the mark is what holds them.
-	reports, retire, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.after
+	reports, retire, release, after := m.owedWrite.reports, m.owedWrite.retire, m.owesRelease(), m.owedWrite.after
 	m.owedWrite = nil
-	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire}
+	if retire != "" || release {
+		m.owedWrite = &owedClaimWrite{retire: retire, release: release}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
 	m.act(ctx, after)

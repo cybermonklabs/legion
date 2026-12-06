@@ -2777,6 +2777,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
+	supervision.supervisor.deps.MayWakeReleasedMessage = w.mayWakeReleasedMessage(supervision.supervisor.store)
 	w.attachIdleRelease(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
@@ -2894,6 +2895,9 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
 	// before the start's role (outbox.idleReleases).
 	w.outbox.idleReleases = true
+	supervision.supervisor.deps.ReleaseWithoutWorkReady = w.listenerLiveness
+	supervision.supervisor.deps.ClaimMessageMark = supervision.supervisor.store.ClaimMessageMark
+	supervision.supervisor.deps.ReleaseWithoutWorkTx = w.releaseWithoutWorkTx
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no

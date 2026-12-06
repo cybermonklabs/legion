@@ -3062,7 +3062,24 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	if len(unfinished) > 0 || len(deaths) > 0 {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
+	s.wakeMarkedReleasedClaims(s.claims)
 	return nil
+}
+
+// wakeMarkedReleasedClaims wakes any claim restored at boot as released with a standing Envoy
+// message mark (claims.message_mark_at > last_turn_start): a crash between a concurrent listener
+// report committing the mark and a no-work release waking the claim can leave both standing with
+// no outbox start row. MayWakeReleasedMessage suppresses any claim already owned by an outbox
+// start row, an idle release mark or a closed/lingering issue.
+func (s *supervision) wakeMarkedReleasedClaims(claims []supervise.Claim) {
+	if s.supervisor.deps.MayWakeReleasedMessage == nil {
+		return
+	}
+	for _, c := range claims {
+		if c.Released() && c.MessageMarked() {
+			s.supervisor.post(c.Token, supervise.MessageMarked{Claim: c.Token, At: c.MessageMarkAt})
+		}
+	}
 }
 
 // endPluginRounds takes every claim this boot restored out of the plugin update round an earlier

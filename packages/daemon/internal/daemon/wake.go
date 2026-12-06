@@ -72,21 +72,153 @@ func (w *workflowRuntime) clockNow() time.Time {
 // releases anything. A daemon that has read no report at all, and one whose newest report is
 // older than the window, releases nothing and says which of the two it is.
 func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
+	live, _ := w.listenerLiveness(ctx)
+	return live
+}
+
+// listenerLiveness is listenerLive with the prerequisite reason for the R1 uncharged-end decision
+// log line: "ok" when live, else the specific failure ("idle_release_off",
+// "listener_wake_capability_absent", "listener_freshness_expired", "listener_unread").
+func (w *workflowRuntime) listenerLiveness(ctx context.Context) (bool, string) {
 	if w.idleStore == nil {
-		return false
+		return false, "idle_release_off"
 	}
 	now := w.clockNow()
 	live, at, found, err := w.idleStore.ListenerLive(ctx, w.projectID, now, listenerReadyWindow)
 	switch {
 	case err != nil:
 		w.log.Warn("idle release: could not read the listener's liveness report; releasing nothing", "error", err)
+		return false, "listener_unread"
 	case !found:
 		w.log.Info("idle release: the Envoy listener has not once reported itself ready to this daemon; releasing nothing")
+		return false, "listener_wake_capability_absent"
 	case !live:
 		w.log.Warn("idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message",
 			"reported", at.Format(time.RFC3339), "age", now.Sub(at).Truncate(time.Second).String(), "window", listenerReadyWindow.String())
+		return false, "listener_freshness_expired"
 	}
-	return live
+	return true, "ok"
+}
+
+// releaseWithoutWorkTx is supervise.Deps.ReleaseWithoutWorkTx: writes a claim released without
+// work atomically with closing any stale open resume of its role and arming an open phase
+// worker's or accepting owner's backstop. Reading message_mark_at under the same row lock after
+// PutClaimTx catches any concurrent listener report that committed just before the release write.
+func (w *workflowRuntime) releaseWithoutWorkTx(ctx context.Context, c supervise.Claim) (time.Time, error) {
+	at := w.clockNow().UTC()
+	var markedAt time.Time
+	if err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if c.Pending != nil {
+			err = w.idleStore.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
+		} else {
+			err = w.idleStore.PutClaimTx(ctx, tx, c)
+		}
+		if err != nil {
+			return err
+		}
+		if c.Issue != "" && !claim.IsController(c.Role, c.Issue, c.Tree) {
+			if _, err := store.CloseRoleOpenResumeTx(ctx, tx, w.projectID, c.Issue, c.Role, at); err != nil {
+				return err
+			}
+		}
+		mark, err := store.ClaimMessageMarkTx(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		if !mark.IsZero() && mark.After(c.LastTurnStart) {
+			markedAt = mark
+			return nil
+		}
+		if w.outbox == nil || w.outbox.backstop <= 0 || c.Issue == "" || claim.IsController(c.Role, c.Issue, c.Tree) {
+			return nil
+		}
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		if issue.Phase == phase.Accepting {
+			if owner, err := record.OwnerClaim(*issue); err == nil && c.Token == owner {
+				due := at.Add(w.outbox.backstop)
+				if err := store.ArmPodBackstopTx(ctx, tx, store.PodWakeBackstop{
+					Project: w.projectID, Issue: issue.Key, Role: claim.RoleArchitect, ArmedAt: at, DueAt: due,
+				}); err != nil {
+					return err
+				}
+				store.OnCommit(ctx, func() {
+					w.log.Info("wake: the release of a claim without work arms the backstop of the owner of its acceptance",
+						"issue", issue.Key, "role", claim.RoleArchitect, "due", due.Format(time.RFC3339))
+				})
+			}
+			return nil
+		}
+		if !slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
+			return nil
+		}
+		facts, gets, err := getsBackstop(ctx, w.records, tx, *issue, c)
+		if err != nil {
+			return err
+		}
+		if !gets {
+			store.OnCommit(ctx, func() {
+				w.log.Info("wake: the release of a claim without work arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
+					"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
+					"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
+					"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
+			})
+			return nil
+		}
+		due := at.Add(w.outbox.backstop)
+		if err := store.ArmPodBackstopTx(ctx, tx, store.PodWakeBackstop{
+			Project: w.projectID, Issue: issue.Key, Role: c.Role, ArmedAt: at, DueAt: due,
+		}); err != nil {
+			return err
+		}
+		store.OnCommit(ctx, func() {
+			w.log.Info("wake: the release of a claim without work arms the backstop of an open step's worker",
+				"issue", issue.Key, "role", c.Role, "due", due.Format(time.RFC3339))
+		})
+		return nil
+	}); err != nil {
+		return time.Time{}, err
+	}
+	return markedAt, nil
+}
+
+// mayWakeReleasedMessage is supervise.Deps.MayWakeReleasedMessage: answers whether a MessageMarked
+// event reaching a released claim may wake it in process now.
+func (w *workflowRuntime) mayWakeReleasedMessage(st *store.Store) func(ctx context.Context, c supervise.Claim) (bool, error) {
+	return func(ctx context.Context, c supervise.Claim) (bool, error) {
+		if w.outbox == nil || st == nil || c.Issue == "" || claim.IsController(c.Role, c.Issue, c.Tree) {
+			return false, nil
+		}
+		var issue *record.Issue
+		var root *record.Issue
+		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
+				return err
+			}
+			root, err = w.records.Issue(ctx, tx, issue.Tree)
+			return err
+		}); err != nil {
+			return false, fmt.Errorf("read %s before waking released claim %s on message mark: %w", c.Issue, c.Token, err)
+		}
+		if issue == nil || root == nil {
+			return false, nil
+		}
+		live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+		if !live {
+			var err error
+			if live, err = w.outbox.retroHoldsClaim(ctx, *issue, c.Token); err != nil {
+				return false, err
+			}
+		}
+		if !live {
+			return false, nil
+		}
+		return st.MayWakeReleasedMessage(ctx, w.projectID, issue.Key, c.Role, issue.GenerationOf("start", c.Role))
+	}
 }
 
 // tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the

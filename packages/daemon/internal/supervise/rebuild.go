@@ -87,23 +87,46 @@ func (m *Machine) writesWait() (time.Time, bool) {
 // the claim's process go is followed by no observation of that process, so without this timer
 // those acts and that report would wait for an event that may never come.
 //
+// A release of a claim with no work is such a decision too, so the timer is armed for what a
+// release still owes, outside any window: its own transaction (owesRelease), at the probe interval
+// from the end of the decision that left it owed, and the wake of a standing message mark
+// (Machine.releaseWakeDue), when that wake is due. Its decision is the repair, which makes the
+// release, and the head's try of the wake (handle, wakeOwedRelease); one that fails again leaves
+// the same owed at its own end, so this arms the next try a probe interval on. Those are the
+// release's own retries, bounded at one try a probe interval while the store is away, and they end
+// when the release lands and its wake runs, or something replaces the release (supersedeRelease).
+//
 // unlock calls it after settleRefusal, once the decision's rows have run, so the decision's own
 // let-go (letGo, whose disarmAll disarms every timer) cannot take it off again. A timer already
-// armed is the one for this window, since a refusal's rebuild disarms every timer and builds none
-// of this kind (giveBackHeld, build). Once the window has ended, or with nothing owed, it arms
+// armed for the same moment or sooner stays, and one armed later is armed again for the sooner
+// moment; a refusal's rebuild disarms every timer and builds none of this kind (giveBackHeld,
+// build), and while the read of the row after a refusal is owed (Machine.rereadOwed) nothing is
+// armed, since the claim decides nothing until that read lands, which owes afresh what its row
+// owes (reread). With nothing owed, or the window ended and nothing of a release owed, it arms
 // nothing.
 func (m *Machine) armWindowEnd() {
-	if m.owedWrite == nil {
+	if m.rereadOwed != "" {
 		return
 	}
-	until, waits := m.writesWait()
-	if !waits {
+	var at time.Time
+	if m.owedWrite != nil {
+		if until, waits := m.writesWait(); waits {
+			at = until
+		}
+	}
+	if at.IsZero() && m.owesRelease() {
+		at = m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)
+	}
+	if due := m.releaseWakeDue; !due.IsZero() && (at.IsZero() || due.Before(at)) {
+		at = due
+	}
+	if at.IsZero() {
 		return
 	}
-	if _, armed := m.timers[TimerWindowEnd]; armed {
+	if a, armed := m.timers[TimerWindowEnd]; armed && !a.due.After(at) {
 		return
 	}
-	m.armAt(TimerWindowEnd, until, "")
+	m.armAt(TimerWindowEnd, at, "")
 }
 
 func (m *Machine) windowEnded(timer Timer) {
@@ -166,6 +189,12 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	m.rereadOwed, m.rereadDropped = "", nil
 	m.rebuild(ctx, row)
 	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	// A row that reads released with its message mark standing owes the claim the wake of that mark,
+	// which nothing else of this daemon's run makes: at the window's end, when the wake's admission
+	// may reach the store (wakeOwedRelease, armWindowEnd).
+	if row.Released() && row.MessageMarked() {
+		m.oweReleasedWake(m.writesWaitUntil)
+	}
 	attrs := []any{"store", store, "state", row.State, "generation", row.Generation, "delivery", pendingID(row.Pending),
 		"writesWaitUntil", m.writesWaitUntil}
 	if owed {

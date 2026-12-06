@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -96,6 +98,12 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
+	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+		return err
+	}
+	if m.decideUnchargedEnd(ctx, "displaced") == unchargedEndReleased {
+		return m.releaseWithoutWork(ctx)
+	}
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
 	return err
 }
@@ -116,7 +124,7 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 	if loc := m.claim.Locator; loc != nil {
 		incarnation, process = loc.Incarnation, loc.Label()
 	}
-	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over; relaunching it uncharged",
+	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over",
 		"incarnation", incarnation, "process", process, "observed", string(observation.Kind),
 		"podEndReading", string(observation.EndReading), "detail", observation.Detail, "cause", cause)
 	m.recordGoneEnd(ctx, cause, "", fromOutside, !fromOutside, false)
@@ -220,11 +228,16 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 // what each role got.
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
 	decided := m.claim.decidedFromOutside()
-	m.log.Info(continuedFromOutsideLine, "starting", slices.Contains(unready, m.claim.State), "detail", observation.Detail)
+	starting := slices.Contains(unready, m.claim.State)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	if m.decideUnchargedEnd(ctx, "ended_from_outside") == unchargedEndReleased {
+		m.markFromOutside()
+		return m.releaseWithoutWork(ctx)
+	}
+	m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
 	var written error
 	if !decided {
 		m.claim.DeathCharged = true
@@ -236,6 +249,285 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	}
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside)
 	return errors.Join(written, err)
+}
+
+// unchargedEndDecision is what the daemon decides for a claim whose process ended through no fault
+// of its own (displaced, endedFromOutside, or the boot's replay of a recorded end from outside the
+// pod).
+type unchargedEndDecision string
+
+const (
+	unchargedEndReleased   unchargedEndDecision = "released"
+	unchargedEndRelaunched unchargedEndDecision = "relaunched"
+	unchargedEndSuspended  unchargedEndDecision = "suspended"
+)
+
+// unchargedEndDecisionLine is the one Info log line emitted for every uncharged process end,
+// carrying every decision input and the decision itself so operators and checks can verify each
+// recovery against its inputs.
+const unchargedEndDecisionLine = "supervise: decided recovery after an uncharged process end"
+
+// decideUnchargedEnd evaluates the R1 recovery inputs after any cut-off turn has been taken back,
+// logs one line naming every input and the decision, and returns the action to take.
+func (m *Machine) decideUnchargedEnd(ctx context.Context, end string) unchargedEndDecision {
+	hasTask := HoldsTask(m.claim.Pending)
+	prereqsOK, prereqReason := m.releasePrereqs(ctx)
+	if m.deps.ClaimMessageMark != nil {
+		reading, cancel := m.bounded(ctx)
+		mark, err := m.deps.ClaimMessageMark(reading, m.claim.Token)
+		cancel()
+		if err != nil {
+			m.log.Warn("supervise: could not read the claim's message mark before deciding release; relaunching instead",
+				"end", end, "error", err)
+			if prereqsOK {
+				prereqsOK, prereqReason = false, "message_mark_unread"
+			}
+		} else if !mark.IsZero() {
+			m.markMessage(mark)
+		}
+	}
+	messageMarked := m.claim.MessageMarked()
+	waitingSuspension := m.held != nil
+	var waitingSuspensionBy SuspendSource
+	if waitingSuspension {
+		waitingSuspensionBy = m.held.By
+	}
+	isController := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
+
+	decision := unchargedEndRelaunched
+	switch {
+	case waitingSuspension:
+		decision = unchargedEndSuspended
+	case !isController && prereqsOK && !hasTask && !messageMarked:
+		decision = unchargedEndReleased
+	}
+
+	attrs := []any{
+		"issue", m.claim.Issue,
+		"end", end,
+		"hasTask", hasTask,
+		"messageMarked", messageMarked,
+		"waitingSuspension", waitingSuspension,
+		"waitingSuspensionBy", string(waitingSuspensionBy),
+		"controller", isController,
+		"recoveryPrerequisites", prereqsOK,
+		"prerequisiteReason", prereqReason,
+		"decision", string(decision),
+	}
+	if decision == unchargedEndSuspended {
+		attrs = append(attrs, "suspendedBy", string(waitingSuspensionBy))
+	}
+	m.log.Info(unchargedEndDecisionLine, attrs...)
+	return decision
+}
+
+// releasePrereqs checks whether the idle release and its listener wake capability and freshness
+// prerequisites pass now.
+func (m *Machine) releasePrereqs(ctx context.Context) (bool, string) {
+	if m.deps.ReleaseWithoutWorkReady == nil {
+		return false, "idle_release_off"
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	ok, reason := m.deps.ReleaseWithoutWorkReady(reading)
+	if ok && reason == "" {
+		reason = "ok"
+	}
+	if !ok && reason == "" {
+		reason = "prerequisites_failed"
+	}
+	return ok, reason
+}
+
+// releaseWithoutWork suspends a claim with no work as SuspendedByReleased, clears its locator
+// while keeping its EndedWork record, closes any stale open resume and arms an open phase worker's
+// or accepting owner's backstop atomically with the claim write where Deps.ReleaseWithoutWorkTx is
+// wired (persistReleaseWithoutWork). If a concurrent listener report committed a standing message
+// mark before the release write locked the claim row, the release owes the claim the wake of that
+// mark (putRelease), which it tries at once (wakeOwedRelease), so the message is never lost. A
+// release whose transaction the store did not take is owed whole, and is retried at the probe
+// interval until it lands or something replaces it (owedClaimWrite.release, armWindowEnd).
+func (m *Machine) releaseWithoutWork(ctx context.Context) error {
+	if m.turnOpen() {
+		m.claim.LastTurnEnd = m.deps.Clock.Now()
+	}
+	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
+	after := m.letGo(ctx, endSuspended(SuspendedByReleased))
+	if loc != nil {
+		after.stops = []processStop{{loc: loc, session: session, sessionFile: file}}
+	}
+	m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByReleased
+	m.awaitRecord(after)
+	if err := m.persistReleaseWithoutWork(ctx); err != nil {
+		return err
+	}
+	m.log.Info("supervise: suspended", "reason", "process ended without work", "by", SuspendedByReleased)
+	m.wakeOwedRelease(ctx)
+	return nil
+}
+
+// releaseWithoutWorkMethod is the store call of a release's own transaction
+// (Deps.ReleaseWithoutWorkTx), for the lines of its failure and of its repair.
+const releaseWithoutWorkMethod = "ReleaseWithoutWorkTx"
+
+// persistReleaseWithoutWork is persist for the claim write a release of a claim with no work ends
+// in (releaseWithoutWork), as persistStop is for a project pause's stop: the claim goes through the
+// release's own transaction (Deps.ReleaseWithoutWorkTx, putRelease), which records the release's
+// effects outside the claim row, rather than through the plain write. A failure the rule owes
+// (claimWriteFailed) leaves the release on the owed mark (owedClaimWrite.release), for the repair
+// and every write that settles the mark to make through that transaction (putOwed). Where a write
+// is already owed, the release joins it and the write is made as an owed one: the pause's stops
+// it holds first, then the release. A daemon that hands no release transaction writes the claim
+// through the plain write.
+func (m *Machine) persistReleaseWithoutWork(ctx context.Context) error {
+	if m.deps.ReleaseWithoutWorkTx == nil {
+		return m.persist(ctx)
+	}
+	if m.owedWrite != nil {
+		m.owedWrite.release = true
+		return m.persist(ctx)
+	}
+	// The pending delivery goes on the claim the release writes, in the one transaction, where
+	// putClaim would carry it (carriesPending), and the obligation ends only once that write lands.
+	c, carried := m.stored(), m.carriesPending()
+	if carried {
+		pending := *m.claim.Pending
+		c.Pending = &pending
+	}
+	written := m.putRelease(ctx, c)
+	m.publishAnswered(written)
+	m.recorded(ctx, written)
+	err := m.claimWriteFailed(releaseWithoutWorkMethod, written)
+	if err == nil && carried {
+		m.wroteCarried()
+	}
+	if m.owedWrite != nil {
+		m.owedWrite.release = true
+	}
+	return err
+}
+
+// owesRelease is whether the write the machine owes is a release's own transaction
+// (owedClaimWrite.release) for the claim it holds now: nothing has replaced the release
+// (supersedeRelease) and the claim is still released, so that transaction is still the record of
+// it. A claim another suspension took over since owes none: its own write is the plain one, which
+// settles the mark with the release on it (settleOwedWrite).
+func (m *Machine) owesRelease() bool {
+	return m.owedWrite != nil && m.owedWrite.release && m.claim.Released()
+}
+
+// supersedeRelease ends, for good, what the machine still owes a release of a claim with no work:
+// the release's own transaction (owedClaimWrite.release) and the wake of a message mark standing on
+// the released claim (Machine.releaseWakeDue). Something else owns the claim from here — a let-go
+// of any kind (letGo: another suspension, a stop, a failure, a retirement, a release, the let-go
+// of a launch) or a launch that goes ahead, paced or not (launchAfter) — so neither is made for
+// that release again, even where the claim reads released again at the same generation: a project
+// pause's or the idle release's suspension of a launch still waiting in the pacing writes its own
+// record, and the launch, or that suspension, answers the message. A claim write the release left
+// owed stays owed, as the plain write of the claim memory holds then (repair).
+func (m *Machine) supersedeRelease() {
+	if m.owedWrite != nil {
+		m.owedWrite.release = false
+	}
+	m.releaseWakeDue = time.Time{}
+}
+
+// owesTransaction is whether the write the machine owes is one only a transaction of its own
+// records: a project pause's stop (owedStops) or a release of a claim with no work (owesRelease).
+// While one is, every claim write that settles the mark is that transaction (putOwed).
+func (m *Machine) owesTransaction() bool {
+	return len(m.owedStops()) > 0 || m.owesRelease()
+}
+
+// putOwed is the claim write the machine makes while it owes a write only a transaction of its own
+// records (owesTransaction): c through each owed pause stop's transaction first (putStops), as
+// every claim write of a stopped claim goes, then through the release's (putRelease) while the
+// claim is still released. Each goes off the mark as it lands, and a failure leaves what is not
+// yet written owed; its caller owes it or not, as for any claim write (persist, repair).
+func (m *Machine) putOwed(ctx context.Context, c Claim) error {
+	if len(m.owedStops()) > 0 {
+		if err := m.putStops(ctx, c); err != nil {
+			return err
+		}
+	}
+	if m.owesRelease() {
+		return m.putRelease(ctx, c)
+	}
+	return nil
+}
+
+// putRelease writes c through the release's own transaction (Deps.ReleaseWithoutWorkTx) under the
+// claim-write deadline: the claim row, with the delivery c carries, beside the close of any stale
+// open resume of its role and the arm of an open phase worker's or accepting owner's backstop, so
+// every effect of a release that commits commits together. A message mark the transaction found
+// standing under the claim row's lock is the claim's (markMessage), and the released claim is owed
+// its wake at once (oweReleasedWake), whichever decision made the write: the transaction arms no
+// backstop over such a mark, and a listener's report that found the row not yet released queued
+// no start, so the mark is the message's only record. The decision tries the wake where it may
+// change the claim's state (releaseWithoutWork, the head of a decision: wakeOwedRelease), and a
+// write that lands anywhere else leaves it to the TimerWindowEnd the end of the decision arms for
+// it at once (armWindowEnd). A release that lands goes off the owed mark, and settles it
+// (settleOwedWrite). It marks nothing owed and puts nothing to the rule: its caller does.
+func (m *Machine) putRelease(ctx context.Context, c Claim) error {
+	var markedAt time.Time
+	if err := m.writeClaim(ctx, func(ctx context.Context) error {
+		var err error
+		markedAt, err = m.deps.ReleaseWithoutWorkTx(ctx, c)
+		return err
+	}); err != nil {
+		return err
+	}
+	m.rowState = c.State
+	if !markedAt.IsZero() {
+		m.markMessage(markedAt)
+		if m.claim.Released() && m.claim.MessageMarked() {
+			m.oweReleasedWake(m.deps.Clock.Now())
+		}
+	}
+	if m.owedWrite != nil {
+		m.owedWrite.release = false
+	}
+	m.settleOwedWrite(ctx, releaseWithoutWorkMethod)
+	return nil
+}
+
+// oweReleasedWake owes the released claim the wake of its standing message mark at at, or keeps
+// the wake owed sooner where one already is (Machine.releaseWakeDue).
+func (m *Machine) oweReleasedWake(at time.Time) {
+	if m.releaseWakeDue.IsZero() || at.Before(m.releaseWakeDue) {
+		m.releaseWakeDue = at
+	}
+}
+
+// releasedWakeFailedLine is the line of a wake a released claim owes its standing message mark
+// that failed (wakeOwedRelease), at Warn: the claim stays released and marked, and the wake is
+// tried again at the probe interval.
+const releasedWakeFailedLine = "supervise: the wake a waiting Envoy message owes this released claim failed; it is tried again at the probe interval"
+
+// wakeOwedRelease tries the wake the released claim owes its standing message mark
+// (Machine.releaseWakeDue) once it is due, and does nothing before: at the head of every decision
+// (handle), TimerWindowEnd's among them, which the end of every decision arms for the owed wake
+// (armWindowEnd), and where a release or a MessageMarked has just owed it (releaseWithoutWork,
+// messageMarked). The owed wake ends where the claim has left the release or its mark is gone, and
+// where the wake runs or the daemon answers that something else owns it (wakeReleasedForMessage).
+// A wake the store failed — the read of whether the message may wake the claim, or the admission
+// of its launch — is owed again at the probe interval, so the mark, which may be the message's only
+// record, is never left to an event that may not come or to a restart.
+func (m *Machine) wakeOwedRelease(ctx context.Context) {
+	due := m.releaseWakeDue
+	if due.IsZero() || m.deps.Clock.Now().Before(due) {
+		return
+	}
+	m.releaseWakeDue = time.Time{}
+	if !m.claim.Released() || !m.claim.MessageMarked() {
+		return
+	}
+	if err := m.wakeReleasedForMessage(ctx); err != nil {
+		if m.refusal == nil && m.claim.Released() && m.claim.MessageMarked() {
+			m.oweReleasedWake(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe))
+		}
+		m.log.Warn(releasedWakeFailedLine, "markedAt", m.claim.MessageMarkAt, "retryAt", m.releaseWakeDue, "error", err)
+	}
 }
 
 // markFromOutside leaves on the claim, for the launch it records, a record typed as an end from
