@@ -118,7 +118,7 @@ var PriorityMembersFieldsFill = CursorFill{
 // holds other values, and inserting none, recording its progress in the row 20261206095644
 // creates. It deletes nothing: a row of an issue that is gone is the fields fill's to delete
 // (PriorityMembersFieldsFill), and a priority's page, which reads these two, reads them only once
-// that fill is done too (api/issue_queries.go, priorityPageSource).
+// that fill is done too (api/priority_page.go, priorityPageSource).
 var PriorityMembersOrderFill = CursorFill{
 	name: "priority_members order", table: "priority_members_order_fill", article: "a",
 	gone: ErrPriorityMembersOrderProgressGone,

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -218,6 +219,11 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) m
 // every page. The statement each server sent is held to its own: the page's (priorityPageQuery) and
 // the listing's paged text.
 //
+// Then the largest priority's open issues are read at math.MaxInt, the largest offset the listing
+// takes, and at the least offset whose sum with the limit passes math.MaxInt. Each page must hold
+// no issue and carry the same total, limit and offset as the general text's page, a total above 0,
+// and no next_after.
+//
 // Then a transaction writes the largest priority's members as the board does, a rank moved, a
 // member closed into done and another reopened, and commits, and the pages of that priority are
 // compared again. Last, three members of the third priority are given a status the lifecycle does
@@ -249,6 +255,21 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	}
 
 	largest := corpus.priorities[0]
+	for _, offset := range []int{math.MaxInt, math.MaxInt - priorityPageRows + 1} {
+		target := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&offset=%d", largest, priorityPageRows, offset)
+		got, want := both.pageOf(t, target), both.generalOf(t, target)
+		holdPage(t, target, got, want, offset)
+		var rows []json.RawMessage
+		if err := json.Unmarshal(got.Issues, &rows); err != nil {
+			t.Fatalf("decode the issues of %s: %v", target, err)
+		}
+		if len(rows) != 0 || want.Total == 0 || got.Offset != offset || want.Offset != offset {
+			t.Fatalf("%s answers %d issues of %d at offset %d, and the listing's text offset %d, want none of a total above 0 at offset %d from both",
+				target, len(rows), got.Total, got.Offset, want.Offset, offset)
+		}
+	}
+	t.Logf("%s's open issues at offsets %d and %d answer no issue and their total, as the listing's text", largest, math.MaxInt, math.MaxInt-priorityPageRows+1)
+
 	opening := readPriorityPageAnswer(t, pages, fmt.Sprintf("/api/v1/issues?advances=%s&limit=10", largest))
 	if len(opening.Issues) < 3 {
 		t.Fatalf("%s's first page holds %d issues, too few to write", largest, len(opening.Issues))

@@ -23,10 +23,11 @@ import (
 // order (issueListOrder) and then cuts the page, so a page of 200 of a priority of 2,977 issues
 // read and sorted the 2,977. Once the fills of priority_members, of the fields it stores and of the
 // order it stores have recorded themselves done (priorityPageSource), such a request sends a
-// statement of its own (priorityPageQuery), which reads the page's own rows of the priority from
+// statement of its own (priorityPageQuery), which reads the priority's entries of
 // priority_members_order (migration 20261206095645), an index of the priority's members in the
-// listing's order, and answers what the listing's text answers: the same issues, in the same
-// order, with the same columns and the same total
+// listing's order, in that order, sorts none of them and stops one row past the page
+// (priorityPageQuery says which other entries it can read), and answers what the listing's text
+// answers: the same issues, in the same order, with the same columns and the same total
 // (TestAPriorityPageAnswersAsTheGeneralListing). A paged answer of it carries next_after, the
 // cursor of its last row, when more rows follow; `after` reads the page after that row.
 
@@ -176,18 +177,28 @@ const (
 // (row_number over the same order, which the index answers in, so nothing sorts), which is the
 // order the answer lists them in: the statement orders nothing after the joins, and
 // scanPriorityPage puts the rows at their places, so no node of the plan sorts the page.
-// `priority_page_count` is the answer's total, a count of the same entries of the same index, which
-// carries `closed_at` so the count reads no row of the table. Both read one snapshot, as the
-// listing's page and count do. `listed` is the page's rows, or, where the page holds none and the
-// priority has members it counts, one of them marked `in_page` false, which carries the total
-// (issueSummaryQuery says why), and the rest is the paged listing text's: `subjects` are the listed
-// keys, whose rows alone the values' terms and joins read.
+// row_number numbers the rows before the offset skips any, so a row's position on the page is its
+// place less the offset at an offset, and its place after a cursor's row. A row at a position of $3
+// or less is the page's, and the row at $3 + 1 says more rows follow. The statement subtracts the
+// offset from the place and never adds it to $3: the listing takes any offset up to math.MaxInt,
+// and answers an empty page with its total there, where the offset plus $3 passes the largest
+// bigint. `priority_page_count` is the answer's total, a count of the same entries of the same
+// index, which carries `closed_at` so the count reads no row of the table. Both read one snapshot,
+// as the listing's page and count do. `listed` is the page's rows, or, where the page holds none
+// and the priority has members it counts, one of them marked `in_page` false, which carries the
+// total (issueSummaryQuery says why), and the rest is the paged listing text's: `subjects` are the
+// listed keys, whose rows alone the values' terms and joins read.
+//
+// The scan of the index stops once it holds those $3 + 1 rows, but it can read more entries than
+// them: at an offset it reads each entry before the offset, which the limit then skips, and on a
+// page of open issues alone it reads each closed entry it meets, which the filter throws away, so
+// a page near the end of a priority's open issues can read each closed entry after them.
 func priorityPageQuery(source issueListingSource, from priorityPageFrom) string {
 	reads := listingReadsOf(source, listingPageSeed)
-	cursor, offset, end := "", "\n\t\toffset $4", "$4 + $3"
+	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
 	if from == priorityPageAfter {
-		cursor, offset, end = `
-		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "$3"
+		cursor, offset, position = `
+		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
 	}
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
@@ -200,7 +211,7 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 		from priority_members m
 		where ` + priorityPageMembers + ` and ` + priorityPageLive + `
 	), listed as (
-		select p.key, p.place, true as in_page from priority_page p where p.place <= ` + end + `
+		select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
 		union all
 		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
 		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0
@@ -208,7 +219,7 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 		select key from listed
 	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `
 	select (select c.total from priority_page_count c) as total,
-	       exists (select 1 from priority_page p where p.place > ` + end + `) as more,
+	       exists (select 1 from priority_page p where ` + position + ` > $3) as more,
 	       listed.in_page, listed.place,
 	       ` + issueSummaryColumns(issueAdvancesColumns, reads.values) + `
 	from listed join issues i on i.key = listed.key

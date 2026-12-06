@@ -58,16 +58,16 @@ import (
 // `c-members-rollback: the previous build (<commit>) appended event <seq> to <issue> at <time>, …`.
 //
 // Then the fills: the previous build makes enough issues under the tree that a fill takes several
-// batches, and the test empties the table and sets both fills' records back to their start, which
-// is what this tree's migrations leave over sources written before the triggers, and ends the
-// transaction while the previous build writes each kind of source change in turn. The boot fills of
-// the second and the third process then run their batches, each of which the triggers of those
-// writes wait for or go before, and once both records (priority_members_fill,
-// priority_members_fields_fill) read done with their cursors at or past the greatest key the store
-// held when the fills could begin, so that each recomputed every issue, the census reads zero
-// differences. The test logs how many of those writes were answered between the end of the
-// transaction and the time the membership's record says its fill finished, and requires no count of
-// them, since the fill can run all its batches between two writes.
+// batches, and the test empties the table and sets the three fills' records (priority_members_fill,
+// priority_members_fields_fill, priority_members_order_fill) back to their start, which is what
+// this tree's migrations leave over sources written before the triggers, and ends the transaction
+// while the previous build writes each kind of source change in turn. The boot fills of the second
+// and the third process then run their batches, each of which the triggers of those writes wait for
+// or go before, and once the three records read done with their cursors at or past the greatest key
+// the store held when the fills could begin, so that each recomputed every issue, the census reads
+// zero differences. The test logs how many of those writes were answered between the end of the
+// transaction and the time the last record says its fill finished, and requires no count of them,
+// since a fill can run all its batches between two writes.
 //
 // Its controls are this tree's migrations without the trigger that follows an update of issues'
 // parent_key: the previous build's move of an issue down into the tree leaves the table without the
@@ -382,10 +382,10 @@ func moveStatus(issue, status string) sourceWrite {
 
 // olderTransaction opens a transaction on a connection of its own and takes a transaction id in
 // it, and answers the transaction and that id. The fills of priority_members, of the fields it
-// stores and of issue_resolved each wait, before their first batch, for every transaction at or
-// below the id their record names as the migration's (store.CursorFill.Run), so with this id in a
-// record that fill waits until this transaction ends. The test's end closes the connection, which
-// ends the transaction.
+// stores, of the order it stores and of issue_resolved each wait, before their first batch, for
+// every transaction at or below the id their record names as the migration's (store.CursorFill.Run),
+// so with this id in a record that fill waits until this transaction ends. The test's end closes
+// the connection, which ends the transaction.
 func olderTransaction(t *testing.T, builds *twoBuilds) (pgx.Tx, string) {
 	t.Helper()
 	ctx := context.Background()

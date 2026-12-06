@@ -24,6 +24,9 @@ import (
 // No such stop may let two transactions of one session deadlock on priority_members_lock and the
 // session's title row.
 
+// priorityMembersDeploy is the first and the last migration of one deploy.
+type priorityMembersDeploy struct{ first, last int }
+
 // priorityMembersDeploys are the first and the last migration of each deploy of priority_members'
 // stored values. The first is the twins on priority_tuples (20261206010000) and on issue_components
 // (20261206010001), then the stored fields, their triggers with the title's lock, the fields fill's
@@ -35,7 +38,7 @@ import (
 // index builds between the two (20261206023335 to 20261206023337) take no lock of priority_members
 // and fire no trigger, so they are no stops of either; each stop past them stands on them, as a
 // deploy of the second does.
-var priorityMembersDeploys = []struct{ first, last int }{
+var priorityMembersDeploys = []priorityMembersDeploy{
 	{first: 20261206010000, last: 20261206010103},
 	{first: 20261206095642, last: 20261206095645},
 }
@@ -60,7 +63,7 @@ func priorityMembersDeployStops(t *testing.T) []int {
 		if err != nil {
 			t.Fatalf("%s: %v", entry.Name(), err)
 		}
-		inADeploy := slices.ContainsFunc(priorityMembersDeploys, func(deploy struct{ first, last int }) bool {
+		inADeploy := slices.ContainsFunc(priorityMembersDeploys, func(deploy priorityMembersDeploy) bool {
 			return number >= deploy.first && number <= deploy.last
 		})
 		if inADeploy && !slices.Contains(stops, number) {

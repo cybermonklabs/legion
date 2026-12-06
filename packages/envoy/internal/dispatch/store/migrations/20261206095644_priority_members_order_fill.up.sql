@@ -8,7 +8,7 @@
 -- they hold other values than the issue's, so each takes its issue's two. It is a progress row of
 -- its own, beside `priority_members_fields_fill`'s, so a deployment whose fields are filled keeps
 -- its listing while this fill runs: a priority's page reads the stored order only once this row
--- reads done, and sends the listing's own text until then (api/issue_queries.go,
+-- reads done, and sends the listing's own text until then (api/priority_page.go,
 -- priorityPageSource).
 --
 -- Why this progress table is its own migration after 20261206095642 and 20261206095643, as

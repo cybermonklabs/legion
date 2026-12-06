@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { IssueCollaboratorPerson, IssueSummaryPage } from "./dispatch-api.generated";
+import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
@@ -182,17 +182,6 @@ export interface IssueRouteReach {
   /** Why the route could not be judged; set exactly when `route_status` is `unknown`. */
   readonly route_status_reason: IssueRouteStatusReason | null;
 }
-
-/**
- * The four paging fields a caller reads a page of `GET /api/v1/issues` by (`limit`, `offset` or
- * `after`): `total` counts every issue the filters match, and `next_after`, which a page of one
- * priority's issues and nothing else answers (one `advances` id, and no key but `open`, `limit`,
- * `offset` and `after`) when more rows follow it, is the cursor `after=` reads the next page
- * from. The last page, and every other listing's page, carries none.
- */
-export type IssueListPaging = Readonly<
-  Pick<IssueSummaryPage, "total" | "limit" | "offset" | "next_after">
->;
 
 /** When a check runs: before the merge, after it, or against the default branch. The closed
  *  enum `pmdoc/schema/blocks.json` declares under the `when` attribute's `choices`. */

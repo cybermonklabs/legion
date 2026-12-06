@@ -1353,8 +1353,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
 	// walks the relations at the cut, which priority_members does not hold.
 	_, atCut := asof.CutFrom(r.Context())
-	// A page of one priority's issues and nothing else reads its own rows of priority_members'
-	// index in the listing's order once its fills are done (priorityPageQuery), and answers what
+	// A page of one priority's issues and nothing else reads priority_members' index in the
+	// listing's order with no sort once its fills are done (priorityPageQuery), and answers what
 	// the listing's text answers; a cursor (`after`) pages that statement alone.
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); inSQL && !atCut && onePriority {
 		if source, served := s.priorityPageSource(r.Context()); served {

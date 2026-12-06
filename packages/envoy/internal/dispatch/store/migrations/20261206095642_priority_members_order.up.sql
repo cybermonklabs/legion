@@ -9,8 +9,8 @@
 -- and the close of each member issue; this migration stores `rank`, in the byte order `issues.rank`
 -- compares in (`collate "C"`, 0049), and `created_at`. With the key, which the row has, the four
 -- are the listing's order, and 20261206095645's index on them serves a page of one priority in that
--- order from the index alone (api/issue_queries.go, priorityPageQuery). A row holds its issue's two
--- values, the same on every row of the issue.
+-- order with no sort (api/priority_page.go, priorityPageQuery). A row holds its issue's two values,
+-- the same on every row of the issue.
 --
 -- `priority_members_recompute`, the table's one writer of rows, writes the two with each row it
 -- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
@@ -19,7 +19,7 @@
 -- of the board's order, which `issues_priority_members_rank` (20261206095643) writes onto the
 -- issue's rows in place. A row written before this migration holds both null until the fill whose
 -- progress row 20261206095644 creates writes them, and the listing reads them only once that fill
--- has recorded itself done (api/priority_members_fill.go, priorityMembersOrderFilled).
+-- has recorded itself done (api/priority_queries.go, priorityMembersOrderFilled).
 --
 -- `issues_priority_members_rank`, the function of 20261206095643's trigger, takes the table's lock
 -- shared, as the triggers of 20261206010101 take it, through `priority_members_trigger_lock`: it

@@ -5,12 +5,13 @@
 -- `priority_members (priority_id, <status order>, rank, created_at, issue_key) include (closed_at)`.
 -- GET /api/v1/issues orders its rows by the lifecycle status, the rank, the creation time and the
 -- key (api/issue_queries.go, issueListOrder), and a request for a page of one priority's issues and
--- nothing else (api/issue_queries.go, priorityPageQuery) reads that priority's entries of this
--- index in that order and stops at the page's end, so it reads the rows of its page alone, where
--- the listing's text reads every member issue and sorts them. The page's `total` is a count of the
--- same priority's entries, with `closed_at is null` where the request asks for open issues alone,
--- which the index answers alone since it carries `closed_at`: an index-only scan reads no row of
--- the table once the table is vacuumed.
+-- nothing else (api/priority_page.go, priorityPageQuery) reads that priority's entries of this
+-- index in that order and stops one entry past the page's end, so it sorts nothing, where the
+-- listing's text reads every member issue and sorts them. At an offset it still reads the entries
+-- before the page, and a page of open issues alone reads the closed entries it skips. The page's
+-- `total` is a count of the same priority's entries, with `closed_at is null` where the request
+-- asks for open issues alone, which the index answers alone since it carries `closed_at`: an
+-- index-only scan reads no row of the table once the table is vacuumed.
 --
 -- `<status order>` is the listing's own expression over the status, the CASE that
 -- issueStatusOrderSQL writes from model.IssueStatuses, in its order, with the place 10 for a status
