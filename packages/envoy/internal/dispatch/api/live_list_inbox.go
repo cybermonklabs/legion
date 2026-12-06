@@ -101,6 +101,7 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"comment.resolved":                          {inboxRuleAsk, ""},
 	"decision.kept":                             {inboxRuleNone, "a Keep records a person's agreement and moves no ask"},
 	"deploy.recorded":                           {inboxRuleNone, "a deploy is no part of an Inbox row"},
+	"document.retired":                          {inboxRuleDocument, ""},
 	"handoff.recorded":                          {inboxRuleNone, "a handoff is no part of an Inbox row"},
 	"issue.claimed":                             {inboxRuleIssue, ""},
 	"issue.closed":                              {inboxRuleIssue, ""},
