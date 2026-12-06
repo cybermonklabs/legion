@@ -340,7 +340,7 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 			if want := root.GenerationOf("start", claim.RoleArchitect); start.Generation != want {
 				t.Errorf("the start the sweep sends serves generation %d, want %d, the one a start of the root's architect serves "+
 					"(root at generation %d, its tree's run %d): the outbox finishes a start at another generation without acting",
-					start.Generation, want, root.Generation, root.TreeGeneration)
+					start.Generation, want, root.Generation, root.TreeRun())
 			}
 			if tc.awaiting != nil {
 				if start.Task != "" || start.Kept != nil || !sameWait(start.Awaiting, *tc.awaiting) {
