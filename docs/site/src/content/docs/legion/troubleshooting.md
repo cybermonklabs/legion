@@ -664,7 +664,13 @@ too: a credential error is the fleet's rather than this claim's work, so it clim
 any other and the `provider-errors` notice at six (below) is what tells a person. A session that
 reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
-the next send after a person raises the cap goes through. A newer
+the next send after a person raises the cap goes through. A turn that no model the session may
+use can serve (Oh My Pi's router gives the result the code `no_route` and sends no request: each
+model of the chain is above the effort cap or held back by spent usage or a usage reserve) climbs
+the ladder too, and the re-sent prompt and the notice name `no model this session may use can
+serve its turn (no_route)`. pi-legion reports such a run, and any run Oh My Pi ended before its
+first request with no reply, as refused, so a clean report no longer ends the run of errors before
+the notice at six. A newer
 task for that claim replaces the one the error took back and is sent at once, so it does not wait
 out a ladder that reaches ten minutes a step; while that claim's session is being compacted it
 waits for the compaction's end instead, as everything the claim is owed does. An update round
