@@ -9,10 +9,10 @@
  * is walked up from once (`walk.ts`), and the forms (`forms.ts`) read the same walk.
  *
  * A page of `ROUTES` has no element of its own: `app.tsx` draws each entry's component at each of
- * the entry's paths through one `<Route element={<Page />}>`, in a map over `ROUTES`. So the
- * census reads `ROUTES` from its source, as it reads every module, and a page's place is that
- * `<Route>`, in the component that draws it, with one route line for each path of its entry
- * (`readRoutePaths`, `readRouteDrawing`).
+ * the entry's paths through one `<Route element={<Page route={route} />}>`, in a map over
+ * `ROUTES`. So the census reads `ROUTES` from its source, as it reads every module, and a page's
+ * place is that `<Route>`, in the component that draws it, with one route line for each path of
+ * its entry (`readRoutePaths`, `readRouteDrawing`).
  */
 import * as ts from "typescript";
 
@@ -441,7 +441,7 @@ function readRoutePaths(program: Program, unread: Set<string>): Map<string, stri
 }
 
 /** The `<Route>` of `app.tsx` that draws the pages of `ROUTES`, the element it draws each one as
- *  (`<Page />`), and the components that draw it (`AppShell`). */
+ *  (`<Page route={route} />`), and the components that draw it (`AppShell`). */
 interface RouteDrawing {
   readonly route: ts.Node;
   readonly page: ts.Node;
@@ -449,8 +449,8 @@ interface RouteDrawing {
 }
 
 /** The one `<Route>` of `app.tsx` in a map over `ROUTES`, read as drawing each entry's page at
- *  each of its paths: its `path` is the item of a map over the entry's `paths`, and its element
- *  is `<Page />`, where `Page` is `ROUTE_COMPONENTS[<entry>.id]` (`route-table.tsx`). A `<Route>`
+ *  each of its paths: its `path` is the item of a map over the entry's `paths`, and its element's
+ *  tag is `Page`, where `Page` is `ROUTE_COMPONENTS[<entry>.id]` (`route-table.tsx`). A `<Route>`
  *  in a map over `ROUTES` that is written otherwise or drawn by no component, none, or more than
  *  one, is unread. */
 function readRouteDrawing(program: Program, unread: Set<string>): RouteDrawing | undefined {
@@ -582,8 +582,8 @@ interface UnfollowedDrawing {
  *  sees no element that draws them, so a climb that reaches one stops there without a word. Every
  *  other component a climb reaches that no element draws and that is no page of `ROUTES` is
  *  unread. So is an entry here that no climb reaches, or whose component the census now sees
- *  drawn, so the list holds no more than it must. dispatch://INFRA-8123 teaches the census both
- *  drawings, with the coverage rows they then need, and takes both entries off this list. */
+ *  drawn, so the list holds no more than it must. A later change teaches the census both
+ *  drawings, adds the coverage rows they then need, and removes both entries from this list. */
 const UNFOLLOWED_DRAWINGS: Readonly<Record<string, UnfollowedDrawing>> = {
   "features/dashboard/DashboardTab.tsx#DashboardTab": {
     drawnAt:
@@ -603,14 +603,14 @@ export function readTrees(program: Program): Trees {
   /** The places a component is drawn, by its element and the component drawing it. */
   const edges = new Map<ts.Node, Map<string, Edge>>();
   /** The places a page of `ROUTES` is drawn, by its id and the component drawing the `<Route>`:
-   *  every page is the one element `<Page />`, which tells no page's place from another's. */
+   *  every page is drawn by the one element whose tag is `Page`, which tells no page's place from
+   *  another's. */
   const routePlaces = new Map<string, Map<string, Edge>>();
   const wanted = new Map<string, Set<string>>();
   const hostsOf = new Map<string, Set<string>>();
   const unread = new Set<string>();
   const routePaths = readRoutePaths(program, unread);
   const routeDrawing = readRouteDrawing(program, unread);
-  /** The components of `UNFOLLOWED_DRAWINGS` that a climb reached and stopped at. */
   const unfollowedReached = new Set<string>();
   /** Records what a walk cannot read, each line as being above `above`. */
   const unreadAbove = (walked: Walked, above: string) => {

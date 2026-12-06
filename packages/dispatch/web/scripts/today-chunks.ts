@@ -41,15 +41,14 @@
  *     one chunk holds ECharts, since the Delivery page draws its timeline with it, so a build in
  *     which none does means the rule read nothing. This rule holds in every run.
  *
- * (5) Every route of `ROUTES` (`web/src/route-data.ts`) loads as its entry says
- *     (dispatch://INFRA-7749/spec#b-same-routes): a `lazy` route's `src/<module>` is in the
- *     source map of a chunk that the entry chunks reach only through a dynamic import, and in no
- *     chunk they import statically, transitively, the entry chunks included (the first load does
- *     not download its page), and an `eager` route's `src/<module>` is no dynamic entry and is in
- *     the source map of a chunk the entry chunks import statically, transitively, the entry chunks
- *     included (its page is there at the first load). It prints one line for each route, with the
- *     chunk that holds its page, and a run that reads no route breaks. This rule holds in every
- *     run.
+ * (5) Every route of `ROUTES` (`web/src/route-data.ts`) loads as its entry says: a `lazy` route's
+ *     `src/<module>` is in the source map of a chunk that the entry chunks reach only through a
+ *     dynamic import, and in no chunk they import statically, transitively, the entry chunks
+ *     included (the first load does not download its page), and an `eager` route's `src/<module>`
+ *     is no dynamic entry and is in the source map of a chunk the entry chunks import statically,
+ *     transitively, the entry chunks included (its page is there at the first load). It prints one
+ *     line for each route, with the chunk that holds its page, and a run that reads no route
+ *     breaks. This rule holds in every run.
  *
  * `bun web/scripts/today-chunks.ts --modules <outDir>` (c-today-files of dispatch://INFRA-5704)
  * prints the same sets, and under each chunk every module its source map lists, by its path below
@@ -289,18 +288,20 @@ function printSet(title: string, chunks: Chunk[]): void {
 
 /**
  * Rule (5): whether each route of `routes` loads as its entry says in `manifest`, the parsed
- * manifest, where `sourcesOf` gives the sources of a chunk's file as `mapSources` reads them. A
- * `lazy` route's module is in the sources of a chunk that the entry chunks reach only through a
- * dynamic import, and of no chunk of their static closure, the entry chunks included, so the first
- * load does not download its page; an `eager` route's `src/<module>` is no dynamic entry, and its
- * module is in the sources of a chunk of the static closure of the entry chunks, the entry chunks
- * included. It gives a line for each route that loads so, with the chunk that holds its page, and
- * a break naming each route that does not. A list of no route breaks: the rule then reads nothing.
+ * manifest, where `modulesOf(key)` gives each module that the source map of the chunk at `key`, a
+ * key of `manifest`, lists, by its path below the repository's root where it is under that root,
+ * as `readChunk` lists a chunk's `modules`. A `lazy` route's module is in the modules of a chunk
+ * that the entry chunks reach only through a dynamic import, and of no chunk of their static
+ * closure, the entry chunks included, so the first load does not download its page; an `eager`
+ * route's `src/<module>` is no dynamic entry, and its module is in the modules of a chunk of the
+ * static closure of the entry chunks, the entry chunks included. It gives a line for each route
+ * that loads so, with the file of the chunk that holds its page, and a break naming each route
+ * that does not. A list of no route breaks: the rule then reads nothing.
  */
 export function routeChunkRule(
   manifest: ReadonlyMap<string, ManifestChunk>,
   routes: readonly RouteEntry[],
-  sourcesOf: (file: string) => readonly string[]
+  modulesOf: (key: string) => readonly string[]
 ): { breaks: string[]; lines: string[] } {
   const breaks: string[] = [];
   const lines: string[] = [];
@@ -310,20 +311,19 @@ export function routeChunkRule(
 
   // Each module of the chunks the entry chunks reach through their static and dynamic imports,
   // and each module of those they import statically, never following a dynamic import, with the
-  // file of the first chunk, in its closure's order, whose sources hold it. The static closure is
-  // part of the whole one, so each chunk's sources are read once.
+  // file of the first chunk, in its closure's order, whose modules hold it. The static closure is
+  // part of the whole one, so each chunk's modules are read once.
   const entries = [...manifest].filter(([, entry]) => entry.isEntry).map(([key]) => key);
   const staticKeys = new Set(closure(manifest, entries, (entry) => entry.imports, new Set()));
   const reachedFiles = new Map<string, string>();
   const staticFiles = new Map<string, string>();
   for (const key of closure(manifest, entries, allImports, new Set())) {
-    const entry = manifest.get(key);
-    if (entry === undefined) throw new Error(`the manifest holds no ${key}`);
+    // closure refuses a key the manifest does not hold, so each key it gives has an entry.
+    const { file } = manifest.get(key) as ManifestChunk;
     const isStatic = staticKeys.has(key);
-    for (const source of sourcesOf(entry.file)) {
-      const path = repoPath(source);
-      if (!reachedFiles.has(path)) reachedFiles.set(path, entry.file);
-      if (isStatic && !staticFiles.has(path)) staticFiles.set(path, entry.file);
+    for (const path of modulesOf(key)) {
+      if (!reachedFiles.has(path)) reachedFiles.set(path, file);
+      if (isStatic && !staticFiles.has(path)) staticFiles.set(path, file);
     }
   }
 
@@ -486,12 +486,8 @@ function main(outDir: string): number {
   }
 
   // Rule (5): every route of ROUTES loads as its entry says. Each chunk the rule reads is one
-  // rule (4) has read already, so its sources come from that read.
-  const keyOfFile = new Map([...manifest].map(([key, entry]) => [entry.file, key]));
-  const routeRule = routeChunkRule(manifest, ROUTES, (file) => {
-    const key = keyOfFile.get(file);
-    return key === undefined ? mapSources(outDir, file) : chunkOf(key).modules;
-  });
+  // rule (4) has read already, so its modules come from that read.
+  const routeRule = routeChunkRule(manifest, ROUTES, (key) => chunkOf(key).modules);
   for (const line of routeRule.lines) console.log(line);
   breaks.push(...routeRule.breaks);
 

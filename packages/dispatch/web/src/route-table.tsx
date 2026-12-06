@@ -16,7 +16,6 @@ import { InboxPage } from "./inbox-page";
 import type { ROUTES, RouteEntry, RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
-/** The id of each entry of ROUTES whose page loads in a chunk of its own. */
 type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
 
 /**
@@ -56,8 +55,6 @@ export const ROUTE_LOADERS = {
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
-/** Each lazy entry's component, made from its loader: the one place a lazy component is made.
- *  ROUTE_LOADERS holds exactly the lazy ids, so the map makes one for each of them. */
 const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
   (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, RouteComponent] => [
     id,

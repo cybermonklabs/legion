@@ -25,7 +25,9 @@ export interface RouteEntry {
   readonly module: string;
   /** The module's export that the route draws. */
   readonly component: string;
-  /** `lazy` for a page in a chunk of its own, `eager` for one in the entry chunk. */
+  /** `lazy` for a page outside the entry chunk's static closure (the chunks it imports
+   *  statically, transitively, and itself), so the first load does not download it, `eager` for
+   *  one inside that closure. */
   readonly load: "lazy" | "eager";
   /** The path a redirect replaces its own with; only redirects have it. */
   readonly redirectTo?: string;
@@ -187,5 +189,4 @@ export const ROUTES = [
   },
 ] as const satisfies readonly RouteEntry[];
 
-/** The id of an entry of `ROUTES`, a union of the literal ids. */
 export type RouteId = (typeof ROUTES)[number]["id"];

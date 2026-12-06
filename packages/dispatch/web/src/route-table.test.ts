@@ -229,20 +229,27 @@ const redirectGroups = [
 ];
 
 test("T10: ROUTES declares redirects to check against their base targets", () => {
+  expect(
+    entries
+      .filter(
+        (entry) =>
+          (entry.module === "route-redirect.tsx" || entry.component === "RouteRedirect") &&
+          entry.redirectTo === undefined
+      )
+      .map((entry) => `${entry.id}: the shared redirect requires redirectTo`)
+  ).toEqual([]);
   expect(redirects.length, "UNKNOWN: ROUTES declares no redirect").toBeGreaterThan(0);
 });
 
-for (const group of redirectGroups) {
-  for (const { entry, Page } of group.routes) {
-    test(`T10: ${group.name} ${entry.id} names the shared redirect and its expected target`, () => {
-      expect(entry.module).toBe("route-redirect.tsx");
-      expect(entry.component).toBe("RouteRedirect");
-      expect<unknown>(Page).toBe(RouteRedirect);
-      const expectedTarget = expectedRedirectTargets[entry.id];
-      expect(expectedTarget, `${entry.id}: no expected base target is declared`).toBeDefined();
-      expect(entry.redirectTo).toBe(expectedTarget);
-    });
-  }
+for (const entry of redirects) {
+  test(`T10: declared ${entry.id} names the shared redirect and its expected target`, () => {
+    expect(entry.module).toBe("route-redirect.tsx");
+    expect(entry.component).toBe("RouteRedirect");
+    expect<unknown>(ROUTE_COMPONENTS[entry.id]).toBe(RouteRedirect);
+    const expectedTarget = expectedRedirectTargets[entry.id];
+    expect(expectedTarget, `${entry.id}: no expected base target is declared`).toBeDefined();
+    expect(entry.redirectTo).toBe(expectedTarget);
+  });
 }
 
 /** Where the router stands and how it came there, drawn for the row to read, with the router's
@@ -317,14 +324,11 @@ test("T12: every entry's module is a path below web/src with its extension, and 
   ).toEqual([]);
 });
 
-test("T13: RouteEntry's later fields are optional: an entry with only the five fields of R1 is one", () => {
-  // tsc holds this row: `satisfies` refuses the entry once a field added to RouteEntry is required.
-  const entry = {
-    id: "x",
-    paths: ["/x"],
-    module: "x.tsx",
-    component: "X",
-    load: "lazy",
-  } satisfies RouteEntry;
-  expect(Object.keys(entry).sort()).toEqual(["component", "id", "load", "module", "paths"]);
-});
+// T13: tsc refuses this entry if a field added to RouteEntry is required.
+void ({
+  id: "x",
+  paths: ["/x"],
+  module: "x.tsx",
+  component: "X",
+  load: "lazy",
+} satisfies RouteEntry);

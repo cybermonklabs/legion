@@ -8,9 +8,9 @@ import type { RouteEntry } from "../../web/src/route-data";
 // that the entry chunks reach only through a dynamic import, a chunk of its own or one it shares,
 // so the first load does not download its page; an eager route's module is no dynamic entry and
 // is in a chunk that the entry chunks import statically, so its page is there at the first load.
-// The rows hand the rule small manifests of the shape `readManifest` parses and source lists of
-// the shape `mapSources` reads, written by hand, so each break is held without a build. The
-// sources are written below the repository's root, which `repoPath` leaves as they are.
+// The rows hand the rule small manifests of the shape `readManifest` parses and, for each key of
+// the manifest, the modules of its chunk below the repository's root, as `readChunk` lists them,
+// written by hand, so each break is held without a build.
 
 /** A chunk of the parsed manifest: no import, and no entry, unless `fields` gives one. */
 function chunk(file: string, fields: Partial<ManifestChunk> = {}): ManifestChunk {
@@ -25,13 +25,13 @@ function chunk(file: string, fields: Partial<ManifestChunk> = {}): ManifestChunk
   };
 }
 
-/** The reader of each chunk's sources, from a list given for every chunk of the manifest: a file
- *  that no chunk of the manifest names fails the row. */
-function sourcesFrom(sources: Readonly<Record<string, readonly string[]>>) {
-  return (file: string): readonly string[] => {
-    const listed = sources[file];
+/** The reader of each chunk's modules by its manifest key, from a list given for every key of the
+ *  manifest: a key the row gives no list for fails the row. */
+function modulesFrom(modules: Readonly<Record<string, readonly string[]>>) {
+  return (key: string): readonly string[] => {
+    const listed = modules[key];
     if (listed === undefined) {
-      throw new Error(`the rule read the sources of ${file}, which no chunk of the manifest names`);
+      throw new Error(`the rule read the modules of ${key}, which the row gives no list for`);
     }
     return listed;
   };
@@ -113,10 +113,10 @@ test("C1: a manifest in which every lazy route's module is in a chunk that the e
   const result = routeChunkRule(
     manifest,
     [ANSWERS, INBOX, ISSUE],
-    sourcesFrom({
-      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
-      "assets/IssuePage-f6.js": [ISSUE_SOURCE],
-      "assets/index-a1.js": [MAIN_SOURCE, INBOX_SOURCE],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      "_IssuePage-f6.js": [ISSUE_SOURCE],
+      "index.html": [MAIN_SOURCE, INBOX_SOURCE],
     })
   );
   expect(result.breaks).toEqual([]);
@@ -135,7 +135,7 @@ test("C2: a lazy route whose module is in a chunk of the entry's static closure 
   const bundled = routeChunkRule(
     bundledManifest,
     [ANSWERS, INBOX],
-    sourcesFrom({ "assets/index-a1.js": [MAIN_SOURCE, ANSWERS_SOURCE, INBOX_SOURCE] })
+    modulesFrom({ "index.html": [MAIN_SOURCE, ANSWERS_SOURCE, INBOX_SOURCE] })
   );
   expectBreaksOf(bundled, "answers");
   expect(bundled.lines).toEqual([
@@ -152,10 +152,10 @@ test("C2: a lazy route whose module is in a chunk of the entry's static closure 
   const unreached = routeChunkRule(
     unreachedManifest,
     [ANSWERS, INBOX, ISSUE],
-    sourcesFrom({
-      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
-      "assets/IssuePage-f6.js": [ISSUE_SOURCE],
-      "assets/index-a1.js": [MAIN_SOURCE, INBOX_SOURCE],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      [ISSUE_SRC]: [ISSUE_SOURCE],
+      "index.html": [MAIN_SOURCE, INBOX_SOURCE],
     })
   );
   expectBreaksOf(unreached, "issue");
@@ -176,10 +176,10 @@ test("C3: an eager route whose module is a dynamic entry breaks, naming the rout
   const result = routeChunkRule(
     manifest,
     [ANSWERS, INBOX],
-    sourcesFrom({
-      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
-      "assets/inbox-page-d4.js": [INBOX_SOURCE],
-      "assets/index-a1.js": [MAIN_SOURCE],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      [INBOX_SRC]: [INBOX_SOURCE],
+      "index.html": [MAIN_SOURCE],
     })
   );
   expectBreaksOf(result, "inbox");
@@ -194,9 +194,9 @@ test("C4: an eager route whose module is only in a chunk the entry imports dynam
   const result = routeChunkRule(
     manifest,
     [ANSWERS, INBOX],
-    sourcesFrom({
-      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE, INBOX_SOURCE],
-      "assets/index-a1.js": [MAIN_SOURCE],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE, INBOX_SOURCE],
+      "index.html": [MAIN_SOURCE],
     })
   );
   expectBreaksOf(result, "inbox");
@@ -213,11 +213,11 @@ test("C5: an eager route whose module is in a chunk two static imports below the
   const result = routeChunkRule(
     manifest,
     [ANSWERS, INBOX],
-    sourcesFrom({
-      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
-      "assets/index-a1.js": [MAIN_SOURCE],
-      "assets/shell-e5.js": [INBOX_SOURCE],
-      "assets/vendor-b2.js": ["packages/dispatch/web/src/lib/vendor.ts"],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      "_shell-e5.js": [INBOX_SOURCE],
+      "_vendor-b2.js": ["packages/dispatch/web/src/lib/vendor.ts"],
+      "index.html": [MAIN_SOURCE],
     })
   );
   expect(result.breaks).toEqual([]);
@@ -235,9 +235,9 @@ test("C6: an empty route list breaks: a rule that reads no route fails", () => {
   const result = routeChunkRule(
     manifest,
     [],
-    sourcesFrom({
-      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
-      "assets/index-a1.js": [MAIN_SOURCE, INBOX_SOURCE],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      "index.html": [MAIN_SOURCE, INBOX_SOURCE],
     })
   );
   expect(result.breaks.length, "the rule gives no break for an empty route list").toBeGreaterThan(
