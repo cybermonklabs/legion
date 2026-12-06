@@ -1009,9 +1009,10 @@ type Guard struct {
 	decided []candidate
 	// warmUps are the processes of a warm-up set (Class.WarmUp), by pid and start time, that a
 	// classification the guard decided on marked (assess, startedSince), kept until a table of
-	// every process no longer lists them (assess): a process whose warm-up has ended is of no set
-	// at the next classification, and the guard still sends no report of its kill (sentKill.warmUp,
-	// INFRA-8249 R3). The scans of every process, on their own goroutines, keep none.
+	// every process shows the process ended (assess): one whose stat could not be read keeps its
+	// mark. A process whose warm-up has ended is of no set at the next classification, and the
+	// guard still sends no report of its kill (sentKill.warmUp, INFRA-8249 R3). The scans of every
+	// process, on their own goroutines, keep none.
 	warmUps map[procKey]bool
 	// lastRead are the processes the guard may end that it read at the previous reading of the
 	// wait after a kill, at the sizes it read and in the order that reading ranked them (rank):
@@ -2492,7 +2493,15 @@ type readAgain struct {
 // (sendRanked), and the grower then ends with the urgent rule's sweep, beside the batch, as each
 // process does that grew since the previous kill; it reads no process of the batch again. Where none
 // of the batch could be signalled, the grower ends first as with no set, and a later grower of the
-// reads again does not try the batch again.
+// reads again does not try the batch again. A set is one at this decision only while its warm-up
+// runs: before its first read it reads the stat of each set's warm-up, and a process whose warm-up
+// has ended, or whose warm-up's pid names another process or has a stat that cannot be read, is of
+// no set here (clearEndedSets). A kill of the decision before can end the warm-up of a set under
+// the floor while the reading before's classification still puts the rest in that set, and a
+// process of it that grew since that kill would otherwise make the set hold the floor and end its
+// flat siblings in a batch: today's order ranks them (INFRA-8249 R2), and each still sends no report
+// of its kill, by its mark (warmUps, INFRA-8249 R3). No warm-up is read again once the decision has
+// begun to kill, so the batch's own kill of its warm-up does not break the batch.
 //
 // This is INFRA-3531 R1 of spec version 43 in the order verification version 36 states: "at an
 // urgent reading after a kill, every process the guard already knows grew since the previous kill
@@ -2542,10 +2551,11 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 	// filtering lastRead itself would leave it holding zeroed candidates until the wait sets it
 	// again.
 	known := slices.DeleteFunc(slices.Clone(g.lastRead), func(c candidate) bool { return g.triedHere(&c) })
+	g.clearEndedSets(known)
 	// The history, before the first read and so before any kill, by what needs no read of a size.
 	history = slices.ContainsFunc(known, func(c candidate) bool {
 		r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]
-		return !r.newToStayAt(now) && g.stillRuns(&c)
+		return !r.newToStayAt(now) && g.stillRuns(c.Process)
 	})
 	var cache argsCache
 	kept := known[:0]
@@ -2630,19 +2640,44 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 	return sent, history, left
 }
 
-// stillRuns is whether c, a process the guard read at an earlier reading, still runs: its pid's
-// stat, read now, has c's start time and shows no exit (exited), so the pid still names c and c
+// stillRuns is whether p, a process the guard read at an earlier reading, still runs: its pid's
+// stat, read now, has p's start time and shows no exit (exited), so the pid still names p and p
 // has not ended, a zombie its parent has not reaped among the ended (endedSince). A stat that
 // cannot be read, as a missing process's (ENOENT, or ESRCH where it ends during the read), or
-// that does not parse, shows no process that runs. It reads nothing of c's size (endKnown).
-func (g *Guard) stillRuns(c *candidate) bool {
-	dir := filepath.Join(g.proc, strconv.Itoa(c.PID))
+// that does not parse, shows no process that runs. It reads nothing of p's size (endKnown,
+// clearEndedSets).
+func (g *Guard) stillRuns(p *Process) bool {
+	dir := filepath.Join(g.proc, strconv.Itoa(p.PID))
 	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
 	if err != nil {
 		return false
 	}
-	p, err := parseStat(stat)
-	return err == nil && p.StartTime == c.StartTime && !exited(dir, p.state)
+	read, err := parseStat(stat)
+	return err == nil && read.StartTime == p.StartTime && !exited(dir, read.state)
+}
+
+// clearEndedSets takes out of its warm-up set (candidate.warmUp) each of cs, the processes the
+// reading before read (lastRead), whose warm-up no longer runs: the reading before's table
+// (lastTable), whose classification put them in the set, does not list the warm-up's pid, or that
+// process has ended since, by its stat read now (stillRuns), or its pid names another process or
+// cannot be read. Such a process is of no set and today's order ranks it (INFRA-8249 R2), and its
+// kill still sends no report, by its mark (ofWarmUp, warmUps). It reads the stat of each set's
+// warm-up once, and none where no process of cs is of a set (endKnown).
+func (g *Guard) clearEndedSets(cs []candidate) {
+	for i := range cs {
+		leader := cs[i].warmUp
+		if leader == 0 || slices.ContainsFunc(cs[:i], func(c candidate) bool { return c.warmUp == leader }) {
+			continue
+		}
+		if p, listed := g.lastTable.byPID[leader]; listed && g.stillRuns(p) {
+			continue
+		}
+		for j := i; j < len(cs); j++ {
+			if cs[j].warmUp == leader {
+				cs[j].warmUp = 0
+			}
+		}
+	}
 }
 
 // urgentFirst is, at a reading at or above the urgent share (urgentShare) where cs, the processes
@@ -3688,8 +3723,12 @@ func (a *assessment) leaveOut(key procKey) {
 // kept as read at now, the time of the reading the assessment is made at, and its growth measured
 // from the reads kept before it (keepSizes). again is the reads made at that reading before it
 // (readAgain). Each process the classifier marks as of a warm-up set it keeps among the marks of
-// the sets (warmUps), and the marks of the processes its table no longer lists by pid and start
-// time, which have ended, it lets go of: a table of every process lists each that still runs.
+// the sets (warmUps), and it lets go of the mark of each process that has ended: its table lists
+// the pid with another start time, a process that took the pid, or neither lists it nor counts it
+// unread, so it has left /proc. A pid whose stat could not be read, unread and not listed, keeps
+// its mark, since nothing says its process has ended (as Guest.snapshot keeps what it knows of
+// one): a process of a set whose stat fails at one reading still sends no report of its kill once
+// a later one reads it (INFRA-8249 R3).
 func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 	t, err := Scan(g.proc)
 	if err != nil {
@@ -3701,7 +3740,9 @@ func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 	clear(g.memfds)
 	maps.Copy(g.memfds, again.memfds)
 	for key := range g.warmUps {
-		if !lists(t, key) {
+		p, listed := t.byPID[key.pid]
+		_, unread := t.unread[key.pid]
+		if listed && p.StartTime != key.start || !listed && !unread {
 			delete(g.warmUps, key)
 		}
 	}
