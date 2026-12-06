@@ -446,6 +446,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		runTheReleaseHoldsWayBack(t, conn)
 		runTheStackedMergeSnapshotsWayBack(t, conn)
 		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {

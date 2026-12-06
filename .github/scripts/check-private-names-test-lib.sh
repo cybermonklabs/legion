@@ -167,7 +167,10 @@ GREP
 # it names no cursor, which it answers as PrText answers that page). It answers only the fields a
 # round asks for (each `@include` flag), in GraphQL's own shapes, so the real filters that feed the
 # required check run for real, rather than filters the stub fakes; it refuses a read of another
-# repository or pull request, or one not sent as --input -. The files it answers from keep the
+# repository or pull request, or one not sent as --input -. A pull request other than #7, N, is
+# one it answers when a case lays it out under `$work/pr.N` as `$work` is laid out for #7, and it
+# answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
+# base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
 # unless a case rewrites it): title, body, head.ref, base.ref, created_at, changed_files,
 # additions and deletions. The comparison of the base branch with the head the query names comes
@@ -244,15 +247,32 @@ if [ "$1 $2" = "api graphql" ]; then
       exit 1
     fi
   fi
+  # A read of a pull request other than #7, N, is answered from `$dir/pr.N`, which a case lays out
+  # as it lays out `$dir` for #7 (event.json, pull, compare, pr-commits and the lists); the call is
+  # logged in `$dir/calls` above all the same. A read of any other pull request is refused.
+  number=$(jq -r '.number // empty' <<< "$variables")
+  if [ -n "$number" ] && [ "$number" != 7 ] && [ -d "$dir/pr.$number" ]; then
+    dir="$dir/pr.$number"
+  fi
   if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$(jq -r '.commits' <<< "$variables")" = true ]; then
     echo '{"data": {"repository": {"pullRequest": {"baseRef": {"compare": null}}}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest", "baseRef", "compare"], "message": "Could not resolve to a commit."}]}'
     echo 'gh: Could not resolve to a commit.' >&2
     exit 1
   fi
-  if [ "$operation" = PrText ] && [ "$(jq -c '[.owner, .repo, .number]' <<< "$variables")" != '["example","repo",7]' ]; then
+  if { [ "$operation" = PrText ] || [ "$operation" = QueuedPull ]; } &&
+    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] ||
+      { [ "$number" != 7 ] && [ "$dir" = "$PR_TEXT_TEST_DIR" ]; }; }; then
     echo '{"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}]}'
     echo 'gh: Could not resolve to a PullRequest.' >&2
     exit 1
+  fi
+  # find-pr-payload.sh's read of a pull request a merge group lands: its number and the base and
+  # head sha of its event.
+  if [ "$operation" = QueuedPull ]; then
+    jq -c --argjson number "$number" \
+      '{data: {repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
+        headRefOid: .pull_request.head.sha}}}}' "$dir/event.json"
+    exit
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
   answer_dir=$(mktemp -d)

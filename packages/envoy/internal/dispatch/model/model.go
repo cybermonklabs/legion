@@ -3845,14 +3845,16 @@ type CommentDelivery struct {
 	// (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). EnvelopeID is then nil.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's next holder - a Legion
-	// role no live session holds that the agent registry names no answering session for, or a
-	// project controller's role (api/envoy_resolve.go unheldRoleTarget, api/comment_delivery.go
-	// publishForRole) - or "failed". A queued attempt kept for a role names no session; its reply
-	// is taken from the session the listener names as the role's holder when the reply comes,
-	// which the reply pins as SessionID (keptRoleReplier). A reader that asks whether the listener
-	// took the message counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's holder - a role no live session holds whose project answers, with no stopped
+	// agent the listener hands it to, and every other Legion role no live session holds, a project
+	// controller's role among them, kept for its next holder (api/envoy_resolve.go
+	// unheldRoleTarget, api/comment_delivery.go publishForRole) - or "failed". A queued attempt
+	// kept for a role names no session; its reply is taken from the session the listener names as
+	// the role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier).
+	// A reader that asks whether the listener took the message counts "sent" and "queued" alike
+	// (api/envoy_resolve.go, deliveryOutcome).
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -4249,6 +4251,8 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
+	// SendRequestKey is private to the author and is never serialized as part of the message.
+	SendRequestKey *string `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4267,14 +4271,16 @@ type MessageDelivery struct {
 	// record.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's next holder - a Legion
-	// role no live session holds that the agent registry names no answering session for, or a
-	// project controller's role (api/envoy_resolve.go unheldRoleTarget, api/comment_delivery.go
-	// publishForRole) - or "failed". A queued attempt kept for a role names no session; its reply
-	// is taken from the session the listener names as the role's holder when the reply comes,
-	// which the reply pins as SessionID (keptRoleReplier). A reader that asks whether the listener
-	// took the message counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's holder - a role no live session holds whose project answers, with no stopped
+	// agent the listener hands it to, and every other Legion role no live session holds, a project
+	// controller's role among them, kept for its next holder (api/envoy_resolve.go
+	// unheldRoleTarget, api/comment_delivery.go publishForRole) - or "failed". A queued attempt
+	// kept for a role names no session; its reply is taken from the session the listener names as
+	// the role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier).
+	// A reader that asks whether the listener took the message counts "sent" and "queued" alike
+	// (api/envoy_resolve.go, deliveryOutcome).
 	State     string    `json:"state"`
 	Error     *string   `json:"error"`
 	ReplyID   *string   `json:"reply_id"`

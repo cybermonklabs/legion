@@ -616,7 +616,7 @@
   - TestIssueAskListWithoutAsksIsAnEmptyArray  # 0.7 s
   - TestIssueBlockedByCountLimitOnCreateAndPatch  # 5.2 s
   - TestIssueBlockedByIgnoresIndirectRowActivity  # 1.0 s
-  - TestIssueCollaboratorsAnswersWithoutTheRegistry  # 2.7 s
+  - TestIssueCollaboratorsAskNoListener  # 2.7 s
   - TestIssueCollaboratorsFoldsLoginsAndSortsSessions  # 0.6 s
   - TestIssueCollaboratorsOfAnUnknownIssueIs404  # 0.2 s
   - TestIssueCollaboratorsTakesEachEventTypesReason  # 0.6 s
@@ -1169,7 +1169,8 @@
   - TestAReviewReasonHoldingADecisionBlockIsStored  # 2.2 s
   - TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest  # 2.5 s
   - TestARewordlessHandBackKeepsTheQuestionsRevision  # 1.9 s
-  - TestARoleMessageAndARoleMentionOfAStoppedRoleGoToItsNewestSession
+  - TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatAgentAndTakeItsReply
+  - TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole
   - TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraining  # 0.6 s
   - TestARootInBothCandidateBranchesIsListedOnce  # 1.2 s
   - TestARootsDirectReplyIsReferencedOnce  # 1.1 s
@@ -1713,7 +1714,6 @@
   - TestResultAtACommitTheRepositoryHoldsIsStored  # 1.0 s
   - TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck  # 1.0 s
   - TestRetryInAnotherModeSupersedesTheStrandedAttempt  # 1.6 s
-  - TestRoleMessageToARoleWithNoEntryIsKeptForItsFirstHolder
   - TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt  # 0.0 s
   - TestRouteStatusIsUnknownWhenTheListenerDoesNotAnswer  # 0.7 s
   - TestRouteStatusIsUnknownWithoutAConfiguredListener  # 0.7 s

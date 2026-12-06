@@ -779,6 +779,54 @@ func TestRoleReportsOnlyTheListener404AsNoHolder(t *testing.T) {
 	}
 }
 
+// The role lookup's no-holder 404 carries the listener's answering (listenerwire.RoleRefusal.
+// Answering): whether the role token's project says its Legion daemon answers, which RoleAnswers
+// reads off the ErrNoRoleHolder Role returns, for a role no session claims and a holder that
+// lapsed alike. A refusal that leaves the field out, as a listener that predates it or hands
+// nothing off answers, and one that says false, read false, and so does a refusal that is no
+// no-holder answer, whatever its body says, and a publish's 404, which is no lookup.
+func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
+	t.Parallel()
+	identity, _ := identityTokenFile(t)
+	for _, tc := range []struct {
+		name      string
+		body      string
+		noHolder  bool
+		answering bool
+	}{
+		{name: "unclaimed, its project answering", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":true}`,
+			noHolder: true, answering: true},
+		{name: "a holder that lapsed, its project answering",
+			body:     `{"error":"role legion-planner holder s9 lapsed","reason":"holder_lapsed","holder":"s9","holder_state":"gone","claim_released":false,"answering":true}`,
+			noHolder: true, answering: true},
+		{name: "control: no answering, as an older listener answers", body: `{"error":"no holder for role legion-planner","reason":"unclaimed"}`, noHolder: true},
+		{name: "control: answering false", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":false}`, noHolder: true},
+		{name: "control: no no-holder reason", body: `{"error":"no holder for role legion-planner","answering":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+
+			_, err := New(listener.URL).Role(context.Background(), "legion-planner")
+			if err == nil || errors.Is(err, ErrNoRoleHolder) != tc.noHolder || RoleAnswers(err) != tc.answering {
+				t.Fatalf("role error = %v (ErrNoRoleHolder %v, RoleAnswers %v), want ErrNoRoleHolder %v and RoleAnswers %v",
+					err, errors.Is(err, ErrNoRoleHolder), RoleAnswers(err), tc.noHolder, tc.answering)
+			}
+			// The publish route's 404 is no lookup: it carries no answering, whatever its body.
+			_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
+				Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k",
+			})
+			if RoleAnswers(err) {
+				t.Fatalf("publish error = %v, want RoleAnswers false: only the role lookup carries answering", err)
+			}
+		})
+	}
+}
+
 // dispatch://INFRA-392. The listener's lookup route answers an unresponsive holder with its 404:
 // the role cannot be reached now, its state is named, and claim_released is false because the
 // claim stands (listenerwire.RoleRefusal, pinned by its own
@@ -1017,6 +1065,55 @@ func TestSessionSeparatesNoRecordFromNoAnswer(t *testing.T) {
 	}
 }
 
+// The delivery's session read (SessionIncludingStopped) reads the listener's handoff off its 404
+// (listenerwire.NoLiveSessionRefusal.Handoff): whether a send to that session would now be handed
+// to its Legion daemon, which HandsOff reads off the ErrNotFound it returns, in ErrNotFound's own
+// words. A 404 that leaves the field out, as a listener that predates it or hands nothing off
+// answers, one that says false, and one whose body does not decode read false, and so do a 400 and
+// a 413, under which no session can be kept, and every other failure.
+func TestASessionLookupsNotFoundCarriesTheListenersHandoff(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		notFound bool
+		handoff  bool
+	}{
+		{name: "a send would be handed off", status: http.StatusNotFound,
+			body: `{"error":"no live session s1","state":"gone","last_seen":42,"handoff":true}`, notFound: true, handoff: true},
+		{name: "control: no handoff, as an older listener answers", status: http.StatusNotFound,
+			body: `{"error":"no live session s1","state":"gone"}`, notFound: true},
+		{name: "control: handoff false", status: http.StatusNotFound,
+			body: `{"error":"no live session s1","state":"gone","handoff":false}`, notFound: true},
+		{name: "control: a 404 that does not decode", status: http.StatusNotFound, body: `{"handoff":tru`, notFound: true},
+		{name: "control: an id the bucket refuses", status: http.StatusBadRequest, body: `{"error":"session_id is invalid","handoff":true}`, notFound: true},
+		{name: "control: an id too long", status: http.StatusRequestEntityTooLarge, body: `{"error":"session_id is too long","handoff":true}`, notFound: true},
+		{name: "control: a bus that did not answer", status: http.StatusServiceUnavailable, body: `{"error":"nats: timeout","handoff":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/registry/s1" || r.URL.Query().Get("include") != "unresponsive,stopped" {
+					t.Errorf("unexpected request %s %s, want the delivery's session read", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+
+			_, err := New(listener.URL).SessionIncludingStopped(context.Background(), "s1")
+			if err == nil || errors.Is(err, ErrNotFound) != tc.notFound || HandsOff(err) != tc.handoff {
+				t.Fatalf("session error = %v (ErrNotFound %v, HandsOff %v), want ErrNotFound %v and HandsOff %v",
+					err, errors.Is(err, ErrNotFound), HandsOff(err), tc.notFound, tc.handoff)
+			}
+			if tc.notFound && err.Error() != ErrNotFound.Error() {
+				t.Fatalf("session error = %q, want ErrNotFound's own words %q", err, ErrNotFound)
+			}
+		})
+	}
+}
+
 // A listener that cannot be reached at all says nothing about the session either, so it is the
 // same "ask again" a 503 is - never grounds to call the session gone.
 func TestSessionReportsAnUnreachableListenerAsUnavailable(t *testing.T) {
@@ -1185,194 +1282,6 @@ func TestSendCarriesTheListenersStateAndAsksConnectedOnlyWhenSet(t *testing.T) {
 	}
 }
 
-const legionAgentRow = `{"session_id":"ses-old","legion_project":"acme","issue":"ACME-448","role":"reviewer",` +
-	`"role_token":"legion-acme-acme-448-reviewer","title":"Legion reviewer · ACME-448","harness":"omp",` +
-	`"started_at":"2026-10-26T01:00:00Z","recorded_at":"2026-10-26T01:00:05Z","live":false,"answering":true,` +
-	`"replaced_by":"ses-new","replaced_at":"2026-10-26T02:00:00Z","added_later":1}`
-
-func wantLegionAgentRow(t *testing.T, got listenerwire.LegionAgentAnswer) {
-	t.Helper()
-	newer, at := "ses-new", "2026-10-26T02:00:00Z"
-	want := listenerwire.LegionAgentAnswer{LegionAgent: listenerwire.LegionAgent{
-		LegionAgentEntry: listenerwire.LegionAgentEntry{
-			SessionID: "ses-old", LegionProject: "acme", Issue: "ACME-448", Role: "reviewer",
-			RoleToken: "legion-acme-acme-448-reviewer", Title: "Legion reviewer · ACME-448", Harness: "omp",
-			StartedAt: "2026-10-26T01:00:00Z", RecordedAt: "2026-10-26T01:00:05Z",
-		},
-		ReplacedBy: &newer, ReplacedAt: &at,
-	}, Answering: true}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("agent = %#v, want %#v", got, want)
-	}
-}
-
-// Agent asks the session's route with the listener's bearer and decodes its entry, ignoring a
-// field it does not know.
-func TestAgentDecodesTheRegistryEntry(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/v1/legion/agents/sessions/ses-old" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.EscapedPath())
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer listener-token" {
-			t.Errorf("Authorization = %q, want Bearer listener-token", got)
-		}
-		_, _ = w.Write([]byte(legionAgentRow))
-	}))
-	defer listener.Close()
-	agent, err := New(listener.URL, WithToken("listener-token")).Agent(context.Background(), "ses-old")
-	if err != nil {
-		t.Fatalf("agent: %v", err)
-	}
-	wantLegionAgentRow(t, agent)
-}
-
-// An unknown session, or one the listener refuses as a name, is ErrNotFound: no entry is recorded
-// under it. Every other answer is ErrUnavailable, a 503 carrying the listener's reason.
-func TestAgentSeparatesNoEntryFromNoAnswer(t *testing.T) {
-	const silent = "envoy: the legion agent registry did not answer: context deadline exceeded"
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   error
-		reason string
-	}{
-		{name: "unknown session", status: http.StatusNotFound, body: `{"error":"unknown legion agent ses-old"}`, want: ErrNotFound},
-		{name: "an id the registry refuses", status: http.StatusBadRequest, body: `{"error":"invalid legion agent: session_id"}`, want: ErrNotFound},
-		{name: "an id too long for a key", status: http.StatusRequestEntityTooLarge, body: `{"error":"too large"}`, want: ErrNotFound},
-		{name: "the registry did not answer", status: http.StatusServiceUnavailable, body: `{"error":"` + silent + `"}`, want: ErrUnavailable, reason: silent},
-		{name: "the listener broke", status: http.StatusInternalServerError, want: ErrUnavailable},
-		{name: "a body that does not decode", status: http.StatusOK, body: `{"session_id":`, want: ErrUnavailable},
-	} {
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(tc.status)
-			_, _ = w.Write([]byte(tc.body))
-		}))
-		_, err := New(listener.URL).Agent(context.Background(), "ses-old")
-		listener.Close()
-		if !errors.Is(err, tc.want) {
-			t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
-		}
-		if tc.reason != "" && !strings.Contains(err.Error(), tc.reason) {
-			t.Fatalf("%s: err = %q, want it to carry %q", tc.name, err, tc.reason)
-		}
-	}
-}
-
-// RoleAgents and IssueAgents ask their listing routes, escaping what they name, and decode the
-// entries; an empty listing is no agents, not nil.
-func TestRoleAndIssueAgentsDecodeTheListing(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		path  string
-		query string
-		call  func(*Client) ([]listenerwire.LegionAgentAnswer, error)
-	}{
-		{"by role token", "/v1/legion/agents/roles/legion-acme-acme-448-reviewer", "", func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			role, err := c.RoleAgents(context.Background(), "legion-acme-acme-448-reviewer")
-			return role.Entries, err
-		}},
-		{"by issue", "/v1/legion/agents", "issue=ACME-448", func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			return c.IssueAgents(context.Background(), "ACME-448")
-		}},
-	} {
-		for _, listing := range []struct {
-			body string
-			want int
-		}{{`{"entries":[` + legionAgentRow + `]}`, 1}, {`{"entries":[]}`, 0}} {
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != tc.path || r.URL.RawQuery != tc.query {
-					t.Errorf("%s: unexpected request %s %s?%s", tc.name, r.Method, r.URL.Path, r.URL.RawQuery)
-				}
-				if got := r.Header.Get("Authorization"); got != "Bearer listener-token" {
-					t.Errorf("%s: Authorization = %q", tc.name, got)
-				}
-				_, _ = w.Write([]byte(listing.body))
-			}))
-			agents, err := tc.call(New(listener.URL, WithToken("listener-token")))
-			listener.Close()
-			if err != nil || agents == nil || len(agents) != listing.want {
-				t.Fatalf("%s: agents = %#v, %v; want %d", tc.name, agents, err, listing.want)
-			}
-			if listing.want == 1 {
-				wantLegionAgentRow(t, agents[0])
-			}
-		}
-	}
-}
-
-// RoleAgents reads the role read's own `answering` beside its entries: the flag the role token's
-// project last stated, which an empty list carries too, and false where the listener leaves it out,
-// as one that predates the field does. The control is the same listing answering true, which reads
-// true.
-func TestRoleAgentsReadTheRolesAnsweringFlag(t *testing.T) {
-	for _, tc := range []struct {
-		body    string
-		entries int
-		want    bool
-	}{
-		{`{"entries":[],"answering":true}`, 0, true},
-		{`{"entries":[` + legionAgentRow + `],"answering":true}`, 1, true},
-		{`{"entries":[],"answering":false}`, 0, false},
-		{`{"entries":[]}`, 0, false},
-	} {
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(tc.body))
-		}))
-		role, err := New(listener.URL).RoleAgents(context.Background(), "legion-acme-acme-448-reviewer")
-		listener.Close()
-		if err != nil || role.Entries == nil || len(role.Entries) != tc.entries || role.Answering != tc.want {
-			t.Fatalf("%s: role = %#v, %v; want %d entries and answering %t", tc.body, role, err, tc.entries, tc.want)
-		}
-	}
-}
-
-// A listing the listener does not answer with a 200, or answers with a body that does not decode,
-// or that cannot be reached, is ErrUnavailable: never an empty list a caller would take for no
-// agents.
-func TestRoleAndIssueAgentsReportAnyOtherAnswerAsUnavailable(t *testing.T) {
-	calls := map[string]func(*Client) ([]listenerwire.LegionAgentAnswer, error){
-		"RoleAgents": func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			role, err := c.RoleAgents(context.Background(), "legion-acme-acme-448-reviewer")
-			return role.Entries, err
-		},
-		"IssueAgents": func(c *Client) ([]listenerwire.LegionAgentAnswer, error) {
-			return c.IssueAgents(context.Background(), "ACME-448")
-		},
-	}
-	for _, tc := range []struct {
-		status int
-		body   string
-		reason string
-	}{
-		{http.StatusServiceUnavailable, `{"error":"envoy: the legion agent registry did not answer"}`, "did not answer"},
-		{http.StatusBadRequest, `{"error":"invalid legion agent: issue"}`, "invalid legion agent"},
-		{http.StatusNotFound, `{"error":"not found"}`, "not found"},
-		{http.StatusOK, `{"entries":`, ""},
-	} {
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(tc.status)
-			_, _ = w.Write([]byte(tc.body))
-		}))
-		for name, call := range calls {
-			agents, err := call(New(listener.URL))
-			if !errors.Is(err, ErrUnavailable) || agents != nil {
-				t.Fatalf("%s (%d): %v, %v; want ErrUnavailable", name, tc.status, agents, err)
-			}
-			if !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("%s (%d): err = %q, want it to carry %q", name, tc.status, err, tc.reason)
-			}
-		}
-		listener.Close()
-	}
-	closed := "http://" + testport.Refused(t)
-	for name, call := range calls {
-		if _, err := call(New(closed)); !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("%s on an unreachable listener: %v, want ErrUnavailable", name, err)
-		}
-	}
-}
-
 // The successors of a session are the listener's list and the principal it names them for, read
 // from GET /v1/sessions/<session_id>/successors. A 5xx, a listener outage from in front of it (a
 // 408 or a 429, listenerwire.Outage), a body that does not decode and a listener that cannot be
@@ -1501,9 +1410,11 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 // source, the frame as a JSON string, the key, the urgency, expects_reply, keep true and the post
 // it delivers (dispatch_post), and names no session. It is made on Dispatch's identity, never on
 // the shared token the client also holds. The route's three answers are told apart by status: 200
-// a live holder took it, or the listener handed it to the daemon of the role's stopped newest
-// agent, whose session it names as the recipient; 202 the listener kept it until kept_until; 404
-// nothing was kept - ErrNoRoleHolder carrying the listener's own text.
+// a live holder took it, naming that holder, or the role's Legion daemon was handed it for the
+// role's stopped agent, naming that agent as the recipient; 202 the listener kept it until
+// kept_until, naming no session whatever holder the answer names; 404 nothing was kept -
+// ErrNoRoleHolder carrying the listener's own text. A 200 that names neither, as an older
+// listener's may, names no session.
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
@@ -1520,17 +1431,27 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		{
 			name: "a live holder took it", status: http.StatusOK,
 			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
-			want: RolePublishResult{EnvelopeID: "envelope-1"},
+			want: RolePublishResult{EnvelopeID: "envelope-1", Session: "s1"},
 		},
 		{
-			name: "the listener handed it to the role's stopped newest agent", status: http.StatusOK,
-			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
-			want: RolePublishResult{EnvelopeID: "envelope-3", Recipient: "stopped-2"},
+			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
+			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2", HandedOff: true},
+		},
+		{
+			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
+			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `"}`,
+			want: RolePublishResult{EnvelopeID: "envelope-3"},
 		},
 		{
 			name: "the listener kept it for the role's next holder", status: http.StatusAccepted,
 			body: `{"event_id":"envelope-2","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000}`,
 			want: RolePublishResult{EnvelopeID: "envelope-2", Kept: true, KeptUntil: 1793003600000},
+		},
+		{
+			name: "control: kept for a holder that lapsed, which it names", status: http.StatusAccepted,
+			body: `{"event_id":"envelope-4","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed","kept_until":1793003600000}`,
+			want: RolePublishResult{EnvelopeID: "envelope-4", Kept: true, KeptUntil: 1793003600000},
 		},
 		{
 			name: "nothing was kept", status: http.StatusNotFound,

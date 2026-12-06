@@ -2,13 +2,13 @@ kind: Changed
 body: |-
     Dispatch keeps a comment mention or a message for a Legion role that no live session holds on
     the role's topic, through the listener's role publish that keeps it for an hour and wakes the
-    role, where the role's project does not answer, where its newest registry entry's project does
-    not answer, where the registry read fails, and for a project controller's role. A role whose
-    project answers still goes to its newest session, and a publish the listener hands to the
-    role's stopped newest agent records that agent's session. A role of a project the post's
-    author may not reach (the author does not see the project, and the post is not in it) fails
-    at once with the listener's no-holder text: nothing of the role's registry, claim or hold is
-    read, and nothing is published. A role token that is no Legion role's (a role name that is
+    role, where the listener's no-holder answer does not say that the role's project answers, and
+    for a project controller's role. A role whose project answers is still published for the role,
+    and a publish the listener hands to the role's stopped newest agent records that agent's
+    session. A role of a project the post's author may not reach (the author does not see the
+    project, and the post is not in it) fails at once with the listener's no-holder text, whether
+    or not its project answers: nothing of the role's claim or hold is read, and nothing is
+    published. A role token that is no Legion role's (a role name that is
     neither one of Legion's six roles nor one the daemon recorded a claim of on the issue, or an
     issue, for a controller's role a project, that Dispatch does not hold) fails with that text
     too in every project, as before, and nothing is published. A token's project part is checked
