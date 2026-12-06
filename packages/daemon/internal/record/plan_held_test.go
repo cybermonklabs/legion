@@ -339,9 +339,9 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 // A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
 // stand at their first step, whose agent is k, and z at its second, the reviewer r's; y's step
 // waits for k, which runs x's. The issue's own read (Issue.Running) and the read of its running
-// steps alone (RunningSteps) hold x's step and z's and not y's, and the step of agent k
-// (StepOfAgent) is x's. Once y's wait ends, its step is among the running steps again, in task id
-// order.
+// steps alone (RunningSteps) hold x's step and z's and not y's, and the step of the keyed agent k
+// (stepOfAgent, ClaimTaskOf's source for a keyed agent's claim) is x's. Once y's wait ends, its
+// step is among the running steps again, in task id order.
 //
 // The fault it catches is a read of the running steps that keeps a step that waits, which would
 // give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
@@ -393,8 +393,8 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 			if !reflect.DeepEqual(alone, want) {
 				t.Fatalf("RunningSteps of %s = %+v, want %+v", issue.Key, alone, want)
 			}
-			if got, ok := read.StepOfAgent("k"); !ok || got != x {
-				t.Fatalf("StepOfAgent(k) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
+			if got, ok := stepOfAgent(*read, "k"); !ok || got != x {
+				t.Fatalf("stepOfAgent(k) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
 			}
 		})
 	}

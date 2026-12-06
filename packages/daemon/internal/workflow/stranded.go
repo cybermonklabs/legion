@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -79,10 +78,11 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
 //     issue is the phase its hold is from, or of the step a stop of a task of its run ended
-//     (StoppedStepRoles), whatever the issue's own hold; the claim's own step of its role, the one
-//     of the task whose work it holds (strandedStep), says which phase its start names. Only a start
-//     of that phase brings back a failed or a retired worker, so either is stranded once no such
-//     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
+//     (StoppedStepRoles), whatever the issue's own hold; each step of its role the claim works, every
+//     running step whose own phases row names it (strandedStep), says which phase a start that
+//     wakes it names. Only a start of such a phase brings back a failed or a retired worker, so
+//     either is stranded once no such start is queued at any of them (StartFor, the rule promotion
+//     reads, at each). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded
 //     before migration 0038 (unknown) and no start is queued for it: the boot resumes neither,
 //     and a start queued for an unknown one resumes it. The daemon resumes one it or its own exit
@@ -189,13 +189,13 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 	}
 	type candidate struct {
-		claim   supervise.Claim
-		issue   record.Issue
-		root    record.Issue
-		current phase.Phase
+		claim    supervise.Claim
+		issue    record.Issue
+		root     record.Issue
+		currents []phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
-	stopped := map[string][]claim.Role{}
+	reads := strandedReads{stopped: map[string][]claim.Role{}, rows: map[string][]record.PhaseRow{}}
 	for _, c := range claims {
 		if !mayStrand(c) {
 			continue
@@ -226,9 +226,10 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		if c.Released() && !woken[releasedRole{issue: c.Issue, role: string(c.Role)}] {
 			continue
 		}
-		// current is the phase the start that would wake the claim names; the architect's names
-		// none. A child's own architect is no phase worker, in accepting or elsewhere, so none is
-		// reported here (the default case). A failed one has its report already: a worker-died
+		// currents are the phases the starts that would wake the claim name, one for each step it
+		// works (strandedStep); the architect's start names none. A child's own architect is no
+		// phase worker, in accepting or elsewhere, so none is reported here (the default case). A
+		// failed one has its report already: a worker-died
 		// to the architect above it (Engine.claimFailed), and the daemon starts it again at its
 		// child's next phase start (Engine.reviveArchitect). A stranded claim goes to the
 		// controller, whose remedy is an operator's retry, which a claim the daemon starts again
@@ -237,25 +238,25 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		// holder's resume or one that outranks it (supervise.Claim.HeldAgainst). One the
 		// child's leave suspended or retired comes back at the child's next first phase start. One
 		// that its own exit retired is reported nowhere, as Stranded's comment says.
-		var current phase.Phase
+		currents := []phase.Phase{""}
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 		case c.Role != claim.RoleArchitect:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
 				continue
 			}
-			at, works, err := strandedStep(ctx, tx, s, issue, c, entries[record.PhaseRole{Issue: c.Issue, Role: c.Role}], stopped)
+			at, works, err := strandedStep(ctx, tx, s, issue, c, &reads)
 			if err != nil {
 				return nil, err
 			}
 			if !works {
 				continue
 			}
-			current = at
+			currents = at
 		default:
 			continue
 		}
-		candidates = append(candidates, candidate{claim: c, issue: issue, root: root, current: current})
+		candidates = append(candidates, candidate{claim: c, issue: issue, root: root, currents: currents})
 	}
 
 	var stranded []supervise.Claim
@@ -272,7 +273,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 		for _, candidate := range batch {
 			run := runs[candidate.claim.Token]
-			if candidate.claim.RuleHolds() || StartFor(run, candidate.root, candidate.issue.GenerationOf("start", candidate.claim.Role), candidate.current) {
+			if candidate.claim.RuleHolds() || wokenAtNone(run, candidate.root, candidate.issue.GenerationOf("start", candidate.claim.Role), candidate.currents) {
 				stranded = append(stranded, candidate.claim)
 			}
 		}
@@ -281,6 +282,17 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Role, b.Role))
 	})
 	return stranded, nil
+}
+
+// wokenAtNone is whether no queued start or live claim wakes run's claim at any of currents, the
+// phases the starts that would wake it name: StartFor is true at each of them.
+func wokenAtNone(run record.RoleRun, root record.Issue, generation uint64, currents []phase.Phase) bool {
+	for _, current := range currents {
+		if !StartFor(run, root, generation, current) {
+			return false
+		}
+	}
+	return true
 }
 
 // mayStrand is whether c stands in a state Stranded reports a claim in: suspended, failed or
@@ -298,49 +310,79 @@ func worksItsRolesStep(c supervise.Claim, entries map[record.PhaseRole]record.Ph
 	return err == nil && worker == c.Token
 }
 
-// strandedStep is the phase the start that would wake c, the worker of its role's step on issue,
-// names, and whether c works a step of issue at all (Stranded). Its step is the claim's own: each
-// role of an issue works on one claim, which two tasks' steps of that role share, so it is the
-// running step of c's role (record.Issue.Running, held or not) of the task whose work c holds or was
-// given (intake.ClaimTask), else of the task its role's row runs (entry, record.PhaseEntry.StepTask),
-// and only where neither names a running step of the role the first such step in task id order. That
-// start names the phase the step runs as where no hold holds the step (record.Issue.HoldsStep), and
-// the phase the issue stands in where one does, as a held task's start does; so a claim whose start
-// of one task's retro is queued beside another task's held step is no stranded claim. Where no step of
-// the role runs, the step of the role a stop of a task ended, which is no running step, is c's
-// (StoppedStepRoles: each stopped task of the run's plan, whatever the issue's own hold, read in tx on
-// s), and its start names the phase the issue stands in. stopped holds that read by issue key, so
-// each issue's is made once whatever number of its claims asks it.
-func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim, entry record.PhaseEntry,
-	stopped map[string][]claim.Role) (phase.Phase, bool, error) {
-	task := cmp.Or(intake.ClaimTask(c), entry.StepTask)
-	var step record.RunningStep
-	found := false
-	for _, running := range issue.Running {
-		if running.Role != c.Role {
+// strandedStep is the phase each start that would wake c, the worker of its role's steps on
+// issue, names, and whether c works a step of issue at all (Stranded). c works each running step
+// of its role (record.Issue.Running, held or not) whose claim is c: the claim that step's own
+// phases row names (record.StepRowOf, read through record.WorkerClaim, which gives the role's own
+// token for a row that runs no step or names no claim of the project), which is the role's own
+// claim for every step this release names. One claim serves each role of an issue
+// (claim.NewToken), and record.NameAgents gives the role's own name to the first agent of a role
+// and no name to the next, so two tasks' steps of one role run on the role's one claim at once,
+// and a queued start of either step wakes that claim: the entry repair can queue a start of an
+// older entry's step than the one the claim was last given. So whether the claim is stranded is a
+// question of the claim, whether any queued start wakes it, which no one task answers: this reader
+// takes every step the claim works, never the one task record.ClaimTaskOf names from its work,
+// and Stranded calls the claim stranded only where no start acts at any of these phases
+// (wokenAtNone). A step's start names the phase the step runs as where no hold holds the step
+// (record.Issue.HoldsStep), and the phase the issue stands in where one does, as a held task's
+// start does; so a claim whose start of one task's retro is queued beside another task's held step
+// is no stranded claim. A run with no plan rows runs one step (record.RunningOf), c's where it is
+// c's role's. Where c works no running step, the step of its role a stop of a task ended, which is
+// no running step, is c's (StoppedStepRoles: each stopped task of the run's plan, whatever the
+// issue's own hold, read in tx on s), and its start names the phase the issue stands in. reads
+// holds what Stranded reads of each issue, so each is read once whatever number of its claims asks.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim, reads *strandedReads) ([]phase.Phase, bool, error) {
+	rows, err := reads.rowsOf(ctx, tx, s, issue)
+	if err != nil {
+		return nil, false, err
+	}
+	var phases []phase.Phase
+	for _, step := range issue.Running {
+		if step.Role != c.Role {
 			continue
 		}
-		if task != "" && running.Task == task {
-			step, found = running, true
-			break
+		row, _ := record.StepRowOf(rows, c.Role, step.Task, step.Place.Position)
+		if worker, err := record.WorkerClaim(c.Project, c.Issue, c.Role, []record.PhaseRow{row}); err != nil || worker != c.Token {
+			continue
 		}
-		if !found {
-			step, found = running, true
-		}
-	}
-	if found {
+		at := step.Phase
 		if issue.HoldsStep(step) {
-			return issue.Phase, true, nil
+			at = issue.Phase
 		}
-		return step.Phase, true, nil
+		if !slices.Contains(phases, at) {
+			phases = append(phases, at)
+		}
 	}
-	roles, seen := stopped[issue.Key]
+	if len(phases) > 0 {
+		return phases, true, nil
+	}
+	roles, seen := reads.stopped[issue.Key]
 	if !seen {
-		var err error
 		if roles, err = StoppedStepRoles(ctx, s, tx, issue); err != nil {
-			return "", false, err
+			return nil, false, err
 		}
-		stopped[issue.Key] = roles
+		reads.stopped[issue.Key] = roles
 	}
-	return issue.Phase, slices.Contains(roles, c.Role), nil
+	return []phase.Phase{issue.Phase}, slices.Contains(roles, c.Role), nil
+}
+
+// strandedReads is what Stranded reads of an issue for the steps of its claims, each once whatever
+// number of its claims asks, by issue key: the roles of the steps its stopped tasks stand at
+// (StoppedStepRoles) and its phases rows (rowsOf).
+type strandedReads struct {
+	stopped map[string][]claim.Role
+	rows    map[string][]record.PhaseRow
+}
+
+// rowsOf is issue's phases rows, read in tx on s once for each issue (strandedStep).
+func (r *strandedReads) rowsOf(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue) ([]record.PhaseRow, error) {
+	if rows, seen := r.rows[issue.Key]; seen {
+		return rows, nil
+	}
+	rows, err := s.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	r.rows[issue.Key] = rows
+	return rows, nil
 }

@@ -813,8 +813,9 @@ type HeldTask struct {
 // HeldTasks is each task of stored, the plan of issue's run, in task id order, whose copy stands
 // held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
 // before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
-// decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
-// of (api's taskRetry, for the claim's own task, and heldTaskOfRole). None where stored is nil.
+// decision on a hold is of (the workflow's heldScope) and of which held task a claim of a role is
+// of where nothing else names its task (ClaimTaskOf's last source; api's taskRetry, for the claim's
+// own task). None where stored is nil.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
@@ -1181,7 +1182,9 @@ type RunningStep struct {
 // (pods.RunningColumn, pods.DecodeRunning). A planned issue at admitted lists only its running
 // retros and merges. At awaiting_person, awaiting_children, verifying or done it lists no steps.
 // For the other planned issues it reads one step for each row, in task id order, excluding steps
-// waiting for their agents (PlanTask.StepWait). A held task marks only its own step held.
+// waiting for their agents (PlanTask.StepWait); the read gives one row for each task
+// (pods.RunningColumn), so a task runs one step at a time (Issue.StepOf). A held task marks only
+// its own step held.
 // A run with no plan rows reads its step on today's line (plan.DefaultTask, phase.Order), from
 // the phase it works (WorkingPhase) and that phase's place on the line (PlaceOn).
 // The issue's own read (scanIssue), the read of its running steps (Postgres.RunningSteps), its
@@ -1353,14 +1356,18 @@ func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 	return phase.RoleFor(p)
 }
 
-// StepOfAgent is the running step of agent, false where it runs none. No agent is named "", so
-// none is its step: a step of the key owner names no agent of the issue.
-func (i Issue) StepOfAgent(agent claim.Agent) (RunningStep, bool) {
-	if agent == "" {
+// StepOf is the running step of task, false where task runs none: a held task's step is among them,
+// and a stopped task, a task whose step waits for its agent, a waiting task and a done one run
+// none. A task runs one step at a time: RunningOf reads one step for each row, and the read of an
+// issue's plan rows gives one row for each task (pods.RunningColumn), so task names one step at
+// most. The zero TaskID names no task and runs no step. Which task's step a role's claim, its agent
+// or a fact works is ClaimTaskOf's to say: a role, an agent name or a claim token never names it.
+func (i Issue) StepOf(task TaskID) (RunningStep, bool) {
+	if task.id == "" {
 		return RunningStep{}, false
 	}
 	for _, step := range i.Running {
-		if step.Agent == agent {
+		if step.Task == task.id {
 			return step, true
 		}
 	}

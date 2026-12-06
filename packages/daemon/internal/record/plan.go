@@ -393,6 +393,17 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
+// OneTask is the task of a plan of one task, the task its run is on whatever that task's state,
+// and false for a plan of several tasks and for a nil plan, of a generation with no plan rows. It
+// is what a reader of the task a claim works reads where nothing names one (ClaimTaskOf): a plan
+// of one task gives a claim no task to choose, and a plan of several gives no task by itself.
+func (p *StoredPlan) OneTask() (TaskID, bool) {
+	if p == nil || len(p.Tasks) != 1 {
+		return TaskID{}, false
+	}
+	return TaskOf(p.Tasks[0].Task)
+}
+
 // MergingTask returns the sole sink (plan.Sinks), or false if there is no unique one.
 // It is the fallback for the issue's merge pull request, the merge a clear saves (clearedMerge)
 // and the task that takes the issue's branch before its start (takesIssueBranch).

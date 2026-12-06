@@ -183,7 +183,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing reads the same
 // two steps, which its hold holds, as it holds each step the issue runs. RunningAt(implementing)
-// holds a alone, StepOfAgent("r") is b, and the agent of the stopped task c runs no step. An issue
+// holds a alone, StepOf(b) is b's step, and the stopped task c runs no step. An issue
 // with no plan rows holds one step of the task default, at the place of its phase on today's line,
 // with the role of that phase, and none while it stands at admitted, where its task stands at no
 // act.
@@ -270,14 +270,14 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); !reflect.DeepEqual(got, []RunningStep{a}) {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
 		}
-		if got, ok := read.StepOfAgent("r"); !ok || got != b {
-			t.Errorf("StepOfAgent(r) of %s = %+v (%t), want b's step %+v", planned.Key, got, ok, b)
+		if got, ok := read.StepOf(TaskID{id: "b"}); !ok || got != b {
+			t.Errorf("StepOf(b) of %s = %+v (%t), want b's step %+v", planned.Key, got, ok, b)
 		}
-		if got, ok := read.StepOfAgent("implementer-3"); ok {
-			t.Errorf("StepOfAgent(implementer-3) of %s = %+v, want none: its task c is stopped, and a stopped task's step is no running step", planned.Key, got)
+		if got, ok := read.StepOf(TaskID{id: "c"}); ok {
+			t.Errorf("StepOf(c) of %s = %+v, want none: c is stopped, and a stopped task's step is no running step", planned.Key, got)
 		}
-		if got, ok := read.StepOfAgent(""); ok {
-			t.Errorf("StepOfAgent(\"\") of %s = %+v, want none: no agent is named \"\"", planned.Key, got)
+		if got, ok := read.StepOf(TaskID{}); ok {
+			t.Errorf("StepOf of the zero TaskID of %s = %+v, want none: it names no task", planned.Key, got)
 		}
 		// The read of the running steps alone, which a move of a task reads again, answers what
 		// the issue's own read answers.

@@ -28,9 +28,10 @@ func firstScope(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue) (
 }
 
 // startPromotedOn starts role's worker of issue as a re-admitted tree's promotion does, on the
-// scope of role's step's task (PromotedScope, StartPromotedWorker), with no carried slot.
+// scope PromotedScope reads for role's claim naming no task (the plan's one task, or the issue for
+// a run with no plan rows), with no carried slot (StartPromotedWorker).
 func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
-	s, _, err := e.PromotedScope(ctx, tx, issue, role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: role})
 	if err != nil {
 		return err
 	}
@@ -38,22 +39,22 @@ func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Is
 	return err
 }
 
-// sendOwedOn sends role of issue the work of row's entry as admission's sweep does, on the scope
-// of role's step's task (PromotedScope, SendOwedEntry).
+// sendOwedOn sends role of issue the work of row's entry as admission's sweep does, on the scope of
+// the task of row's entry (PromotedScope, SendOwedEntry).
 func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, row record.PhaseRow) error {
-	s, _, err := e.PromotedScope(ctx, tx, issue, role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: role, Entry: row.Entry})
 	if err != nil {
 		return err
 	}
 	return e.SendOwedEntry(ctx, tx, s, role, row)
 }
 
-// repairSilenceOn is the silence repair of issue, its own root, for fact's role, on the scope of
-// that role's step's task (PromotedScope, repairSilence).
+// repairSilenceOn is the silence repair of issue, its own root, for fact's role, on the scope
+// PromotedScope reads for the role's claim naming no task (repairSilence).
 func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun, row record.PhaseRow,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
-	s, _, err := e.PromotedScope(ctx, tx, issue, fact.Role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: fact.Role})
 	if err != nil {
 		return err
 	}
@@ -61,9 +62,10 @@ func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // ownerOn is the suspended owner role of issue, its own root, whose claim's run is run, on the
-// scope of role's step's task (PromotedScope), as the boot reads it (suspendedPhaseOwners).
+// scope PromotedScope reads for the role's claim naming no task, as the boot reads it
+// (suspendedPhaseOwners).
 func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (suspendedOwner, error) {
-	s, _, err := e.PromotedScope(ctx, tx, issue, role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: role})
 	return suspendedOwner{scope: s, root: issue, role: role, run: run}, err
 }
 

@@ -418,172 +418,108 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	return s, nil
 }
 
-// scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names the
-// claim by its role (intake.RestartPhase), with task the plan task of the step
-// whose work that claim holds or was given ("" for none, intake.ClaimTask), read in tx
-// (scopeOfRoleOn).
-func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, task string) (TaskScope, bool, error) {
+// scopeOfRole is the scope of the task whose step a fact of a role's claim is of, for a fact that
+// names the claim by its role (intake.ClaimFailed, intake.RestartPhase), work being what the fact
+// holds of that claim's work, read in tx (scopeOfRoleIn).
+func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, work record.ClaimWork) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return TaskScope{}, false, err
 	}
-	return scopeOfRoleOn(issue, stored, role, task)
+	return e.scopeOfRoleIn(ctx, tx, issue, stored, work)
 }
 
-// scopeOfRoleOn is scopeOfRole on stored, the plan of issue's run the caller read (nil for none).
-// Each role of an issue works on one claim, which two tasks' steps of that role share, so a fact of
-// that claim is of the claim's own step: where the fact names task, the task whose work the claim
-// holds or was given, that task's scope where it runs a step of role (record.Issue.Running, a held
-// step among them) or stands held or stopped at one (heldOrStoppedOf), never another task's step of
-// the role before it, held or not. Otherwise, for a fact that names no task (one built before the
-// field, or of a claim that names none) or names one that stands at no step of role, as before:
-// the task of the first running step of role (a held step among them, in task id order), else the
-// first held or stopped task whose step at its place is role's (Walk.endingRole, at the phase its
-// copy's hold is from, record.StandsAt: the copy of a held or stopped task stands held), since a
-// stopped task's step is no running step. Where role runs no step of the plan and stands at no held
-// or stopped one, the fact is read on the task that stands where the issue stands
-// (standingScopeOn, on stored), whose phase the role works or not. A run with no plan rows is its
-// issue. ok is false where none of these reaches a task while several tasks merge.
-func scopeOfRoleOn(issue record.Issue, stored *record.StoredPlan, role claim.Role, task string) (TaskScope, bool, error) {
+// scopeOfRoleIn is scopeOfRole on stored, the plan of issue's run the caller read (nil for none),
+// with the issue's phases rows read in tx where the plan holds several tasks, whose entry rows only
+// such a plan's reading needs (scopeOfRoleOn).
+func (e *Engine) scopeOfRoleIn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, work record.ClaimWork) (TaskScope, bool, error) {
+	var rows []record.PhaseRow
+	if stored != nil && len(stored.Tasks) > 1 && work.Task == "" && work.Entry > 0 {
+		var err error
+		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+			return TaskScope{}, false, err
+		}
+	}
+	s, ok := scopeOfRoleOn(issue, stored, rows, work)
+	return s, ok, nil
+}
+
+// scopeOfRoleOn is scopeOfRole on stored, the plan of issue's run the caller read (nil for none),
+// and rows, the issue's phases rows. Each role of an issue works on one claim, which two tasks'
+// steps of that role share, so a fact of that claim is of the claim's own step: the scope of the
+// task record.ClaimTaskOf names from work (the task the fact names, else the step of the entry it
+// carries, else the role's one held task), whether that task's step runs, is held or was stopped,
+// and whatever role works it now, which the fact's handler judges on that task's copy
+// (record.WorksAt). A plan of one task is its one task, and a run with no plan rows its issue. ok
+// is false where nothing names a task of a plan of several: the fact is of no task, which its
+// handler refuses (restartPhase) or tells (claimFailed), and never of the role's first step.
+func scopeOfRoleOn(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, work record.ClaimWork) (TaskScope, bool) {
 	if stored == nil {
-		return noPlanScope(issue), true, nil
+		return noPlanScope(issue), true
 	}
-	first := ""
-	for _, step := range issue.Running {
-		if step.Role != role {
-			continue
-		}
-		if task == "" || step.Task == task {
-			return scopeOrStanding(issue, stored, step.Task)
-		}
-		if first == "" {
-			first = step.Task
-		}
+	task, ok := record.ClaimTaskOf(issue, stored, rows, work)
+	if !ok {
+		task, ok = stored.OneTask()
 	}
-	if task != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, role, task); ok {
-			return s, true, nil
-		}
+	if !ok {
+		return TaskScope{}, false
 	}
-	if first != "" {
-		return scopeOrStanding(issue, stored, first)
-	}
-	if s, ok := heldOrStoppedOf(issue, stored, role, ""); ok {
-		return s, true, nil
-	}
-	return standingScopeOn(issue, stored)
+	return scopeOn(issue, stored, task.String())
 }
 
-// heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
-// step at its place is role's (Walk.endingRole), first in task id order, and task's alone where
-// task names one: a stopped task's step is no running step, so a fact of role reaches it here
-// (scopeOfRoleOn, completionScope). ok is false where no such task stands.
-func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, task string) (TaskScope, bool) {
-	for _, s := range scopesOn(issue, stored) {
-		if task != "" && s.walk.Task != task {
-			continue
-		}
-		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(record.StandsAt(s.issue)) == role {
-			return s, true
-		}
-	}
-	return TaskScope{}, false
+// noTaskOfClaim is the words a fact of role's claim on issue says where nothing names the task
+// whose step that claim works (scopeOfRoleOn's false), of a plan of several tasks.
+func noTaskOfClaim(issue record.Issue, role claim.Role) string {
+	return fmt.Sprintf("nothing names the task of %s whose step the %s's claim works: its plan holds several tasks, and neither the claim's work, its entry nor one held step of its role names one", issue.Key, role)
 }
 
-// scopeOrStanding is the scope of task of stored, the plan of issue's run, which the caller read
-// and which is not nil (scopeOn), else, where the plan holds no such task, the scope of the task
-// that stands where issue stands (standingScopeOn).
-func scopeOrStanding(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool, error) {
-	if s, ok := scopeOn(issue, stored, task); ok {
-		return s, true, nil
-	}
-	return standingScopeOn(issue, stored)
-}
-
-// tokenAgent is the agent whose claim token is token (claim.Token.Cut), "" for a token that names
-// none.
-func tokenAgent(token claim.Token) claim.Agent {
-	_, agent, _ := token.Cut()
-	return agent
-}
-
-// factAgent is the agent a fact of role's claim token is of: the agent token names (tokenAgent),
-// and role's own where it names none, the agent of a step with no agent of its own (as every step
-// of a run with no plan rows is, record.RunningOf): a fact built without its claim is of the role's
-// own.
-func factAgent(role claim.Role, token claim.Token) claim.Agent {
-	if agent := tokenAgent(token); agent != "" {
-		return agent
-	}
-	return claim.Agent(role)
-}
-
-// factClaim is the claim a fact of role's claim token is of on issue, as a phases row names it
-// (record.PhaseRow.Claim): token where it names an agent, and role's own token (claim.NewToken)
-// where it names none, as factAgent reads it; none where issue names no claims (recordsSteps) or
-// role is no role, which claim.NewToken refuses.
-func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Token {
-	if tokenAgent(token) != "" {
-		return token
-	}
+// ownClaim says whether token, the claim a fact of role on issue names, is role's own claim
+// (claim.NewToken): a token that names the role's own name, or none, as a fact built without its
+// claim is of the role's own. A record key that is no issue key names no claims (recordsSteps).
+func ownClaim(issue record.Issue, role claim.Role, token claim.Token) bool {
 	if !recordsSteps(issue) {
-		return ""
+		return false
 	}
-	own, err := stepClaim(issue, issue.Key, role)
-	if err != nil {
-		return ""
-	}
-	return own
+	_, agent, named := token.Cut()
+	return !named || agent == claim.Agent(role)
 }
 
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
-// route named (fact.Task); for a fact that names none, the task of the step the claim's agent runs
-// now (record.Issue.StepOfAgent), else the task of the latest phases row that names the claim (a
-// completion of a step the task has left), else the held or stopped task whose step is of the
-// role (heldOrStoppedOf). The claim and its agent read as factClaim and factAgent read them.
-// A completion from the role's own claim (claim.NewToken) can take the merge fallback if none
-// of those reads identifies a task and the plan holds one merge. An unmatched keyed claim or
-// a fact with no matching task among several that merge moves no task. A run with no plan rows
-// is its issue.
+// route named (fact.Task); for a fact that names none, the task record.ClaimTaskOf names from the
+// entry the completion is of (fact.Entry, on the issue's phases rows as this transaction holds
+// them), else, for a keyed agent's claim, the step its agent runs, else the role's one held task;
+// and where nothing names one, for a completion of the role's own claim (ownClaim), the plan's one
+// task, else the task that merges where the plan holds at most one merge, whose work a row raised
+// before the plan is of. A named task the plan does not hold, a keyed agent's claim that names no
+// task, and the role's own claim that names none while several tasks merge move no task. A run
+// with no plan rows is its issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err == nil, err
 	}
-	task := fact.Task
-	if task == "" {
-		if step, ok := issue.StepOfAgent(factAgent(fact.Role, fact.Claim)); ok {
-			task = step.Task
-		}
+	if fact.Task != "" {
+		s, ok := scopeOn(issue, stored, fact.Task)
+		return s, ok, nil
 	}
-	token := factClaim(issue, fact.Role, fact.Claim)
-	if task == "" && token != "" {
-		rows, err := e.store.Phases(ctx, tx, issue.Key)
-		if err != nil {
+	var rows []record.PhaseRow
+	if fact.Entry > 0 {
+		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
 			return TaskScope{}, false, err
 		}
-		// A row names the claim its completion carried (handoff writes it) or the claim its entry
-		// wrote (enter), so either reading of the fact's claim finds its row.
-		var latest int64
-		for _, row := range rows {
-			named := row.Claim == token || fact.Claim != "" && row.Claim == fact.Claim
-			if named && row.StepTask != "" && row.Entry > latest {
-				task, latest = row.StepTask, row.Entry
-			}
+	}
+	task, ok := record.ClaimTaskOf(issue, stored, rows, record.ClaimWork{Role: fact.Role, Token: fact.Claim, Entry: fact.Entry})
+	if !ok && ownClaim(issue, fact.Role, fact.Claim) {
+		task, ok = stored.OneTask()
+		if !ok && len(stored.Merging()) <= 1 {
+			merging, _ := stored.MergingTask()
+			task, ok = record.TaskOf(merging)
 		}
 	}
-	if task == "" && token != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, fact.Role, ""); ok {
-			return s, true, nil
-		}
-		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
-			if len(stored.Merging()) > 1 {
-				return TaskScope{}, false, nil
-			}
-			task, _ = stored.MergingTask()
-		}
+	if !ok {
+		return TaskScope{}, false, nil
 	}
-	s, ok := scopeOn(issue, stored, task)
+	s, ok := scopeOn(issue, stored, task.String())
 	return s, ok, nil
 }
 
@@ -650,11 +586,13 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 }
 
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of its claim's running step, else the merge fallback
-// (mergingScopeOn). An owner who names no task while none stands at accepting also takes that
-// fallback. ok is false where the fallback reaches no task while several tasks merge. A run with
-// no plan rows is its issue; a move that names a task there is refused (intake.TaskOfNoPlan).
+// it names or the one task there (actScopeWith); a phase worker's on the task record.ClaimTaskOf
+// names from the fact (the task its route names, intake.BackwardMove.Task, else the step of the
+// entry its claim serves, PhaseEntry, else the role's one held task), else the merge fallback
+// (mergingScopeOn), which reads the one task of a plan of one task. An owner who names no task
+// while none stands at accepting also takes that fallback. ok is false where the fallback reaches
+// no task while several tasks merge. A run with no plan rows is its issue; a move that names a task
+// there is refused (intake.TaskOfNoPlan).
 func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, bool, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	switch {
@@ -673,14 +611,15 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		s, ok, err = mergingScopeOn(issue, stored)
 		return s, ok, nil, err
 	}
-	task := fact.Task
-	if task == "" {
-		if step, ok := issue.StepOfAgent(tokenAgent(fact.By)); ok {
-			task = step.Task
+	var rows []record.PhaseRow
+	if fact.Task == "" && fact.PhaseEntry > 0 {
+		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+			return TaskScope{}, false, nil, err
 		}
 	}
-	if task != "" {
-		if s, ok := scopeOn(issue, stored, task); ok {
+	work := record.ClaimWork{Role: fact.Requester, Token: fact.By, Task: fact.Task, Entry: fact.PhaseEntry}
+	if task, named := record.ClaimTaskOf(issue, stored, rows, work); named {
+		if s, ok := scopeOn(issue, stored, task.String()); ok {
 			return s, true, nil, nil
 		}
 	}
@@ -721,8 +660,9 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return s, nil, nil
 	}
 	scopes := scopesOn(issue, stored)
-	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
-	// retry of a held claim reads too (api's heldTaskOfRole); each is taken on its scope.
+	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which the
+	// reading of a claim's task reads too (record.ClaimTaskOf's last source); each is taken on its
+	// scope.
 	var held, stopped []TaskScope
 	for _, task := range record.HeldTasks(issue, stored) {
 		s := scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })]
@@ -800,28 +740,37 @@ func (s TaskScope) pullRequestTask() string {
 	return s.walk.Task
 }
 
-// PromotedScope is the scope a re-admitted tree's promotion starts role on (admit's
-// startMidPhaseMembers): the scope of the task whose step role works among the steps that take
-// work (OpenStepsOf, the first in task id order), else the merge fallback (mergingScopeOn).
-// The promotion starts the role (StartPromotedWorker) on the scope, and admission's slot repair
-// resends an owed entry (SendOwedEntry) on it. ok is false where the role's step reaches no task
-// while several tasks merge, and neither starts the role then. A run with no plan rows is its issue.
-func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, bool, error) {
+// PromotedScope is the scope a re-admitted tree's promotion starts a step's role on (admit's
+// startMidPhaseMembers), and the one admission's slot repair resends an owed entry on
+// (SendOwedEntry, admit's resumeSlottedWorkers): the scope of the task record.ClaimTaskOf names
+// from work, what the caller holds of the work the role is started for (the task of the open step
+// the promotion starts, ClaimWork.Task; the entry of the phases row whose work the repair sends,
+// ClaimWork.Entry, on the issue's phases rows), else of the plan's one task. Two tasks' steps of one
+// role share the role's one claim, so the role alone names neither, and the scope is never the
+// first open step of the role in task id order. ok is false where nothing names a task of a plan of
+// several, and neither starts the role then. A run with no plan rows is its issue.
+func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, work record.ClaimWork) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err == nil, err
 	}
-	open := OpenStepsOf(issue)
-	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
-		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
+	var rows []record.PhaseRow
+	if work.Task == "" && work.Entry > 0 {
+		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+			return TaskScope{}, false, err
+		}
+	}
+	task, ok := record.ClaimTaskOf(issue, stored, rows, work)
+	if !ok {
+		task, ok = stored.OneTask()
+	}
+	if ok {
+		if s, ok := scopeOn(issue, stored, task.String()); ok {
 			return s, true, nil
 		}
 	}
-	s, ok, err := mergingScopeOn(issue, stored)
-	if err == nil && !ok {
-		e.logOnCommit(ctx, "workflow: no task for the promoted role", "issue", issue.Key, "generation", issue.Generation, "role", role)
-	}
-	return s, ok, err
+	e.logOnCommit(ctx, "workflow: no task for the promoted role", "issue", issue.Key, "generation", issue.Generation, "role", work.Role)
+	return TaskScope{}, false, nil
 }
 
 // putScope is the one writer of the issue a step handler acts on: it writes the issue s's copy

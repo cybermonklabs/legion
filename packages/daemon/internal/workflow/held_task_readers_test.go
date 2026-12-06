@@ -22,11 +22,14 @@ import (
 // acceptance or a working step, beside task b at the same phase, at its retro or at a working step of
 // the same role or of another.
 //
-//   - The stranded report reads the claim's own step (strandedStep): the step of the task whose work
-//     the claim holds or was given (intake.ClaimTask), else of the task its role's row runs, judged by
-//     record.Issue.HoldsStep, so a failed implementer whose start of b's retro is queued beside a held
-//     at its implementer's or its tester's step is no stranded claim; and a stopped step of the run
-//     whatever the issue's own hold, so a's failed tester stopped beside b's implementer is stranded.
+//   - The stranded report reads every step the claim works (strandedStep): each running step of its
+//     role whose own phases row names it, each judged by record.Issue.HoldsStep, so a failed
+//     implementer whose start of b's retro is queued beside a held at its implementer's or its
+//     tester's step is no stranded claim, and neither is one given b's retro's entry whose start of
+//     a's step, of an older entry, is queued at a's phase, since that start wakes the same claim;
+//     one with no start queued at either step's phase is stranded; and so is a stopped step of the
+//     run whatever the issue's own hold, so a's failed tester stopped beside b's implementer is
+//     stranded.
 //   - A settlement wakes the owner of an acceptance no hold holds (taskAtAcceptance,
 //     record.Issue.TaskWorksAt), whatever hold of another phase the issue stands in.
 //   - The restart of a failed owner reads the task that stands at its acceptance by the task rule, on
@@ -56,7 +59,7 @@ import (
 func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	t.Run("the stranded report reads the claim's own step", func(t *testing.T) {
+	t.Run("the stranded report reads every step the claim works", func(t *testing.T) {
 		t.Parallel()
 		retro := func(task string, held bool) pods.RunningRow {
 			return pods.RunningRow{Task: task, Held: held, Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), At: 1, Agent: "impl-" + task}
@@ -80,46 +83,76 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				{Issue: key, Task: "b", State: record.TaskRunning, Place: stepPlace(1)}},
 			Steps: map[string][]record.PlanStep{"a": steps("a"), "b": steps("b")},
 		}
+		// twoTasks is the plan of a and b, a held at its implementer's step or at its retro, b
+		// running its retro.
+		twoTasks := func(a record.TaskPlace) *record.StoredPlan {
+			return &record.StoredPlan{
+				Tasks: []record.PlanTask{{Issue: key, Task: "a", State: record.TaskHeld, Place: a},
+					{Issue: key, Task: "b", State: record.TaskRunning, Place: atRetro}},
+				Steps: map[string][]record.PlanStep{"a": steps("a"), "b": steps("b")},
+			}
+		}
 		implementer := strandedClaim(t, key, key, claim.RoleImplementer, supervise.StateFailed)
 		pendingB := implementer
 		pendingB.Pending = &supervise.Delivery{PlanTask: "b", Phase: phase.Retro}
+		givenB := implementer
+		givenB.GivenEntry = 2
 		tester := strandedClaim(t, key, key, claim.RoleTester, supervise.StateFailed)
 		retroOfB := []record.QueuedSupervise{{ID: 7, Request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Phase: phase.Retro, PlanTask: "b"}}}
-		runsB := &record.PhaseEntry{Entry: 2, StepTask: "b"}
+		// rowsOfB are the implementer's rows of a's step, on entry 1, and of b's retro, on entry 2.
+		rowsOfB := []record.PhaseRow{{Issue: key, Role: claim.RoleImplementer, Entry: 1, StepTask: "a", StepPlace: 1},
+			{Issue: key, Role: claim.RoleImplementer, Entry: 2, StepTask: "b"}}
+		stoppedAtRetro := &record.StoredPlan{
+			Tasks: []record.PlanTask{{Issue: key, Task: "a", State: record.TaskStopped, Place: atRetro},
+				{Issue: key, Task: "b", State: record.TaskRunning, Place: atRetro}},
+			Steps: map[string][]record.PlanStep{"a": steps("a"), "b": steps("b")},
+		}
+		// bothRun is the plan of a at its implementer's step and b at its retro, both running, and
+		// startOfA the start of a's implementer's step on the entry of a's row, 1, below the entry of
+		// b's row the claim was given, as the entry repair queues one.
+		bothRun := &record.StoredPlan{
+			Tasks: []record.PlanTask{{Issue: key, Task: "a", State: record.TaskRunning, Place: stepPlace(1)},
+				{Issue: key, Task: "b", State: record.TaskRunning, Place: atRetro}},
+			Steps: map[string][]record.PlanStep{"a": steps("a"), "b": steps("b")},
+		}
+		startOfA := []record.QueuedSupervise{{ID: 8, Request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Phase: phase.Implementing,
+			PlanTask: "a", Entry: 1}}}
 		for _, tc := range []struct {
 			name   string
 			issue  record.Issue
 			plan   *record.StoredPlan
 			claim  supervise.Claim
-			entry  *record.PhaseEntry
+			rows   []record.PhaseRow
 			queued []record.QueuedSupervise
 			want   bool
 		}{
-			{"a held at its implementer's step beside b at its retro, the role's row running b's retro: the start of b's retro wakes it",
+			{"a held at its implementer's step beside b at its retro, the claim given b's retro's entry: the start of b's retro wakes it",
 				standing(phase.Held, &record.Hold{From: phase.Implementing}, step("a", claim.RoleImplementer, 1, true), retro("b", false)),
-				nil, implementer, runsB, retroOfB, false},
+				twoTasks(stepPlace(1)), givenB, rowsOfB, retroOfB, false},
 			{"a held at its implementer's step beside b at its retro, the claim's pending task b's: the start of b's retro wakes it",
 				standing(phase.Held, &record.Hold{From: phase.Implementing}, step("a", claim.RoleImplementer, 1, true), retro("b", false)),
-				nil, pendingB, nil, retroOfB, false},
+				twoTasks(stepPlace(1)), pendingB, nil, retroOfB, false},
 			{"a held at its tester's step beside b at its retro: the start of b's retro wakes the implementer",
 				standing(phase.Held, &record.Hold{From: phase.Testing}, step("a", claim.RoleTester, 2, true), retro("b", false)),
 				nil, implementer, nil, retroOfB, false},
-			{"a held at its retro beside b at its retro: the start of b's retro wakes the implementer",
-				standing(phase.Retro, nil, retro("a", true), retro("b", false)), nil, implementer, runsB, retroOfB, false},
+			{"a held at its retro beside b at its retro, the claim given b's retro's entry: the start of b's retro wakes the implementer",
+				standing(phase.Retro, nil, retro("a", true), retro("b", false)), twoTasks(atRetro), givenB, rowsOfB, retroOfB, false},
 			{"a stopped at its tester's step beside b at its implementer's step: its failed tester is stranded",
 				standing(phase.Implementing, nil, step("b", claim.RoleImplementer, 1, false)), stoppedBeside, tester, nil, nil, true},
-			{"b's own: a stopped at its retro beside b at its retro, the start of b's retro wakes the implementer",
-				standing(phase.Retro, nil, retro("b", false)), nil, implementer, runsB, retroOfB, false},
+			{"b's own: a stopped at its retro beside b at its retro, the claim given b's retro's entry, the start of b's retro wakes the implementer",
+				standing(phase.Retro, nil, retro("b", false)), stoppedAtRetro, givenB, rowsOfB, retroOfB, false},
+			{"a at its implementer's step beside b at its retro, the claim given b's retro's entry, the start of a's step of an older entry queued: it wakes the implementer",
+				standing(phase.Implementing, nil, step("a", claim.RoleImplementer, 1, false), retro("b", false)), bothRun, givenB, rowsOfB, startOfA, false},
+			{"a at its implementer's step beside b at its retro, the claim given b's retro's entry, no start queued at either step's phase: the implementer is stranded",
+				standing(phase.Implementing, nil, step("a", claim.RoleImplementer, 1, false), retro("b", false)), bothRun, givenB, rowsOfB, nil, true},
 			{"a plan of one task held at its tester's step: its failed tester is stranded, as before",
 				standing(phase.Held, &record.Hold{From: phase.Testing}, step("a", claim.RoleTester, 2, true)), nil, tester, nil, nil, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				s := &strandedStore{issues: []record.Issue{tc.issue}, slots: slotsOf(key), claims: map[claim.Token]supervise.Claim{tc.claim.Token: tc.claim},
-					queued: map[claim.Token][]record.QueuedSupervise{tc.claim.Token: tc.queued}, plans: map[string]*record.StoredPlan{key: tc.plan}}
-				if tc.entry != nil {
-					s.entries = map[record.PhaseRole]record.PhaseEntry{{Issue: key, Role: tc.claim.Role}: *tc.entry}
-				}
+					queued: map[claim.Token][]record.QueuedSupervise{tc.claim.Token: tc.queued}, plans: map[string]*record.StoredPlan{key: tc.plan},
+					phases: map[string][]record.PhaseRow{key: tc.rows}}
 				got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{tc.claim}, nil, strandedNow)
 				if err != nil {
 					t.Fatalf("Stranded: %v", err)
@@ -470,6 +503,61 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				})
 				if ends := why != ""; ends != tc.ends {
 					t.Fatalf("the merger's ask on #%d ends undelivered %t (%q), want %t", tc.number, ends, why, tc.ends)
+				}
+			})
+		}
+	})
+
+	// The ready of a later launch of the merger's claim asks a merge forward again on the pull
+	// request of the task that claim works (askAgain, agentTask: the entry the claim was given names
+	// its row's task), and asks nothing on the pull request of a stopped task of a plan of several
+	// (stoppedTaskView), which its own copy judges: the merger's claim given the entry of a's merge,
+	// a stopped there beside b at its merge, sends no ask for a's #42; given b's, it asks again for
+	// b's #45.
+	t.Run("a merger's ready asks nothing again on a stopped task's pull request", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			// given is the task whose merge's row stands on the entry the merger's claim was given,
+			// and number its pull request, which holds the merger's ask.
+			given  string
+			number int
+			asks   bool
+		}{
+			{"the claim given a's entry, a stopped at its merge beside b at its merge", "a", 42, false},
+			{"b's own: the claim given b's entry beside a stopped at its merge", "b", 45, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				engine := returnEngine()
+				root := standingRoot(t, pool, phase.Merging, nil)
+				seedMergingPair(t, pool, root, atMerge, atMerge, true)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					store := record.NewStore()
+					pr, err := store.PullRequestOfTask(t.Context(), tx, root.Key, tc.given)
+					if err != nil || pr == nil || pr.Number != tc.number {
+						t.Fatalf("the pull request of task %s: %+v, %v, want #%d", tc.given, pr, err, tc.number)
+					}
+					pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
+						Why: record.ConflictMergeNext, AskedAt: stepClock}
+					return store.PutPullRequest(t.Context(), tx, *pr)
+				})
+				holdOrStop(t, pool, root, "", "a")
+				token := seedPhaseWorker(t, pool, root.Key, claim.RoleMerger, "")
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: token, Entry: 1, StepTask: "a", EntryRaisedAt: stepClock})
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: token, Entry: 2, StepTask: "b", EntryRaisedAt: stepClock})
+				given := map[string]int64{"a": 1, "b": 2}[tc.given]
+				seedGivenEntry(t, pool, token, given)
+
+				mustTake(t, "the merger's ready", applyFacts(t, pool, engine)("merger-ready", intake.ClaimReady{Issue: root.Key, Role: claim.RoleMerger, Launch: 2}))
+
+				asked := slices.ContainsFunc(mergeForwardMessages(t, pool), func(m record.MergeForwardMessage) bool {
+					return m.PullRequest == tc.number && m.Role == claim.RoleMerger && m.Step == record.MergeForwardAsk
+				})
+				if asked != tc.asks {
+					t.Fatalf("the merger's ready of launch 2, its claim given task %s's entry, asked again on #%d %t, want %t: %+v",
+						tc.given, tc.number, asked, tc.asks, mergeForwardMessages(t, pool))
 				}
 			})
 		}

@@ -34,6 +34,17 @@ func failedClaim(issue string, role claim.Role) intake.ClaimFailed {
 		Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}}
 }
 
+// failedClaimOf is failedClaim of a claim whose work names task, a plan task of issue's run, as
+// the daemon's applyTerminal names it from the claim's pending task or its start
+// (intake.ClaimFailedOf, ClaimFailed.Task): the task whose step the failed claim worked, which a
+// plan of several tasks needs to read the failure on (record.ClaimTaskOf), since two tasks' steps
+// of one role share the role's one claim.
+func failedClaimOf(issue string, role claim.Role, task string) intake.ClaimFailed {
+	fact := failedClaim(issue, role)
+	fact.Task = task
+	return fact
+}
+
 // checkOpened is when every check rig's merge lands, and checkBound the rig's production check
 // bound, short enough to drive in a test.
 var checkOpened = time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)

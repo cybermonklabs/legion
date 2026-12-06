@@ -432,13 +432,14 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 
 // A failed claim holds the task of its role's step and no other, while a task of another role
 // goes on: tasks a, `implementer reviewer`, and b, `planner implementer:b`, run at their first
-// steps, and c, which needs both, waits (twoRunning). The implementer's claim fails: a is held at
-// its step for the failed claim, b runs on, the issue stands in planning with no hold, and the
-// owner's held notice names the task and the step, `task a, step 1`. The owner's escalation holds
-// a for that reason and names a again, and a retry that names no claim releases it. With the
-// planner's claim and the implementer's both failed, a and b are both held and the issue stands
-// held; a retry that names no task is refused TASK_REQUIRED, naming a and b, and changes nothing,
-// and retries naming a and then b release each held task and start each one's role again, told the
+// steps, and c, which needs both, waits (twoRunning). The implementer's claim fails, its work
+// naming a (intake.ClaimFailed.Task): a is held at its step for the failed claim, b runs on, the
+// issue stands in planning with no hold, and the owner's held notice names the task and the step,
+// `task a, step 1`. The owner's escalation holds a for that reason and names a again, and a retry
+// that names no claim releases it. With the planner's claim, its work naming b, and the
+// implementer's both failed, a and b are both held and the issue stands held; a retry that names
+// no task is refused TASK_REQUIRED, naming a and b, and changes nothing, and retries naming a and
+// then b release each held task and start each one's role again, told the
 // retry's reason.
 //
 // The fault it catches is a failed claim that holds every task of the issue (its control: a held or
@@ -451,7 +452,7 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	twoRunning(t, pool, engine, root)
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(root.Key, claim.RoleImplementer, "a")))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
@@ -475,8 +476,8 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(1))
 
-	mustTake(t, "the failure of b's planner", apply("planner-failed", failedClaim(root.Key, claim.RolePlanner)))
-	mustTake(t, "the second failure of a's implementer", apply("implementer-failed-again", failedClaim(root.Key, claim.RoleImplementer)))
+	mustTake(t, "the failure of b's planner", apply("planner-failed", failedClaimOf(root.Key, claim.RolePlanner, "b")))
+	mustTake(t, "the second failure of a's implementer", apply("implementer-failed-again", failedClaimOf(root.Key, claim.RoleImplementer, "a")))
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertHeld(t, tasks, "b", stepPlace(1), "")
@@ -752,9 +753,9 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 
 // The new text of one of two running tasks reaches the retry of the failed claim of that task's
 // role: while a and b run at steps of different roles (twoRunning), a version changes only a's
-// text; the claim of the implementer, a's role, then fails, which holds a at its step and leaves b
-// running, and the operator's retry releases a and starts its implementer again, told the new text
-// and not the old.
+// text; the claim of the implementer, a's role, then fails, its work naming a
+// (intake.ClaimFailed.Task), which holds a at its step and leaves b running, and the operator's
+// retry releases a and starts its implementer again, told the new text and not the old.
 //
 // The fault it catches is a later start that reads the text of the version its task started with
 // (its control: the version keeping the stored text of a running task whose text alone it changes,
@@ -767,7 +768,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesFailedClaim(t *testin
 	twoRunning(t, pool, engine, root)
 	retextA(t, pool, engine, root, 2)
 	apply := applyFacts(t, pool, engine)
-	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(root.Key, claim.RoleImplementer, "a")))
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertRuns(t, tasks, "b", stepPlace(1))

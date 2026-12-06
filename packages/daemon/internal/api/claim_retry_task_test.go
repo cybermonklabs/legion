@@ -62,7 +62,7 @@ func heldTasksOfTwoRoles(t *testing.T, aRuns bool) (*harness, *factRecorder, cla
 	}
 	planSteps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-		{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: ""},
 		{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 		{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
 	}

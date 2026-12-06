@@ -78,7 +78,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	} else {
 		// The ready is of the claim of the worker on its role's step (record.WorkerClaim), read
 		// from one read of the issue's phases rows, which the conflict notice, the ask and the hold,
-		// each for the task its agent holds (agentTask), and the phase's task (readyWorkerTask) each
+		// each for the task that claim works (agentTask), and the phase's task (readyWorkerTask) each
 		// take from here, so a ready reads the rows once under the fact lock.
 		workers, err := e.workersOf(ctx, tx, *issue)
 		if err != nil {
@@ -328,7 +328,14 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	step, ok := readyStep(issue, fact.Role)
+	// The run of the ready's claim is read first: what its record holds of its work (the entry it
+	// was last given) names the step whose task the ready gives (claimsOpenStep), and the rest of
+	// the decision reads its task.
+	run, err := e.store.RoleRun(ctx, tx, token, issue, fact.Role)
+	if err != nil {
+		return err
+	}
+	step, ok := claimsOpenStep(issue, stored, workers.rows, fact.Role, token, run)
 	if !ok {
 		return nil
 	}
@@ -347,10 +354,6 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	finished, err := e.phaseFinished(ctx, tx, issue)
 	if err != nil || finished {
-		return err
-	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
-	if err != nil {
 		return err
 	}
 	// A claim holding only the daemon's own delivery of a relaunch's record, or only a task of news
@@ -405,18 +408,34 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
-// and false where none is: the step whose worker the ready of a claim of role gives its task
-// (readyWorkerTask), and the one each other reader of a role's open step takes. Each running
-// step's worker is given its own, at the phase its step runs as (IssueAtStep), whichever phase
-// the issue stands in.
-func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
-	for _, step := range issue.Running {
-		if issue.TakesWork(step) && step.Role == role {
-			return step, true
-		}
+// claimsOpenStep is the step that takes work (record.Issue.TakesWork) of the claim of token, of
+// role, on issue: the step whose worker the ready of that claim gives its task (readyWorkerTask)
+// and the silence repair weighs (phaseWorkerRecord). Two tasks' steps of one role run on the role's
+// one claim, so it is the running step (record.Issue.StepOf) of the task record.ClaimTaskOf names
+// from what the claims record holds of that claim's work (run: the entry it was last given, on
+// rows, the issue's phases rows), else of the plan's one task (stored, the plan of issue's run),
+// where that step is role's; never the first step of role in task id order. A run with no plan
+// rows runs one step (record.RunningOf), the claim's where it is role's. Each running step's worker
+// is given its own, at the phase its step runs as (IssueAtStep), whichever phase the issue stands
+// in.
+func claimsOpenStep(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, role claim.Role, token claim.Token,
+	run record.RoleRun) (record.RunningStep, bool) {
+	if stored == nil {
+		return openStepIn(OpenStepsOf(issue), role)
 	}
-	return record.RunningStep{}, false
+	work := record.ClaimWork{Role: role, Token: token}
+	if run.Claim != nil {
+		work.Entry = run.Claim.GivenEntry
+	}
+	task, named := record.ClaimTaskOf(issue, stored, rows, work)
+	if !named {
+		task, named = stored.OneTask()
+	}
+	if !named {
+		return record.RunningStep{}, false
+	}
+	step, runs := issue.StepOf(task)
+	return step, runs && step.Role == role && issue.TakesWork(step)
 }
 
 // openStepIn is the first step of open whose role is role, and false where none is.

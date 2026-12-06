@@ -279,7 +279,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				return err
 			}
 		case role == phase.RoleFor(issue.Phase):
-			s, _, err := engine.PromotedScope(ctx, tx, issue, role)
+			s, _, err := engine.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: role})
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
 			}
@@ -428,7 +428,7 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		planning := member
 		planning.Phase = phase.Planning
 		fact := engine.OpenFact(ctx)
-		s, _, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
+		s, _, err := engine.PromotedScope(fact, probe, planning, record.ClaimWork{Role: claim.RolePlanner})
 		if err != nil {
 			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
 		}

@@ -57,15 +57,15 @@ const (
 	// the task whose step a move enters, the task whose start a parent's wait holds; the issue's own
 	// for a plan of one task and a run with no plan rows.
 	itsScope pullRequestClass = "the task its scope is read for"
-	// itsAgent is the pull request of the task whose running step the agent of a role holds
-	// (workflow's agentTask, record.Issue.StepOfAgent), read whole (PullRequestOfTask) or as its
-	// row alone among each task's rows (TaskPullRequestRows); the issue's own for a plan of one
-	// task and a run with no plan rows.
+	// itsAgent is the pull request of the task the claim of a role's worker works (workflow's
+	// agentTask and workerTask, record.ClaimTaskOf), read whole (PullRequestOfTask) or as its row
+	// alone among each task's rows (TaskPullRequestRows); the issue's own for a plan of one task and
+	// a run with no plan rows.
 	itsAgent pullRequestClass = "the task its role's agent works"
 	// itsAct is the pull request of the task an act moves, read as its row alone through the act's
 	// scope (Engine.scopePullRequestRow): the task a move back or a sign-off names, else the one
 	// task that stands at the owner's act (workflow's actScope, which refuses TASK_REQUIRED where
-	// two do), else for a worker's move back the task of the step its agent runs (backwardScope);
+	// two do), else for a worker's move back the task its claim's work names (backwardScope);
 	// the issue's own for a plan of one task and a run with no plan rows.
 	itsAct pullRequestClass = "the task its act moves"
 	// itsRead is the pull request of the task the per-issue read judges (daemon's judgedTask): the
@@ -173,6 +173,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestALeaveClearsTheMergeForwardOfEachTasksPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "MergeForwardAt"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P2",
 		test: "TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames"},
+	{file: "internal/workflow/merge_forward.go", fn: "MergeForwardAskEnded"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P2",
+		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},
 	{file: "internal/workflow/merge_forward.go", fn: "Engine.conflictConfirmDone"}: {reads: []string{"TaskPullRequests"}, class: itsFact, part: "P2",
 		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},
 	{file: "internal/workflow/next_change.go", fn: "Engine.changeOpenedNoPullRequest"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",

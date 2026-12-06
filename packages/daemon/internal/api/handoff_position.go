@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
@@ -74,9 +75,10 @@ func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
 }
 
-// handoffPosition reads the completing claim's task and, if named, the production check
-// opened at checkOpenedAt. An unrecorded issue is a position with no issue and no error.
-func (s *server) handoffPosition(ctx context.Context, key string, completing claim.Token, checkOpenedAt *time.Time) (completionPosition, error) {
+// handoffPosition reads the task of the step claim c's completion is of (completingTask), from c
+// as its caller read it once, and, if named, the production check opened at checkOpenedAt. An
+// unrecorded issue is a position with no issue and no error.
+func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Claim, checkOpenedAt *time.Time) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -103,7 +105,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.TreeRun(), lingers: root.Lingers(), branch: claim.IssueBranch(key), rows: rows}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
-			task, ok := completingTask(*issue, stored, rows, completing)
+			task, ok := completingTask(*issue, stored, rows, c)
 			if !ok {
 				pos.noStep = true
 			} else {
@@ -168,39 +170,38 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 	return position, err
 }
 
-// completingTask is the task of stored, the plan of issue's run, whose step the claim completing
-// completes: the task of the running step the claim's agent works (record.Issue.StepOfAgent); for
-// an agent that works none, the task of the step the latest phases row of rows that names the claim
-// runs (latestStepTask), which a completion reports that arrives after its step ended or its task
-// was stopped, or before its start was delivered; and for a claim that no row names a step for, the
-// task that merges (record.StoredPlan.MergingTask), whose work a row raised before the plan is of.
-// ok is false where none of these is a task of stored: the completion is of no step of the plan.
-func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, bool) {
-	_, agent, _ := completing.Cut()
-	if step, running := issue.StepOfAgent(agent); running {
-		return stored.TaskOf(step.Task)
+// completingTask is the task of stored, the plan of issue's run, whose step a completion from claim
+// c completes: the task record.ClaimTaskOf names from the work the completion is of
+// (completingWork) and rows, the issue's phases rows; where nothing names one, the plan's one task;
+// and else the task that merges (record.StoredPlan.MergingTask), whose work a row raised before the
+// plan is of. ok is false where none of these is a task of stored: the completion is of no step of
+// the plan. Each role of an issue works on one claim, which two tasks' steps of that role share, so
+// neither the claim's token nor its agent's name says which step completes.
+func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, c supervise.Claim) (record.PlanTask, bool) {
+	task, named := record.ClaimTaskOf(issue, stored, rows, completingWork(c))
+	if !named {
+		task, named = stored.OneTask()
 	}
-	id := latestStepTask(rows, completing)
-	if id == "" {
-		id, _ = stored.MergingTask()
+	if !named {
+		merging, _ := stored.MergingTask()
+		task, named = record.TaskOf(merging)
 	}
-	return stored.TaskOf(id)
+	if !named {
+		return record.PlanTask{}, false
+	}
+	return stored.TaskOf(task.String())
 }
 
-// latestStepTask is the task of the step the latest row of rows that names token runs
-// (record.PhaseRow.StepTask), by the moment its entry was raised and then by its entry: "" where no
-// row names token, and where the latest one names no step, as a row raised before the plan does.
-func latestStepTask(rows []record.PhaseRow, token claim.Token) string {
-	var latest *record.PhaseRow
-	for at := range rows {
-		row := &rows[at]
-		if row.Claim == token && (latest == nil || row.EntryRaisedAt.After(latest.EntryRaisedAt) ||
-			row.EntryRaisedAt.Equal(latest.EntryRaisedAt) && row.Entry > latest.Entry) {
-			latest = row
-		}
+// completingWork is what names the work a turn of claim c completes (record.ClaimWork): its role
+// and token, the phase entry it serves (supervise.Claim.ServingEntry), which its completion carries
+// (intake.HandoffComplete.Entry), and the plan task of the task it holds (supervise.Delivery.PlanTask)
+// where that task is of that entry, or where c serves no entry, so that the task it holds is the
+// only work it can be on. A task of a later entry, queued in place of the task the turn took
+// (supervise's queue), is the work of the claim's next turn, and names nothing of this one's.
+func completingWork(c supervise.Claim) record.ClaimWork {
+	work := record.ClaimWork{Role: c.Role, Token: c.Token, Entry: c.ServingEntry()}
+	if p := c.Pending; p != nil && (work.Entry == 0 || p.Entry == work.Entry) {
+		work.Task = p.PlanTask
 	}
-	if latest == nil {
-		return ""
-	}
-	return latest.StepTask
+	return work
 }

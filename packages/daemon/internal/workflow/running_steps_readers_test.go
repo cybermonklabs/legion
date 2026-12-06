@@ -76,8 +76,9 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //     runs as (suspendedPhaseOwners);
 //   - a resume, a release and a pause's stop arm a backstop for each step's worker (OpenWorkers);
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement);
-//   - the catch-up gives the ready claim of each step its step's task (readyStep, which
-//     readyWorkerTask reads), at the phase its step runs as (IssueAtStep);
+//   - the catch-up gives the ready claim of each step its step's task (claimsOpenStep, which
+//     readyWorkerTask reads, over the entry each claim was given), at the phase its step runs as
+//     (IssueAtStep);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
@@ -221,8 +222,14 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("the catch-up's ready of each claim", func(t *testing.T) {
+		// Each role's claim was given the entry of the row of its own task's step
+		// (record.RoleClaim.GivenEntry), which names that step (claimsOpenStep).
+		tasks := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}, {Task: "c", State: record.TaskStopped}}}
+		rows := []record.PhaseRow{{Role: claim.RoleImplementer, Entry: 1, StepTask: "a"}, {Role: claim.RoleReviewer, Entry: 1, StepTask: "b"},
+			{Role: claim.RoleTester, Entry: 1, StepTask: "c"}}
+		given := record.RoleRun{Claim: &record.RoleClaim{GivenEntry: 1}}
 		for _, role := range roles {
-			step, ok := readyStep(stored, role)
+			step, ok := claimsOpenStep(stored, tasks, rows, role, "", given)
 			if want := slices.Contains(reached, role); ok != want {
 				t.Fatalf("the ready of the %s reaches a running step %t, want %t", role, ok, want)
 			}

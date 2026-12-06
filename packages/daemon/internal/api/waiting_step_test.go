@@ -21,7 +21,10 @@ import (
 // which needs x and comes before m in task id order, stands at its step, which waits for the agent
 // tester and never started; task m, `implementer tester`, stands at its tester's step, which the
 // agent tester runs; x, `implementer`, is done; and z, `reviewer`, needs a and m and waits. The
-// store writes the plan directly, since register_plan refuses a plan of several tasks.
+// agents are named as record.NameAgents names them: the first agent of each role takes the role's
+// own name, so the one agent of a's and m's tester's steps is tester, and x's implementer, the
+// second of its role, has no name. The store writes the plan directly, since register_plan refuses
+// a plan of several tasks.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Testing)
@@ -39,7 +42,7 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 		step("a", 1, claim.RoleTester, "testing", "tester"),
 		step("m", 1, claim.RoleImplementer, "implementation", "implementer"),
 		step("m", 2, claim.RoleTester, "testing", "tester"),
-		step("x", 1, claim.RoleImplementer, "implementation", "implementer-2"),
+		step("x", 1, claim.RoleImplementer, "implementation", ""),
 		step("z", 1, claim.RoleReviewer, "review", "reviewer"),
 	}
 	since := time.Date(2026, 11, 17, 7, 0, 0, 0, time.UTC)
@@ -91,21 +94,24 @@ func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, s
 }
 
 // A step that waits for its agent is no running step, so each call of that agent's worker is of
-// the step the agent runs, as the route reads it from the claim, and never of the step that waits:
-// task a's step waits for the agent tester, which runs m's tester's step, and a comes before m in
-// task id order. The tester's move back to implementing returns m to its implementer's step and
-// leaves a at its step; the tester's pass makes m done, and a is not done.
+// the step of the task its claim's work names (record.ClaimTaskOf: here the plan task of its
+// turn's delivery, m), never of the step that waits: task a's step waits for the agent tester,
+// which runs m's tester's step on the role's own claim, and a comes before m in task id order. The
+// tester's move back to implementing returns m to its implementer's step and leaves a at its
+// step; the tester's pass makes m done, and a is not done.
 //
 // The fault it catches is a worker's call taken as the work of a step whose start waits for its
-// agent (its control: the issue's read of its running steps without the filter of the wait, so the
-// route reads the tester's step as a's, and the move back is refused, a's task having no
-// implementer's step, and the pass makes a done, whose step never started).
+// agent, the first of the role in task id order (its control: the route reading the claim's task
+// from its agent's name, the role's own, over the issue's running steps read without the filter
+// of the wait, under which the move back is refused, a's task having no implementer's step, and
+// the pass makes a done, whose step never started).
 func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 	const key = "LEGION-212"
 	t.Run("the move back", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedAWaitsForTheTester(t, h, key)
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
+		workingOn(t, h, tester.token, key, "m", 0)
 
 		moved := h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: tester.grant(t), To: phase.Implementing,
 			Reason: "the suite needs a fix"}, nil)
@@ -120,6 +126,7 @@ func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedAWaitsForTheTester(t, h, key)
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
+		workingOn(t, h, tester.token, key, "m", 0)
 
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 			HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))

@@ -126,7 +126,7 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 // worker on a phase worker's ready's role's step, and workers the read of the issue's phases rows
 // that claim was read from, both of which claimReady reads; an architect's ready passes neither,
 // and its claim is the architect's own token, whose row runs no step. A phase worker's notice is of
-// the pull request of the task whose running step its agent holds (agentTask, on stored, the plan
+// the pull request of the task that claim works (agentTask, record.ClaimTaskOf, on stored, the plan
 // of owner's run, and workers, which the architect's ready does not read).
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
 	token claim.Token, workers *stepWorkers,

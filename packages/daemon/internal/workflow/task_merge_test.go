@@ -644,8 +644,9 @@ func assertActContinues(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	}
 	start := starts[0]
 	assertScopedStart(t, start, "b")
-	if step, ok := issue.StepOfAgent(agent); !ok || step.Held || step.Task != "b" || step.Phase != at {
-		t.Errorf("task b's %s running step for %s = %+v (found %t), want it unheld", at, agent, step, ok)
+	b, _ := record.TaskOf("b")
+	if step, ok := issue.StepOf(b); !ok || step.Held || step.Agent != agent || step.Phase != at {
+		t.Errorf("task b's %s running step = %+v (found %t), want it unheld, of %s", at, step, ok, agent)
 	}
 	if task, named := record.TaskOf(start.PlanTask); !named || !issue.HoldsStart(start) || !record.PhaseHolds(&issue, at, task, issue.Generation) {
 		t.Errorf("task b's %s work is fenced out while the issue is %s", at, issue.Phase)
@@ -908,9 +909,11 @@ func TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger(t *testing.T) {
 	})
 }
 
-// Both tasks stand at their merges, but a is waiting for the merger while b runs. The
-// merger's move back restarts b's implementer. A stays at its merge and starts on the freed
-// merger. The control ignores the merger's running step and sends a back instead of b.
+// Both tasks stand at their merges, but a is waiting for the merger while b runs. The merger's
+// move back, which names b, the task its claim works (intake.BackwardMove.Task, which the route
+// reads from the claim), restarts b's implementer. A stays at its merge and starts on the freed
+// merger. The control reads the move on the merge fallback rather than the task it names, which
+// refuses it while both tasks merge, or sends a back instead of b.
 func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -927,7 +930,7 @@ func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 
 	mustTake(t, "the merger's move back", applyFacts(t, pool, engine)("merger-back", intake.BackwardMove{
 		Issue: root.Key, Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the merge queue refused the head",
-		By: agentClaim(t, root.Key, claim.Agent("merger")),
+		By: agentClaim(t, root.Key, claim.Agent("merger")), Task: "b",
 	}))
 
 	tasks := tasksOf(t, pool, engine, root.Key)

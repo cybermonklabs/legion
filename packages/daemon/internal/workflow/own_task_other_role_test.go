@@ -44,7 +44,10 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 // legion/LEGION-208.b, whose pull request is #45 at ownTaskHeadB: each is open and its head
 // confirmed conflicting with main. Where ask is given, the record of each holds it, made of its own
 // head; where it is nil, the record of each holds the notice of its conflict (otherRoleNotice). The
-// phases row of each step of b up to at names its role's claim, as b's entries wrote them.
+// phases row of each step of b up to at names its role's claim, as b's entries wrote them, and that
+// claim stands between turns, given the entry of its row (seedReturningWorker): the entry that names
+// b's step as the task its claim works (record.ClaimTaskOf), since the role's agent name names no
+// step.
 func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -65,7 +68,9 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
 	})
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester}[:step] {
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1, Entry: 1})
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1,
+			Entry: servedEntry})
+		seedReturningWorker(t, pool, role)
 	}
 	for _, row := range []struct {
 		number       int
@@ -290,8 +295,8 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 // task: task a, `implementer`, runs at its step, task b, `reviewer`, runs at its review, and c,
 // `tester`, which needs both, waits. b took the branch legion/LEGION-208.b, whose pull request is
 // #45, and a the issue's own, whose pull request is #42, which stepRoot seeds on that branch. The
-// claim of b's reviewer fails: b is held at its review and a runs on. The owner's retry releases b
-// and starts its reviewer again, told b's #45.
+// claim of b's reviewer fails, its work naming b (intake.ClaimFailed.Task): b is held at its
+// review and a runs on. The owner's retry releases b and starts its reviewer again, told b's #45.
 //
 // The fault it catches is a retry whose task is composed from the issue's pull request (its
 // control: scopePullRequest reading the issue's own pull request, record.Store.PullRequestRow,
@@ -319,7 +324,7 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 		StepPlace: 1, Entry: 1})
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of b's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+	mustTake(t, "the failure of b's reviewer", apply("reviewer-failed", failedClaimOf(root.Key, claim.RoleReviewer, "b")))
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "b", stepPlace(1), "")
 	assertRuns(t, tasks, "a", stepPlace(1))

@@ -50,11 +50,17 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task})
 }
 
-// nameStartBranch reads the task named by the start producer from stored, or
-// loads the plan when the producer has no scope. A start with no task ID
-// (including a news-only start) selects the step of its worker: the running step
-// of the agent its claim names (record.Issue.StepOfAgent), where that step is of
-// the start's role and phase. A claim that names no agent selects none.
+// nameStartBranch names start's branch where it is not the issue's own: the branch of the task
+// the start is of, read from stored, or from the plan it loads where the producer read none. That
+// task is the plan task the start names (record.SuperviseRequest.PlanTask), which every start the
+// workflow writes for a step names, and a news-only start names for its holder's own step; and for
+// a start that names none, the task record.ClaimTaskOf names for the start's claim from the start
+// itself: the step of the entry it raised (record.SuperviseRequest.Entry) on the issue's phases
+// rows, else, for a keyed agent's claim, the step its agent runs, else the role's one held task;
+// else the plan's one task. One claim serves each role of an issue, and two tasks' steps of one role
+// share it, so neither the claim's token nor its agent's name says which step a start is of. A start
+// of which nothing names a task of the plan is refused, naming its claim (the role's own where the
+// start names none) and its phase: its branch is unknown.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
@@ -76,22 +82,28 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		}
 		if issue != nil {
 			if token == "" {
-				project, err := claim.ProjectToken(issue.Project)
-				if err != nil {
-					return err
-				}
-				if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
+				if token, err = stepClaim(*issue, key, start.Role); err != nil {
 					return err
 				}
 			}
-			if step, ok := issue.StepOfAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
-				id = step.Task
+			var rows []record.PhaseRow
+			if start.Entry > 0 {
+				if rows, err = store.Phases(ctx, tx, key); err != nil {
+					return err
+				}
+			}
+			task, named := record.ClaimTaskOf(*issue, stored, rows, record.ClaimWork{Role: start.Role, Token: token, Entry: start.Entry})
+			if !named {
+				task, named = stored.OneTask()
+			}
+			if named {
+				id = task.String()
 			}
 		}
 	}
 	task, ok := stored.TaskOf(id)
 	if !ok {
-		return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
+		return fmt.Errorf("the start of the %s of %s in %s: nothing names a step of the plan claim %s works (task %q); its branch is unknown",
 			start.Role, key, start.Phase, token, id)
 	}
 	if branch := task.BranchOf(key); branch != own {

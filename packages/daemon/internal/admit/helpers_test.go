@@ -365,7 +365,7 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	s, _, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	s, _, err := engine.PromotedScope(ctx, tx, *issue, record.ClaimWork{Role: workflow.RoleFor(issue.Phase)})
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}

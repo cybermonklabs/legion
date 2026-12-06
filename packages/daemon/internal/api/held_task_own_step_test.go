@@ -34,10 +34,13 @@ type ownStepTask struct {
 // ownStepHarness is the harness with the daemon's own workflow engine applying the routes' facts,
 // beside a recorder of them, and LEGION-209, a child of LEGION-208, standing at at with hold, whose
 // plan holds tasks, each moved to its place and then held or stopped as its state says. rows are
-// phases rows of LEGION-209, each written naming the claim of role. That claim is registered,
-// ready, and then stopped by the operator, so it is retired and a retry reaches it.
+// phases rows of LEGION-209, each written naming the claim of role. That claim, the role's own
+// (claim.NewToken), is registered and ready; where given is above 0 a task of entry given is
+// delivered to it and a turn confirms it, so the claim was given that entry
+// (supervise.Claim.GivenEntry) and holds no plan task of its own; and then it is stopped by the
+// operator, so it is retired and a retry reaches it.
 func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.Role, tasks []ownStepTask,
-	rows []record.PhaseRow) (*harness, *factRecorder, claim.Token) {
+	rows []record.PhaseRow, given int64) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
 	facts := &factRecorder{}
@@ -56,6 +59,22 @@ func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.
 		Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
 	token, _ := h.launchIn(root, key, role)
 	h.ready(token, "ses_"+string(role), 1)
+	if given > 0 {
+		machine, ok := h.supervisor.Machine(token)
+		if !ok {
+			t.Fatalf("no machine for %s", token)
+		}
+		const id = "outbox:given"
+		if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "the given entry's task", ID: id, Generation: 1, Entry: given}); err != nil {
+			t.Fatalf("deliver entry %d to %s: %v", given, token, err)
+		}
+		if err := machine.Handle(h.ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: id}); err != nil {
+			t.Fatalf("start the turn of entry %d on %s: %v", given, token, err)
+		}
+		if got := machine.Claim(); got.GivenEntry != given || got.Start.PlanTask != "" || got.Pending != nil && got.Pending.PlanTask != "" {
+			t.Fatalf("the claim %s was given entry %d (pending %+v, start %+v), want entry %d and no plan task of its own", token, got.GivenEntry, got.Pending, got.Start, given)
+		}
+	}
 	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Project: testProject, Title: key, Parent: &parent, Phase: at, Hold: hold, Generation: 1, Status: "in_progress"})
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
@@ -109,22 +128,26 @@ func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.
 	return h, facts, token
 }
 
-// A retry of a phase worker's claim is of the step of the claim's own task, read by the claim's
-// agent (record.Issue.StepOfAgent), else by the latest phases row that names the claim, and that
-// task's own standing decides it (record.Issue.TaskWorksAt, record.HeldTasks), whatever another
-// task holds the issue in or runs beside it: with task a held at its retro beside task b's, the
-// retry of the claim of b's agent restarts b's retro and leaves a held, and the claim of a's agent
-// retries a's hold; with a stopped at its retro beside b's, the retry of the claim whose latest row
-// is a's restarts a's step, which the workflow refuses with the stop's own answer, and b's retro is
-// not restarted; with a held or stopped at a working step, which holds LEGION-209, beside b's retro,
-// the retry of the claim of b's retro restarts it, whether a's step is the implementer's, of the
-// same role, or the reviewer's, of another; and the retry of the reviewer's claim of a plan of one
-// task held at its reviewer's step is its architect's retry naming no task, as before.
+// A retry of a phase worker's claim is of the step of the claim's own task, which the claim's work
+// names (record.ClaimTaskOf: here the entry the claim was given, whose phases row runs that task's
+// step), and that task's own standing decides it (record.Issue.TaskWorksAt, record.HeldTasks),
+// whatever another task holds the issue in or runs beside it. Every row names agents as
+// record.NameAgents does: a's implementer is named for the role, `implementer`, and b's has no
+// name, so both run on the role's own claim, whose token ends in the name of a's agent. With a and
+// b at their implementer's steps, the claim given b's entry restarts b's step and not a's; with a
+// held at its retro beside b's, the claim given b's entry restarts b's retro and leaves a held,
+// and the claim given a's entry retries a's hold; with a stopped at its retro beside b's, the claim
+// given a's entry restarts a's step, which the workflow refuses with the stop's own answer, and b's
+// retro is not restarted; with a held or stopped at a working step, which holds LEGION-209, beside
+// b's retro, the claim given b's entry restarts b's retro, whether a's step is the implementer's,
+// of the same role, or the reviewer's, of another; and the retry of the reviewer's claim of a plan
+// of one task held at its reviewer's step is its architect's retry naming no task.
 //
-// The faults it catches are the retry read by its role alone (its control: restartWorkedPhase at
-// 7dbe43ec, under which b's claim releases held a of the same role, the claim of stopped a restarts
-// b's retro, and b's claim beside a held or stopped at another role's working step restarts
-// nothing, since the issue's working phase is a's).
+// The faults it catches are the retry read by its role alone (its control: restartWorkedPhase
+// reading the role's first held or running step, under which b's claim releases held a of the same
+// role), and the claim's task read from its agent's name (its control: ownStep reading
+// record.Issue.StepOfAgent of the claim's token, the name of a's agent, under which the claim given
+// b's entry restarts a's step beside b's, and retries held a beside b's retro).
 func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	step := func(position int) record.TaskPlace {
@@ -138,6 +161,8 @@ func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 		role  claim.Role
 		tasks []ownStepTask
 		rows  []record.PhaseRow
+		// given is the entry the claim was given (supervise.Claim.GivenEntry), 0 for none.
+		given int64
 		// retry is whether the fact is the architect's retry of a hold (intake.RetryOrEscalate)
 		// rather than a restart of a phase (intake.RestartPhase), and task the task it names.
 		retry bool
@@ -147,40 +172,52 @@ func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 		refused bool
 		a       record.TaskState
 	}{
-		{name: "a held at its retro beside b's, the claim b's", at: phase.Retro, role: claim.RoleImplementer,
+		{name: "a and b at their implementer's steps, the claim given b's entry", at: phase.Implementing, role: claim.RoleImplementer,
 			tasks: []ownStepTask{
-				{id: "a", steps: [][2]string{{"implementer", "implementer-2"}}, place: retro, state: record.TaskHeld},
-				{id: "b", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskRunning}},
-			task: "b", a: record.TaskHeld},
-		{name: "a held at its retro beside b's, the claim a's", at: phase.Retro, role: claim.RoleImplementer,
+				{id: "a", steps: [][2]string{{"implementer", "implementer"}}, place: step(1), state: record.TaskRunning},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: step(1), state: record.TaskRunning}},
+			rows: []record.PhaseRow{{StepTask: "a", StepPlace: 1, Entry: 1, EntryRaisedAt: raised},
+				{StepTask: "b", StepPlace: 1, Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, task: "b", a: record.TaskRunning},
+		{name: "a held at its retro beside b's, the claim given b's entry", at: phase.Retro, role: claim.RoleImplementer,
 			tasks: []ownStepTask{
 				{id: "a", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskHeld},
-				{id: "b", steps: [][2]string{{"implementer", "implementer-2"}}, place: retro, state: record.TaskRunning}},
-			retry: true, task: "a", a: record.TaskRunning},
-		{name: "a stopped at its retro beside b's, the claim a's", at: phase.Retro, role: claim.RoleImplementer,
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: retro, state: record.TaskRunning}},
+			rows:  []record.PhaseRow{{StepTask: "a", Entry: 1, EntryRaisedAt: raised}, {StepTask: "b", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, task: "b", a: record.TaskHeld},
+		{name: "a held at its retro beside b's, the claim given a's entry", at: phase.Retro, role: claim.RoleImplementer,
+			tasks: []ownStepTask{
+				{id: "a", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskHeld},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: retro, state: record.TaskRunning}},
+			rows:  []record.PhaseRow{{StepTask: "b", Entry: 1, EntryRaisedAt: raised}, {StepTask: "a", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, retry: true, task: "a", a: record.TaskRunning},
+		{name: "a stopped at its retro beside b's, the claim given a's entry", at: phase.Retro, role: claim.RoleImplementer,
 			tasks: []ownStepTask{
 				{id: "a", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskStopped},
-				{id: "b", steps: [][2]string{{"implementer", "implementer-2"}}, place: retro, state: record.TaskRunning}},
-			rows: []record.PhaseRow{{StepTask: "b", Entry: 1, EntryRaisedAt: raised}, {StepTask: "a", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
-			task: "a", refused: true, a: record.TaskStopped},
-		{name: "a held at its implementer's step beside b's retro, the claim b's", at: phase.Held, hold: &record.Hold{From: phase.Implementing},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: retro, state: record.TaskRunning}},
+			rows:  []record.PhaseRow{{StepTask: "b", Entry: 1, EntryRaisedAt: raised}, {StepTask: "a", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, task: "a", refused: true, a: record.TaskStopped},
+		{name: "a held at its implementer's step beside b's retro, the claim given b's entry", at: phase.Held, hold: &record.Hold{From: phase.Implementing},
 			role: claim.RoleImplementer,
 			tasks: []ownStepTask{
-				{id: "a", steps: [][2]string{{"implementer", "implementer-2"}, {"reviewer", "reviewer"}}, place: step(1), state: record.TaskHeld},
-				{id: "b", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskRunning}},
-			task: "b", a: record.TaskHeld},
-		{name: "a held at its reviewer's step beside b's retro, the claim b's", at: phase.Held, hold: &record.Hold{From: phase.Reviewing},
+				{id: "a", steps: [][2]string{{"implementer", "implementer"}, {"reviewer", "reviewer"}}, place: step(1), state: record.TaskHeld},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: retro, state: record.TaskRunning}},
+			rows:  []record.PhaseRow{{StepTask: "a", StepPlace: 1, Entry: 1, EntryRaisedAt: raised}, {StepTask: "b", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, task: "b", a: record.TaskHeld},
+		{name: "a held at its reviewer's step beside b's retro, the claim given b's entry", at: phase.Held, hold: &record.Hold{From: phase.Reviewing},
 			role: claim.RoleImplementer,
 			tasks: []ownStepTask{
-				{id: "a", steps: [][2]string{{"implementer", "implementer-2"}, {"reviewer", "reviewer"}}, place: step(2), state: record.TaskHeld},
-				{id: "b", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskRunning}},
-			task: "b", a: record.TaskHeld},
-		{name: "a stopped at its reviewer's step beside b's retro, the claim b's", at: phase.Held,
+				{id: "a", steps: [][2]string{{"implementer", "implementer"}, {"reviewer", "reviewer"}}, place: step(2), state: record.TaskHeld},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: retro, state: record.TaskRunning}},
+			rows:  []record.PhaseRow{{StepTask: "a", StepPlace: 1, Entry: 1, EntryRaisedAt: raised}, {StepTask: "b", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, task: "b", a: record.TaskHeld},
+		{name: "a stopped at its reviewer's step beside b's retro, the claim given b's entry", at: phase.Held,
 			hold: &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}, role: claim.RoleImplementer,
 			tasks: []ownStepTask{
-				{id: "a", steps: [][2]string{{"implementer", "implementer-2"}, {"reviewer", "reviewer"}}, place: step(2), state: record.TaskStopped},
-				{id: "b", steps: [][2]string{{"implementer", "implementer"}}, place: retro, state: record.TaskRunning}},
-			task: "b", a: record.TaskStopped},
+				{id: "a", steps: [][2]string{{"implementer", "implementer"}, {"reviewer", "reviewer"}}, place: step(2), state: record.TaskStopped},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: retro, state: record.TaskRunning}},
+			rows:  []record.PhaseRow{{StepTask: "a", StepPlace: 1, Entry: 1, EntryRaisedAt: raised}, {StepTask: "b", Entry: 2, EntryRaisedAt: raised.Add(time.Minute)}},
+			given: 2, task: "b", a: record.TaskStopped},
 		{name: "a plan of one task held at its reviewer's step", at: phase.Held, hold: &record.Hold{From: phase.Reviewing},
 			role: claim.RoleReviewer,
 			tasks: []ownStepTask{
@@ -188,7 +225,7 @@ func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 			retry: true, a: record.TaskRunning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts, _ := ownStepHarness(t, tc.at, tc.hold, tc.role, tc.tasks, tc.rows)
+			h, facts, _ := ownStepHarness(t, tc.at, tc.hold, tc.role, tc.tasks, tc.rows, tc.given)
 
 			recorder := askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", tc.role)
 			if refused := recorder.Code == http.StatusConflict; refused != tc.refused || !refused && recorder.Code >= http.StatusMultipleChoices {

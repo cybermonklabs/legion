@@ -214,7 +214,7 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 				t.Errorf("the steps of %s that take work = %+v, want b's retro alone: the hold from implementing holds a's step and not b's retro (running steps %+v)",
 					issue.Key, open, issue.Running)
 			}
-			s, ok, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+			s, ok, err := engine.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: claim.RoleImplementer, Task: "b"})
 			if err == nil && (!ok || s.Task() != "b") {
 				t.Errorf("a promotion of the implementer names task %q (found %t), want b, whose retro takes work", s.Task(), ok)
 			}
@@ -285,7 +285,7 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 
 	t.Run("a's move to done leaves the issue held for c's failed claim", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
-		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaimOf(root.Key, claim.RoleReviewer, "c")))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertRuns(t, tasks, "a", stepPlace(1))
 		assertHeld(t, tasks, "c", stepPlace(1), "")
@@ -316,7 +316,7 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		}
 
 		clockReads(engine, later)
-		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaimOf(root.Key, claim.RoleReviewer, "c")))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
@@ -327,9 +327,9 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 	t.Run("d's stop keeps the moment the failed claims' hold of the issue began", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
 		apply := applyFacts(t, pool, engine)
-		mustTake(t, "the failure of c's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		mustTake(t, "the failure of c's reviewer", apply("reviewer-failed", failedClaimOf(root.Key, claim.RoleReviewer, "c")))
 		clockReads(engine, later)
-		mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+		mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(root.Key, claim.RoleImplementer, "a")))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "a", stepPlace(1), "")
 		assertHeld(t, tasks, "c", stepPlace(1), "")

@@ -34,6 +34,10 @@ func startRowOf(t *testing.T, tx pgx.Tx, issue string, start record.SuperviseReq
 	return payload.(record.SuperviseRequest)
 }
 
+// A start of a task names that task's branch where it is not the issue's own: the plan task the
+// start names (record.SuperviseRequest.PlanTask), and for a start that names none, the task whose
+// step the entry it raised runs (record.ClaimTaskOf over SuperviseRequest.Entry, on the issue's
+// phases rows), never the task of the step its role's agent name runs.
 func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -42,6 +46,7 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 	seedTasks(t, pool, issue.Key, 1,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskWaiting})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Entry: 3, StepTask: "b", StepPlace: 1, EntryRaisedAt: stepClock})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, id := range []string{"a", "b"} {
 			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, issue.Key, 1, id); err != nil {
@@ -52,16 +57,20 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 			}
 		}
 		for _, tc := range []struct {
-			role  claim.Role
-			phase phase.Phase
-			want  string
+			role     claim.Role
+			phase    phase.Phase
+			planTask string
+			entry    int64
+			want     string
 		}{
-			{claim.RoleImplementer, phase.Implementing, ""},
-			{claim.RoleReviewer, phase.Reviewing, "legion/LEGION-209.b"},
+			{claim.RoleImplementer, phase.Implementing, "a", 0, ""},
+			{claim.RoleReviewer, phase.Reviewing, "b", 0, "legion/LEGION-209.b"},
+			{claim.RoleReviewer, phase.Reviewing, "", 3, "legion/LEGION-209.b"},
 		} {
-			start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role, Task: "Continue.", Generation: 1, Phase: tc.phase}
+			start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role, Task: "Continue.", Generation: 1, Phase: tc.phase,
+				PlanTask: tc.planTask, Entry: tc.entry}
 			if got := startRowOf(t, tx, issue.Key, start).Branch; got != tc.want {
-				t.Errorf("start of %s names branch %q, want %q", tc.role, got, tc.want)
+				t.Errorf("start of %s naming task %q at entry %d names branch %q, want %q", tc.role, tc.planTask, tc.entry, got, tc.want)
 			}
 		}
 		return nil
@@ -157,6 +166,10 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				taskMoves(t, pool, engine, key, "b", TriggerReviewRejected, "The review requests changes.")
 			case "claim ready", "relaunch":
 				token := seedPhaseWorker(t, pool, key, role, "")
+				// The reviewer's claim was given the entry of the row of b's step, which names the
+				// step its ready gives work (claimsOpenStep).
+				seedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token, Entry: 1, StepTask: "b", StepPlace: position, EntryRaisedAt: stepClock})
+				seedGivenEntry(t, pool, token, 1)
 				if kind == "relaunch" {
 					if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 						values ($1, 'relaunch:WORD', 'The previous pod was replaced.', now())`, token); err != nil {
@@ -183,7 +196,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						return engine.repairSilence(ctx, tx, s, issue, record.RoleRun{Claim: &record.RoleClaim{}},
 							record.PhaseRow{Issue: key, Role: role}, intake.WorkerSilent{Issue: key, Role: role, LastStep: stepClock}, stepClock)
 					case "news only":
-						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true}
+						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true, PlanTask: "b"}
 						row, err := StartRow(ctx, tx, records, key, start, stepClock)
 						if err != nil {
 							return err

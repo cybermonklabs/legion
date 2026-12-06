@@ -62,10 +62,12 @@ type factOfB struct {
 // pull request on its branch, or through its owner's call that names it - moves that task alone. In
 // each row tasks a and b run, the fact is addressed to b, and a's place, state, counts and entry
 // stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
-// fact names b's pull request #45 by its number or its branch. The rows are each kind of
-// Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, each fact
-// of a pull request, and a stop.
+// fact names b's pull request #45 by its number or its branch; a failed claim names b through the
+// entry of b's step its claim was given (intake.ClaimFailed.Entry), and the operator's restart of a
+// claim through the task the route reads from the claim (intake.RestartPhase.Task). The rows are
+// each kind of Engine.apply that names a task so: a completion, a phase worker's and the owner's
+// move back, a sign-off, a retry and an escalation, a failed claim, the operator's restart of a
+// claim, each fact of a pull request, and a stop.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
 // rather than the task its fact names (its control: the review's handler reads the task that stands
@@ -120,15 +122,17 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
-				return failedClaim("LEGION-208", claim.RoleReviewer)
+			fact: func(t *testing.T, pool *pgxpool.Pool, _ *Engine) intake.Fact {
+				fact := failedClaim("LEGION-208", claim.RoleReviewer)
+				fact.Entry = phaseRowOf(t, pool, claim.RoleReviewer).Entry
+				return fact
 			}, state: record.TaskHeld, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
 			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
-				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer}
+				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Task: "b"}
 			}, state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a stop", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {

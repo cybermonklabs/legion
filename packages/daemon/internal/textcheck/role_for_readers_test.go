@@ -119,8 +119,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, tests: []string{"TestTwoTasksOfTwoRolesKeepTheirOwnCounts"}},
-	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
-	// names its task by (api's heldTaskOfRole); no hold is from admitted.
+	// The role of a held task's step at the phase its hold is from, by which a claim of a role whose
+	// work names nothing else is of its role's one held task (record.ClaimTaskOf's last source); no
+	// hold is from admitted.
 	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, tests: []string{"TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"}},
 	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.
@@ -137,9 +138,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// task whose needs are done (Engine.startReady), none of which is admitted's, the role whose
 	// claim the start of a step names (Engine.startAgent, Engine.upgradedStart), which runs no step
 	// at admitted, the role the notice of a task its owner stopped names (Engine.taskStopped), the
-	// architect at admitted as at accepting, where the stop ends no process, and the role of a held
-	// or stopped task's step that a fact of a role is read on (heldOrStoppedOf, reached by
-	// Engine.scopeOfRole and Engine.completionScope), which picks a task and starts nothing. At step
+	// architect at admitted as at accepting, where the stop ends no process. At step
 	// it is the role of the deployment the plan names there, which the tests after the first hold:
 	// the move a step of such a role starts and reports (Engine.transition), the stop of its task
 	// (Engine.taskStopped), its start's agent (Engine.startAgent) and the row of its place that a

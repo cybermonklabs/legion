@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,28 +70,30 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
 // that records no issues — and its caller starts such an agent another way.
 //
-//   - the step of the task whose work the claim holds or was doing (ownStep), where the issue's
-//     plan holds several tasks and a reading of the claim names a task whose step is the claim's
-//     role's: each role of an issue works on one claim, which two tasks' steps of that role share,
-//     so the retry is of that task's own step, whatever another task holds the issue in or runs
-//     beside it. A held task is retried as its architect's retry_or_escalate retries it
-//     (intake.RetryOrEscalate, naming the task), from the phase its hold is from; a task whose step
-//     works unheld (record.Issue.TaskWorksAt) and a stopped task have that step's phase started
-//     again (intake.RestartPhase, naming the task), which the workflow refuses for the stopped task
-//     with its stop's own answer;
+//   - the step of the task whose work the claim holds or was given (ownStep), where the issue's
+//     plan holds several tasks and the claim's work names a task whose step is the claim's role's
+//     (record.ClaimTaskOf: the plan task of its pending task or its launch's start, else the task of
+//     the step its given entry's phases row runs, else the role's one held task): each role of an
+//     issue works on one claim, which two tasks' steps of that role share, so the retry is of that
+//     task's own step, whatever another task holds the issue in or runs beside it. A held task is
+//     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate, naming the
+//     task), from the phase its hold is from; a task whose step works unheld
+//     (record.Issue.TaskWorksAt) and a stopped task have that step's phase started again
+//     (intake.RestartPhase, naming the task), which the workflow refuses for the stopped task with
+//     its stop's own answer;
 //   - otherwise, an issue held for that worker's own role (a running step of the role held at the
 //     phase the issue is held from, record.Issue.RunningAt, at step a role the deployment defines,
 //     or the step a stop of its task ended there, record.Store.StoppedStep: worksPhase) is
-//     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
-//     it was held from comes back, and its role is started on it. Where the issue's plan holds
-//     several tasks and one held task's held step is of the worker's role (heldTaskOfRole), the
-//     retry names that task, at whatever phase its hold is from, so it releases that task alone,
-//     whether the issue itself stands held or another of its tasks runs; where none or two or more
-//     are, it names none, and the workflow judges it as an owner's retry that names none;
+//     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate), naming no
+//     task: the phase it was held from comes back, and its role is started on it;
 //   - otherwise, an issue standing in that worker's own phase has that phase started again
-//     (intake.RestartPhase), on the step of the task whose work the claim holds or was given
-//     (intake.ClaimTask). It is where an operator's stop leaves an issue, since a stop is no
-//     death and holds nothing, and where a failure the workflow could not hold leaves one.
+//     (intake.RestartPhase), naming no task. It is where an operator's stop leaves an issue, since a
+//     stop is no death and holds nothing, and where a failure the workflow could not hold leaves
+//     one.
+//
+// The two retries that name no task are of a plan of one task, whose one task the workflow reads,
+// and of a run with no plan rows; of a plan of several tasks, the workflow judges a retry that
+// names no task by its own rules (heldScope, scopeOfRoleOn), and refuses the one it cannot read.
 //
 // Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
 // answer with the claim as it is until that start runs. A restart that did not run reports the
@@ -139,28 +140,20 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
 	}
 	if retry.task == "" {
-		held, heldOfRole, err := s.heldTaskOfRole(r.Context(), recorded, c.Role)
+		works, err := s.worksPhase(r.Context(), recorded, c.Role)
 		if err != nil {
-			s.logRequestFailure(r, err, "api: read the held tasks of a phase worker to retry", "claim", token)
-			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
+			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
+			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
 		}
-		retry = phaseRetry{task: held.Task, at: held.From, works: heldOfRole, retry: heldOfRole}
-		if !heldOfRole {
-			works, err := s.worksPhase(r.Context(), recorded, c.Role)
-			if err != nil {
-				s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
-				return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
-			}
-			if works {
-				retry = phaseRetry{at: recorded.WorkingPhase(), works: true, retry: recorded.Phase == phase.Held}
-			}
+		if works {
+			retry = phaseRetry{at: recorded.WorkingPhase(), works: true, retry: recorded.Phase == phase.Held}
 		}
 	}
 	if !retry.works {
 		return 0, "", nil, false
 	}
 	working := retry.at
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Task: cmp.Or(retry.task, intake.ClaimTask(c))})
+	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Task: retry.task})
 	if retry.retry {
 		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: retry.task}
 	}
@@ -209,16 +202,15 @@ type phaseRetry struct {
 }
 
 // ownStep is the retry of c's claim on recorded at the step of the task whose work the claim holds
-// or was doing, read in a short read-only transaction of its own, where the plan of recorded's run
+// or was given, read in a short read-only transaction of its own, where the plan of recorded's run
 // holds several tasks. Each role of an issue works on one claim, which two tasks' steps of that role
-// share, so the task is the claim's own, never the role's first in task id order: the task of its
-// pending task or of the start its launch was raised for (intake.ClaimTask), else the task of the
-// running step its agent works (record.Issue.StepOfAgent, a held step among them), else the task of
-// the step the latest phases row that names the claim runs (latestStepTask), which a stopped task's
-// claim keeps; the first of these whose step is c's role's (taskRetry). The task is "" for an issue
-// the daemon does not record, a run with no plan rows or of a plan of one task, and where no reading
-// names such a task: the retry is then read by the role alone, as before (heldTaskOfRole,
-// worksPhase).
+// share, so the task is the claim's own, never the role's first in task id order nor the task of
+// the step its agent's name runs: the task record.ClaimTaskOf names from what the claim holds of
+// its work (intake.ClaimWorkOf: its pending task's or its launch's start's plan task, else the task
+// of the step its given entry's phases row runs, else the role's one held task), where that task's
+// step is c's role's (taskRetry). The retry names no task for an issue the daemon does not record,
+// a run with no plan rows, a plan of one task, a claim whose work names no task of the plan, and
+// one whose task's step is another role's: the retry is then read by the role alone (worksPhase).
 func (s *server) ownStep(ctx context.Context, recorded *record.Issue, c supervise.Claim) (phaseRetry, error) {
 	if recorded == nil {
 		return phaseRetry{}, nil
@@ -230,20 +222,13 @@ func (s *server) ownStep(ctx context.Context, recorded *record.Issue, c supervis
 		if err != nil || stored == nil || len(stored.Tasks) <= 1 {
 			return err
 		}
-		if own = taskRetry(*recorded, stored, intake.ClaimTask(c), c.Role); own.task != "" {
-			return nil
-		}
-		_, agent, _ := c.Token.Cut()
-		if step, runs := recorded.StepOfAgent(agent); runs {
-			if own = taskRetry(*recorded, stored, step.Task, c.Role); own.task != "" {
-				return nil
-			}
-		}
 		rows, err := s.records.Phases(ctx, tx, recorded.Key)
 		if err != nil {
 			return err
 		}
-		own = taskRetry(*recorded, stored, latestStepTask(rows, c.Token), c.Role)
+		if task, named := record.ClaimTaskOf(*recorded, stored, rows, intake.ClaimWorkOf(c)); named {
+			own = taskRetry(*recorded, stored, task, c.Role)
+		}
 		return nil
 	})
 	return own, err
@@ -253,27 +238,21 @@ func (s *server) ownStep(ctx context.Context, recorded *record.Issue, c supervis
 // standing alone, whatever another task holds the issue in or runs beside it: a held task of stored,
 // the plan of issue's run, whose held step is role's (record.HeldTasks) is retried from the phase its
 // hold is from; a stopped one's step is restarted there, which the workflow refuses with the stop's
-// own answer; and a step of role that task works unheld (record.Issue.TaskWorksAt, the one rule of
-// a task's work at a phase) is restarted at its phase. It is the zero retry where task is "" or its
-// step stands at no place of role's: another role's, a task that waits, one whose step waits for its
-// agent, and one that is done.
-func taskRetry(issue record.Issue, stored *record.StoredPlan, task string, role claim.Role) phaseRetry {
-	id, named := record.TaskOf(task)
-	if !named {
-		return phaseRetry{}
-	}
+// own answer; and task's running step (record.Issue.StepOf), where it is role's and task works it
+// unheld (record.Issue.TaskWorksAt, the one rule of a task's work at a phase), is restarted at its
+// phase. It is the zero retry where task's step stands at no place of role's: another role's, a task
+// that waits, one whose step waits for its agent, and one that is done.
+func taskRetry(issue record.Issue, stored *record.StoredPlan, task record.TaskID, role claim.Role) phaseRetry {
 	for _, held := range record.HeldTasks(issue, stored) {
-		if held.Task == task {
+		if held.Task == task.String() {
 			if held.Role != role {
 				return phaseRetry{}
 			}
-			return phaseRetry{task: task, at: held.From, works: true, retry: !held.Stopped}
+			return phaseRetry{task: held.Task, at: held.From, works: true, retry: !held.Stopped}
 		}
 	}
-	for _, step := range issue.Running {
-		if step.Task == task && step.Role == role && issue.TaskWorksAt(id, step.Phase) {
-			return phaseRetry{task: task, at: step.Phase, works: true}
-		}
+	if step, runs := issue.StepOf(task); runs && step.Role == role && issue.TaskWorksAt(task, step.Phase) {
+		return phaseRetry{task: step.Task, at: step.Phase, works: true}
 	}
 	return phaseRetry{}
 }
@@ -302,37 +281,6 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 		return err
 	})
 	return works, err
-}
-
-// heldTaskOfRole is the held task a retry of role's claim on recorded is of, for a claim that names
-// no task of its own (ownStep), read in a short read-only transaction of its own: where the plan of
-// recorded's run holds several tasks, the one held task, not stopped, whose held step is role's
-// (record.HeldTasks, the rule the owner's retry_or_escalate reads the held tasks by), and ok,
-// whether recorded itself stands held or another of its tasks runs, so that the issue stands in that
-// task's phase. ok is false for an issue the daemon does not record, where its run holds no plan
-// rows or a plan of one task, and where no held task's step, or two or more, are role's: the retry
-// then names no task, as a retry of an issue of one task does.
-func (s *server) heldTaskOfRole(ctx context.Context, recorded *record.Issue, role claim.Role) (held record.HeldTask, ok bool, err error) {
-	if recorded == nil {
-		return record.HeldTask{}, false, nil
-	}
-	var ofRole []record.HeldTask
-	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := s.records.Plan(ctx, tx, recorded.Key, recorded.Generation)
-		if err != nil || stored == nil || len(stored.Tasks) <= 1 {
-			return err
-		}
-		for _, task := range record.HeldTasks(*recorded, stored) {
-			if !task.Stopped && task.Role == role {
-				ofRole = append(ofRole, task)
-			}
-		}
-		return nil
-	})
-	if err != nil || len(ofRole) != 1 {
-		return record.HeldTask{}, false, err
-	}
-	return ofRole[0], true, nil
 }
 
 // restartedIssue reads issue's record after the restart of its phase working, and, in the same

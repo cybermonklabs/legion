@@ -379,21 +379,20 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // step of agent k, x, a tester's, passes, and a, `implementer:k`, which needs x and comes before m
 // in task id order, waits for k. The issue's running steps hold m's and not a's; the boot's resume
 // reaches the claim that works k's step, the implementer's, once, at m's phase; and a failed claim
-// of the implementer, a fact that names no claim and so reaches the first running step of its role,
-// holds m and leaves a waiting.
-// A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not.
+// of the implementer whose work names m (intake.ClaimFailed.Task) holds m and leaves a waiting.
+// A completion of k's claim that names no task, which the engine reads as the task of the step its
+// keyed agent k runs (record.ClaimTaskOf), is m's: m is done, and a is not.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
-// read as k's: the failed claim holds a, whose step never started, and k's completion makes a
-// done and leaves m at work).
+// read as k's: the issue reads a's step beside m's, and k's completion makes a done and leaves m
+// at work).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		issue := issueOf(t, pool, engine, root.Key)
-		if step, ok := issue.StepOfAgent("k"); !ok || step.Task != "m" || len(issue.Running) != 1 {
+		if len(issue.Running) != 1 || issue.Running[0].Task != "m" || issue.Running[0].Agent != "k" {
 			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
 		}
 
@@ -420,7 +419,9 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 			t.Fatalf("the boot's owners of %s = %+v, want the implementer's claim once, at m's implementing", root.Key, owners.suspended)
 		}
 
-		mustTake(t, "the failure of the implementer", applyFacts(t, pool, engine)("k-failed", failedClaim(root.Key, claim.RoleImplementer)))
+		failed := failedClaim(root.Key, claim.RoleImplementer)
+		failed.Task = "m"
+		mustTake(t, "the failure of the implementer", applyFacts(t, pool, engine)("k-failed", failed))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "m", stepPlace(1), "")
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)

@@ -18,28 +18,30 @@ import (
 
 // runningStepsReaders is every non-test reader of an issue's running steps in the daemon: each
 // function that reads record.Issue's Running, or calls its RunningAt, RunsAt, RolesAt, WorkerAt,
-// StepOfAgent or FirstOpenStep, or internal/workflow's OpenStepsOf or OpenRoleSteps, with how many
+// StepOf or FirstOpenStep, or internal/workflow's OpenStepsOf or OpenRoleSteps, with how many
 // times it does and the behaviour tests that hold what it does with what it reads. An issue of
 // several tasks has several running steps, so each reader decides which of them it reads: all of
 // them (a resume path reaches each running step's claim, OpenStepsOf), the ones at one phase
-// (RunningAt), or the one of one agent (StepOfAgent). A reader of one role for the issue,
-// record.Issue.StepRole, record.Issue.RoleAt or internal/workflow's OpenPhaseRole, would read one
-// step of several, and a read of any of those names fails the test.
+// (RunningAt), or the one of one task (StepOf), which the claim's work names
+// (record.ClaimTaskOf). A reader of one role for the issue, record.Issue.StepRole,
+// record.Issue.RoleAt or internal/workflow's OpenPhaseRole, would read one step of several, and so
+// would a reader of the step of a role's agent name, record.Issue.StepOfAgent: a read of any of
+// those names fails the test.
 //
 // A reader this list does not hold fails the test, so a new one is decided, and named with the test
 // that holds it, rather than reading one step of several by chance.
 var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{
 		"TestControllerTickNamesTheSilentIssues", "TestTheEntryRepairSendsEachStepTheEntryOfItsOwnRow"}},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:     {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
-	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:    {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
-	{file: "internal/api/handoff_position.go", fn: "completingTask"}: {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
+	// Each step of a member that takes work, which a promotion starts on that step's own task.
+	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}: {calls: 1, tests: []string{
+		"TestAPromotionStartsEachRunningStepOfAMember", "TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps"}},
+	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}: {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
-	// The claim's own task of a retry of a phase worker: the task of the running step its agent works,
-	// held or not, and that task's step of the claim's role, judged by TaskWorksAt.
-	{file: "internal/api/claimstart.go", fn: "server.ownStep"}: {calls: 1, tests: []string{"TestARetryOfAClaimRestartsTheStepOfItsOwnTask"}},
-	{file: "internal/api/claimstart.go", fn: "taskRetry"}:      {calls: 1, tests: []string{"TestARetryOfAClaimRestartsTheStepOfItsOwnTask"}},
+	// The step of the task a retry of a phase worker's claim names (record.ClaimTaskOf), held or not,
+	// where it is the claim's role's, judged by TaskWorksAt.
+	{file: "internal/api/claimstart.go", fn: "taskRetry"}: {calls: 1, tests: []string{"TestARetryOfAClaimRestartsTheStepOfItsOwnTask"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed", "TestOwedReadsTheMergeForwardOfTheCompletingTasksOwnStep"}},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{
@@ -96,7 +98,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep", "TestPhaseHoldsDropsAHeldTasksDeliveryBesideAnotherTasksAct"}},
 	{file: "internal/record/project.go", fn: "acceptedAncestorHolding"}: {calls: 1, tests: []string{
 		"TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge"}},
-	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/record.go", fn: "Issue.StepOf"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	// The step of the agent of a key's claim, record.ClaimTaskOf's source for a claim that is not its
+	// role's own.
+	{file: "internal/record/claim_task.go", fn: "stepOfAgent"}: {calls: 1, tests: []string{
+		"TestTheTaskOfAClaimIsWhatItsWorkNamesNeverItsAgentsName", "TestAStepThatWaitsForItsAgentIsNoRunningStep"}},
 	// The running steps at one phase of work that names no plan task, judged by HoldsStep: an unheld
 	// retro or merge there holds it beside another task's hold, on the issue's standing.
 	{file: "internal/record/record.go", fn: "PhaseHoldsNamingNoTask"}: {calls: 1, tests: []string{
@@ -108,9 +114,15 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice", "TestArchitectUnchangedByAWorkersCompletionAtAdmitted",
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestASettlementTellsTheRoleOfTheStepAStopEnded"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
-	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
-		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	// The step that takes work of the task a claim's work names, which a ready gives its task and the
+	// silence repair weighs, and the one step of a run with no plan rows.
+	{file: "internal/workflow/catch_up.go", fn: "claimsOpenStep"}: {calls: 2, tests: []string{
+		"TestTheReadyOfAClaimReachesTheStepOfTheTaskItsWorkNames", "TestEachResumePathReachesEachRunningStep"}},
+	// Whether any step of a role takes work, the role as a whole, which a silent worker's rule and the
+	// silence repair's cheap refusal read.
+	{file: "internal/workflow/effects.go", fn: "unpromptedPhaseWorker"}:    {calls: 1, tests: []string{"TestEachResumePathReachesEachRunningStep"}},
+	{file: "internal/workflow/silence.go", fn: "Engine.phaseWorkerRecord"}: {calls: 1, tests: []string{"TestEachResumePathReachesEachRunningStep"}},
+	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:           {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	// The start whose step waited for its agent and starts now, which reads the issue's running steps
 	// again so its copy holds that step: every running step of the issue, read from the store.
 	{file: "internal/workflow/effects.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{
@@ -130,11 +142,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// change's end), read fresh by that move (moveTask), none for a task moved to done or left.
 	{file: "internal/workflow/linger.go", fn: "Engine.endTasks"}: {calls: 2, tests: []string{
 		"TestTheTaskPlaceAndThePhaseMoveInOneWrite", "TestAChangeWithNoPullRequestEndsWhenItsCheckPasses"}},
-	// The task whose running step a role's agent holds, whose pull request a merge forward or a
-	// conflict notice owed to that agent, or holding it, is read on (agentTask: holdSentWorker,
-	// askAgain, owedAskClause, conflictNoticesAtLaunch).
-	{file: "internal/workflow/merge_forward.go", fn: "agentTask"}: {calls: 1, tests: []string{
-		"TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"}},
 	// The role of a held task's own step at the phase the hold is from, which its held notice names
 	// and a retry of its hold starts again, whatever other task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
@@ -150,26 +157,15 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestASettlementTellsTheRoleOfTheStepAStopEnded",
 		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
-	// The readers that turn a fact into a task's scope: the step of a completion's agent
-	// (completionScope), the step of a worker's move back (backwardScope), the claim's own step of a
-	// fact of a role's claim, the step of the task whose work the claim holds, else the first running
-	// step of the role (scopeOfRoleOn), and the open step of the role a promotion starts
-	// (PromotedScope, OpenStepsOf).
-	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{
-		"TestACompletionOfAPhaseTheWaitStoppedIsRefused", "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"}},
-	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}: {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
-	{file: "internal/workflow/scope.go", fn: "scopeOfRoleOn"}: {calls: 1, tests: []string{
-		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn",
-		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask",
-		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
-	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{"TestAPromotionStartsEachRunningStepOfAMember"}},
-	{file: "internal/workflow/task_copy.go", fn: "nameStartBranch"}: {calls: 1, tests: []string{
-		"TestAStartOfATaskNamesItsBranch", "TestAStartOfAStepThePlanDoesNotRunIsRefused"}},
-	// The claim's own step of its role, the step of the task whose work it holds, judged by
-	// HoldsStep.
+	// The readers that turn a fact into a task's scope read no running step: the task is the one
+	// record.ClaimTaskOf names from the fact (completionScope, backwardScope, scopeOfRoleOn) or the
+	// promotion's step names (PromotedScope).
+	// Every running step of the claim's role whose own phases row names the claim, each judged by
+	// HoldsStep, and the one step of a run with no plan rows: whether any queued start wakes the
+	// claim is the claim's question, which no one task answers.
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 1, tests: []string{
-		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake",
-		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
+		"TestStrandedNamesTheClaimsNothingWillWake", "TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout",
+		"TestAStrandedClaimWhoseOwnStepIsHeldIsWokenByAStartAtTheIssuesPhase"}},
 	{file: "internal/workflow/wake.go", fn: "OpenRoleSteps"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestControllerTickNamesTheSilentIssues"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
@@ -192,7 +188,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would
 // declare each: a read of any of them fails the test.
 var goneRunningReaders = map[string][]string{
-	modulePath + "/internal/record":   {"StepRole", "RoleAt"},
+	modulePath + "/internal/record":   {"StepRole", "RoleAt", "StepOfAgent"},
 	modulePath + "/internal/workflow": {"OpenPhaseRole"},
 }
 
@@ -351,8 +347,8 @@ func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
 }
 
 // readOfRunningSteps is what node reads of an issue's running steps: "running" for a selection of
-// record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerAt, StepOfAgent or FirstOpenStep, or a
-// use of internal/workflow's OpenStepsOf or OpenRoleSteps; the name of a gone reader
+// record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerAt, StepOf or FirstOpenStep, or a use
+// of internal/workflow's OpenStepsOf or OpenRoleSteps; the name of a gone reader
 // (goneRunningReaders) for a selection or a use of one of those; and "" for anything else.
 func readOfRunningSteps(info *types.Info, node ast.Node) string {
 	switch read := node.(type) {
@@ -362,7 +358,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 			return ""
 		}
 		switch name := read.Sel.Name; name {
-		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent", "FirstOpenStep":
+		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOf", "FirstOpenStep":
 			return "running"
 		default:
 			if isGoneReader(modulePath+"/internal/record", name) {

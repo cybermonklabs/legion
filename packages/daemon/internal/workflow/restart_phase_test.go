@@ -180,22 +180,25 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 	}
 }
 
-// The operator's restart of a role whose step no task runs, but a stopped task stands at, is read
-// on that stopped task (scopeOfRole) and refused as a retry of a stopped task is
-// (planHoldRefusal): 409 TASK_STOPPED naming the task, nothing started and the issue where it
-// stood. Each row stops task b, `implementer reviewer`, at its review, and restarts the reviewer.
-// In the row of two tasks, task a runs at its implementer's step, so the issue stands in
-// implementing; in the twin b is the plan's one task, and the issue is held from reviewing for it.
+// The operator's restart of a role whose step no task runs, but whose claim's work names a stopped
+// task (intake.RestartPhase.Task, the task the operator's retry reads from the claim), is read on
+// that stopped task (scopeOfRole) and refused as a retry of a stopped task is (planHoldRefusal):
+// 409 TASK_STOPPED naming the task, nothing started and the issue where it stood. Each row stops
+// task b, `implementer reviewer`, at its review, and restarts the reviewer naming b. In the row of
+// two tasks, task a runs at its implementer's step, so the issue stands in implementing, and b's
+// agents have no names, as record.NameAgents gives the second agent of each role; in the twin b is
+// the plan's one task, and the issue is held from reviewing for it.
 //
-// The fault it catches is the stopped task's role read at the phase its copy stands in, held,
-// where no role works, so the restart is read on the task that stands where the issue stands (its
-// control: scopeOfRole reading s.walk.endingRole(s.issue.Phase), which refuses the row of two
-// tasks PHASE_NOT_RESTARTED, on a's implementing, and never reaches b's stop).
+// The fault it catches is the restart read by its role alone (its control: scopeOfRoleOn reading
+// the first running step of the role, else the task that stands where the issue stands, which
+// refuses the row of two tasks PHASE_NOT_RESTARTED, on a's implementing, and never reaches b's
+// stop).
 func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 	t.Parallel()
 	const stopped = "task b of LEGION-208 was stopped by its owner"
-	b := planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"},
-		state: record.TaskRunning, place: stepPlace(2)}
+	b := func(agents ...claim.Agent) planTask {
+		return planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: agents, state: record.TaskRunning, place: stepPlace(2)}
+	}
 	for _, tc := range []struct {
 		name  string
 		tasks []planTask
@@ -205,8 +208,8 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 	}{
 		{"task a runs at its implementer's step", []planTask{
 			{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-			b}, phase.Implementing, nil},
-		{"the twin: b is the plan's one task", []planTask{b}, phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
+			b("", "")}, phase.Implementing, nil},
+		{"the twin: b is the plan's one task", []planTask{b("implementer", "reviewer")}, phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -221,7 +224,7 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 				return record.NewStore().StopTask(t.Context(), tx, root.Key, root.Generation, "b", stopped)
 			})
 
-			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer})
+			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Task: "b"})
 
 			if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || !strings.HasPrefix(result.Refusal.Message, stopped) {
 				t.Fatalf("the reviewer's restart = %+v, want TASK_STOPPED naming task b's stop", result.Refusal)

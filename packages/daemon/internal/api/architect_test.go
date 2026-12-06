@@ -742,6 +742,27 @@ func working(t *testing.T, h *harness, token claim.Token, issue string) {
 	}
 }
 
+// workingOn hands the claim of token the task of a start of task, a plan task of issue
+// (supervise.RequestDeliver.PlanTask, "" for a start that names none), at entry (0 for none), and
+// starts its turn: the work of a step of that task, or of the step whose phases row stands on
+// entry, which names the task its claim works (record.ClaimTaskOf), where the claim's agent name
+// never does.
+func workingOn(t *testing.T, h *harness, token claim.Token, issue, task string, entry int64) {
+	t.Helper()
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("no machine for %s", token)
+	}
+	id := fmt.Sprintf("outbox:%s:%s:%d", token, task, entry)
+	if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: token, Task: "the task of " + task, ID: id,
+		Generation: issueGeneration(t, h, issue), PlanTask: task, Entry: entry}); err != nil {
+		t.Fatalf("deliver task %q at entry %d to %s: %v", task, entry, token, err)
+	}
+	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: token, DeliveryID: id}); err != nil {
+		t.Fatalf("start the turn of task %q at entry %d on %s: %v", task, entry, token, err)
+	}
+}
+
 // issueGeneration is the run the issue is recorded on, which is the run a task delivered now
 // belongs to. An issue no workflow records — an operator's own claim — has none, and its task
 // carries the first run, which is what the daemon's own first start would deliver.
@@ -1865,9 +1886,11 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 //     saying the issue has no plan of tasks, nothing moved;
 //   - no task named on a run with no plan rows: taken on the issue, as before plans.
 //
-// It also covers a phase worker's move back naming its own task (taken) vs another task, or a task
-// while its agent runs no step (refused 400 TASK_NOT_GRANTS), and on a run with no plan rows naming
-// a task (refused 409 TASK_NOT_AT_PHASE, no fact recorded) or none (taken).
+// It also covers a phase worker's move back naming its own task, the task its claim's work names
+// (taken), vs another task, or a task while its claim's work names none (refused 400
+// TASK_NOT_GRANTS), and on a run with no plan rows naming a task (refused 409 TASK_NOT_AT_PHASE, no
+// fact recorded) or none (taken). Its agents are named as record.NameAgents names them: the second
+// agent of a role has no name, so both tasks' testers run on the tester's own claim.
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	acceptingSteps := func(impl, test claim.Agent) []struct {
 		role, key string
@@ -2203,9 +2226,11 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedOwnerActPlan(t, h, key,
 				ownerActTaskSeed{id: "a", steps: testingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
-				ownerActTaskSeed{id: "b", steps: testingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
-				ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer-2"), needs: []string{"a", "b"}, state: record.TaskWaiting})
-			return h, facts, newLiveClaim(t, h, key, claim.RoleTester)
+				ownerActTaskSeed{id: "b", steps: testingSteps("", ""), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "c", steps: heldSteps("", "reviewer"), needs: []string{"a", "b"}, state: record.TaskWaiting})
+			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			workingOn(t, h, tester.token, key, "a", 0)
+			return h, facts, tester
 		}
 
 		t.Run("worker of a naming b is refused TASK_NOT_GRANTS", func(t *testing.T) {
@@ -2260,7 +2285,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			}
 		})
 
-		t.Run("worker whose agent runs no step naming a is refused TASK_NOT_GRANTS", func(t *testing.T) {
+		t.Run("worker whose claim's work names no task naming a is refused TASK_NOT_GRANTS", func(t *testing.T) {
 			h, facts, _ := seedWorkerTwo(t)
 			reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
 			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
@@ -2270,7 +2295,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
 			}
 			msg := refused(t, resp, http.StatusBadRequest, "TASK_NOT_GRANTS")
-			if want := fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its agent runs no step of %s, so not %q", key, key, "a"); msg != want {
+			if want := fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its claim works no step of %s, so not %q", key, key, "a"); msg != want {
 				t.Fatalf("TASK_NOT_GRANTS message = %q, want %q", msg, want)
 			}
 		})

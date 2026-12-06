@@ -1764,22 +1764,22 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// The failure is of the scope scopeOfRoleOn picks, whatever the plan's count of tasks. A failure
-	// that reaches no task, while several tasks merge, is of a role that works no act of any task:
-	// it holds nothing, and the architect is told so. The plan is read once, for the scope and for
-	// what the architect is told.
+	// The failure is of the scope scopeOfRoleOn reads from what the fact holds of the failed claim's
+	// work (its task, its given entry), whatever the plan's count of tasks. A failure that names no
+	// task of a plan of several is of no task: it holds nothing, and the architect is told so,
+	// never a hold of the role's first step. The plan is read once, for the scope and for what the
+	// architect is told.
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	s, ok, err := scopeOfRoleOn(*issue, stored, fact.Role, fact.Task)
+	s, ok, err := e.scopeOfRoleIn(ctx, tx, *issue, stored, record.ClaimWork{Role: fact.Role, Task: fact.Task, Entry: fact.Entry})
 	if err != nil {
 		return intake.Result{}, err
 	}
 	failure := noticeFailure(fact)
 	if !ok {
-		return intake.Result{}, e.diedHoldingNothing(ctx, tx, *issue, stored, fact, failure,
-			fmt.Sprintf("the %s runs no act of any task of %s while several of its tasks merge", fact.Role, issue.Key))
+		return intake.Result{}, e.diedHoldingNothing(ctx, tx, *issue, stored, fact, failure, noTaskOfClaim(*issue, fact.Role))
 	}
 	view := s.issue
 	working := view.WorkingPhase()
@@ -1845,11 +1845,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 
 // diedHoldingNothing tells the architect of the failure of fact's role where it holds nothing
 // (claimFailed), what saying why: a role that does not work the phase of the step its failure is
-// read on, and one whose failure reaches no task while several tasks merge. view is the copy of
-// the issue the failure is read on, or the issue itself where it reaches no task, and stored the
-// plan of its run (nil for none). A merge owed to the role is asked again at the ready of its next
-// launch (askAgainAtLaunch), and the notice says so (owedAskClause), after the role's own clauses,
-// so the "it" of noStartOfItsOwn still names the role.
+// read on, and one whose failure names no task of a plan of several (noTaskOfClaim). view is the
+// copy of the issue the failure is read on, or the issue itself where it reaches no task, and
+// stored the plan of its run (nil for none). A merge owed to the role is asked again at the ready
+// of its next launch (askAgainAtLaunch), and the notice says so (owedAskClause), after the role's
+// own clauses, so the "it" of noStartOfItsOwn still names the role.
 func (e *Engine) diedHoldingNothing(ctx context.Context, tx pgx.Tx, view record.Issue, stored *record.StoredPlan, fact intake.ClaimFailed,
 	failure *record.NoticeFailure, what string) error {
 	owed, err := e.owedAskClause(ctx, tx, view, stored, fact.Role)
@@ -2906,26 +2906,22 @@ func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact int
 // queues, so the claim forgets its recorded session in the retry that start makes and no refusal
 // above can leave a session discarded for a restart that never happened. An issue its plan holds
 // is refused as the architect's retry is (planHoldRefusal). The phase is that of the claim's own
-// step: of the task whose work the claim holds or was given (fact.Task), which two tasks' steps of
-// the role share the claim of, else of the step the role runs, or of the held or stopped task whose
-// step is the role's, read for that step's task, so the restart releases and starts that task
-// alone; a role that runs no step of the plan and stands at no held or stopped one is read on the
-// task that stands where the issue stands, whose phase the role works or not. scopeOfRole reads all
-// of these on one read of the plan, the last through standingScopeOn. A role whose restart reaches
-// no task, while several tasks merge, runs no act of any task, and is refused PHASE_NOT_RESTARTED as
-// a role that does not work the issue's phase is.
+// step: of the task the retry named (fact.Task, the task whose work the claim holds or was given,
+// which two tasks' steps of the role share the claim of), whether its step runs, is held or was
+// stopped, read for that step's task, so the restart releases and starts that task alone; a plan of
+// one task is its one task (scopeOfRole). A restart that names no task of a plan of several is of
+// no task, and is refused PHASE_NOT_RESTARTED, never read on the role's first step.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, ok, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Task)
+	s, ok, err := e.scopeOfRole(ctx, tx, *issue, record.ClaimWork{Role: fact.Role, Task: fact.Task})
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !ok {
-		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s runs no act of any task of %s while several of its tasks merge, so nothing restarted it",
-			fact.Role, issue.Key)), nil
+		return refused("PHASE_NOT_RESTARTED", noTaskOfClaim(*issue, fact.Role)+", so nothing restarted it"), nil
 	}
 	view := s.issue
 	working := view.WorkingPhase()

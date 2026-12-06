@@ -188,7 +188,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Claim, req.CheckOpenedAt)
+	// One claim snapshot supplies the task the completion is of (handoffPosition, completingTask),
+	// the served retro, and the run and entry of a phase completion: two reads could straddle a
+	// delivery's confirmation, and name the task of one delivery beside the entry of another. The
+	// retro the claim serves chooses the retro's route (the doc above).
+	c := machine.Claim()
+	position, err := s.handoffPosition(r.Context(), grant.Issue, c, req.CheckOpenedAt)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -216,10 +221,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			grant.Issue, intake.LookIDRule))
 		return
 	}
-	// One claim snapshot supplies the served retro, and the run and entry of a phase completion:
-	// two reads could straddle a delivery's confirmation. The retro the claim serves chooses the
-	// retro's route (the doc above).
-	c := machine.Claim()
 	if run := servedRetroRun(c, grant.Claim, position.retro); run > 0 {
 		s.retroReport(w, r, grant, position.retro, run, req)
 		return
@@ -245,11 +246,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.newestOpenCheck, position.retro))
 		return
 	}
-	// A completion of an issue with plan rows is of one task of its plan (handoffPosition: the task
-	// of the step its claim's agent runs, else of the step the latest phases row naming its claim
-	// runs, else the task that merges), and issue stands where it stands for that task from here
-	// on. A completion of no task of the plan completes no phase of it, and nothing is recorded; its
-	// refusal says so (intake.NoStepOfPlan), since the phase the issue stands in may be the role's.
+	// A completion of an issue with plan rows is of one task of its plan (handoffPosition,
+	// completingTask: the task record.ClaimTaskOf names from the work of the claim's turn, else the
+	// plan's one task, else the task that merges), and issue stands where it stands for that task
+	// from here on. A completion of no task of the plan completes no phase of it, and nothing is
+	// recorded; its refusal says so (intake.NoStepOfPlan), since the phase the issue stands in may
+	// be the role's.
 	if position.noStep {
 		refusal := intake.NoStepOfPlan(grant.Role, grant.Issue)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)

@@ -106,10 +106,13 @@ const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its a
 // phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
 // tree's design gate, the role's run and its phase row. It answers nil where there is nothing to
 // do: no such issue, another run of it, a role that works none of its steps that take work
-// (OpenStepsOf), a worker owed no turn (PhaseWorkerOwedTurn), or a key that yields no claim token.
-// The two cheap refusals come before the other reads because the sweep cannot make them: a
-// supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
-// as (IssueAtStep), which for an issue of one task is the issue's own.
+// (OpenStepsOf), a claim whose own step takes no work, a worker owed no turn (PhaseWorkerOwedTurn),
+// or a key that yields no claim token. The two cheap refusals come before the other reads because
+// the sweep cannot make them: a supervise.Claim carries no phase. The worker's step is its role's
+// claim's own (claimsOpenStep, from what the claims record holds of that claim's work), never the
+// first step of the role, since two tasks' steps of one role run on the role's one claim. The issue
+// it answers stands at the phase the worker's step runs as (IssueAtStep), which for an issue of one
+// task is the issue's own.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -118,14 +121,42 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if issue.Generation != generation {
 		return nil, nil
 	}
-	step, ok := readyStep(*issue, role)
+	if _, works := openStepIn(OpenStepsOf(*issue), role); !works {
+		return nil, nil
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	// The claim is the role's own (claim.NewToken), which one claim of each role is; a key that
+	// yields no claim token has no run, and is passed over as admission's resumeSlottedWorkers
+	// passes over one.
+	own, err := claim.NewToken(project, issue.Key, role)
+	if err != nil {
+		return nil, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	var phases []record.PhaseRow
+	if stored != nil {
+		if phases, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+			return nil, err
+		}
+	}
+	held, err := e.store.RoleRun(ctx, tx, own, *issue, role)
+	if err != nil {
+		return nil, err
+	}
+	step, ok := claimsOpenStep(*issue, stored, phases, role, own, held)
 	if !ok {
 		return nil, nil
 	}
 	// The root is the issue as recorded where the issue is its own root; the worker's step is read
-	// on the scope of its step's task, at the phase it runs as (scopeOfStep).
+	// on the scope of its step's task, at the phase it runs as (scopeOfStepOn).
 	root := issue
-	scope, err := e.scopeOfStep(ctx, tx, *issue, step)
+	scope, err := scopeOfStepOn(*issue, stored, step)
 	if err != nil {
 		return nil, err
 	}
@@ -143,13 +174,8 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	project, err := claim.ProjectToken(e.cfg.Project)
-	if err != nil {
-		return nil, err
-	}
 	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
-	// row PhaseWorkerOwedTurn read). A key that yields no claim token has no run, and is passed over
-	// as admission's resumeSlottedWorkers passes over one.
+	// row PhaseWorkerOwedTurn read).
 	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
 	if err != nil {
 		return nil, nil

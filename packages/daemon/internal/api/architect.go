@@ -1601,11 +1601,16 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
-	// A phase worker's move is of the task of the step its claim's agent runs, which the route
-	// reads rather than takes from the request, for a plan of any count of tasks: a task the
+	// A phase worker's move is of the task of the step its claim works, which the route reads from
+	// the claim rather than takes from the request, for a plan of any count of tasks: a task the
 	// request names must be that one. A run with no plan rows holds no task, so a task the request
-	// names there is refused before any fact, as the workflow refuses it (TaskOfNoPlan).
-	task, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
+	// names there is refused before any fact, as the workflow refuses it (TaskOfNoPlan). One read of
+	// the claim gives the task and the entry the move carries, so both are of one turn.
+	work := record.ClaimWork{Role: grant.Role, Token: grant.Claim}
+	if machine, running := s.supervisor.Machine(grant.Claim); running {
+		work = completingWork(machine.Claim())
+	}
+	task, planned, err := s.taskOfClaim(r.Context(), grant.Issue, work)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -1616,29 +1621,28 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 			refusal := intake.TaskOfNoPlan(grant.Issue, req.Task)
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		case task == "":
-			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its agent runs no step of %s, so not %q", grant.Issue, grant.Issue, req.Task))
+			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its claim works no step of %s, so not %q", grant.Issue, grant.Issue, req.Task))
 		default:
 			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, %q, not %q", grant.Issue, task, req.Task))
 		}
 		return
 	}
-	var entry int64
-	if machine, running := s.supervisor.Machine(grant.Claim); running {
-		entry = machine.Claim().ServingEntry()
-	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: work.Entry, Task: task}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task of the plan of issue key whose step the agent of token runs
-// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks, and
-// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
-// the record does not hold, whose move is the issue's as before, and "" and true for an agent that
-// runs no step, whose move the workflow refuses.
-func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
+// taskOfClaim is the task of the plan of issue key whose step the claim whose turn's work is work
+// works (record.ClaimTaskOf, on the issue's phases rows), else the plan's one task, read in a
+// snapshot of its own, and whether the issue's run has plan rows: "" and false for an issue with no
+// plan rows and an issue the record does not hold, whose move is the issue's, and "" and true for a
+// claim whose work names no task of a plan of several, whose move the workflow reads on its own
+// fallback or refuses. The claim's token and its agent's name never name the task: two tasks'
+// steps of one role run on the role's one claim.
+func (s *server) taskOfClaim(ctx context.Context, key string, work record.ClaimWork) (string, bool, error) {
 	var task string
 	var planned bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		task, planned = "", false
 		issue, err := s.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
@@ -1648,9 +1652,16 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 			return err
 		}
 		planned = true
-		_, agent, _ := token.Cut()
-		if step, ok := issue.StepOfAgent(agent); ok {
-			task = step.Task
+		rows, err := s.records.Phases(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		id, named := record.ClaimTaskOf(*issue, stored, rows, work)
+		if !named {
+			id, named = stored.OneTask()
+		}
+		if named {
+			task = id.String()
 		}
 		return nil
 	})

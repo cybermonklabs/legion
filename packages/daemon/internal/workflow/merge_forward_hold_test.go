@@ -357,7 +357,7 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				s, _, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleTester)
+				s, _, err := engine.PromotedScope(ctx, tx, *issue, record.ClaimWork{Role: claim.RoleTester})
 				if err != nil {
 					return err
 				}

@@ -86,11 +86,11 @@ func TestASignOffOfAWaitingParentNamesNoTaskWhileSeveralTasksMerge(t *testing.T)
 	assertOutboxKinds(t, pool, nil)
 }
 
-// A failed claim of a role that runs no act of either task while both merge, on an issue no task
-// of which stands where it stands, is told: the architect gets the worker-died that says the role
-// works no task's act and nothing is held, as it gets for a role that does not work the issue's
-// phase, and nothing is held. An operator's restart of that role is refused PHASE_NOT_RESTARTED,
-// as for a role that does not work the issue's phase. The fault it catches is a fact that reaches
+// A failed claim of a role whose work names no task of a plan of several, on an issue no task of
+// which stands where it stands, is told: the architect gets the worker-died that says nothing names
+// the claim's task and nothing is held, as it gets for a role that does not work the issue's
+// phase, and nothing is held. An operator's restart of that role that names no task is refused
+// PHASE_NOT_RESTARTED, saying the same (noTaskOfClaim). The fault it catches is a fact that reaches
 // no task dropped with a log line and answered as taken (its control: the zero scope's early
 // return, under which the architect is told nothing and the restart is taken).
 func TestAFailedClaimThatReachesNoTaskIsToldWhileSeveralTasksMerge(t *testing.T) {
@@ -115,8 +115,8 @@ func TestAFailedClaimThatReachesNoTaskIsToldWhileSeveralTasksMerge(t *testing.T)
 		t.Fatalf("tasks after the failed claim = %+v, want them unchanged from %+v", got, before)
 	}
 	result := apply("tester-restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleTester})
-	if refusalCode(result) != "PHASE_NOT_RESTARTED" || !strings.Contains(result.Refusal.Message, "while several of its tasks merge") {
-		t.Fatalf("the operator's restart of the tester = %+v, want PHASE_NOT_RESTARTED naming no task while several merge", result.Refusal)
+	if refusalCode(result) != "PHASE_NOT_RESTARTED" || !strings.Contains(result.Refusal.Message, "nothing names the task of "+root.Key) {
+		t.Fatalf("the operator's restart of the tester = %+v, want PHASE_NOT_RESTARTED saying nothing names the claim's task", result.Refusal)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestATodoOnAHeldRootThatReachesNoTaskSaysWhyItStaysHeld(t *testing.T) {
 	}
 }
 
-// A promotion has no phase work to give a role that works neither task. The control
-// restores the one-merge fallback, which fails the promotion's scope read.
+// A promotion has no phase work to give a role whose step it names no task of while several tasks
+// merge. The control restores the one-merge fallback, which fails the promotion's scope read.
 func TestAPromotionOfARoleWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -153,7 +153,7 @@ func TestAPromotionOfARoleWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testi
 	root := stepRoot(t, pool, phase.Implementing)
 	seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1), false)
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		s, ok, err := engine.PromotedScope(ctx, tx, issue, claim.RoleReviewer)
+		s, ok, err := engine.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: claim.RoleReviewer})
 		if err == nil && ok {
 			t.Errorf("a promotion of the reviewer names task %q, want no task", s.Task())
 		}

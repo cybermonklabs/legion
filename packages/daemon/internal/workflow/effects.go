@@ -181,7 +181,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if run.Claim == nil {
 		return false
 	}
-	if _, ok := readyStep(issue, role); !ok {
+	if _, ok := openStepIn(OpenStepsOf(issue), role); !ok {
 		return false
 	}
 	if !record.AtWork(issue, gate) || root.Lingers() {

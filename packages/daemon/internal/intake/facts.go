@@ -1537,11 +1537,12 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
-	// Task is the task of the issue's plan the completion is of: the task of the step the claim's
-	// agent runs (record.Issue.StepOfAgent), else of the step the latest phases row naming the
-	// claim runs, else the task that merges (api's completingTask); "" for an issue with no plan
-	// rows, whose completion is of the issue itself. The workflow reads the completion on the scope
-	// of that task (workflow's completionScope).
+	// Task is the task of the issue's plan the completion is of: the task of the step the claim
+	// works, as record.ClaimTaskOf names it from the claim's work, the delivery whose entry the claim
+	// serves and that entry (api's completingTask), else the plan's one task, or the task that merges
+	// for work a row raised before the plan is of; "" for an issue with no plan rows, whose
+	// completion is of the issue itself. The workflow reads the completion on the scope of that task
+	// (workflow's completionScope), and reads the task again from this field and Entry where it is "".
 	Task string
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
@@ -1618,7 +1619,8 @@ type BackwardMove struct {
 	Entry      record.StepEntry
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
 	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
-	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
+	// move, the task of the step its claim works, as record.ClaimTaskOf names it from the claim's
+	// work and the entry it serves (api's taskOfClaim), else the plan's one task. "" for an issue with
 	// no plan rows, which holds no task: a move of it that names one is refused (TaskOfNoPlan).
 	Task string
 	// PhaseEntry is, for a phase worker's move, the entry of the requester's phases row its claim
@@ -1680,10 +1682,11 @@ func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
 // rides the fact so that the session is forgotten inside the retry decision itself, which means a
 // restart the workflow refuses leaves the claim's session where the operator still has it.
 //
-// Task is the plan task of the step whose work the retried claim holds or was given (ClaimTask):
-// two tasks' steps of one role share the role's one claim, so the restart reaches that claim's own
-// step rather than the role's first step (workflow's scopeOfRoleOn). It is "" for a claim that
-// names none, and the restart is then read by the role alone, as before the field.
+// Task is the plan task of the step whose work the retried claim holds or was given, as the retry
+// named it (record.ClaimTaskOf over ClaimWorkOf, api's ownStep): two tasks' steps of one role share
+// the role's one claim, so the restart reaches that claim's own step rather than the role's first
+// step (workflow's scopeOfRoleOn). It is "" where nothing names the claim's task, and the workflow
+// then restarts the one task of a plan of one task and refuses a restart of a plan of several.
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role
@@ -2016,12 +2019,16 @@ type ClaimFailed struct {
 	// OpenedAt names a pending check look if there is one, otherwise the check the claim serves.
 	// A fact with no opening keeps the release-before reading.
 	OpenedAt time.Time `json:",omitzero"`
-	// Task is the plan task of the step whose work the failed claim holds or was given
-	// (ClaimTask): two tasks' steps of one role share the role's one claim, so the failure is of
-	// that claim's own step and holds its task, not the role's first step (workflow's
-	// scopeOfRoleOn). It is "" for a claim that names none and for a fact built before the field,
-	// which the workflow reads by the role alone, as before.
-	Task string `json:",omitempty"`
+	// Task and Entry are what the failed claim holds of its work (ClaimWorkOf): the plan task its
+	// pending task or its launch's start names, and the phases entry it was last given. Two tasks'
+	// steps of one role share the role's one claim, so the failure is of that claim's own step and
+	// holds its task, not the role's first step: the workflow names that step from them under the
+	// fact's lock (workflow's claimFailed, record.ClaimTaskOf), where the entry's row is read as it
+	// stands. The builder reads no phases row (ClaimFailedOf says why), so a claim whose work names
+	// no plan task carries its entry alone. Both are zero for a claim that holds neither and for a
+	// fact built before the fields, which name no task: a plan of one task reads its one task.
+	Task  string `json:",omitempty"`
+	Entry int64  `json:",omitempty"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2038,6 +2045,11 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // the issue (the daemon outbox's heldStartRefused).
 // A failure can prevent a pending look from starting its own turn. It counts against that
 // check, even if ServingCheck still points to a look the claim served before.
+//
+// The fact carries what c holds of its work (ClaimWorkOf), and names no task the phases rows
+// would: none of its callers reads the issue's rows, and the boot's replay builds it again from the
+// claim alone, so the workflow, which reads the rows under the fact's lock, names the task from
+// the entry there (ClaimFailed.Task).
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	var openedAt time.Time
 	if pending := c.Pending; pending != nil && !pending.CheckLook.OpenedAt.IsZero() {
@@ -2045,25 +2057,29 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	} else {
 		openedAt = c.ServingCheck().OpenedAt
 	}
+	work := ClaimWorkOf(c)
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, Task: ClaimTask(c)}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, Task: work.Task, Entry: work.Entry}
 }
 
-// ClaimTask is the plan task of the step whose work c holds or was given: the plan task of its
-// pending task (supervise.Delivery.PlanTask), which a failure leaves in place, else that of the
-// start its launch was raised for (supervise.Claim.Start), which a failed or refused launch keeps.
-// It is "" for a claim that names none: a claim of a run with no plan rows, one whose task an
-// earlier release queued, and one whose process ran past its start and holds no task. Each role of
-// an issue works on one claim, which two tasks' steps of that role share, so this is what names the
-// claim's own step to a fact that carries its role (ClaimFailed.Task, RestartPhase.Task), and the
-// one reading of it: the failure's builder (ClaimFailedOf), the operator's restart (api's
-// restartWorkedPhase) and the stranded report (workflow's Stranded).
-func ClaimTask(c supervise.Claim) string {
+// ClaimWorkOf is what claim c holds of its work, from which record.ClaimTaskOf names the plan task
+// whose step c works: its role and token; the plan task of its pending task
+// (supervise.Delivery.PlanTask), which a failure leaves in place, else that of the start its
+// launch was raised for (supervise.Claim.Start), which a failed or refused launch keeps; and the
+// phases entry it was last given (supervise.Claim.GivenEntry), whose row names the step of that
+// entry's task where neither names a plan task: a claim whose process ran past its start and whose
+// task retired. A claim of a run with no plan rows, and one whose task an earlier release queued,
+// names no plan task. Each role of an issue works on one claim, which two tasks' steps of that role
+// share, so this, and never the claim's role or its agent's name, is what names the claim's own
+// step. Its readers are the failure's builder (ClaimFailedOf) and the operator's retry of a phase
+// worker (api's ownStep), which names the task it finds on its fact (RestartPhase.Task).
+func ClaimWorkOf(c supervise.Claim) record.ClaimWork {
+	work := record.ClaimWork{Role: c.Role, Token: c.Token, Task: c.Start.PlanTask, Entry: c.GivenEntry}
 	if c.Pending != nil && c.Pending.PlanTask != "" {
-		return c.Pending.PlanTask
+		work.Task = c.Pending.PlanTask
 	}
-	return c.Start.PlanTask
+	return work
 }
 
 // SessionLost is a claim that forgot its recorded session: its worker now runs a fresh agent that
@@ -2872,12 +2888,13 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 }
 
 // NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
-// whose plan holds no task the completion is of: role's agent runs no step of any task of it, and
-// neither a phases row naming the claim nor the task that merges gives it one. Two judges answer
-// it: the completion route before the fact (api's completingTask), and the workflow's handoff on
-// its own read (workflow's completionScope). The completion completes no phase, whatever phase
-// issue stands in, so the words say that rather than NotCurrentPhase's, which would name a phase
-// the role may well work.
+// whose plan holds no task the completion is of: nothing of the claim's work names a task of it
+// (record.ClaimTaskOf), the plan holds several tasks, and no task merges alone for work a row raised
+// before the plan, or the work names a task the plan no longer holds. Two judges answer it: the
+// completion route before the fact (api's completingTask), and the workflow's handoff on its own
+// read (workflow's completionScope). The completion completes no phase, whatever phase issue
+// stands in, so the words say that rather than NotCurrentPhase's, which would name a phase the role
+// may well work.
 func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
