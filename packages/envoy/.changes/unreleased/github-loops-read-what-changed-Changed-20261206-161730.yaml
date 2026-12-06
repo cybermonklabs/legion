@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's GitHub loops read only what changed. The webhook redelivery sweep with a cursor
+  lists GitHub's deliveries back to two minutes before its last sweep's start, not the last 66
+  minutes, and closes a delivery in the sweep that lists GitHub's `OK` redelivery of it, so a
+  delivered delivery is never asked for again. The delivery reconcile reads no jobs of a
+  completed run whose jobs it stored after the run ended. Every GET of the GitHub App client that
+  GitHub answered `200` with an `ETag` is kept in one 64 MiB cache per process, and the next GET of
+  the same URL, `Accept` header and scope sends `If-None-Match`, so an unchanged answer is a `304`,
+  which GitHub charges no rate-limit point for. The readers that page by `Link` (the webhook
+  deliveries listing, an issue's comments and its close events) are conditional too, and read the
+  page after a full one whatever a kept `Link` says, since a `304` carries none.
+time: 2026-12-06T16:17:30Z
+custom:
+    Issue: github-loops-read-what-changed

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop answers the webhook listener's verify requests within its episode
+  under load. It answered one head at a time, about 2.1 s each, so at more than about 29 new heads a
+  minute its requests waited past the listener's two minutes; each answer then carried the request
+  revision listed at the start of its pass, which the listener had already replaced, so the head
+  was read again and the listener gave it up. Each answer now looks up the head's newest request
+  just before its GitHub read and answers that one, a head whose request is gone is not read, and
+  a pass answers up to 8 heads at once, its requests started at most five a second
+  (`cireconcile.VerifyRequestPace`).
+time: 2026-12-06T16:17:30Z
+custom:
+    Issue: verify-loop-keeps-up
