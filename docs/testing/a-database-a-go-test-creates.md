@@ -39,7 +39,7 @@ Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once,
 `testpg.Main` supplies the daemon's migration for the packages that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's tests.
 The store's `migratedStore` takes a clone of that migrated schema.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
-`testdb` imports no package of the module except `internal/testwait`.
+`testdb` imports no package of the module except `internal/testwait` and `internal/backoff`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless the command line names a `-parallel` (`storeTestParallelism`).
@@ -101,7 +101,7 @@ a server that never answers holds no test back and leaves go test's alarm to bou
 The preparation runs on a context that ends at the binary's deadline, and at the run's end `testbuild.Main` cancels a preparation still under way and waits for it before dropping the template.
 If a cancelled `CREATE DATABASE` lost its answer, teardown waits for its exact creating session (PID and start time) to exit before dropping the recorded random database name.
 A database that was never created counts as already cleaned up on that cancellation path.
-Only the top-level test process starts that work.
+Only the top-level test process starts that work, and a run that only lists tests (`go test -list`) starts none of it.
 `LEGION_TEST_BUILD_PARENT` marks it before tests run; re-executed children inherit the marker and start no background build or template migration, including when a test gives its child a private `TMPDIR`.
 Every build uses the build directory as `GOTMPDIR`; Main waits for the builds and removes their work with that directory.
 A package the table does not name, such as `internal/intake` or `internal/testenvoy`, starts nothing.
