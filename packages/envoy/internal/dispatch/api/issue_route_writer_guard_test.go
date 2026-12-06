@@ -269,6 +269,8 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 		serverImportsNone},
 	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 	{"internal/dispatch/mergewindow/mergewindowtest/harness.go", "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/mergewindow/replay/replay.go", "the merge window's replay: it writes the issues of a stored record of a past window, with their statuses and parents, into a database of its own that it replays the window into, " +
+		serverImportsNone},
 }
 
 // serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request
@@ -276,7 +278,7 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 // TestNoServerPackageImportsTheFixtureWriters holds to the server's own packages.
 const serverImportsNone = "and which no request reaches: no package of the server imports it"
 
-// TestNoServerPackageImportsTheFixtureWriters checks the one writer exempted in
+// TestNoServerPackageImportsTheFixtureWriters checks each writer exempted in
 // statusLabelsOrParentWriters because no server package imports it. No function of the server's
 // call graph (copyLockGraph, every package of the module that `go list -deps ./cmd/dispatch`
 // lists, read from its source) is declared in the directory of that writer's file. A server
@@ -299,8 +301,8 @@ func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 			}
 		}
 	}
-	if exempt != 1 {
-		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the one fixture", exempt)
+	if exempt != 2 {
+		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the two: the delivery history fixture and the merge window's replay", exempt)
 	}
 }
 

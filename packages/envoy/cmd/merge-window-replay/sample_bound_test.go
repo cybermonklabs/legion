@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -24,6 +27,16 @@ import (
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	os.Exit(m.Run())
+}
+
+// runErr runs one command line through run, as the sample and bound tests read its result: what
+// a failed run printed to stderr, as an error, or nil for a run that exited 0.
+func runErr(ctx context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
+	var stderr bytes.Buffer
+	if run(ctx, args, stdout, &stderr, log) != 0 {
+		return errors.New(stderr.String())
+	}
+	return nil
 }
 
 var hexSHARe = regexp.MustCompile(`[0-9a-fA-F]{40}`)
@@ -227,7 +240,7 @@ func TestSampleModeGzipped(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	log := slog.New(logging.NewCloudHandler(&stderr))
-	err := run(t.Context(), []string{
+	err := runErr(t.Context(), []string{
 		"sample",
 		"--repo", fx.repo,
 		"--git", fx.bareGit,
@@ -327,7 +340,7 @@ func TestSampleModePlainJSONAndWorktree(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	log := slog.New(logging.NewCloudHandler(&stderr))
-	err := run(t.Context(), []string{
+	err := runErr(t.Context(), []string{
 		"sample",
 		"--git", fx.worktreeGit,
 		"--questions", questionsPath,
@@ -391,7 +404,7 @@ func TestBoundMode(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 
-			err := run(t.Context(), []string{
+			err := runErr(t.Context(), []string{
 				"bound",
 				"--repo", fx.repo,
 				"--git", fx.bareGit,
@@ -523,7 +536,7 @@ func TestBoundMode(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 
-		err := run(t.Context(), []string{
+		err := runErr(t.Context(), []string{
 			"bound",
 			"--repo", fx.repo,
 			"--git", fx.bareGit,
@@ -567,7 +580,7 @@ func TestBoundMode(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 
-		err := run(t.Context(), []string{
+		err := runErr(t.Context(), []string{
 			"bound",
 			"--repo", fx.repo,
 			"--git", fx.bareGit,
@@ -623,7 +636,7 @@ func TestBoundMode(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 
-		err := run(t.Context(), []string{
+		err := runErr(t.Context(), []string{
 			"bound",
 			"--repo", fx.repo,
 			"--git", fx.bareGit,
@@ -835,7 +848,7 @@ func TestCLIErrors(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
-			err := run(t.Context(), tc.args, log, &stdout)
+			err := runErr(t.Context(), tc.args, log, &stdout)
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
 			}
@@ -860,7 +873,7 @@ func TestReplayRefusesEmptyTarget(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			outPath := filepath.Join(t.TempDir(), "result.json")
 			var stdout bytes.Buffer
-			err := run(t.Context(), []string{
+			err := runErr(t.Context(), []string{
 				mode,
 				"--repo", fx.repo,
 				"--git", fx.bareGit,
