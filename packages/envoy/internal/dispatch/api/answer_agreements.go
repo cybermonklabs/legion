@@ -38,7 +38,9 @@ import (
 // neither for a mark the person made in the browser. Both reads name the agent of a mark a
 // personal token or a signed-in session made (through_token), so the owner proxy, which writes
 // through the person's token, cannot pass its own mark off as the person's agreement: only a mark
-// with no through_token, made in the browser, is the person's own word.
+// with no through_token, made in the browser, is the person's own word. And the person's own
+// word is never lost to an agent: an agent's mark or unmark over the person's browser mark changes
+// nothing, while the person's browser mark over an agent's, and their unmark, take the agent's off.
 
 // answerAgreementInput is the body of PUT /api/v1/asks/{id}/agreement: the answer, by the id of
 // its ask.answered event, and whether the caller agrees with it.
@@ -52,7 +54,8 @@ type answerAgreementInput struct {
 // answerAgreement is the caller's mark on one answer as PUT /api/v1/asks/{id}/agreement leaves
 // it: agreed_at is when its maker first marked it, and null once the mark is off, and
 // through_token names the personal token or signed-in session that made it, absent on a mark made
-// in the browser and once the mark is off.
+// in the browser and once the mark is off. An agent's write over the person's browser mark answers
+// that mark, which it leaves as it was.
 type answerAgreement struct {
 	AskID         string                  `json:"ask_id"`
 	AnswerEventID int64                   `json:"answer_event_id"`
@@ -97,10 +100,12 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 // writeAnswerAgreement marks, or with agreed false unmarks, login's agreement with the answer of
 // the ask askID that the event eventID records, in one transaction, and answers the mark as the
 // write leaves it. act is the act of the request that writes it (actingPerson), whose personal
-// token and session the mark records as its maker (agreementMaker). An ask that does not exist is
-// 404 NOT_FOUND; an event that records none of the ask's answers (answerEventsQuery) is 409
-// ANSWER_NOT_FOUND; an answer the ask no longer holds (answerIsCurrent, the rule GET
-// /api/v1/me/answers decides `current` by) is 409 ANSWER_NOT_CURRENT. Each writes nothing.
+// token and session the mark records as its maker (agreementMaker). An agent's mark or unmark
+// (act names a personal token or a session) over login's own browser mark writes nothing, and
+// answers that mark. An ask that does not exist is 404 NOT_FOUND; an event that records none of
+// the ask's answers (answerEventsQuery) is 409 ANSWER_NOT_FOUND; an answer the ask no longer holds
+// (answerIsCurrent, the rule GET /api/v1/me/answers decides `current` by) is 409
+// ANSWER_NOT_CURRENT. Each writes nothing.
 //
 // The ask's answer is read under the ask's owner lock, the lock every writer of an ask takes
 // before it reads the ask (transitionAskTx), so no change of the answer commits between the read
@@ -161,14 +166,15 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", eventID, askID)
 	}
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
+	tokenID, session := agreementMaker(act)
 	if agreed {
-		// The row records its latest maker. A mark by the other kind of maker than the row's (the
-		// browser over an agent's act, a personal token or a signed-in session, or the reverse) is
-		// a new mark, so it takes the new maker and the new moment; one by the same kind keeps the
-		// first moment, and writes nothing where its maker is the row's too. Where the insert
+		// The person's own mark, made in the browser (a row with no maker), is never lost to an
+		// agent's: an agent's mark over it writes nothing, and the statement answers the person's
+		// mark. Any other row takes its newest maker: the person's mark over an agent's is a new
+		// mark, so it takes the new moment too, and an agent's mark over another agent's keeps the
+		// first moment. A mark whose maker is the row's already writes nothing. Where the insert
 		// writes nothing, the statement reads the row it found, which the insert's own snapshot
 		// holds.
-		tokenID, session := agreementMaker(act)
 		var agreedAt time.Time
 		var storedToken, storedSession, tokenName *string
 		if err := tx.QueryRow(ctx, `
@@ -178,10 +184,10 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 				on conflict (login, answer_event_id) do update
 					set token_id = excluded.token_id,
 					    session = excluded.session,
-					    agreed_at = case when (g.token_id is null and g.session is null)
-					                          = (excluded.token_id is null and excluded.session is null)
-					                       then g.agreed_at else excluded.agreed_at end
-					where (g.token_id, g.session) is distinct from (excluded.token_id, excluded.session)
+					    agreed_at = case when excluded.token_id is null and excluded.session is null
+					                     then excluded.agreed_at else g.agreed_at end
+					where (g.token_id is not null or g.session is not null)
+					  and (g.token_id, g.session) is distinct from (excluded.token_id, excluded.session)
 				returning g.agreed_at, g.token_id, g.session
 			), mark as (
 				select agreed_at, token_id, session from marked
@@ -197,10 +203,29 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		}
 		result.AgreedAt = new(timestampValue(agreedAt))
 		result.ThroughToken = agreementToken(storedToken, storedSession, tokenName)
-	} else if _, err := tx.Exec(ctx, `
-		delete from answer_agreements where login = $1 and answer_event_id = $2 and ask_id = $3
-	`, login, eventID, askID); err != nil {
-		return answerAgreement{}, fmt.Errorf("take the mark off the answer event %d records: %w", eventID, err)
+	} else {
+		// The person's unmark in the browser takes any mark off. An agent's takes off only an
+		// agent's mark: the person's own browser mark stands, and the route answers it. The read
+		// keeps only a browser mark, which an agent's delete never touches, so the statement's
+		// snapshot, taken before the delete, holds it as the delete leaves it.
+		var kept time.Time
+		err := tx.QueryRow(ctx, `
+			with removed as (
+				delete from answer_agreements
+				where login = $1 and answer_event_id = $2 and ask_id = $3
+				  and ($4::boolean or token_id is not null or session is not null)
+			)
+			select agreed_at from answer_agreements
+			where login = $1 and answer_event_id = $2 and ask_id = $3
+			  and not $4::boolean and token_id is null and session is null
+		`, login, eventID, askID, tokenID == nil && session == nil).Scan(&kept)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return answerAgreement{}, fmt.Errorf("take the mark off the answer event %d records: %w", eventID, err)
+		default:
+			result.Agreed, result.AgreedAt = true, new(timestampValue(kept))
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return answerAgreement{}, err

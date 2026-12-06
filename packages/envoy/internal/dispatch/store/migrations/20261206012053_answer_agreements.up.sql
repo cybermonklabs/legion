@@ -20,10 +20,11 @@
 -- login`) records alone. A mark made in the browser leaves both null. A mark a personal token or a
 -- signed-in session made is the person's agent's word, not the person's own, so GET
 -- /api/v1/me/agreements names its agent (through_token) and the owner proxy counts only a mark
--- with none as the person's agreement. The row records its latest maker: a later mark by the
--- other kind of maker (the browser over an agent, or an agent over the browser) replaces the
--- maker and agreed_at, and a later mark by the same kind replaces the maker alone. token_id names
--- no foreign key either: a token deleted afterwards leaves the mark's record of it.
+-- with none as the person's agreement. The person's own mark is never lost to an agent: an
+-- agent's mark or unmark over a browser mark changes nothing. Otherwise the row records its latest
+-- maker: the browser's mark over an agent's replaces the maker and agreed_at, an agent's over
+-- another agent's replaces the maker alone, and the browser's unmark takes off any mark. token_id
+-- names no foreign key either: a token deleted afterwards leaves the mark's record of it.
 --
 -- answer_agreements_login_agreed reads one person's marks newest first, and
 -- answer_agreements_ask_login a person's marks on the asks a page names.

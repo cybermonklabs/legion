@@ -507,8 +507,12 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
  *  Every other excluded route is read below; `e2e/__tests__/layout-routes.test.ts` holds the two
  *  lists to the table. */
 export const layoutUnread: Readonly<Record<string, string>> = {
+  "answers-redirect":
+    "It sends its reader on to Done (`/?show=done`, web/src/app.tsx), which the done route reads.",
   credentials:
     "It draws InboxPage, the same component as / (web/src/app.tsx), which the inbox route reads.",
+  "replies-redirect":
+    "It sends its reader on to the Inbox's Reply rows (web/src/app.tsx), InboxPage, which the inbox route reads.",
 };
 
 export const layoutRoutes: readonly LayoutRoute[] = [

@@ -338,6 +338,7 @@ Under those two lines the row has its own line of controls:
   The owner proxy reads these marks, and a changed answer, as what you agree and disagree with.
   A mark records whether an agent made it: a mark made for you through one of your personal tokens, such as the owner proxy's, or through a session you signed in with `dispatch login` is the agent's, not yours.
   Only the mark you make here in the browser counts as your agreement: an agent's mark draws no **✓ Agreed**, and **Agree** pressed over it makes the mark yours.
+  An agent never replaces or takes off a mark you made.
   **Agree** is shown only while your newest answer is the ask's current answer.
   If Dispatch cannot load your marks, Done says `Could not load your Agree marks:` and why, and **Agree** takes no press until they load.
 - **Change answer** opens the ask's card with your answer in its form, without leaving the list ([Changing your answer](#changing-your-answer)).
