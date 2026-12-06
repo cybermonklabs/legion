@@ -5,25 +5,12 @@ import { membersQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  secondaryButtonCompact,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { TableCell, TableHeadCell, TableRow } from "../../components/TableShell";
+import { borderDefault, secondaryButtonCompact } from "../../theme/shell-classes";
 import { isConflict } from "../writes/conflicts";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsFieldLabel, settingsMonoInput } from "./classes";
+import { SettingsTableSection } from "./SettingsTableSection";
 
 export const MEMBERS_HEADING_ID = "members-heading";
 type MemberKind = Member["member_kind"];
@@ -66,50 +53,30 @@ function MembersForAdmin(): ReactNode {
     },
   });
   return (
-    <section aria-labelledby={MEMBERS_HEADING_ID}>
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id={MEMBERS_HEADING_ID}>
-        Members
-      </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-        Change who is a full or limited member, or register someone before their first sign-in.
-      </p>
-      {members.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading members…</p> : null}
-      {members.isError ? (
-        <QueryError
-          message={apiErrorMessage(members.error, "Couldn't load members.")}
-          onRetry={() => void members.refetch()}
-          retrying={members.isFetching}
-        />
-      ) : null}
-      {members.isSuccess ? (
-        <TableShell className="mt-6" holdsControls label="Member kinds">
-          <TableHead>
-            <TableHeadCell>Email</TableHeadCell>
-            <TableHeadCell>Kind</TableHeadCell>
-            <TableHeadCell>Sign-in status</TableHeadCell>
-          </TableHead>
-          <TableBody>
-            {members.data.length === 0 ? (
-              <TableEmpty colSpan={3}>No members yet.</TableEmpty>
-            ) : (
-              members.data.map((member) => (
-                <TableRow key={member.email}>
-                  <TableHeadCell scope="row">{member.email}</TableHeadCell>
-                  <TableCell>
-                    <MemberKindSelect
-                      disabled={save.isPending}
-                      label={`Member kind for ${member.email}`}
-                      onChange={(kind) => save.mutate({ email: member.email, kind })}
-                      value={member.member_kind}
-                    />
-                  </TableCell>
-                  <TableCell>{member.signed_in ? "Signed in" : "Not signed in yet"}</TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </TableShell>
-      ) : null}
+    <SettingsTableSection
+      columns={["Email", "Kind", "Sign-in status"]}
+      description="Change who is a full or limited member, or register someone before their first sign-in."
+      empty="No members yet."
+      heading="Members"
+      headingId={MEMBERS_HEADING_ID}
+      label="Member kinds"
+      noun="members"
+      query={members}
+      row={(member) => (
+        <TableRow key={member.email}>
+          <TableHeadCell scope="row">{member.email}</TableHeadCell>
+          <TableCell>
+            <MemberKindSelect
+              disabled={save.isPending}
+              label={`Member kind for ${member.email}`}
+              onChange={(kind) => save.mutate({ email: member.email, kind })}
+              value={member.member_kind}
+            />
+          </TableCell>
+          <TableCell>{member.signed_in ? "Signed in" : "Not signed in yet"}</TableCell>
+        </TableRow>
+      )}
+    >
       {save.isError ? (
         <QueryError
           message={
@@ -169,7 +136,7 @@ function MembersForAdmin(): ReactNode {
           </div>
         ) : null}
       </form>
-    </section>
+    </SettingsTableSection>
   );
 }
 
