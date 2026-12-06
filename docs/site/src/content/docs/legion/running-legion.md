@@ -1106,7 +1106,8 @@ What each part is for:
 
   A controller's or operator's suspension or stop keeps a waiting launch's queue and original place in the machine's memory.
   Its next launch returns before later joins in that queue, using the current class if the issue's priority changed.
-  A charged-death relaunch keeps its first-queue place, and an operator's retry still runs immediately.
+  A charged-death relaunch keeps its first-queue place.
+  An operator's direct retry of a launch that still waits runs immediately.
   A daemon restart restores the existing owed-work order instead of these memory-only places.
 
   The line `supervise: wake ran` records `class`, `p0Waiting`, `belowWaiting` and `p0Run` from the turn, before its release.

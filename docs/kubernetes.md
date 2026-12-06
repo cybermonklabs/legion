@@ -13241,7 +13241,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The kept place is memory-only and ends at the next release or ready agent.
   A daemon restart instead restores launches in the existing order of their owed work.
 
-  An operator's retry still runs the launch immediately, without a paced turn.
+  An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
   A waiting wake holds a place, not a moment.
   Each `dueAt` in `wakesWaiting` is the pacing's estimate at that read, across both classes and their queues.
   A join, departure, message mark, priority change or returned kept place can move the estimate earlier or later.

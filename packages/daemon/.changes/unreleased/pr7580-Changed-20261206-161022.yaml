@@ -7,7 +7,7 @@ body: |-
 
   A waiting launch keeps its place across suspend/resume, stop/retry and fresh-session operations.
   Its return uses the current priority class and keeps its original join time and its position before later joins.
-  The operator's retry still runs immediately.
+  The operator's direct retry of a launch that still waits runs immediately.
 
   Wake logs record the release's class, waiting counts, P0 run count, applied priority and original join time.
   Catch-up logs keep that release record when publication is delayed or retried.
@@ -15,4 +15,4 @@ body: |-
   These lines keep the stored release time and turn count and omit the class and priority fields that the previous daemon did not store.
 time: 2026-12-06T16:10:22Z
 custom:
-  Issue: p0-wake-pacing
+  Issue: pr7580
