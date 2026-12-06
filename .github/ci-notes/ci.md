@@ -1793,7 +1793,9 @@ main's tip is that group's head, and the base moves up to it.
 Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the filter generation and the paths-filter step's `base`,
 envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
-text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
+text-checks' step "Point origin/main at the commit this run's tree lands onto", the formal-models
+job's step "Select models" (.github/workflows/ci-job-formal-models.yaml), which selects the
+models a change reaches at `ci` depth from it, the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
 merge base for its negative control, the ratchet of dispatch-ui's clone gate

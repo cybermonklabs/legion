@@ -177,7 +177,7 @@ printf '%s\\n' '[
         output = tmp / "output"
         prefix = select["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
         env = dict(os.environ, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX=prefix,
-                   MODEL_IDS="", MERGE_GROUP_BASE="", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
+                   MODEL_IDS="", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
         for event, depth, ref, can_save in (
             ("workflow_dispatch", "ci", main, False),
             ("schedule", "ci", main, False),
