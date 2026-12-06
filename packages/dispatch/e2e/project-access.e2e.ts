@@ -131,10 +131,12 @@ test("an admin can pre-register a limited member but cannot downgrade a project 
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "needs a local Postgres for its own server");
   const stackDatabase = stackValue(process.env, "DATABASE_URL");
   // The harness's Unix-socket URL can have no host, which WHATWG URL does not accept.
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(stackDatabase ?? "");
+  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?([?#][\s\S]*)?$/.exec(
+    stackDatabase ?? ""
+  );
   if (!stackDatabase || !parts) throw new Error("the Playwright stack needs a Postgres URL");
   const name = `project_access_${randomUUID().replaceAll("-", "")}`;
-  const database = `${parts[1]}/${name}${parts[2]}`;
+  const database = `${parts[1]}/${name}${parts[2] ?? ""}`;
   const admin = "access-admin@example.test";
   const owner = "project-owner@example.test";
   await sqlAt(stackDatabase, [`create database ${name}`]);
