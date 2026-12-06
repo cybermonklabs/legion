@@ -13194,7 +13194,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A wake the first queue let out also names its `reason`: `sign-off`, `message` or `death`; a wake of the second queue names none.
   A message wake that the pacing lets out more than 45 minutes after its mark writes that line as a warning, with `lateForMessage`.
 
-- **The merger's start after an architect's sign-off** is the one start of the merger that waits in the first queue.
+- **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.
   The outbox stores that mark on the merger's claim, tied to that start's outbox row and the merger's entry it was of (`claims.sign_off_mark_row`, `claims.sign_off_mark_at`, `claims.sign_off_mark_entry`), before it runs the start.
   The mark stands until the merger's session is ready or takes a turn, until a later start row runs against the claim, or until the marked launch fails, its issue leaves the start or the claim retires (dispatch://INFRA-8036); an ended mark keeps its row, so a retry of that row marks nothing.
