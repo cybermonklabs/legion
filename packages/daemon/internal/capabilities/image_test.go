@@ -152,7 +152,7 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 		LSP:        s.onPATH("gopls", "typescript-language-server", "pyright-langserver"),
 		CodeGraph:  filepath.Join(s.bin, "codegraph") + " on PATH; @bopstack/pi-codegraph enabled in " + s.lock(),
 		Toolchain:  s.onPATH("go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig") + "; go version go1.27.3 linux/amd64",
-		ClaudeCode: s.claude + " holds dist/envoy-channel.js, legion/.claude-plugin/plugin.json, and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin; " +
+		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin; " +
 			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 			s.onPATH("npm", "node"),
 		RepositoryExtensions: "a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: loads the Oh My Pi extensions the repository it works carries",

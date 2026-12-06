@@ -1746,11 +1746,11 @@ func (r *roleProfileRun) controls(c *roleProfileCheck) {
 	fmt.Fprintf(&line, " %s --no-extensions --no-title --no-lsp --cwd %s --session-dir %s %s\n", strconv.Quote(r.omp), sessions, sessions,
 		strconv.Quote("Role profile control: end your turn."))
 	writeProofFile(t, script, line.String())
-	start := r.tmuxCommand("role-profile-controls", "new-session", "-d", "-x", "200", "-y", "50", "sh "+script)
+	start := r.tmuxCommand("rp-ctrl", "new-session", "-d", "-x", "200", "-y", "50", "sh "+script)
 	if out, err := start.CombinedOutput(); err != nil {
 		t.Fatalf("start the default-tools control in a terminal: %v\n%s", err, out)
 	}
-	defer r.killTmux("role-profile-controls")
+	defer r.killTmux("rp-ctrl")
 	if request := r.awaitControl("default-tools-session", mark); request == nil {
 		c.fail("the session with the default tools in a terminal sent no request within 3m")
 	} else if !slices.Contains(request.req.toolNames(), "ask") {
