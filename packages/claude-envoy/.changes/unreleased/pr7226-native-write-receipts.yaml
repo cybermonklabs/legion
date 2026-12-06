@@ -9,11 +9,11 @@ body: |-
   After updating the plugin, enable and trust its new UserPromptSubmit hook in /hooks, then resend any refused Send.
   Unresolved accepts and recoveries become neither fallback cards nor native turns; their frames return to the listener without holding later Sends in the session's ordered queue.
   Claude Code, Codex and Pi share the acceptance certainty decision, preserving definite token-refusal card boundaries and legacy successful accepts.
-  Overlapping recovery no longer discards receipts for accepted user turns.
+  A recovery pass that runs while an accept is still in flight keeps that accepted user turn's receipt.
   Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; another accepted attempt stays final.
-  A Codex refusal posted for a Send recovered after a restart, such as the one for an untrusted hook, now reaches Dispatch once; it was refused 400 and posted again on every heartbeat.
-  When Dispatch answers that a reply or a host error already settled a Send, Claude Code and Codex still post a native write they hold, so a turn the agent has shows as written.
-  Codex no longer refuses a redelivered Send that it already wrote when its admission hook is unavailable; recovery posts the write receipt. A refused Send holds no reservation that a recovery pass could accept. A failed hook-readiness lookup is asked again at the next check instead of being kept for the host's life, and the hook is found among every UserPromptSubmit handler, not only the first.
+  Codex posts its refusal of a Send it recovers after a restart, such as the one for an untrusted hook, to Dispatch once, and posts nothing for it on later heartbeats.
+  When Dispatch answers that a reply or a host error already settled a Send, Claude Code and Codex post the native write their state recorded, and Codex also posts the write that only its transcript shows, the Send's marked row, so a turn the agent has shows as written.
+  A redelivered Send that Codex already wrote goes on to its accept even when the admission hook is unavailable, and recovery posts its write receipt. A refused Send holds no reservation that a recovery pass could accept. After a hook-readiness lookup fails, Codex looks again at the next check, and it finds its hook among all the UserPromptSubmit handlers in the plugin's manifest.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

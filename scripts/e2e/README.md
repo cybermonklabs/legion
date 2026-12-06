@@ -4797,7 +4797,6 @@ It writes `3` again only when Codex drew nothing in the 2 s after a press, and i
 Only model replies and the HTTP hold boundaries are fixtures; no SQL row mutation supplies these assertions.
 
 The same browser and stack then drive Codex's recovery after its process ends, `codexRecovery` in `lib/session-recovery-codex.ts`, which the selection `codex-recovery` runs alone.
-It replaces the Go fixture `TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal`, whose router child stubbed the reply post.
 Its session process, `packages/claude-envoy/tests/codex-served-recovery.ts`, is the Codex plugin's session side without a native host:
 the real `createCodexUserTurnRouter`, persistent user-turn state and channel delivery path (`createChannelDelivery`), and the plugin's own Dispatch client and `postDispatchReply`, against the served Dispatch through the driver's proxy.
 Its native queue call never answers, and its admission readiness answers what the driver names.
@@ -4815,7 +4814,6 @@ The driver reads the frame the listener stored on the session's agent subject, h
   The live view must show the Send's notice as `Failed: ` and that refusal, naming `/hooks`, with no Waiting or Not delivered notice.
 
 A warning, a card or a native queue call from a resumed process fails its case.
-The pull request names `codexRecovery`, run as `envoy-session-recovery.ts codex-recovery`, as the test of Codex's recovery.
 
 Run from the authoritative checkout.
 `TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
