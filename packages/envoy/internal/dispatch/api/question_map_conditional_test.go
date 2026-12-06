@@ -384,8 +384,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		if patched.Code != http.StatusOK {
 			t.Fatalf("PATCH ask question: status=%d body=%s", patched.Code, patched.Body.String())
 		}
-		// The PATCH's settlement versions the live tree after the PATCH answers, which moves the
-		// document's revision: the tag the re-poll requires to hold is sealed once it has ended.
+		// The PATCH can answer before settlement versions the live tree and moves the document's
+		// revision. Wait for settlement to finish before asserting a stable 304 with the new tag.
 		awaitSettledDocuments(t, db)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "PATCH ask question")
 
@@ -398,12 +398,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		if ans.Code != http.StatusOK {
 			t.Fatalf("answer block ask: status=%d body=%s", ans.Code, ans.Body.String())
 		}
-		// As after the PATCH, and the whole of the document's work, not a count of pending rows
-		// (awaitSettled): a settlement deletes its row as it commits and runs on after it, and a
-		// live write opened meanwhile - askQRes's resolve below, which changes nothing in the
-		// room - takes it over and arms another, which versions the live tree over the raw
-		// versions inserted after it. Settled before askQRes is inserted, the room also leaves
-		// askQRes alone, whose block it does not hold.
+		// A settlement deletes its pending row before its callback ends, so awaitSettled can return early.
+		// A later live write, even askQRes's resolve with no room change, can take over the
+		// running settlement and rearm its callback. The late callback can overwrite raw fixture
+		// versions with the live tree. Wait for all document work before the stable-tag assertion
+		// and askQRes insertion. The room must leave askQRes alone because its live tree lacks
+		// askQRes's block.
 		awaitSettledDocuments(t, db)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "block ask answered")
 
@@ -495,9 +495,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		dstDoc := qmNewDocument(t, handler, db, issue.Key, "dst")
 		qmInsertVersion(t, db, dstDoc, "# Dst\n\n"+questionBlockText("dq1", "Source ask?"))
 		qmSeedBlockAndCopyTuple(t, db, dstDoc, "dq1", "ask", qmArtifactRefKey(t, db, dstDoc)+"#dq1", srcAsk, true)
-		// No settlement of srcDoc may still run when the answer opens its live write: the write
-		// would take it over and arm another (2c), whose version of srcDoc moves a revision dstDoc's
-		// tag holds, its copy's source document.
+		// dstDoc's tag includes srcDoc's revision because dstDoc copies an ask from srcDoc.
+		// Wait for srcDoc to settle before answering its ask. The answer's live write can take
+		// over a running settlement and rearm its callback. The late callback can version srcDoc
+		// and change dstDoc's tag.
 		awaitSettledDocuments(t, db)
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", dstDoc, "before source ask answered")
 		srcAskRead := readBlockAsk(t, handler, srcAsk)
