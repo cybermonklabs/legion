@@ -6,7 +6,8 @@ body: |-
   Manager annotations (`--secrets-prefix`) instead of through the broker. That secret is a finding
   whatever its tags, since one person's approval releases it at most: an open route until
   INFRA-840's grant door exists. No such secret passes only once `gcloud secrets list` of the
-  prefix's project lists a secret of that prefix, so a mistyped prefix reads UNKNOWN; the auditor
+  prefix's project lists a secret of that prefix and none whose id ends with the secret's slug under
+  another prefix, so a mistyped, shorter or shared prefix reads UNKNOWN; the auditor
   needs `secretmanager.secrets.list` there besides `secretmanager.secrets.get`. A Secret render that holds
   no document or declares no Secret reads UNKNOWN, and the broker's pod fence is credited only while
   every other pod in `dispatch` takes Secrets the renders declare. A new step lists who can write
@@ -16,13 +17,20 @@ body: |-
   finding. A person is now a finding like any other holder, in every IAM step and in every RBAC
   review, with the right and where it was granted: nobody holds the operator identity standing
   (INFRA-840's R16), and a person's User subject is reviewed as every User is, an email-shaped one
-  on a fleet member that is no GKE cluster included. An IAM group holding a checked permission is a
-  finding as the group, whatever its members, in the live steps and in a preview alike, and each
+  on a fleet member that is no GKE cluster included. A User subject
+  `system:serviceaccount:<namespace>:<name>` is reviewed as that ServiceAccount, whether it exists
+  or not. An IAM group holding a checked permission is a finding as the group, whatever its members, in the live steps and in a preview alike, and each
   member Policy Analyzer expands is judged besides. Another step makes a finding of each GKE cluster of the pool that no
-  `--audited-cluster` names. On another GKE Standard cluster of the pool, a system ServiceAccount
-  with a pod on a node is reviewed for every right that cluster's review asks. A guarded namespace
+  `--audited-cluster` names. On another cluster of the pool that is not GKE Autopilot (GKE
+  Standard, or a fleet member that is no GKE cluster), a system ServiceAccount with a pod on a node,
+  and the kubelet of each node a running pod is bound to (`system:node:<node>` with the groups
+  `system:nodes` and `system:authenticated`), are each reviewed for every right that cluster's
+  review asks. A guarded namespace
   on another cluster of the pool now brings the operator's cluster's rights to that cluster's
-  review, each holder named, instead of being a finding of its own. The secrets broker's grant to
+  review, each holder named, instead of being a finding of its own; on a cluster that is not
+  Autopilot, a fleet member that is no GKE cluster included, it reads UNKNOWN, and on another
+  Autopilot cluster an installed or unreadable WorkloadAllowlist reads UNKNOWN, as on the
+  operator's. The secrets broker's grant to
   mint the operator's token is now a finding, as its account or as its Workload Identity principal:
   no automated job holds the operator identity (R16), and the finding names it an open route until
   INFRA-840's grant door exists. A User named by a Google service account's

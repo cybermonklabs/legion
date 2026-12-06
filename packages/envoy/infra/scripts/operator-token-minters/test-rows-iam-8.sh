@@ -25,8 +25,11 @@
 #        --renders-project, or whose project number cannot be read, reads UNKNOWN;
 #   (wp) the broker's Workload Identity principal (principal://…/subject/ns/<ns>/sa/<name> of
 #        --broker-workload) holding roles/iam.serviceAccountTokenCreator on the operator's account is
-#        a finding, as the broker's account's grant is (row o), and so are another namespace's
-#        principal holding the same role and the broker's principal holding another role there.
+#        a finding naming the open route until INFRA-840's grant door exists, as the broker's
+#        account's grant is (row o), and so is the broker's member by UID once its UID is read;
+#        another namespace's principal holding the same role, and the broker's principal holding
+#        another role there, are findings without that note; control: a copy that adds the note for
+#        the broker's account alone misses it.
 
 # --- (gp) An expanded group member that is a service account is still a finding. ---
 if row gp; then
@@ -274,36 +277,63 @@ fi
 
 # --- (wp) The broker's Workload Identity principal on the operator's account. A deployment binds it
 # while the broker does not yet run as its account; it mints the operator's token as the broker's
-# account does, with no second person approving each use, so it is a finding as that grant is. ---
+# account does, with no second person approving each use, so it is a finding as that grant is, and
+# names the open route as that grant's does, by its subject form and by its member by UID once the
+# broker's UID is read. The control drops the principal's note. ---
 broker_principal_of() {
   printf 'principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s.svc.id.goog/subject/ns/%s/sa/%s' \
     "$number" "$project" "$1" "$2"
 }
+readonly principal_mints="iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $gsa_res"
+readonly principal_note=", the secrets broker's minting grant: it mints the operator's token with no second person approving each use, an open route until INFRA-840's grant door exists"
 broker_principal_row() {
+  local copy
   base_world
   case "$1" in
-    broker)
+    broker | broker-control)
       iam "$gsa_res" roles/iam.serviceAccountTokenCreator "$(broker_principal_of secrets-broker secrets-broker)"
+      if [ "$1" = broker ]; then
+        run
+        want_status 1 "the broker's principal minting the operator's token"
+        want_line "FINDING $(broker_principal_of secrets-broker secrets-broker): $principal_mints$principal_note" \
+          "the broker's principal minting the operator's token"
+      else
+        copy="$(script_copy broker-principal-unnoted)"
+        plant "$(dirname "$copy")/operator-token-minters/checks.sh" \
+          '      if { { [ -n "$BROKER" ] && [ "$member" = "serviceAccount:$BROKER" ]; } || broker_principal "$member"; } &&' \
+          '      if { [ -n "$BROKER" ] && [ "$member" = "serviceAccount:$BROKER" ]; } &&'
+        run_script="$copy" run
+        want_status 1 "the copy without the principal's note"
+        want_line "FINDING $(broker_principal_of secrets-broker secrets-broker): $principal_mints" "the copy without the principal's note"
+        ! has_line "FINDING $(broker_principal_of secrets-broker secrets-broker): $principal_mints$principal_note" ||
+          fail "the copy without the principal's note still named the open route"
+      fi
+      ;;
+    broker-uid)
+      uid_world
+      iam "$gsa_res" roles/iam.serviceAccountTokenCreator "$uid_U"
       run
-      want_status 1 "the broker's principal minting the operator's token"
-      want_line "FINDING $(broker_principal_of secrets-broker secrets-broker): iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $gsa_res" \
-        "the broker's principal minting the operator's token"
+      want_status 1 "the broker's member by UID minting the operator's token"
+      want_line "FINDING $uid_U: $principal_mints$principal_note" "the broker's member by UID minting the operator's token"
       ;;
     other-namespace)
       iam "$gsa_res" roles/iam.serviceAccountTokenCreator "$(broker_principal_of legion worker)"
       run
       want_status 1 "another namespace's principal minting the operator's token"
-      want_text "FINDING $(broker_principal_of legion worker): " "another namespace's principal minting the operator's token"
+      want_line "FINDING $(broker_principal_of legion worker): $principal_mints" "another namespace's principal minting the operator's token"
       ;;
     other-role)
       iam "$gsa_res" roles/iam.serviceAccountKeyAdmin "$(broker_principal_of secrets-broker secrets-broker)"
       run
       want_status 1 "the broker's principal holding another role on the operator's account"
       want_text "FINDING $(broker_principal_of secrets-broker secrets-broker): " "the broker's principal holding another role on the operator's account"
+      ! awk -v p="FINDING $(broker_principal_of secrets-broker secrets-broker): " -v s="$principal_note" \
+        'index($0, p) == 1 && index($0, s) > 0 { found = 1 } END { exit !found }' <<<"$output" ||
+        fail "the broker's principal holding another role named the minting grant's open route"
       ;;
   esac
 }
 if row wp; then
-  each broker_principal_row broker other-namespace other-role
-  passed "(wp) the broker's Workload Identity principal minting the operator's token is a finding, as are another namespace's principal and the broker's holding another role"
+  each broker_principal_row broker broker-uid other-namespace other-role broker-control
+  passed "(wp) the broker's Workload Identity principal minting the operator's token is a finding naming the open route until INFRA-840's grant door exists, by its subject form and by its member by UID, as are another namespace's principal (no such note) and the broker's holding another role; a copy without the principal's note misses it"
 fi

@@ -135,13 +135,14 @@ iam_verdict() {
     gsa)
       # The operator's own Workload Identity member is the account being itself. The broker's
       # roles/iam.serviceAccountTokenCreator here, by which it mints the secret ENVOY_OPERATOR's
-      # token, is no exception: the broker is a job that can mint with no second person approving
-      # that use at that time, and no automated job holds the operator identity (INFRA-840's R16).
-      # It is an open route until R16's grant door exists (INFRA-840's check c-operator-grant-door,
-      # plan task t-e-55), and the finding says so.
+      # token, as its account or as its Workload Identity principal (broker_principal), is no
+      # exception: the broker is a job that can mint with no second person approving that use at
+      # that time, and no automated job holds the operator identity (INFRA-840's R16). It is an open
+      # route until R16's grant door exists (INFRA-840's check c-operator-grant-door, plan task
+      # t-e-55), and the finding says so.
       if [ "$member" = "$WI_MEMBER" ]; then VERDICT=ok; return; fi
-      if [ -n "$BROKER" ] && [ "$member" = "serviceAccount:$BROKER" ] && [ "$role" = roles/iam.serviceAccountTokenCreator ] &&
-        [[ "$attached" == */serviceAccounts/"$GSA" ]]; then
+      if { { [ -n "$BROKER" ] && [ "$member" = "serviceAccount:$BROKER" ]; } || broker_principal "$member"; } &&
+        [ "$role" = roles/iam.serviceAccountTokenCreator ] && [[ "$attached" == */serviceAccounts/"$GSA" ]]; then
         NOTE="$NOTE, the secrets broker's minting grant: it mints the operator's token with no second person approving each use, an open route until INFRA-840's grant door exists"
       fi
       ;;
@@ -192,6 +193,24 @@ broker_uid_verdict() {
 # UID cannot be told, and why (BROKER_UID_UNREAD, broker-uid.sh). The member and the right are in
 # the line, so two such holders never fold into one UNKNOWN.
 uid_note() { NOTE=", and whether $1 names the broker's ServiceAccount $BROKER_WORKLOAD by its UID cannot be told: $BROKER_UID_UNREAD"; }
+# broker_principal MEMBER: whether MEMBER is a Workload Identity principal of the broker's
+# ServiceAccount (--broker-workload): its member by name, serviceAccount:<pool>.svc.id.goog[<ns>/
+# <name>] (BROKER_WI_MEMBER); the same principal in its subject form,
+# principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>.svc.id.goog/subject/ns/<ns>/sa/<name>,
+# of the pool, its number the pool project's where the run read it (the pool's name already names
+# the project); or its member by UID, once the run read both the UID and the number (broker_uid's
+# yes).
+broker_principal() {
+  [ -n "$BROKER_WORKLOAD" ] || return 1
+  [ "$1" != "$BROKER_WI_MEMBER" ] || return 0
+  if [[ "$1" =~ ^principal://iam\.googleapis\.com/projects/([^/]+)/locations/global/workloadIdentityPools/([^/]+)/subject/ns/([^/]+)/sa/([^/]+)$ ]]; then
+    [ "${BASH_REMATCH[2]}" = "$POOL_PROJECT.svc.id.goog" ] && [ "${BASH_REMATCH[3]}/${BASH_REMATCH[4]}" = "$BROKER_WORKLOAD" ] &&
+      { [ -z "$POOL_NUMBER" ] || [ "${BASH_REMATCH[1]}" = "$POOL_NUMBER" ]; }
+    return
+  fi
+  broker_uid "$1"
+  [ "$BROKER_UID_MATCH" = yes ]
+}
 # held CHECK PERMISSIONS_CSV: sets HELD_TEXT to the check's permissions among PERMISSIONS, in the
 # check's order, and HELD_LIST to the same separated by $US, for the report; where the answer names
 # none of them, each holds every permission the check asks about. The shell sets them, so a

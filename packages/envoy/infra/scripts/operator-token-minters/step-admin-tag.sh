@@ -15,12 +15,16 @@
 # says "An agent's request that is approved by the person the agent acts for has one person in it,
 # not two, so it does not meet this rule either." Nobody holds the operator identity standing
 # (INFRA-840's R16), so each is a finding, the last named an open route until R16's grant door exists.
-# What passes is no such secret, and only once the step has seen that --secrets-prefix names where
-# the broker keeps its secrets: a mistyped prefix in the right project answers NOT_FOUND too, for a
-# secret that is there. So on NOT_FOUND it lists the prefix's own project (`gcloud secrets list`,
-# which needs secretmanager.secrets.list there, every page: no --limit) and passes only when a secret
-# of that prefix is listed; none is UNKNOWN, since a place holding none cannot be told from a wrong
-# one. Each listed name's last segment is compared with the prefix's, whichever form gcloud prints.
+# What passes is no such secret, and only once the step has seen that the prefix's project holds the
+# broker's secrets under --secrets-prefix and no secret of --secret's slug under another prefix: a
+# mistyped prefix in the right project answers NOT_FOUND too, for a secret that is there, and so does
+# a shorter or shared one (agent- for the broker's agent-secrets-). So on NOT_FOUND it lists the
+# prefix's own project (`gcloud secrets list`, which needs secretmanager.secrets.list there, every
+# page: no --limit) and passes only when a secret of that prefix is listed and none whose id ends with
+# the slug; a project holding none under the prefix is UNKNOWN, since a place holding none cannot be
+# told from a wrong one, and so is one holding the slug under any prefix, since the broker's own
+# prefix may be another than --secrets-prefix. Each listed name's last segment is compared, whichever
+# form gcloud prints.
 # Who can rewrite a secret's tags or make the secret (secretmanager.secrets.update on it,
 # secretmanager.secrets.create on the project) is no step's read, though either changes how the
 # secret is released, so the step's PASS and its release finding each say so (NOT_READ).
@@ -70,13 +74,21 @@ elif grep -q 'NOT_FOUND: Secret \[' "$WORK/secret.err"; then
   prefix_project="${prefix_project%%/*}"
   if ! gcloud secrets list --project="$prefix_project" --format=json --quiet >"$WORK/secrets.json" 2>"$WORK/secrets.err"; then
     unknown "$step" "no such secret $secret_id, and gcloud secrets list --project=$prefix_project was refused (it needs secretmanager.secrets.list on the project), so whether --secrets-prefix names where the broker keeps its secrets is unknown: $(first_line "$WORK/secrets.err")"
-  elif ! listed="$(jq -r --arg p "$prefix_id" 'if type == "array" then [.[] | .name? | strings | split("/") | last | select(startswith($p))] | length else error("no list") end' \
-    "$WORK/secrets.json" 2>"$WORK/secrets.err")"; then
+  elif ! listed="$(jq -r --arg p "$prefix_id" --arg s "$secret_slug" 'if type == "array" then [.[] | .name? | strings | split("/") | last]
+      | "\([.[] | select(startswith($p))] | length)\t\(map(select(endswith($s))) | join(", "))"
+    else error("no list") end' "$WORK/secrets.json" 2>"$WORK/secrets.err")"; then
     unknown "$step" "no such secret $secret_id, and gcloud secrets list --project=$prefix_project printed no list of secrets: $(first_line "$WORK/secrets.err")"
-  elif [ "$listed" -eq 0 ]; then
-    unknown "$step" "no such secret $secret_id, and project $prefix_project lists no secret whose id starts $prefix_id: either the broker keeps no secret there or --secrets-prefix names the wrong place, which cannot be told apart, so the absence is not read as no release route"
   else
-    pass "$step" "no such secret $secret_id, and project $prefix_project lists $listed secret(s) whose id starts $prefix_id, so --secrets-prefix names where the broker keeps its secrets: nothing releases the operator's credential through the broker; $NOT_READ"
+    # How many listed secrets start with the prefix, and each whose id ends with the slug, a tab
+    # between (a secret id holds no tab).
+    slugged="${listed#*$'\t'}" listed="${listed%%$'\t'*}"
+    if [ "$listed" -eq 0 ]; then
+      unknown "$step" "no such secret $secret_id, and project $prefix_project lists no secret whose id starts $prefix_id: either the broker keeps no secret there or --secrets-prefix names the wrong place, which cannot be told apart, so the absence is not read as no release route"
+    elif [ -n "$slugged" ]; then
+      unknown "$step" "no such secret $secret_id, but project $prefix_project lists $slugged, whose id ends with $secret_slug, the slug of $SECRET: --secrets-prefix may be shorter than the broker's own prefix, or another, so the absence is not read as no release route"
+    else
+      pass "$step" "no such secret $secret_id, project $prefix_project lists $listed secret(s) whose id starts $prefix_id, and none whose id ends with $secret_slug under any prefix: nothing releases the operator's credential through the broker; $NOT_READ"
+    fi
   fi
 else
   unknown "$step" "gcloud secrets describe $secret_id was refused (it needs secretmanager.secrets.get on the secret): $(first_line "$WORK/secret.err")"

@@ -18,7 +18,8 @@
 #   (uf) that member alone gives the same three findings, and the broker step's UNKNOWN names both
 #        of the broker's members as the witness the analysis does not list;
 #   (ug) the broker's subject-form name member, its name member and its member by UID, each holding
-#        roles/iam.serviceAccountTokenCreator on the operator's account, are each the same finding;
+#        roles/iam.serviceAccountTokenCreator on the operator's account, are each the same finding,
+#        the broker's minting grant, which names the open route until INFRA-840's grant door exists;
 #   (uh) the broker's UID unread (the read refused, the ServiceAccount missing, each shape of an
 #        answer that is no list, a UID that is no UUID): the member by UID beside the name member
 #        reads UNKNOWN on the broker, gsa and signing steps, each naming why;
@@ -32,8 +33,10 @@
 # exits 1 where only the member's UNKNOWNs would exit 2.
 
 uid_S="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$project.svc.id.goog/subject/ns/secrets-broker/sa/secrets-broker"
+# uid_t: the minting grant's right on the operator's account, as row ug's three members of the
+# broker each hold it: the broker's own grant, which names its open route (row wp).
 uid_t() {
-  printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $gsa_res"
+  printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $gsa_res, the secrets broker's minting grant: it mints the operator's token with no second person approving each use, an open route until INFRA-840's grant door exists"
 }
 uid_t2() {
   printf '%s\n' "secretmanager.versions.access on $signing_res: $1 -> impersonates serviceAccount:$gsa (roles/iam.serviceAccountTokenCreator) -> roles/secretmanager.secretAccessor, granted at $signing_res"
@@ -164,7 +167,7 @@ if row ug; then
     want+=("FINDING $member: $(uid_t)" "FINDING $member: $(uid_t2 "$member")")
   done
   want_lines "the broker's three members holding roles/iam.serviceAccountTokenCreator on the operator's account" "FINDING UNKNOWN" "${want[@]}"
-  passed "(ug) the broker's subject-form name member, its name member and its member by UID holding roles/iam.serviceAccountTokenCreator on the operator's account are each the same finding"
+  passed "(ug) the broker's subject-form name member, its name member and its member by UID holding roles/iam.serviceAccountTokenCreator on the operator's account are each the same finding, the broker's minting grant naming its open route"
 fi
 
 uid_unread_row() {

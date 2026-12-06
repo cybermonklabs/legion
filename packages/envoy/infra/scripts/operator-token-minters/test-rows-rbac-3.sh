@@ -2,12 +2,12 @@
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
 # operator-token-minters/test-rows-rbac-3.sh: the rows of operator-token-minters.test.sh on the
 # Users and Groups a binding names, on any cluster of the pool: a User that is no email, Kubernetes'
-# own groups, and any other Group. Sourced by the test after its world and helpers; its header says
-# what the fakes model. The rows:
+# own groups, any other Group, and a ServiceAccount's User name. Sourced by the test after its world
+# and helpers; its header says what the fakes model. The rows:
 #
 #   (aw) a User that is no email is reviewed: deployer-bot bound to cluster-admin on a non-GKE fleet
 #        member, a principal:// User allowed to create pods in envoy-operator, and a render binding
-#        deployer-bot to cluster-admin each exit 1 naming it;
+#        deployer-bot to cluster-admin each exit 1;
 #   (ax) Kubernetes' own groups are findings: system:authenticated or system:serviceaccounts:apps
 #        allowed to create pods in envoy-operator on another cluster, system:serviceaccounts on the
 #        operator's and a live binding of system:masters other than the bootstrap one (those two in
@@ -15,7 +15,11 @@
 #   (ay) any other Group reads UNKNOWN where the cluster takes its groups from elsewhere: the Group
 #        ci-deployers bound to cluster-admin on a non-GKE fleet member, a Group on another cluster
 #        or a GKE fleet member with Google Groups for RBAC on, a GKE fleet member whose describe is
-#        refused, and the operator's cluster with Google Groups for RBAC on and no Group bound.
+#        refused, and the operator's cluster with Google Groups for RBAC on and no Group bound;
+#   (us) a User subject system:serviceaccount:newns:x, whose ServiceAccount exists nowhere, is
+#        reviewed as that ServiceAccount: allowed to create pods in envoy-operator on the
+#        operator's cluster, or to create namespaces on another cluster, it exits 1 naming it;
+#        control: a copy that drops such a User, as bound_subjects did, exits 0.
 
 # --- (aw) A User that is no email is reviewed, as every User subject is: its name says nothing of
 # who holds it, so no shape of name is passed over. ---
@@ -159,4 +163,49 @@ other_group_row() {
 if row ay; then
   each other_group_row member google-on google-on-member describe-refused google-on-operator
   passed "(ay) a Group other than Kubernetes' own reads UNKNOWN on a non-GKE member, where Google Groups for RBAC is on, where whether it is on is unknown, and on the operator's cluster with it on"
+fi
+
+# --- (us) A User subject system:serviceaccount:<namespace>:<name> is the name that ServiceAccount's
+# token presents, so it is reviewed as that ServiceAccount, whether the ServiceAccount exists or not,
+# as a ServiceAccount subject is: newns/x exists on no cluster here, and whoever can make it and a
+# pod in newns takes the binding's rights. The control drops such a User, as bound_subjects did, and
+# reads nothing of it. ---
+readonly sa_user=system:serviceaccount:newns:x
+sa_user_row() {
+  local copy script="$check" want
+  base_world
+  case "$1" in
+    operator | operator-control)
+      subject_grant operator-cluster "$(user_subject "$sa_user")" create "" pods "" envoy-operator ""
+      want="FINDING $sa_user: create pods in envoy-operator"
+      ;;
+    other | other-control)
+      add_cluster other-cluster us-east1
+      subject_grant other-cluster "$(user_subject "$sa_user")" create "" namespaces "" "" ""
+      want="FINDING $sa_user: create namespaces cluster-wide on cluster $project/us-east1/other-cluster"
+      ;;
+  esac
+  case "$1" in
+    *-control)
+      copy="$(script_copy "sa-user-dropped-$1")"
+      plant "$(dirname "$copy")/operator-token-minters/reviews.sh" '      if [ "$kind" = User ] && [[ "$name" == system:serviceaccount:*:* ]]; then' \
+        '      if [ "$kind" = User ] && [[ "$name" == system:serviceaccount:*:* ]]; then continue'
+      script="$copy"
+      ;;
+  esac
+  run_script="$script" run
+  case "$1" in
+    *-control)
+      want_status 0 "the copy dropping a User $sa_user ($1)"
+      ! has_prefix "FINDING $sa_user: " || fail "the copy dropping a User $sa_user still found it ($1)"
+      ;;
+    *)
+      want_status 1 "a User $sa_user whose ServiceAccount does not exist ($1)"
+      want_line "$want" "a User $sa_user whose ServiceAccount does not exist ($1)"
+      ;;
+  esac
+}
+if row us; then
+  each sa_user_row operator other operator-control other-control
+  passed "(us) a User subject system:serviceaccount:newns:x, whose ServiceAccount exists on no cluster, is reviewed as that ServiceAccount, on the operator's cluster and on another cluster of the pool, and exits 1 naming it; a copy dropping such a User exits 0"
 fi

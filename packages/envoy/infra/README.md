@@ -5671,7 +5671,9 @@ service for GKE on, a fleet scope, an empty fleet and a GKE Hub API disabled in 
 read UNKNOWN too. A deployment whose pool project has no fleet passes `--fleet none`: an empty
 membership list then passes, and each
 membership listed is a finding. A fleet member that is no GKE cluster reads UNKNOWN, since its own
-cloud may grant beside its RBAC, unless `--rbac-only-member <membership>` says it does not. In the
+cloud may grant beside its RBAC, unless `--rbac-only-member <membership>` says it does not; either
+way it is read as not GKE Autopilot, since nothing the check reads says it refuses a privileged pod:
+a guarded namespace there is UNKNOWN, and its node escape is reviewed as on GKE Standard. In the
 IAM steps only GKE's, GKE Hub's and Compute Engine's service agents of the projects the check reads
 (`--project`, the pool project and each fleet member's project) are allowed; another project's
 agent is a finding naming its project number, and another Google service agent the deployment
@@ -5680,10 +5682,13 @@ which takes no other address. An IAM group holding a checked permission is a fin
 whatever its members: whoever is added to it holds what it holds with no grant and no second
 person. Each member Policy Analyzer expands is judged besides, so a person in the group is a finding
 by name. The broker's grant to mint the operator's token, `roles/iam.serviceAccountTokenCreator`
-on `--gsa`, is a finding, held by `--broker-account` or by the Workload Identity principal of
-`--broker-workload` alike: the broker is a job that mints with no second person approving that
-use at that time, and no automated job holds the operator identity (INFRA-840's R16). The finding
-says it is an open route until R16's grant door exists (INFRA-840's check `c-operator-grant-door`).
+on `--gsa`, is a finding, held by `--broker-account` or by a Workload Identity principal of
+`--broker-workload` alike (its member by name, its
+`principal://iam.googleapis.com/projects/<pool project number>/locations/global/workloadIdentityPools/<pool>.svc.id.goog/subject/ns/<namespace>/sa/<name>`,
+or its member by UID once the run reads it): the broker is a job that mints with no second person
+approving that use at that time, and no automated job holds the operator identity (INFRA-840's
+R16). Each such finding says it is an open route until R16's grant door exists (INFRA-840's check
+`c-operator-grant-door`).
 On the broker's Google service account (`--broker-account`) the broker's ServiceAccount
 (`--broker-workload`) is the account being itself and stays allowed, by its Workload Identity
 member by name or by its member by UID,
@@ -5698,19 +5703,25 @@ service account the check follows include a Workload Identity member of the pool
 the ServiceAccount it names is followed: a member by name on every cluster read, and a member by
 UID only on the cluster whose listed ServiceAccount holds that UID, while one whose UID no listed
 ServiceAccount holds, or whose pool project number the run cannot read, is UNKNOWN, and nothing is
-followed from it. On another GKE cluster of the pool that
-`gcloud container clusters describe` reads as Standard (a refused describe is UNKNOWN), a
-privileged or hostPath pod reads every token on its node, so a system namespace's ServiceAccount
-that runs a pod on a node is reviewed for every right that cluster's review asks, and for each rule
-of its roles that gives one by name, and a guarded pair's token: each it is allowed is a finding
-(the certificate signing chain only as a whole chain), and a review that ends in an evaluation
-error is UNKNOWN. A list of that cluster's pods that holds no pod is UNKNOWN, since every GKE
-cluster runs kube-system's; on Autopilot, and for an account with no pod on a node, the system
-namespaces stay allowed. Admission power
-outside the admission objects counts too: the backend of a webhook that can match a guarded
-namespace, a policy engine's cluster-scoped resources, and an admission policy's parameter objects;
-a webhook that calls a URL outside the cluster, or a Service of type ExternalName or with no
-selector, reads UNKNOWN, and so does a cluster where Backup for GKE is installed. One admission
+followed from it. On another cluster of the pool that is not GKE Autopilot (a GKE cluster that
+`gcloud container clusters describe` reads as Standard, a refused describe being UNKNOWN, or a
+fleet member that is no GKE cluster), a privileged or hostPath pod reads every token on its node
+and the node's kubelet credential, so a system namespace's ServiceAccount that runs a pod on a
+node, and the kubelet of each node a running pod is bound to (the User `system:node:<node>` with
+the groups `system:nodes` and `system:authenticated`), are each reviewed for every right that
+cluster's review asks, and for each rule of its roles that gives one by name, and a guarded pair's
+token: each it is allowed is a finding naming it (the certificate signing chain only as a whole
+chain), and a review that ends in an evaluation error is UNKNOWN. A list of that cluster's pods
+that holds no pod is UNKNOWN, since every cluster runs kube-system's; on Autopilot, and for an
+account with no pod on a node, the system namespaces and the kubelet's names stay allowed.
+Admission power outside the admission objects counts too: the backend of a webhook that can match
+a guarded namespace, a policy engine's cluster-scoped resources, and an admission policy's
+parameter objects; a webhook that calls a URL outside the cluster, or a Service of type
+ExternalName or with no selector, reads UNKNOWN, and so does a cluster where Backup for GKE is
+installed. On every Autopilot cluster of the pool, the operator's and each other, whose node
+escape the check relies on Autopilot to refuse, an installed `WorkloadAllowlist` admits the
+privileged workloads it names, so it reads UNKNOWN, as does a refused list of them, and a principal
+that may write the `AllowlistSynchronizers` that install them is a finding. One admission
 refusal is credited: the broker's pod fence, whose `broker-pod-connect` refuses exec, attach and
 port forward to every `envoy-broker-*` pod and whose `broker-pod-update` refuses any change but
 metadata to a broker pod, each bound `Deny` with `failurePolicy: Fail` in `dispatch` and with no
@@ -5788,9 +5799,10 @@ only the full set: each allowed review is judged alone (`operator-token-minters/
   to the guard rights, as on the operator's cluster. The namespace is no finding by itself: the
   run prints `REVIEWED cluster:<label>: namespace <ns> exists there, …`, and each principal holding
   one of the rights there is a finding naming it with that cluster's label. The one case the
-  table cannot cover is a node escape. On a cluster that is not GKE Autopilot, a privileged or
-  hostPath pod on a node can read that namespace's ServiceAccount token, and no RBAC review sees
-  it, so that cluster's step is `UNKNOWN`.
+  table cannot cover is a node escape. On a cluster that is not GKE Autopilot (GKE Standard, or a
+  fleet member that is no GKE cluster), a privileged or hostPath pod on a node can read that
+  namespace's ServiceAccount token, and no RBAC review sees it, so that cluster's step is
+  `UNKNOWN` (rows (bz) and (nf)).
 - `serviceaccounts/token` alone is a finding on the operator's cluster only, except under the node
   escape below.
 - A principal that may create pods in a guarded namespace, and no ServiceAccounts, is a finding on
@@ -5800,14 +5812,19 @@ only the full set: each allowed review is judged alone (`operator-token-minters/
 
 Who is reviewed: each ServiceAccount outside the system namespaces (`kube-system`, `gke-*` and
 `gmp-*`), Kubernetes' own groups, anyone unauthenticated, and each binding subject the check does
-not allow. A `system:*` User is an allowed Kubernetes component, never reviewed: every
+not allow. A `system:*` User is an allowed Kubernetes component, never reviewed by its name: every
 `system:`-prefixed User but `system:anonymous`, and `system:serviceaccount:<namespace>:<name>` of a
-namespace outside the system ones, which is reviewed as that ServiceAccount. That name is accepted
-because each way a principal comes to present it is read and reported as the holder: a client
-certificate the cluster signs for any user (the certificate signing chain, row (bj) of
+namespace outside the system ones, which is reviewed as that ServiceAccount, whether that
+ServiceAccount exists or not, as a ServiceAccount subject is (row (us)). The kubelet's names, the
+User `system:node:<node>` and the Group `system:nodes`, are among the accepted ones. Such a name is
+accepted because each way a principal comes to present it is read and reported as the holder: a
+client certificate the cluster signs for any user (the certificate signing chain, row (bj) of
 `operator-token-minters.test.sh`), `impersonate users` cluster-wide (an escalation right on every
-cluster, rows (b) and (an)), and the node escape on a cluster that is not Autopilot (rows (bz) and
-(ne)). A User with no
+cluster, rows (b) and (an)), and the node escape on a cluster that is not Autopilot, where a system
+namespace's ServiceAccount with a running pod on a node is reviewed (rows (bz) and (ne)) and so is
+the kubelet of each node a running pod is bound to, as `system:node:<node>` with the groups
+`system:nodes` and `system:authenticated`, each right it holds a finding naming that User (row
+(nk)). A User with no
 `system:` prefix, such as `kube-apiserver` in GKE's own ClusterRoleBinding
 `kube-apiserver-kubelet-api-admin` (to the ClusterRole `kubelet-api-admin`), is reviewed
 and printed on every cluster that binds it: past the `system:` components, the check accepts no
@@ -5816,9 +5833,11 @@ A username is only a name: whoever can have a certificate or token issued with i
 certificate signer and approver or by impersonation, presents it. Accepting it by name would hide
 that holder on every pool cluster. A per-cluster entry in the accepted list also shows a new
 cluster's binding the first time it appears. A person's email is reviewed like any other User,
-and each right it holds is a finding. A ServiceAccount of a system namespace is reviewed only under the node escape: a
-non-operator cluster that `gcloud container clusters describe` reads as GKE Standard, where that
-account has a running pod on a node. A User named by a number is judged as the Google service account whose uniqueId it is. The number is resolved first from the IAM previews' service accounts, then from each named project's service-account list, then by `gcloud iam service-accounts describe`. A number no source resolves is a finding naming the number.
+and each right it holds is a finding. A ServiceAccount of a system namespace, and a node's kubelet,
+are reviewed only under the node escape: a non-operator cluster that is not GKE Autopilot (one that
+`gcloud container clusters describe` reads as GKE Standard, or a fleet member that is no GKE
+cluster), where that account has a running pod on a node, or a running pod is bound to that node.
+A User named by a number is judged as the Google service account whose uniqueId it is. The number is resolved first from the IAM previews' service accounts, then from each named project's service-account list, then by `gcloud iam service-accounts describe`. A number no source resolves is a finding naming the number.
 
 **Labels.** A finding's `resource` names its cluster as `cluster:<project>/<location>/<name>` on
 every cluster, the operator's included. A project can run two clusters of one name in two
@@ -5913,8 +5932,11 @@ each release waits on one person's approval, the person an agent acts for includ
 person and not two (INFRA-840's `c-operator-grant-door`): the finding names it an open route until
 R16's grant door exists. No such secret passes, and only once `gcloud secrets list
 --project=<the prefix's project number> --format=json` (every page) lists a secret whose id starts
-with the prefix: a mistyped prefix answers `NOT_FOUND` for a secret that exists, so a project that
-lists none under the prefix is `UNKNOWN`, since it cannot be told from a wrong prefix. The reads need
+with the prefix and none whose id ends with the slug under any prefix: a mistyped prefix answers
+`NOT_FOUND` for a secret that exists, so a project that lists none under the prefix is `UNKNOWN`,
+since it cannot be told from a wrong prefix, and so does a shorter or shared one (`agent-` beside
+the broker's `agent-secrets-`), so a listed secret whose id ends with the slug is `UNKNOWN` too,
+since the broker's own prefix may be another than `--secrets-prefix`. The reads need
 `secretmanager.secrets.get` on the secret and `secretmanager.secrets.list` on the prefix's project,
 and no broker. A refused describe or list, and a run with no `--secrets-prefix`, are `UNKNOWN`. The
 step does not read who can change the secret's annotations or create it

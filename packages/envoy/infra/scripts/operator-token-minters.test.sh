@@ -42,15 +42,16 @@
 # that uses them (world_once). After the world and its helpers, each file's rows run in a process of
 # their own, beside the other files' (run_row_file):
 #
-#   - test-rows-run-1.sh: the run as a whole: a clean world, a standing person, each step's witness,
-#     the admin tag, the report;
+#   - test-rows-run-1.sh: the run as a whole: a clean world, a standing person (in a cluster too),
+#     each step's witness, the admin tag, the report;
 #   - test-rows-run-2.sh: the run as a whole: pasted text, broken parts, the reads it declares, the
 #     test's own readings;
 #   - test-rows-run-3.sh: the run as a whole: no part can vanish from it, and a role file unread;
 #   - test-rows-code.sh: the code read of the RBAC render and the IAM preview;
 #   - test-rows-rbac-1.sh: Kubernetes RBAC: each right of the list, and who can become a holder;
 #   - test-rows-rbac-2.sh: Kubernetes RBAC: custom resources, and rights limited by name;
-#   - test-rows-rbac-3.sh: Kubernetes RBAC: the Users and Groups a binding names;
+#   - test-rows-rbac-3.sh: Kubernetes RBAC: the Users and Groups a binding names, and a
+#     ServiceAccount's User name;
 #   - test-rows-rbac-4.sh: Kubernetes RBAC: writes to a binding, and client certificates;
 #   - test-rows-rbac-5.sh: Kubernetes RBAC: token Secrets, and rights a live role limits by name;
 #   - test-rows-rbac-6.sh: Kubernetes RBAC: GKE's kube-apiserver binding, and a User by uniqueId;
@@ -68,7 +69,9 @@
 #   - test-rows-pool-3.sh: the pool's other clusters: the pool project's own, and the settings;
 #   - test-rows-pool-4.sh: the pool's other clusters: their labels, a guarded namespace there, a
 #     disabled GKE Hub API;
-#   - test-rows-pool-5.sh: the pool's other clusters: the audited clusters, and the node escape;
+#   - test-rows-pool-5.sh: the pool's other clusters: the audited clusters, the node escape and the
+#     kubelet's names, a fleet member that is no GKE cluster, another Autopilot cluster's workload
+#     allowlists;
 #   - test-rows-admission-1.sh: admission power: the rights on the admission objects;
 #   - test-rows-admission-2.sh: admission power: a webhook's backend;
 #   - test-rows-admission-3.sh: admission power: policy engines, and a policy's parameters;

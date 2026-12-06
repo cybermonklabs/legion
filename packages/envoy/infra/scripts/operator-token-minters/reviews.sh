@@ -626,10 +626,12 @@ live_named() {
 # to $WORK/principals.rec when the file does not hold them already: each User subject k8s_subject
 # does not allow, a person included, with system:authenticated (system:anonymous with
 # system:unauthenticated), each Group subject that is one of Kubernetes' own (own_group), alone, and
-# each ServiceAccount subject, whether it exists or not, with its groups (a system namespace's as a
-# seed). A Group subject that is not Kubernetes' own (groups_verdict judges those) and
-# system:masters (masters_bindings) are left out. Sets BOUND to how many it added, and BINDINGS_OK to
-# whether $WORK/bindings.json holds this cluster's bindings; returns 1 with BOUND_ERROR when the API
+# each ServiceAccount subject, and each User subject system:serviceaccount:<namespace>:<name>, the
+# name that ServiceAccount's token presents, whether it exists or not, as that ServiceAccount with
+# its groups (a system namespace's as a seed). A Group subject that is not Kubernetes' own
+# (groups_verdict judges those) and system:masters (masters_bindings) are left out. Sets BOUND to how
+# many it added, and BINDINGS_OK to whether $WORK/bindings.json holds this cluster's bindings;
+# returns 1 with BOUND_ERROR when the API
 # server refused the list or answered no list (is_list), or when the list lacks either witness: the
 # bootstrap ClusterRoleBinding cluster-admin, and the bootstrap RoleBinding
 # kube-system/system::extension-apiserver-authentication-reader, each labelled
@@ -685,6 +687,12 @@ bound_subjects() {
         BOUND=$((BOUND + 1))
         continue
       fi
+      # A User system:serviceaccount:<namespace>:<name> is the name the API server gives that
+      # ServiceAccount's token, so it is the ServiceAccount subject below.
+      if [ "$kind" = User ] && [[ "$name" == system:serviceaccount:*:* ]]; then
+        name="${name#system:serviceaccount:}"
+        kind=ServiceAccount ns="${name%%:*}" name="${name#*:}"
+      fi
       # A ServiceAccount a binding names is reviewed whether or not it exists yet: whoever can make
       # it and a pod in its namespace takes the binding's rights. A system namespace's is a seed.
       if [ "$kind" = ServiceAccount ]; then
@@ -696,7 +704,6 @@ bound_subjects() {
       fi
       k8s_subject "$kind" "" "$name"
       [ "$SUBJECT_OK" != true ] || continue
-      case "$SUBJECT" in system:serviceaccount:*) continue ;; esac
       # A User subject is held by its label and the name the API server knows it by, never by its
       # label alone: an account the file already holds under its email (a ServiceAccount's
       # iam.gke.io/gcp-service-account annotation, above) and that a binding names by its uniqueId

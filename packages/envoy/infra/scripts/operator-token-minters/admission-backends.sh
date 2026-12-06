@@ -49,7 +49,7 @@ webhook_service() {
 crd_reads() {
   if part_at crd_parts "$1"; then [ "${crd_parts[PART_AT]}" = true ]; else jq -e "$2" "$WORK/crds.json" >/dev/null; fi
 }
-# admission_power KUBECONFIG STEP [operator]: sets POWER_RIGHTS, the JSON array, as RIGHTS_DB holds
+# admission_power KUBECONFIG STEP [autopilot]: sets POWER_RIGHTS, the JSON array, as RIGHTS_DB holds
 # rights, of the writes that give admission power beside the admission objects' own on the cluster,
 # and prints UNKNOWN on STEP for what it cannot read. Each list it reads (the webhook configurations,
 # the CRDs, the workload allowlists, the admission policies and their bindings) and each webhook's
@@ -73,10 +73,12 @@ crd_reads() {
 #     admitted object's namespace is read then), or cluster-wide; a parameter kind the discovery
 #     does not resolve, or a refused list, is UNKNOWN. Reads $WORK/admission-resources, which
 #     admission_rights writes;
-#   - on the operator's cluster (`operator`), GKE Autopilot's workload allowlists: each installed
-#     WorkloadAllowlist admits the privileged workloads it names, which Autopilot otherwise
-#     refuses, so it is UNKNOWN (a refused list too), and create, update and patch of
-#     AllowlistSynchronizers, which install them, are asked cluster-wide;
+#   - on a GKE Autopilot cluster whose node escape the check relies on Autopilot to refuse
+#     (`autopilot`: the operator's, which must be Autopilot, and every other cluster of the pool read
+#     as Autopilot), GKE Autopilot's workload allowlists: each installed WorkloadAllowlist admits the
+#     privileged workloads it names, which Autopilot otherwise refuses, so it is UNKNOWN (a refused
+#     list too), and create, update and patch of AllowlistSynchronizers, which install them, are
+#     asked cluster-wide;
 #   - Backup for GKE (a CRD of gkebackup.gke.io): a restore, chosen in Google Cloud by a holder of
 #     its restore rights, recreates a backup's workloads and RBAC in the cluster, so it is UNKNOWN.
 admission_power() {
@@ -175,7 +177,7 @@ admission_power() {
     join_rights POWER_RIGHTS "$POWER_RIGHTS" "$engines"
     ! crd_reads 1 "$backup_jq" ||
       unknown "$step" "Backup for GKE is installed (the gkebackup.gke.io API), so a restore can recreate a backup's workloads and RBAC here, chosen in Google Cloud by a holder of its restore rights, which this check does not read"
-    if [ "${3:-}" = operator ] && crd_reads 2 "$allowlists_jq"; then
+    if [ "${3:-}" = autopilot ] && crd_reads 2 "$allowlists_jq"; then
       join_rights POWER_RIGHTS "$POWER_RIGHTS" "$(jq -n -c '[("create", "update", "patch")
         | {verb: ., group: "auto.gke.io", resource: "allowlistsynchronizers", sub: "", ns: "", name: "",
            label: "\(.) allowlistsynchronizers.auto.gke.io cluster-wide, which install the workload allowlists Autopilot admits privileged pods by"}

@@ -15,14 +15,18 @@ pool_name="the workload pool's project"
 # (binding_rights), or any of those limited by name (each a finding, its right followed by WHERE);
 # every binding of system:masters but the bootstrap one is a finding, and its other Group subjects
 # are judged by GROUPS, where the cluster takes its groups from (groups_verdict), and SETTINGS by
-# settings_verdict. AUTOPILOT, the GKE cluster's autopilot_of mode ("" for no GKE cluster), judges
-# its system ServiceAccounts that run on its nodes (node_escape). The reviews carry the witness.
-# PASS when it recorded neither a finding nor an UNKNOWN. A guarded pair's namespace that exists
-# there names no principal of its own: its ServiceAccount acts as the pair's Google account through
-# the pool, so the cluster is reviewed with the operator's cluster's rights too (RIGHTS_TABLE, and
-# the Secrets the renders declare), each holder a named finding with the cluster's label, and a
-# REVIEWED line says so. What that review cannot see is a privileged or hostPath pod on a node of a
-# GKE Standard cluster reading the ServiceAccount's token, which is UNKNOWN, as on the operator's.
+# settings_verdict. AUTOPILOT is the GKE cluster's autopilot_of mode, or "" for a cluster that is no
+# GKE cluster (a fleet member read through the Connect gateway), which is read as not Autopilot:
+# GKE Autopilot (`true`) alone refuses a privileged or hostPath pod. On any other cluster node_escape
+# judges its system ServiceAccounts and its kubelets that run on its nodes; on an Autopilot cluster,
+# whose node escape the step relies on Autopilot to refuse, admission_power reads the workload
+# allowlists by which Autopilot admits a privileged pod. The reviews carry the witness. PASS when it
+# recorded neither a finding nor an UNKNOWN. A guarded pair's namespace that exists there names no
+# principal of its own: its ServiceAccount acts as the pair's Google account through the pool, so the
+# cluster is reviewed with the operator's cluster's rights too (RIGHTS_TABLE, and the Secrets the
+# renders declare), each holder a named finding with the cluster's label, and a REVIEWED line says
+# so. What that review cannot see is a privileged or hostPath pod on a node of a cluster that is not
+# GKE Autopilot reading the ServiceAccount's token, which is UNKNOWN, as on the operator's.
 read_other_cluster() {
   local cstep="$1" principal="$2" where="$3" groups_mode="$4" settings="${5:-}" autopilot="${6:-}" ns name pair acts accounts=0 sa_rec_jq sa_st=0 sa_parts=()
   local -a present=()
@@ -47,10 +51,8 @@ read_other_cluster() {
     [ "$pair" != "$NAMESPACE/$KSA" ] || acts="$operator_account"
     [ -z "$BROKER" ] || [ "$pair" != "$BROKER_WORKLOAD" ] || acts="the broker account $BROKER"
     echo "REVIEWED $principal: namespace ${pair%%/*} exists there, so its ServiceAccount $pair acts as $acts through the workload pool $POOL_PROJECT.svc.id.goog; the cluster is reviewed with the operator's cluster's rights"
-    case "$autopilot" in
-      "" | true) ;;
-      *) unknown "$cstep" "the cluster is not GKE Autopilot and holds the guarded namespace ${pair%%/*}, so a privileged or hostPath pod on a node can read the token of $pair there, a node escape no RBAC review here sees" ;;
-    esac
+    [ "$autopilot" = true ] ||
+      unknown "$cstep" "the cluster is not GKE Autopilot and holds the guarded namespace ${pair%%/*}, so a privileged or hostPath pod on a node can read the token of $pair there, a node escape no RBAC review here sees"
   done
   if ! kubectl --kubeconfig "$KUBE" get serviceaccounts --all-namespaces -o json >"$WORK/serviceaccounts.json" 2>"$WORK/serviceaccounts.err"; then
     unknown "$cstep" "the API server refused the ServiceAccounts' list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/serviceaccounts.err")"
@@ -97,7 +99,7 @@ read_other_cluster() {
   masters_bindings "$cstep" "$where" "$principal"
   custom_rights "$KUBE" guard || unknown "$cstep" "$CUSTOM_ERROR"
   admission_rights "$KUBE" || unknown "$cstep" "$ADMISSION_ERROR"
-  admission_power "$KUBE" "$cstep"
+  if [ "$autopilot" = true ]; then admission_power "$KUBE" "$cstep" autopilot; else admission_power "$KUBE" "$cstep"; fi
   binding_rights || unknown "$cstep" "$BINDING_ERROR"
   # The writes of a binding or a role in each namespace that holds a RoleBinding are reviewed
   # beside the guard rights, and live_named reads the rules that limit any of them by name from

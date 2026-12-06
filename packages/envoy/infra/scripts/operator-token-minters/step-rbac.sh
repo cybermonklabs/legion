@@ -50,8 +50,9 @@ else
   custom_rights "$KUBE" plain || unknown "$step" "$CUSTOM_ERROR"
   admission_rights "$KUBE" || unknown "$step" "$ADMISSION_ERROR"
   # Admission power outside the admission objects: webhook backends, policy engines' resources and
-  # admission policies' parameters (admission-backends.sh).
-  admission_power "$KUBE" "$step" operator
+  # admission policies' parameters (admission-backends.sh), and the workload allowlists of Autopilot,
+  # which the operator's cluster must be.
+  admission_power "$KUBE" "$step" autopilot
   join_rights rights "$rights" "$CUSTOM_RIGHTS" "$ADMISSION_RIGHTS" "$POWER_RIGHTS"
   # Each guarded pair's token Secret, by name (a review that names no Secret is refused for a get
   # limited to the name): each the Secret renders declare (SECRET_RIGHTS, code: Secrets), and each a

@@ -15,6 +15,11 @@
 #        0; a person bound to a right no review asks is counted among the binding subjects, never as
 #        none; controls: a copy that passes every `user:` member (checks.sh) prints no IAM finding
 #        for them, and a copy that allows an email User subject (principals.sh) prints no RBAC one;
+#   (sb) a standing person bound in a cluster is a finding: someone@example.com, an email-shaped
+#        User subject, bound by a RoleBinding and by a ClusterRoleBinding to rights the check asks,
+#        on the operator's cluster and on another cluster of the pool, is a FINDING naming the
+#        person and each right, granted at that binding (--report), and the run exits 1; control: a
+#        copy that allows an email User subject (principals.sh) misses each and exits 0;
 #   (h)  a permission name missing from roles/container.admin's list fails the run, naming it;
 #   (i)  an empty listing exits 2 with UNKNOWN: agent namespaces holding no ServiceAccount, a Policy
 #        Analyzer answer listing no one, an analysis not fully explored;
@@ -30,10 +35,13 @@
 #        held beside the annotations instead of in them is a finding too (the read's control); no
 #        such secret passes, naming the secret and the secrets the prefix's project lists under it,
 #        and reads UNKNOWN where that project lists none under the prefix (a mistyped prefix beside
-#        the real secret, a project holding none, a prefix naming another project) or the list is
-#        refused; controls: a copy without the list check passes the mistyped prefix, and a copy
-#        listing --project instead passes another project's prefix; a refused describe, and a run
-#        with no --secrets-prefix, read UNKNOWN;
+#        the real secret, a project holding none, a prefix naming another project), where it lists
+#        a secret whose id ends with the secret's slug under another prefix (a shorter prefix,
+#        agent-, beside the real agent-secrets-envoy-operator) or the list is refused; controls: a
+#        copy without the list check passes the mistyped prefix, a copy counting the prefix's
+#        secrets alone (startswith) passes the shorter one, and a copy listing --project instead
+#        passes another project's prefix; a refused describe, and a run with no --secrets-prefix,
+#        read UNKNOWN;
 #   (m)  --report writes run_at, findings, credited and residuals ([] each for a run that credits
 #        nothing; row fa holds their entries), unknown, allowances ([] for a run given none) and
 #        steps (the step census, row sc), with a stubbed UNKNOWN step listed under unknown;
@@ -174,6 +182,59 @@ if row sp; then
   passed "(sp) a standing person is a finding, in IAM (the operator's account, the organization, a group, a hold writer, a preview) and in RBAC (the operator's cluster, another cluster of the pool, a right limited by name), naming the right and where it was granted; the same world without the grants exits 0; a bound person is counted; controls: copies passing a user: member or an email User each miss them"
 fi
 
+# --- (sb) A standing person bound in a cluster is a finding: an email-shaped User subject is a
+# person, and nobody holds the operator identity standing, a person included (INFRA-840's R16), so
+# someone@ bound to a right the check asks, by a RoleBinding or a ClusterRoleBinding, on the
+# operator's cluster or on another cluster of the pool, is a FINDING naming the person and the right,
+# granted where the binding says. The control puts back the reading before R16, which allowed an
+# email User subject (principals.sh), and misses each. ---
+readonly bound_person=someone@example.com
+# bound_person_grant CLUSTER NAME ARGS...: subject_grant of ARGS to the person on CLUSTER, its binding
+# and role named NAME, so the API server's reason names the binding's kind and name.
+bound_person_grant() {
+  subject_grant "$1" "$(user_subject "$bound_person")" "${@:3}"
+  edit "$world/clusters/$1/grants.json" '.[-1] |= (del(.binding) + {binding_name: $n, role_name: $n})' --arg n "$2"
+}
+bound_person_world() {
+  base_world
+  bound_person_grant operator-cluster someone-token create "" serviceaccounts token envoy-operator envoy-operator
+  bound_person_grant operator-cluster someone-impersonate impersonate "" users "" "" ""
+  add_cluster other-cluster us-east1
+  bound_person_grant other-cluster someone-pods create "" pods "" envoy-operator ""
+  bound_person_grant other-cluster someone-namespaces create "" namespaces "" "" ""
+}
+# bound_person_lines: the FINDING lines of bound_person_world's person, one a line, each with the
+# binding kind its granted_at names in the report, a tab before it.
+bound_person_lines() {
+  local other=" on cluster $project/us-east1/other-cluster"
+  printf '%s\t%s\n' \
+    "FINDING user:$bound_person: create serviceaccounts/token envoy-operator in envoy-operator" RoleBinding \
+    "FINDING user:$bound_person: impersonate users cluster-wide" ClusterRoleBinding \
+    "FINDING user:$bound_person: create pods in envoy-operator, guarding envoy-operator/envoy-operator$other" RoleBinding \
+    "FINDING user:$bound_person: create namespaces cluster-wide$other" ClusterRoleBinding
+}
+if row sb; then
+  bound_person_world
+  run --report "$temporary_dir/sb-report.json"
+  want_status 1 "a person bound in a cluster"
+  while IFS=$'\t' read -r line kind; do
+    want_line "$line" "a person bound by a $kind"
+    jq -e --arg p "user:$bound_person" --arg r "${line#FINDING user:"$bound_person": }" --arg k "RBAC: allowed by $kind " \
+      'any(.findings[]; .principal == $p and .right == $r and (.granted_at | startswith($k)))' "$temporary_dir/sb-report.json" >/dev/null ||
+      fail "a person bound by a $kind: the report holds no finding of '$line' granted by a $kind: $(jq -c --arg p "user:$bound_person" '[.findings[] | select(.principal == $p) | {right, granted_at}]' "$temporary_dir/sb-report.json")"
+  done < <(bound_person_lines)
+  ! has_prefix "PASS live: RBAC on operator-cluster: " || fail "a person bound on the operator's cluster: the RBAC step passed"
+  ! has_prefix "PASS live: Workload Identity on $project/us-east1/other-cluster: " || fail "a person bound on another cluster: its step passed"
+  # Control: a copy that allows an email User subject, as the reading did before R16.
+  copy="$(script_copy bound-person-ok)"
+  plant "$(dirname "$copy")/operator-token-minters/principals.sh" '        *) SUBJECT="user:$name" ;;' \
+    $'        *)\n          SUBJECT="user:$name"\n          if [[ "$name" =~ ^[^@/:[:space:]]+@[^@/:[:space:]]+\\.[^@/:[:space:]]+$ ]]; then SUBJECT_OK=true; fi\n          ;;'
+  run_script="$copy" run
+  want_status 0 "the copy allowing an email User subject"
+  ! has_prefix "FINDING user:$bound_person: " || fail "the copy allowing an email User subject still found $bound_person"
+  passed "(sb) a standing person bound in a cluster is a finding: $bound_person bound by a RoleBinding and by a ClusterRoleBinding on the operator's cluster and on another cluster of the pool is a FINDING naming the person and each right, granted at that binding, and the run exits 1; control: a copy allowing an email User subject misses each and exits 0"
+fi
+
 if row h; then
   base_world
   edit_roles '.["roles/container.admin"] -= ["container.pods.exec"]'
@@ -277,18 +338,25 @@ fi
 readonly secret_id="projects/$number/secrets/agent-secrets-envoy-operator"
 # What the step says it does not read, beside its PASS and its release finding.
 readonly not_read="who can change the secret's annotations or create it (secretmanager.secrets.update on it, secretmanager.secrets.create on its project) is not read"
-readonly no_route="PASS admin tag of ENVOY_OPERATOR: no such secret $secret_id, and project $number lists 1 secret(s) whose id starts agent-secrets-, so --secrets-prefix names where the broker keeps its secrets: nothing releases the operator's credential through the broker; $not_read"
+readonly no_route="PASS admin tag of ENVOY_OPERATOR: no such secret $secret_id, project $number lists 1 secret(s) whose id starts agent-secrets-, and none whose id ends with envoy-operator under any prefix: nothing releases the operator's credential through the broker; $not_read"
 admin_tag_row() {
-  local args script="$check"
+  local args script="$check" tag_step
   base_world
   case "$1" in
-    present | no-admin | admin-outside | agent-tier | mistyped | mistyped-control) broker_secret ENVOY_OPERATOR true ;;
+    present | no-admin | admin-outside | agent-tier | mistyped | mistyped-control | shorter | shorter-control) broker_secret ENVOY_OPERATOR true ;;
   esac
   case "$1" in
     mistyped-control)
-      # The step before the witness: NOT_FOUND read as no route, whatever the list holds.
+      # The step before its list check: NOT_FOUND read as no route, whatever the list holds.
       script="$(script_copy "no-witness-$1")"
-      plant "$(dirname "$script")/operator-token-minters/step-admin-tag.sh" '  elif [ "$listed" -eq 0 ]; then' '  elif false; then'
+      tag_step="$(dirname "$script")/operator-token-minters/step-admin-tag.sh"
+      plant "$tag_step" '    if [ "$listed" -eq 0 ]; then' '    if false; then'
+      plant "$tag_step" '    elif [ -n "$slugged" ]; then' '    elif false; then'
+      ;;
+    shorter-control)
+      # The step before the slug: the prefix's own secrets counted with startswith alone.
+      script="$(script_copy "startswith-$1")"
+      plant "$(dirname "$script")/operator-token-minters/step-admin-tag.sh" '    elif [ -n "$slugged" ]; then' '    elif false; then'
       ;;
     other-project-control)
       script="$(script_copy "list-project-$1")"
@@ -340,6 +408,20 @@ admin_tag_row() {
         want_text "PASS admin tag of ENVOY_OPERATOR: no such secret projects/$number/secrets/agent-secret-envoy-operator" "the copy without the list check"
       fi
       ;;
+    shorter | shorter-control)
+      # The real secret is there under the broker's agent-secrets-; the prefix agent- is shorter, so
+      # describe answers NOT_FOUND for agent-envoy-operator while the list holds secrets under it.
+      run_script="$script" run --secrets-prefix "projects/$number/secrets/agent-"
+      if [ "$1" = shorter ]; then
+        want_status 2 "a shorter --secrets-prefix beside the real ENVOY_OPERATOR"
+        want_line "UNKNOWN admin tag of ENVOY_OPERATOR: no such secret projects/$number/secrets/agent-envoy-operator, but project $number lists agent-secrets-envoy-operator, whose id ends with envoy-operator, the slug of ENVOY_OPERATOR: --secrets-prefix may be shorter than the broker's own prefix, or another, so the absence is not read as no release route" \
+          "a shorter --secrets-prefix"
+        ! has_prefix "PASS admin tag of ENVOY_OPERATOR: " || fail "a shorter --secrets-prefix: the step passed"
+      else
+        want_text "PASS admin tag of ENVOY_OPERATOR: no such secret projects/$number/secrets/agent-envoy-operator, project $number lists 2 secret(s) whose id starts agent-" \
+          "the copy counting the prefix's secrets alone"
+      fi
+      ;;
     empty)
       rm "$world/secrets/ENVOY_OPERATOR_CONTROL.json"
       echo other-program-key >"$world/other-secrets"
@@ -387,9 +469,9 @@ admin_tag_row() {
   esac
 }
 if row l; then
-  each admin_tag_row present no-admin admin-outside agent-tier missing mistyped mistyped-control empty other-project other-project-control \
-    list-refused control-secret refused no-prefix
-  passed "(l) the admin tag is read from the secret's annotations: ENVOY_OPERATOR at human tier with --admin, a missing admin annotation, admin outside them, agent tier and the scratch secret each exit 1; no secret passes only where the prefix's project lists the broker's secrets, and a mistyped prefix, an empty project, another project and a refused list read UNKNOWN, which copies without that witness miss; a refused describe and no --secrets-prefix read UNKNOWN"
+  each admin_tag_row present no-admin admin-outside agent-tier missing mistyped mistyped-control shorter shorter-control empty \
+    other-project other-project-control list-refused control-secret refused no-prefix
+  passed "(l) the admin tag is read from the secret's annotations: ENVOY_OPERATOR at human tier with --admin, a missing admin annotation, admin outside them, agent tier and the scratch secret each exit 1; no secret passes only where the prefix's project lists the broker's secrets and none of the secret's slug under another prefix, and a mistyped prefix, a shorter prefix beside the real secret, an empty project, another project and a refused list read UNKNOWN, which copies without that witness miss; a refused describe and no --secrets-prefix read UNKNOWN"
 fi
 
 if row m; then

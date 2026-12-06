@@ -112,13 +112,17 @@
 #                     witness: the answer must list it.
 #                     The broker's roles/iam.serviceAccountTokenCreator on that account, by which it
 #                     mints the secret ENVOY_OPERATOR's token, is a finding too, as its account or as
-#                     its Workload Identity principal: the broker is a job that can mint with no second
-#                     person approving that use at that time, and no automated job holds the operator
-#                     identity (INFRA-840's R16). It is an open route until R16's grant door exists
-#                     (INFRA-840's check c-operator-grant-door, plan task t-e-55), and its finding
-#                     says so. The broker account's own minters are checked the same way, the
-#                     broker's ServiceAccount (--broker-workload) the one principal allowed, by its
-#                     Workload Identity member by name, serviceAccount:<pool>.svc.id.goog[<namespace>/
+#                     a Workload Identity principal of --broker-workload (its member by name, below,
+#                     the same principal as principal://iam.googleapis.com/projects/<pool project
+#                     number>/locations/global/workloadIdentityPools/<pool>.svc.id.goog/subject/ns/
+#                     <namespace>/sa/<name>, or its member by UID, below, once read): the broker is a
+#                     job that can mint with no second person approving that use at that time, and
+#                     no automated job holds the operator identity (INFRA-840's R16). It is an open
+#                     route until R16's grant door exists (INFRA-840's check c-operator-grant-door,
+#                     plan task t-e-55), and its finding says so, by each name. The broker account's
+#                     own minters are checked the same way, the broker's ServiceAccount
+#                     (--broker-workload) the one principal allowed,
+#                     by its Workload Identity member by name, serviceAccount:<pool>.svc.id.goog[<namespace>/
 #                     <name>], or by its member by UID, principal://iam.googleapis.com/projects/<pool
 #                     project number>/locations/global/workloadIdentityPools/<pool>.svc.id.goog/
 #                     kubernetes.serviceaccount.uid/<its metadata.uid on --cluster>, either one the
@@ -230,8 +234,10 @@
 #                     no finding by itself: it brings the operator's cluster's rights to that
 #                     cluster's review too (RIGHTS_TABLE and the declared token Secrets), each holder
 #                     a finding naming it with the cluster's label, and a REVIEWED line says so; on
-#                     a cluster that is not GKE Autopilot it is UNKNOWN, for a privileged pod on a
-#                     node reads its token there, a node escape no review sees. The principals are
+#                     a cluster that is not GKE Autopilot (GKE Standard, or a fleet member that is no
+#                     GKE cluster, which nothing here says refuses a privileged pod) it is UNKNOWN,
+#                     for a privileged pod on a node reads its token there, a node escape no review
+#                     sees. The principals are
 #                     that cluster's ServiceAccounts outside its
 #                     system namespaces (kube-system, gke-*, gmp-*), with their groups, and its
 #                     binding subjects (below); on the operator's cluster they are the RBAC step's.
@@ -253,8 +259,11 @@
 #                     other through `gcloud container fleet memberships get-credentials` (the
 #                     Connect gateway); such a member is UNKNOWN besides, since its own cloud's
 #                     authorizers and token issuer may grant beside the RBAC read here, unless
-#                     --rbac-only-member names it. The operator's cluster, and a cluster the project
-#                     step read, are not read twice. GKE authorizes IAM beside RBAC, so for each GKE
+#                     --rbac-only-member names it, and it is read as not GKE Autopilot: a guarded
+#                     namespace there is UNKNOWN, and its node escape is read as on GKE Standard
+#                     (below, "Cluster settings outside RBAC"). The operator's cluster, and a cluster
+#                     the project step read, are not read twice. GKE authorizes IAM beside RBAC, so
+#                     for each GKE
 #                     member in a project other than --project, Policy Analyzer's holders on that
 #                     project of
 #                     each guard right's container.* permission (container.namespaces.create,
@@ -321,10 +330,13 @@
 #                     approval, the person an agent acts for included, which INFRA-840's
 #                     c-operator-grant-door says has one person in it, not two: an open route until
 #                     R16's grant door exists. No such secret passes, and only where `gcloud secrets
-#                     list` of the prefix's own project lists a secret of that prefix, every page: a
-#                     mistyped prefix answers NOT_FOUND too, so a project that lists none under it
-#                     is UNKNOWN, as a refused list is. The reads need secretmanager.secrets.get on the
-#                     secret and secretmanager.secrets.list on the prefix's project, and no broker.
+#                     list` of the prefix's own project lists a secret of that prefix, every page,
+#                     and none whose id ends with the slug under any prefix: a mistyped prefix
+#                     answers NOT_FOUND too, so a project that lists none under it is UNKNOWN, as a
+#                     refused list is, and so does a shorter or shared one (agent- beside the
+#                     broker's agent-secrets-), so a listed secret of the slug is UNKNOWN too. The
+#                     reads need secretmanager.secrets.get on the secret and secretmanager.secrets.list
+#                     on the prefix's project, and no broker.
 #
 # Binding subjects. The identities a cluster's RBAC names are principals of that cluster too: GKE
 # authenticates a Google account as a User of its email, so `grade-ci@<p>.iam.gserviceaccount.com`
@@ -338,7 +350,9 @@
 # right it holds. Nobody holds the operator identity standing, a person included (INFRA-840's R16),
 # so no User is passed over for the shape of its name.
 # A ServiceAccount a binding names is reviewed whether it exists or not: whoever can make it and a
-# pod in its namespace takes the binding's rights. On every cluster a ServiceAccount list that holds
+# pod in its namespace takes the binding's rights; so is a User subject
+# system:serviceaccount:<namespace>:<name>, the name that ServiceAccount's token presents, reviewed
+# as that ServiceAccount. On every cluster a ServiceAccount list that holds
 # none outside the system namespaces is UNKNOWN, since every cluster has default/default. A refused
 # list of bindings is UNKNOWN, naming the permission, and so is a list without either of its two
 # kinds' witnesses, each labelled kubernetes.io/bootstrapping=rbac-defaults, which every cluster has:
@@ -365,10 +379,15 @@
 # setting and judges another Group as off; the live step of the cluster says UNKNOWN when it is on.
 # A system: User or Group other than these is a Kubernetes component and allowed by its name:
 # system:-prefixed Users but system:anonymous and system:serviceaccount:<namespace>:<name> of a
-# namespace outside the system ones. A name is not who holds it, so the three ways a principal comes
-# to present such a name are each read and reported as the holder instead: a client certificate the
-# cluster signs for any user (the certificate signing chain), impersonate users cluster-wide (an
-# escalation right on every cluster), and a node escape on a cluster that is not Autopilot.
+# namespace outside the system ones (reviewed as that ServiceAccount, above), the kubelet's
+# system:node:<node> and its group system:nodes among them. A name is not who holds it, so the three
+# ways a principal comes to present such a name are each read and reported as the holder instead: a
+# client certificate the cluster signs for any user (the certificate signing chain), impersonate
+# users cluster-wide (an escalation right on every cluster), and a node escape on a cluster that is
+# not Autopilot, where a system namespace's ServiceAccount with a pod on a node and the kubelet of
+# each node a running pod is bound to (system:node:<node> with the groups system:nodes and
+# system:authenticated) are reviewed for the cluster's rights, each right one holds a finding naming
+# it (node-escape.sh).
 #
 # Admission power outside the admission objects (admission-backends.sh), asked on every cluster of
 # the pool as the other rights are: for each mutating or validating webhook whose namespaceSelector
@@ -391,10 +410,12 @@
 # mutate pods. The writes to each parameter object an admission policy's binding names (paramRef,
 # of the policy's paramKind, resolved through the API server's discovery): create, and update and
 # patch by its name, unnamed for a paramRef.selector, in each guarded namespace for a namespaced
-# kind whose paramRef names no namespace (the admitted object's is read then). And on the operator's
-# cluster, GKE Autopilot's workload allowlists: an installed WorkloadAllowlist admits the privileged
-# workloads it names, so it is UNKNOWN, and create, update and patch of AllowlistSynchronizers,
-# which install them, are asked. Backup for GKE installed on a cluster (a CRD of gkebackup.gke.io) is
+# kind whose paramRef names no namespace (the admitted object's is read then). And on every cluster
+# of the pool whose node escape the check relies on GKE Autopilot to refuse (the operator's, which
+# must be Autopilot, and each other cluster read as Autopilot), GKE Autopilot's workload allowlists:
+# an installed WorkloadAllowlist admits the privileged workloads it names, so it is UNKNOWN, and
+# create, update and patch of AllowlistSynchronizers, which install them, are asked. Backup for GKE
+# installed on a cluster (a CRD of gkebackup.gke.io) is
 # UNKNOWN: a restore, chosen in Google Cloud by a holder of its restore rights, recreates a backup's
 # workloads and RBAC there. A refused list of webhook configurations, CRDs, admission policies or
 # allowlists, a cluster-scoped discovery that could not be read whole, and a parameter kind the
@@ -409,13 +430,16 @@
 # operator's cluster must be Autopilot (autopilot.enabled in the cluster list): GKE Standard runs a
 # privileged or hostPath pod, which on the operator's node reads the kubelet's credentials and the
 # operator's ServiceAccount token, a node escape no review sees, so Standard is UNKNOWN. On another
-# GKE cluster of the pool, read Standard by `gcloud container clusters describe` (a refused describe
-# is UNKNOWN), the same pod reads every token on its node, so a system namespace's ServiceAccount
-# that runs a pod on a node is no longer allowed: it is reviewed for every right that cluster's
-# review asks and create serviceaccounts/token for each guarded pair, and read in that cluster's
-# roles for each rule that gives one by name, each allowed a finding naming it (the certificate
-# chain only whole), an evaluation error UNKNOWN, and a list of pods that holds no pod UNKNOWN
-# (node-escape.sh).
+# cluster of the pool that is not Autopilot, a GKE cluster read Standard by `gcloud container
+# clusters describe` (a refused describe is UNKNOWN) or a fleet member that is no GKE cluster, which
+# nothing here says refuses such a pod, the same pod reads every token on its node and the node's
+# kubelet credential, so a system namespace's ServiceAccount that runs a pod on a node, and the
+# kubelet of each node a running pod is bound to (the User system:node:<node> with the groups
+# system:nodes and system:authenticated), are no longer allowed: each is reviewed for every right
+# that cluster's review asks and create serviceaccounts/token for each guarded pair, and read in that
+# cluster's roles for each rule that gives one by name (to a kubelet through its User or either
+# group), each allowed a finding naming it (the certificate chain only whole), an evaluation error
+# UNKNOWN, and a list of pods that holds no pod UNKNOWN (node-escape.sh).
 #
 # In every IAM step a `user:` member, a person, is judged as every other holder is, a finding for
 # each checked permission it holds; a group is a finding as the group, whatever its members, since
