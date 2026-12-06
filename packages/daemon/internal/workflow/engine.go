@@ -3560,25 +3560,26 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return s, nil, nil
 }
 
-// followsSignOff is whether a move on trigger into to follows the owner's sign-off of the issue's
-// head, so that the merger's start the move owes is marked as that sign-off's and waits in the
-// wake pacing's first queue (dispatch://INFRA-8036 R1, startMarks.afterSignOff). handoff is the
-// completion's row the move reads, the reporting role's phases row. Only a move into merging
-// follows it, and two such moves do: the sign-off itself, on a line that runs no retro between
-// the owner's acceptance and the merge (the line after dispatch://INFRA-6539), and on today's
-// line the end of the implementer's retro whose entry the sign-off raised (accepting, sign-off,
-// retro, retro completed, merging), which the retro's row says by naming accepting as the phase
-// its entry's move left (record.PhaseRow.EntryFrom). A retro entered otherwise is no such move:
-// one entered from a plan's last step where the plan holds no owner's acceptance, one held for
-// children and released (held), one a move back out of merging raised (merging), and one the
-// promotion's start of a mid-phase worker handed (""). Only the sign-off of a task that holds the
-// step `acceptance:owner` moves an issue forward out of accepting (the table's one row out of it,
-// signOffRefusal), so neither reading needs a read of the plan.
-func followsSignOff(trigger TriggerKind, to phase.Phase, handoff record.PhaseRow) bool {
+// followsSignOff reports whether this is the first move into merging after the task's latest
+// owner sign-off. The only forward row out of accepting is the sign-off, so an acceptance start
+// newer than the last merge start identifies that move.
+func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (bool, error) {
 	if to != phase.Merging {
-		return false
+		return false, nil
 	}
-	return trigger == TriggerSignOff || trigger == TriggerRetroCompleted && handoff.EntryFrom == phase.Accepting
+	place, ok := s.walk.PlaceOf(phase.Accepting)
+	if !ok {
+		return false, nil
+	}
+	acceptance, err := e.store.StepStarts(ctx, tx, s.issue.Key, place.StepPlace(s.walk.Task))
+	if err != nil || acceptance.Run == "" || acceptance.StartedAt.IsZero() {
+		return false, err
+	}
+	merge, err := e.store.StepStarts(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceMerge}.StepPlace(s.walk.Task))
+	if err != nil {
+		return false, err
+	}
+	return merge.Run == "" || acceptance.StartedAt.After(merge.StartedAt), nil
 }
 
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
@@ -3711,6 +3712,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
+	// followsSignOff compares against the merge's latest start, which the start below raises, so
+	// it is read before the move.
+	signedOff, err := e.followsSignOff(ctx, tx, s, row.To)
+	if err != nil {
+		return err
+	}
 	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
 	if err != nil {
 		return err
@@ -3775,15 +3782,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// child's failed architect started again and the accepting step. Where the step's agent does a
 	// step of another task, the step waits for it (waitForAgent) and keeps this start whole: the
 	// report of the step that ended and the pull request, the move's reason, and its mark of a move
-	// back with the phase it left, which the start after the wait tells and raises in its turn. The
-	// move into merging that follows the owner's sign-off marks the merger's start (followsSignOff).
+	// back with the phase it left, which the start after the wait tells and raises in its turn.
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
 	} else if err := e.startWith(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff, pr),
 		StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
-		startMarks{afterSignOff: followsSignOff(trigger, row.To, handoff)}); err != nil {
+		startMarks{afterSignOff: signedOff}); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
