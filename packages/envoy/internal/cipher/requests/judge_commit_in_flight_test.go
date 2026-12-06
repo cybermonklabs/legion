@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -145,8 +144,8 @@ func TestLogJudgedRecordsACancelCommittingUnderIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	actor := "session:" + enr
-	end := store.RequestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: "cancelled by the requesting session"}
-	if _, err := store.EndPendingRequests(ctx, tx, store.RequestByID, req.ID, end); err != nil {
+	end := requestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: "cancelled by the requesting session"}
+	if _, err := endPendingRequests(ctx, tx, requestByID, req.ID, end); err != nil {
 		t.Fatal(err)
 	}
 	answered := onItsOwn(func() (JudgedLog, error) {

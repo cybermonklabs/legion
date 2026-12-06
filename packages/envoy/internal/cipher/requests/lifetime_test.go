@@ -319,7 +319,7 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 		t.Fatalf("a second request naming no lifetime = %+v, %v; want the live grant of %s reused", same, err, auto.ID)
 	}
 
-	if err := (&enroll.Service{Store: m.Store}).Revoke(ctx, enroll.Credential{Operator: new(fixtureOperator)}, enr, "session ended"); err != nil {
+	if err := enrollments(t, m.Store).Revoke(ctx, enroll.Credential{Operator: new(fixtureOperator)}, enr, "session ended"); err != nil {
 		t.Fatalf("end the session: %v", err)
 	}
 	for name, grantID := range map[string]string{"automatic": *auto.GrantID, "approved": approved.GrantID} {

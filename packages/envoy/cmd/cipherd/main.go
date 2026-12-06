@@ -540,11 +540,15 @@ func main() {
 	// A local stack's BROKER_LEASE_TEST_SECONDS stands in for BROKER_LEASE_SECONDS where it is set.
 	lease, sweep := time.Duration(cmp.Or(cfg.LeaseTestSeconds, cfg.LeaseSeconds))*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
 	exchangePolicy := identities.Registry.Policy()
-	enr := &enroll.Service{
+	// An enrollment's end cancels its pending requests through the requests package, the one
+	// writer of the credential-request tables (requests.PendingEnder); enroll.New refuses a
+	// Service with no such writer.
+	enr, err := enroll.New(enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
-	}
+	}, requests.PendingEnder{})
+	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
@@ -560,7 +564,7 @@ func main() {
 	wireJudge(ctx, cfg, reqMachine, dispatch)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
-	oauthStore.Reused = enroll.RevokeReusedCredential
+	oauthStore.Reused = enr.RevokeReusedCredential
 	// The approve capability's grants, which the proxy reads by a presented placeholder's hash
 	// and mints a token of this pod's key for (requests.MintedKind).
 	var approveSettings *oauth.ApproveSettings
@@ -593,7 +597,7 @@ func main() {
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess))}
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
@@ -662,13 +666,17 @@ func main() {
 	} else {
 		slog.Info("Dispatch sign-in", "state", "off", "detail", "BROKER_DISPATCH_SIGNIN is off: every step of a Dispatch sign-in, its device request, approval, refresh and trade, is refused DISPATCH_SIGNIN_OFF")
 	}
-	mach := &machine.Service{
+	// A machine login's record is written through the requests package, the one writer of the
+	// credential-request tables (requests.RecordWriter); machine.New refuses a Service with no
+	// such writer.
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second,
 		PendingTTL: machineLoginPendingTTL, CredentialLifetime: credentialLifetime,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
-	}
+	}, requests.RecordWriter{})
+	fatal(err)
 	// The approval page signs a person in with the broker's own client and returns them to
 	// BROKER_PUBLIC_URL as resolved above. A broker that signs nobody in (BROKER_SIGNIN=off)
 	// builds none, so api.Register mounts no route of it and every one is a 404, and the

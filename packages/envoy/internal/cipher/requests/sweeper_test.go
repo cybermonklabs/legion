@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -74,14 +73,12 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 		t.Fatalf("insert a spent device code: %v", err)
 	}
 
-	machineLogins := &machine.Service{Store: m.Store}
-
 	var mu sync.Mutex
 	var woken []wakeCall
 	sweeper := &Sweeper{
-		Enrollments:   &enroll.Service{Store: m.Store},
+		Enrollments:   enrollments(t, m.Store),
 		Machine:       m,
-		MachineLogins: machineLogins,
+		MachineLogins: machineLogins(t, m),
 		OAuth:         oauthstore.New(m.Store.Pool),
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			mu.Lock()
@@ -155,7 +152,7 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 		}
 	}
 
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 	sweeper.Tick(ctx)
 
 	rowOf := func(hash [sha256.Size]byte) bool {
@@ -226,7 +223,7 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 	closed.Close()
 	down := &store.Store{Pool: closed}
 	capture := &logtest.Recorder{}
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: down}, Machine: &Machine{Store: down}, MachineLogins: &machine.Service{Store: down}, OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
+	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
 
 	var failed, recovered []string
 	for _, sw := range sweeps {
@@ -248,8 +245,8 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 		t.Fatalf("the first tick over a store that fails drove the failure lines of %d sweeps, want all %d", driven, sweepsOfATick)
 	}
 	tick("a second tick over the store that fails", nil)
-	sweeper.Enrollments, sweeper.Machine = &enroll.Service{Store: m.Store}, m
-	sweeper.MachineLogins, sweeper.OAuth = &machine.Service{Store: m.Store}, oauthstore.New(m.Store.Pool)
+	sweeper.Enrollments, sweeper.Machine = enrollments(t, m.Store), m
+	sweeper.MachineLogins, sweeper.OAuth = machineLogins(t, m), oauthstore.New(m.Store.Pool)
 	tick("the first tick once the store answers", recovered)
 	tick("a second tick over the store that answers", nil)
 }
@@ -288,7 +285,7 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	}
 
 	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool),
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			woken = append(woken, wakeCall{enrollmentID, requestID, state})
 		}}
@@ -373,7 +370,7 @@ func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			ctx := context.Background()
-			sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
+			sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 			replay := m.Replay
 			// Create calls Replay after it reads the enrollment and before it writes.
 			m.Replay = func(ctx context.Context, jti string, expires time.Time) (bool, error) {
@@ -458,9 +455,10 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	sweepDone := make(chan struct{})
 	var ended []enroll.LapsedEnrollment
 	var sweepErr error
+	sweep := enrollments(t, m.Store)
 	go func() {
 		defer close(sweepDone)
-		ended, sweepErr = (&enroll.Service{Store: m.Store}).EndLapsed(ctx)
+		ended, sweepErr = sweep.EndLapsed(ctx)
 	}()
 	sweepPID := storetest.AwaitLockWaiters(t, watch, holdGrant, 1)[0]
 

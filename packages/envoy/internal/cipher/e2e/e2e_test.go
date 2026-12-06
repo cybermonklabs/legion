@@ -168,7 +168,10 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	enr := &enroll.Service{Store: st, Lease: time.Hour}
+	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 
 	local := memory.New(o.secrets...)
@@ -218,10 +221,13 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "signing-key")
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 
 	api.Register(mux, api.Deps{

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 // revokeDispatchSignInsCommand is the subcommand that ends every Dispatch sign-in the broker has
@@ -35,7 +36,14 @@ func revokeDispatchSignIns(ctx context.Context, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer st.Close()
-	revoked, err := (&enroll.Service{Store: st}).RevokeDispatchSignIns(ctx)
+	// A revoked credential's end runs through the end of each enrollment it made, which cancels
+	// their pending requests through the requests package (requests.PendingEnder).
+	enrollments, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", revokeDispatchSignInsCommand, err)
+		return 1
+	}
+	revoked, err := enrollments.RevokeDispatchSignIns(ctx)
 	fmt.Fprintf(stdout, "%s: revoked %s\n", revokeDispatchSignInsCommand, counted(revoked, "Dispatch sign-in"))
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", revokeDispatchSignInsCommand, err)

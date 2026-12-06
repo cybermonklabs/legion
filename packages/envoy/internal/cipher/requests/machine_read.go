@@ -1965,7 +1965,7 @@ type PendingStates struct {
 // has no deadline to pass. Create writes one on every request it leaves pending (insertRequest),
 // and has since the first broker, so only a request decided at once has none, and such a request
 // has no record; the rule says what a row with none would mean rather than leave it to whichever
-// reader meets it. The sweep never expires such a row (store.RequestsPastDeadline) and no decision
+// reader meets it. The sweep never expires such a row (requestsPastDeadline) and no decision
 // refuses it as expired, so it stays pending. It is a constant over one alias, rather than a
 // function of the alias, so the constant statements below can be built from it.
 const requestBeforeDeadline = `(req.pending_expires_at is null or req.pending_expires_at > now())`
@@ -2147,7 +2147,7 @@ const pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // still, which no person holds as their own, so a restricted member it names has it on no list.
 // Whether an agent_secret record is still pending is read from its request
 // row: every writer moves the request out of 'pending' together with the record's terminal event
-// (store.EndPendingRequests, applyDecisionAttempt), but a request an ended enrollment cancelled
+// (endPendingRequests, applyDecisionAttempt), but a request an ended enrollment cancelled
 // before endEnrollment wrote that event carries none, so the request row is the truth. A machine
 // login has no request row and is pending while it carries no terminal decision event, matching
 // credential_request_decision's own partial index — see pendingForApproverQuery's own comment for

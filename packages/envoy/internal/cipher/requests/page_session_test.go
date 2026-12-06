@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -84,7 +83,7 @@ func BenchmarkPageDecisionsUnderThePersonLock(b *testing.B) {
 func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 	m, _, _, _ := newFixture(b)
 	ctx := context.Background()
-	revoker := &enroll.Service{Store: m.Store}
+	revoker := enrollments(b, m.Store)
 	login := func(k int) string { return fmt.Sprintf("person-%d@example.com", k%persons) }
 	var mu sync.Mutex
 	var latencies, revokes []time.Duration

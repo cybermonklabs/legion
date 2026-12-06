@@ -37,6 +37,16 @@
 // GiveBack (Machine.GiveBacks; a type with none leaves the value to lapse). That check runs in the
 // transaction that writes the grant.used row, under a share lock on the grant's row, just before
 // the row is written. release_retry_test.go holds the rule.
+//
+// Package requests is the one writer of credential_requests, credential_request_events and
+// credential_request_dismissals. machine and enroll, which this package imports and so cannot
+// import it, write through the interfaces they declare, each in its caller's transaction:
+// machine.RecordWriter creates, decides and expires a machine login's record (RecordWriter), and
+// enroll.PendingEnder ends the pending requests of an enrollment that ends (PendingEnder).
+// cmd/cipherd wires both, and machine.New and enroll.New refuse to build a service without its
+// writer. The only other writers are test support: store/storetest, which forges the records a
+// test of the chain check tampers with, and scripts/judge-check.sh. one_writer_test.go holds the
+// rule.
 package requests
 
 import (
@@ -763,7 +773,7 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // public URL changed, and its session now asks here: no person and no judge here can decide it,
 // and left pending it would hold every overlapping ask to ErrRequestPending until it expired, or
 // wait beside the request kept or the one decided at once until then. The broker cancels it in this
-// transaction, once the policy's evaluation has answered, through store.EndPendingRequests
+// transaction, once the policy's evaluation has answered, through endPendingRequests
 // (brokerMovedEnd, BrokerMovedDetail). For a request that needs a decision the rule then applies
 // to the oldest request it kept: Create coalesces onto it when the names and the lifetime join,
 // otherwise refuses with ErrRequestPending naming it, and with none kept writes the new request
@@ -800,8 +810,8 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // first's row and holds none the first waits on.
 // Two sweeps fall outside that order: each takes no enrollment lock and ends many pending
 // requests in one statement, in whatever order that statement reaches them. One is the sweep's
-// expiry (expirePending, store.RequestsPastDeadline). The other is the sweep's denyUndecidable
-// (store.RequestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: it ends
+// expiry (expirePending, requestsPastDeadline). The other is the sweep's denyUndecidable
+// (requestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: it ends
 // the pending requests that verify for that broker, the very requests this broker ends as signed
 // for another broker. An end here takes the rows one at a time in (created_at, id) order
 // (endSignedForAnotherBroker), so when such a sweep ends two stale requests of one session while
@@ -1178,10 +1188,10 @@ const BrokerMovedDetail = "the broker moved: the request was signed for another 
 // brokerMovedEnd is how Create ends such a request: cancelled by the broker, which records itself
 // as having decided it, as Cancel and an enrollment's end record their own actor, with
 // BrokerMovedDetail as its detail and, in its audit row, under "reason", the key an enrollment's
-// end gives an ended request's (enroll.endEnrollment). One value is handed to
-// store.EndPendingRequests and to endedRequestLogEvent alike, so the row and its grant-log line
+// end gives an ended request's (PendingEnder). One value is handed to
+// endPendingRequests and to endedRequestLogEvent alike, so the row and its grant-log line
 // cannot drift; nothing writes it.
-var brokerMovedEnd = store.RequestEnd{
+var brokerMovedEnd = requestEnd{
 	State: "cancelled", Actor: "broker", DecidedBy: new("broker"), Detail: BrokerMovedDetail,
 	AuditDetail: map[string]any{"reason": BrokerMovedDetail},
 }
@@ -1199,13 +1209,13 @@ var brokerMovedEnd = store.RequestEnd{
 // it between the read and the end: that decision holds the row's lock, the end waits on it, and
 // once the decision commits the request is no longer pending, so the end leaves the decision as
 // it is, and that request is neither kept nor ended.
-func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) (pendingRequestRow, []store.EndedRequest, error) {
+func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) (pendingRequestRow, []endedRequest, error) {
 	pending, err := pendingRequests(ctx, tx, enrollmentID, sorted)
 	if err != nil {
 		return pendingRequestRow{}, nil, err
 	}
 	var kept pendingRequestRow
-	var ended []store.EndedRequest
+	var ended []endedRequest
 	for _, p := range pending {
 		if !m.signedForAnotherBroker(p) {
 			if kept.ID == "" {
@@ -1213,7 +1223,7 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enro
 			}
 			continue
 		}
-		rows, err := store.EndPendingRequests(ctx, tx, store.RequestByID, p.ID, brokerMovedEnd)
+		rows, err := endPendingRequests(ctx, tx, requestByID, p.ID, brokerMovedEnd)
 		if err != nil {
 			return pendingRequestRow{}, nil, err
 		}
@@ -1292,7 +1302,7 @@ func (m *Machine) endBesideReusedGrant(ctx context.Context, enrollmentID string,
 // live grant answered, the reused grant's request (endBesideReusedGrant). Each caller calls it
 // straight after the commit, before anything that can fail, so an end that committed is logged
 // and one that did not never is.
-func (m *Machine) logBrokerMoved(ended []store.EndedRequest, newRequest, enrollmentID string) {
+func (m *Machine) logBrokerMoved(ended []endedRequest, newRequest, enrollmentID string) {
 	for _, r := range ended {
 		store.LogGrantEvent(m.logger(), endedRequestLogEvent(brokerMovedEnd, r.EnrollmentID, r.ID))
 		m.logger().Info(RequestEndedBrokerMovedMessage, "request", r.ID, "record_id", deref(r.RecordID), "new_request", newRequest, "enrollment", enrollmentID)
@@ -1710,7 +1720,7 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 
 // Cancel ends a still-pending request the requesting session no longer wants, writing the
 // transition, its audit row, and — when the request has a credential-request record — the
-// record's cancelled event, all in one transaction (store.EndPendingRequests).
+// record's cancelled event, all in one transaction (endPendingRequests).
 // The owner check compares the caller's owner with the owner of the enrollment the request hangs
 // off now (Machine.owner, as OwnerAndState reads it), which an adoption rewrites: any enrollment
 // of the same person, Legion claim or machine cancels it, and an enrollment that records no owner
@@ -1720,7 +1730,7 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // After the setting drops the account, or maps it to another person, the pod cancels its own
 // requests alone, and its person cancels none of the pod's requests.
 //
-// The audit row EndPendingRequests writes names the enrollment the request hangs off, and the
+// The audit row endPendingRequests writes names the enrollment the request hangs off, and the
 // grant-log line names it too, since the line carries the ids its row names; the actor on both is
 // the caller's session. The request's detail says which of the two cancelled it: its own session,
 // or another session of its owner.
@@ -1760,8 +1770,8 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 	if requestEnrollment != enrollmentID {
 		detail = "cancelled by another session of the owner that made it"
 	}
-	end := store.RequestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail}
-	if _, err := store.EndPendingRequests(ctx, tx, store.RequestByID, id, end); err != nil {
+	end := requestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail}
+	if _, err := endPendingRequests(ctx, tx, requestByID, id, end); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1958,8 +1968,8 @@ func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error)
 // expirePending is ExpirePending's shared implementation: it returns the rows it moved to
 // 'expired' so Sweeper (this package's own Tick) can wake each one's owner once the transaction
 // has actually committed.
-func (m *Machine) expirePending(ctx context.Context, now time.Time) ([]store.EndedRequest, error) {
-	return m.endPending(ctx, store.RequestsPastDeadline, now, store.RequestEnd{
+func (m *Machine) expirePending(ctx context.Context, now time.Time) ([]endedRequest, error) {
+	return m.endPending(ctx, requestsPastDeadline, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -1992,7 +2002,7 @@ const SignInOffActor = "broker:signin-off"
 // it expires. It returns the requests it denied, so the sweep wakes each one's session once the
 // transaction has committed, and nothing on a broker with sign-in on. A grant made before stays
 // as it was: off decides nothing new, it takes nothing back.
-func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]store.EndedRequest, error) {
+func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]endedRequest, error) {
 	if !m.SignInOff {
 		return nil, nil
 	}
@@ -2015,7 +2025,7 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]store.E
 		return nil, nil
 	}
 	actor := SignInOffActor
-	return m.endPending(ctx, store.RequestsByIDs, undecidable, store.RequestEnd{
+	return m.endPending(ctx, requestsByIDs, undecidable, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
 	})
 }
@@ -2030,13 +2040,13 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 // committed, since one audit row was written per request. It answers the requests it ended, so
 // the sweep wakes each one's owner after the commit too. expirePending and denyUndecidable are
 // its callers.
-func (m *Machine) endPending(ctx context.Context, scope store.PendingScope, arg any, end store.RequestEnd) ([]store.EndedRequest, error) {
+func (m *Machine) endPending(ctx context.Context, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	ended, err := store.EndPendingRequests(ctx, tx, scope, arg, end)
+	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
 		return nil, err
 	}
@@ -3412,15 +3422,15 @@ func (m *Machine) logGrantRow(kind, actor string, enr enrollmentRow, requestID, 
 	store.LogGrantEvent(m.logger(), ev)
 }
 
-// endedRequestLogEvent is one request store.EndPendingRequests has just ended, as its grant-log
+// endedRequestLogEvent is one request endPendingRequests has just ended, as its grant-log
 // line: the transition that statement wrote, who it recorded as deciding it (nobody, for an
 // expiry the broker made) and the detail it gave the request, which is also what the route reads
-// back off the request row. It takes the very store.RequestEnd its caller handed that statement,
+// back off the request row. It takes the very requestEnd its caller handed that statement,
 // so the line and the row it stands for cannot drift. Its Raw is the audit row's detail as the
 // statement wrote it: end.AuditDetail, and {}, the column's default, when that is nil, never null.
 // Cancel, expirePending, denyUndecidable and Create's end of a request signed for another broker
 // address (brokerMovedEnd, whose detail names its reason) all end requests through it.
-func endedRequestLogEvent(end store.RequestEnd, enrollmentID, requestID string) store.GrantLogEvent {
+func endedRequestLogEvent(end requestEnd, enrollmentID, requestID string) store.GrantLogEvent {
 	ev := grantLogEvent("request."+end.State, end.Actor, enrollmentRow{ID: enrollmentID})
 	ev.RequestID, ev.State, ev.DecidedBy, ev.Detail = requestID, end.State, deref(end.DecidedBy), end.Detail
 	detail := auditDetail(end.AuditDetail)
