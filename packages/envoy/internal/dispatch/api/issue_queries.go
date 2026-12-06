@@ -150,6 +150,14 @@ func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances, atCut bool) string {
+	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, atCut, issueListOrder, "")
+}
+
+// orderedIssueListingQuery keeps the status listing's text intact. A present rank page reads
+// the ordered index before resolving any issue; its count is a separate read in this statement,
+// under the same snapshot, rather than a materialized set that the page would have to sort.
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances, atCut bool, order, pageFilters string) string {
+	indexedPage := pageFilters != ""
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -166,15 +174,27 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	if !readAdvances {
 		advancesColumns = issueAdvancesColumnsUnread
 	}
-	// rowColumns are the columns `filtered` takes of each matched issue: every one the select and
-	// the walk read for the unpaged text, which both read their rows from `filtered`, and the
-	// page's order alone for the paged one, which reads the page's issues by their keys.
+	// The unpaged text resolves every filtered row. A page resolves only its listed keys.
 	rowColumns, rows, from, seed := issueListRowColumns, "filtered", "filtered i", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns)
 	if paged {
 		rowColumns, rows = `i.key, i.status, i.rank, i.created_at`, "listed"
 		from, seed = "listed join issues i on i.key = listed.key", "subjects s join issues i on i.key = s.key"
-		pageTerms = fmt.Sprintf(`, page as (
+		if indexedPage {
+			pageTerms = fmt.Sprintf(`page as materialized (
+		select i.key from issues i%s
+		%s
+		order by %s
+		limit $%d offset $%d
+	), listed as (
+		select p.key, true as in_page from page p
+		union all
+		select (select i.key from issues i%s %s limit 1), false
+		where not exists (select 1 from page)
+	)`, pinnedJoin, pageFilters, order, parameter, parameter+1, pinnedJoin, filters)
+			columns = "(select count(*) from issues i" + pinnedJoin + "\n\t\t" + filters + ") as total, listed.in_page,\n\t       " + columns
+		} else {
+			pageTerms = fmt.Sprintf(`, page as (
 		select i.key from filtered i
 		order by %s
 		limit $%d offset $%d
@@ -182,20 +202,25 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, parameter, parameter+1)
-		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
+	)`, order, parameter, parameter+1)
+			columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
+		}
 	}
 	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	if readAdvances {
 		terms = issueAdvancesTermsOn(chain, live) + `, ` + terms
 	}
-	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
+	filteredTerms := pageTerms
+	if !indexedPage {
+		filteredTerms = filtered(filters, rowColumns, pinnedJoin) + pageTerms
+	}
+	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + refs.IssueChainTerm(chain, seed) + `, ` + terms + `
 	select ` + columns + `
 	from ` + from + `
 	` + issueSummaryJoins(readAdvances) + `
-	order by ` + issueListOrder + `
+	order by ` + order + `
 `
 }
 
@@ -328,6 +353,95 @@ const (
 // rank, the creation time, then the key. The paged text orders the filtered keys by it and the
 // statement orders its answer by it again, since a join keeps no order of its own.
 var issueListOrder = issueStatusCase + `, i.rank asc, i.created_at asc, i.key asc`
+
+const (
+	issueRankOrder     = `i.rank asc, i.created_at asc, i.key asc`
+	issueRankOrderDesc = `i.rank desc, i.created_at desc, i.key desc`
+)
+
+// Ordered texts are built once, as the default texts are. A project-free rank read has no
+// project predicate or argument; one project binds a scalar equality, including on v2, so a
+// generic plan can seek issues_project_rank_order. Several projects retain v2's array filter.
+var (
+	rankIssueLists = [2]issueOrderedListingTexts{
+		newIssueOrderedListingTexts(false, "true", issueRankOrder, true),
+		newIssueOrderedListingTexts(false, "i.project_key = $1", issueRankOrder, true),
+	}
+	rankIssueListsV2 = func() [2][3]issueOrderedListingTexts {
+		var texts [2][3]issueOrderedListingTexts
+		for direction, order := range []string{issueRankOrder, issueRankOrderDesc} {
+			for scope, project := range []string{"true", "i.project_key = $1", "i.project_key = any($1::text[])"} {
+				texts[direction][scope] = newIssueOrderedListingTexts(true, project, order, true)
+			}
+		}
+		return texts
+	}()
+	reverseStatusIssueListsV2 = newIssueOrderedListingTexts(true, issueListProjectFilterV2, issueStatusCase+" desc, "+issueRankOrderDesc, false)
+)
+
+type issueOrderedListingTexts struct {
+	unpaged, pinned, paged, pinnedPaged, atCut, pagedAtCut string
+}
+
+func newIssueOrderedListingTexts(v2 bool, project, order string, indexed bool) issueOrderedListingTexts {
+	filters, projectArm, parameters := issueListFilters, issueListProjectFilter, issueListFiltersParameters
+	if v2 {
+		filters, projectArm, parameters = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters
+	}
+	filters = strings.Replace(filters, projectArm, project, 1)
+	priorityTerms := issuePriorityFilterTermsOver(project)
+	// Removing the project argument leaves $2 as the first placeholder in the shared filters
+	// and joins. Renumber the finished text once so PostgreSQL has no untyped, unused $1.
+	var withoutProject *strings.Replacer
+	if project == "true" {
+		pairs := make([]string, 0, 2*(parameters+2))
+		for parameter := parameters + 3; parameter > 1; parameter-- {
+			pairs = append(pairs, fmt.Sprintf("$%d", parameter), fmt.Sprintf("$%d", parameter-1))
+		}
+		withoutProject = strings.NewReplacer(pairs...)
+	}
+	build := func(pinned, paged, atCut bool) string {
+		pageFilters := ""
+		if indexed && paged && !atCut {
+			// Keep the strict project equality visible to the index scan. The other filters
+			// are tested per candidate behind OFFSET 0: without that boundary, a generic
+			// plan multiplies their unknown selectivities down to one row and sorts the
+			// whole table instead of reading the ordered index into the page limit.
+			pageFilters = "where " + project + " and exists (select 1 " +
+				strings.Replace(filters, "where "+project, "where true", 1) + " offset 0)"
+		}
+		text := orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, atCut, order, pageFilters)
+		if withoutProject != nil {
+			text = withoutProject.Replace(text)
+		}
+		return text
+	}
+	texts := issueOrderedListingTexts{
+		unpaged: build(false, false, false), pinned: build(true, false, false),
+		paged: build(false, true, false), pinnedPaged: build(true, true, false),
+	}
+	if !v2 {
+		texts.atCut, texts.pagedAtCut = build(false, false, true), build(false, true, true)
+	}
+	return texts
+}
+
+func (texts issueOrderedListingTexts) query(pinned, paged, atCut bool) string {
+	switch {
+	case atCut && paged:
+		return texts.pagedAtCut
+	case atCut:
+		return texts.atCut
+	case pinned && paged:
+		return texts.pinnedPaged
+	case pinned:
+		return texts.pinned
+	case paged:
+		return texts.paged
+	default:
+		return texts.unpaged
+	}
+}
 
 // issueClaimColumns is the claim half of an issue select, named once like
 // issueComponentsColumns so every read scans the two columns in one order.
@@ -948,6 +1062,14 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	order := "status"
+	if query.Has("order") {
+		order = query.Get("order")
+		if order != "status" && order != "rank" {
+			writeError(w, r, apicode.InvalidQuery, "order must be status or rank")
+			return
+		}
+	}
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
@@ -1059,6 +1181,17 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		listQuery = listPinnedIssuesQuery
 	case inSQL:
 		listQuery = listIssuesPageQuery
+	}
+	if order == "rank" {
+		scope := 1
+		if project == "" {
+			scope = 0
+			arguments = arguments[1:]
+		}
+		listQuery = rankIssueLists[scope].query(pinned, inSQL, atCut)
+	}
+	if page != nil {
+		page.order = order
 	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)

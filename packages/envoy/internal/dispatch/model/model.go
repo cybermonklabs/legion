@@ -1131,6 +1131,7 @@ type IssueSummaryPage struct {
 	Total  int            `json:"total"`
 	Limit  int            `json:"limit"`
 	Offset int            `json:"offset"`
+	Order  string         `json:"order,omitempty" enum:"status,rank"`
 }
 
 // SearchOwner identifies the issue or standalone project document that owns a search result.

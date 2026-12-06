@@ -36,6 +36,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	t.Run("d", testCrossRankProjectOrders)
 	t.Run("e", testCrossRankTitleAndRankEvent)
 	t.Run("g", testCrossRankOneNeighbour)
+	t.Run("f", testCrossRankOrderedPagePlan)
 	t.Run("h", testCrossRankRestarts)
 	t.Run("i", testCrossRankWaitsForCreate)
 	t.Run("k", testCrossRankCollidingProjectKeys)
@@ -136,8 +137,31 @@ func TestRankAcrossProjects(t *testing.T) {
 		}
 		isOpen := func(row model.IssueSummary) bool { return row.Status != "done" }
 		advances := func(row model.IssueSummary) bool { return len(row.Advances) > 0 }
+		byKey := make(map[string]model.IssueSummary, len(all))
+		for _, row := range all {
+			byKey[row.Key] = row
+		}
+		statesAdvance := func(row model.IssueSummary) bool {
+			return slices.ContainsFunc(row.Advances, func(advance model.IssueAdvance) bool {
+				return advance.ID == priority && !advance.Inherited
+			})
+		}
 		ownsAdvance := func(row model.IssueSummary) bool {
-			return slices.ContainsFunc(row.Advances, func(advance model.IssueAdvance) bool { return !advance.Inherited })
+			if !statesAdvance(row) {
+				return false
+			}
+			// A direct tuple can restate an ancestor's priority without originating it.
+			for row.Parent != nil {
+				parent, present := byKey[*row.Parent]
+				if !present {
+					t.Fatalf("fixture parent %s is missing", *row.Parent)
+				}
+				if statesAdvance(parent) {
+					return false
+				}
+				row = parent
+			}
+			return true
 		}
 		stamp := watermark.Format(time.RFC3339)
 		filterRows := map[string][]rankListFilterRow{
@@ -306,6 +330,233 @@ func TestRankAcrossProjects(t *testing.T) {
 		checkRankListPage(t, handler, "v1", url.Values{"order": {"rank"}, "limit": {"250"}}, present, 250, 0, "rank")
 		checkRankListPage(t, handler, "v1", url.Values{"order": {"rank"}, "limit": {"250"}, "as_of": {cut.String()}}, ranked, 250, 0, "rank")
 	})
+}
+
+// The page statement must read its ordered index before the limit, on both kinds of prepared
+// plan. Capture the statement and arguments from real HTTP reads rather than copying its SQL.
+func testCrossRankOrderedPagePlan(t *testing.T) {
+	trace := &storetest.StatementTrace{}
+	r := newCrossRankRig(t, trace)
+	started := time.Now()
+	defer func() {
+		elapsed := time.Since(started).Seconds()
+		t.Logf("rank page seed + reads: %.6f seconds", elapsed)
+		if elapsed > 60 {
+			t.Logf("ALERT: rank page seed + reads exceeded 60 seconds: %.6f", elapsed)
+		}
+	}()
+	for project := 1; project <= 24; project++ {
+		createTestProject(t, r.h, fmt.Sprintf("RANK%02d", project))
+	}
+	// Search vectors and embedding queues are not read by this listing. Skip their row
+	// triggers only while bulk-loading this test's own database; indexes and foreign keys stay enabled.
+	tx, err := r.db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `alter table issues disable trigger user`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `
+		insert into issues (key, project_key, number, title, created_by, rank, status, created_at, updated_at, closed_at)
+		select project || '-' || number, project, number, 'Rank page fixture',
+		       '{"kind":"user","id":"alice"}', 'U' || lpad(number::text, 6, '0'), status,
+		       created, created, case when status = 'done' then created + interval '1 hour' end
+		from (
+			select 'RANK' || lpad(((n - 1) % 24 + 1)::text, 2, '0') as project,
+			       (n - 1) / 24 + 1 as number,
+			       (array['triage','backlog','todo','in_progress','done'])[(n + (n - 1) / 24) % 5 + 1] as status,
+			       timestamptz '2026-01-01 00:00:00+00' + ((n - 1) / 48) * interval '1 second'
+			           + (n % 3) * interval '1 microsecond' as created
+			from generate_series(1, 221230) n
+		) fixture`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `alter table issues enable trigger user`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, r.db, "vacuum and analyze rank page fixture", `vacuum analyze issues`)
+	t.Logf("rank page seed: %.6f seconds", time.Since(started).Seconds())
+	var count, projects int
+	if err := r.db.Pool.QueryRow(t.Context(), `select count(*), count(distinct project_key) from issues`).Scan(&count, &projects); err != nil {
+		t.Fatal(err)
+	}
+	if count != 221230 || projects != 24 {
+		t.Fatalf("seed holds %d issues in %d projects, want 221230 in 24", count, projects)
+	}
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		r.h.ServeHTTP(w, request.WithContext(storetest.MarkStatements(request.Context(), request.URL.RequestURI())))
+	}))
+	defer httpServer.Close()
+	for _, version := range []string{"v1", "v2"} {
+		for _, project := range []string{"", "RANK13"} {
+			name := version + "/all"
+			index, where, orderKey := "issues_rank_order", "", "order"
+			var arguments []any
+			if project != "" {
+				name, index, where = version+"/project", "issues_project_rank_order", "where project_key = $1"
+				arguments = []any{project}
+			}
+			if version == "v2" {
+				orderKey = "sort"
+			}
+			t.Run(name, func(t *testing.T) {
+				var expected []string
+				rows, err := r.db.Pool.Query(t.Context(), `select key from issues `+where+`
+					order by rank asc, created_at asc, key asc limit 250`, arguments...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for rows.Next() {
+					var key string
+					if err := rows.Scan(&key); err != nil {
+						t.Fatal(err)
+					}
+					expected = append(expected, key)
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				query := url.Values{orderKey: {"rank"}, "limit": {"250"}, "offset": {"0"}}
+				if project != "" {
+					query.Set("project", project)
+				}
+				target := "/api/" + version + "/issues?" + query.Encode()
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpServer.URL+target, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("X-Dispatch-User", "alice")
+				response, err := httpServer.Client().Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				if response.StatusCode != http.StatusOK {
+					t.Fatalf("GET %s: %s", target, response.Status)
+				}
+				var got []model.IssueSummary
+				total := 0
+				if version == "v1" {
+					var answer model.IssueSummaryPage
+					if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+						t.Fatal(err)
+					}
+					got, total = answer.Issues, answer.Total
+					if answer.Order != "rank" {
+						t.Errorf("page order = %q, want rank", answer.Order)
+					}
+				} else {
+					var answer page[model.IssueSummary]
+					if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+						t.Fatal(err)
+					}
+					got, total = answer.Items, answer.Total
+				}
+				wantTotal := 221230
+				if project != "" {
+					wantTotal = 9218
+				}
+				if len(got) != 250 || !slices.Equal(summaryKeys(got), expected) || total != wantTotal {
+					t.Fatalf("GET %s: %d rows, total %d, keys %v; want ordered index's keys %v, total %d",
+						target, len(got), total, summaryKeys(got), expected, wantTotal)
+				}
+				var listing *storetest.TracedStatement
+				for _, sent := range trace.Statements(target) {
+					if strings.Contains(sent.SQL, "as total, listed.in_page") {
+						if listing != nil {
+							t.Fatal("HTTP read sent more than one page statement")
+						}
+						statement := sent
+						listing = &statement
+					}
+				}
+				if listing == nil {
+					t.Fatal("HTTP read sent no page statement")
+				}
+				for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+					t.Run(mode, func(t *testing.T) {
+						plan, raw := explainCrossRankPage(t, r.db, *listing, mode)
+						var page *analyzedNode
+						for _, node := range plan.everyNode() {
+							if node.SubplanName == "CTE page" {
+								copy := node
+								page = &copy
+							}
+							if node.NodeType == "Sort" || node.NodeType == "Incremental Sort" {
+								if node.Rows > 250 {
+									t.Errorf("%s produces %.0f rows, want at most 250\n%s", node.name(), node.Rows, raw)
+								}
+								for _, input := range node.Plans {
+									if input.Rows > 250 {
+										t.Errorf("%s consumes %.0f rows from %s, want at most 250\n%s", node.name(), input.Rows, input.name(), raw)
+									}
+								}
+							}
+						}
+						if page == nil || page.NodeType != "Limit" || page.Rows != 250 || !crossRankPageReadsIndex(*page, index) {
+							t.Errorf("page limit does not read %s in order\n%s", index, raw)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func explainCrossRankPage(t *testing.T, database *store.Store, listing storetest.TracedStatement, mode string) (analyzedNode, string) {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), "set local plan_cache_mode = "+mode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), "prepare rank_page as "+listing.SQL); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := tx.Exec(t.Context(), "deallocate rank_page"); err != nil {
+			t.Error(err)
+		}
+	}()
+	var raw []byte
+	if err := tx.QueryRow(t.Context(), "explain (analyze, format json) execute rank_page"+speedLiterals(t, listing.Args)).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plans []struct {
+		Plan analyzedNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode rank page plan: %v (%s)", err, raw)
+	}
+	return plans[0].Plan, string(raw)
+}
+
+// Only these unary nodes preserve the index order on the path into the page limit. Finding
+// the right index somewhere else (for the count, for example) does not satisfy this assertion.
+func crossRankPageReadsIndex(node analyzedNode, index string) bool {
+	switch node.NodeType {
+	case "Index Scan", "Index Only Scan":
+		return node.RelationName == "issues" && node.IndexName == index && node.ScanDirection == "Forward" && node.Loops > 0
+	case "Limit", "Result":
+		var inputs []analyzedNode
+		for _, child := range node.Plans {
+			if child.Relationship != "InitPlan" && child.Relationship != "SubPlan" {
+				inputs = append(inputs, child)
+			}
+		}
+		return len(inputs) == 1 && crossRankPageReadsIndex(inputs[0], index)
+	default:
+		return false
+	}
 }
 
 type rankListFilterRow struct {
