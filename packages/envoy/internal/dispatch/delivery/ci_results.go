@@ -89,7 +89,8 @@ type CIResults struct {
 	github  *githubapp.Client
 	renames refs.Renames
 	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
-	// clock.Real, which NewCIResults gives it, or the clock an option sets (WithPageClock).
+	// clock.Real, which NewCIResults gives it, the clock an option sets (WithPageClock), or the
+	// intake's clock, which newIntake sets.
 	clock pageClock
 	reads specresults.Reads
 	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative

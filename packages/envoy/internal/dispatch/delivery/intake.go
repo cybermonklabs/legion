@@ -75,7 +75,8 @@ type Intake struct {
 	attributor *Attributor
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool, its App client and
-	// the attributor's rename pairs.
+	// the attributor's rename pairs, and its page reads wait between their tries on the intake's
+	// clock (the tuning's), as every reader below an intake does.
 	ciResults *CIResults
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
@@ -88,6 +89,7 @@ type Intake struct {
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
+	in.ciResults.clock = tuning.clock
 	// The key reads the window's repositories when each message arrives: StartIntakes sets them
 	// once the intake is built, before any message can arrive.
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
