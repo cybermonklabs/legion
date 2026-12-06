@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Apply legion-envoy-v35.108.0 before this release, so its sequence migration 20261202010918 is already applied when the census judges the bounded math type migration.
-  Read and edit stored inline and block math nodes at block schema version 15, preserving LaTeX source.
-  Creation remains staged until schema 16; ordinary Markdown keeps the previous grammar and drawing.
+  Read and edit stored inline and block math nodes at block schema version 16, preserving LaTeX source.
+  Creation remains staged until schema 17; ordinary Markdown keeps the previous grammar and drawing.
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
   A rebuild from a version a newer renderer wrote keeps its formulas, and a rebuild from any other version reads its dollars as text.

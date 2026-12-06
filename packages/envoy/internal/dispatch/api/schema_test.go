@@ -35,49 +35,53 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 		names[index] = typ.Name
 	}
 	want := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role"}
-	if schema.Version != 15 || !slices.Equal(names, want) {
-		t.Fatalf("schema = version %d, types %v; want version 15 and %v", schema.Version, names, want)
+	if schema.Version != 16 || !slices.Equal(names, want) {
+		t.Fatalf("schema = version %d, types %v; want version 16 and %v", schema.Version, names, want)
 	}
 	for _, name := range []string{"math_inline", "math_block"} {
 		at := slices.IndexFunc(schema.Nodes, func(node pmdoc.BlockSchemaElement) bool { return node.Name == name })
-		if at < 0 || schema.Nodes[at].Since != 15 || schema.Nodes[at].CreatableSince != 16 {
-			t.Fatalf("schema must read %s from 15 and create it from 16: %+v", name, schema.Nodes)
+		if at < 0 || schema.Nodes[at].Since != 16 || schema.Nodes[at].CreatableSince != 17 {
+			t.Fatalf("schema must read %s from 16 and create it from 17: %+v", name, schema.Nodes)
 		}
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// check's ci_repo is read from version 14 and created from version 16: this build reads a check
-	// that names its repository and refuses a write that adds one to a document that holds none.
-	if ciRepo, declared := schema.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 16 {
-		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 16", ciRepo, declared)
+	// check's ci_repo is read from version 14 and created from version 17: this build, at version
+	// 16, writes no ci_repo, so it reads a check that names its repository and refuses a write that
+	// adds one to a document that holds none, as a build of version 14 or 15 does.
+	if ciRepo, declared := schema.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 17 {
+		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 17", ciRepo, declared)
 	}
 	if parents := schema.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
 	}
 	// decision and reading, every attribute of decision and ask's shaped are read from version 12
-	// and created from version 16: this build reads a store the slice that gives them nodes wrote,
-	// and refuses to create them before it.
+	// and created from version 15: a build of version 12, 13 or 14 reads a store this build wrote and
+	// refuses to create them (readers_first_test.go), and a build of version 15, the slice that
+	// gives them nodes, or later, this build among them, creates them.
 	for _, typ := range schema.Types[5:7] {
-		if typ.Since != 12 || typ.CreatableSince != 16 {
-			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 16", typ.Name, typ.Since, typ.CreatableSince)
+		if typ.Since != 12 || typ.CreatableSince != 15 {
+			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 15", typ.Name, typ.Since, typ.CreatableSince)
 		}
 	}
 	for _, attribute := range schema.Types[5].Attributes {
-		if attribute.Since != 12 || attribute.CreatableSince != 16 {
-			t.Fatalf("decision attribute %s = %+v, want it read from version 12 and created from version 16", attribute.Name, attribute.BlockAttributeSchema)
+		if attribute.Since != 12 || attribute.CreatableSince != 15 {
+			t.Fatalf("decision attribute %s = %+v, want it read from version 12 and created from version 15", attribute.Name, attribute.BlockAttributeSchema)
 		}
 	}
-	if shaped, declared := schema.Types[1].Attributes.Lookup("shaped"); !declared || shaped.Since != 12 || shaped.CreatableSince != 16 {
-		t.Fatalf("ask attribute shaped = %+v (declared %v), want it read from version 12 and created from version 16", shaped, declared)
+	if shaped, declared := schema.Types[1].Attributes.Lookup("shaped"); !declared || shaped.Since != 12 || shaped.CreatableSince != 15 {
+		t.Fatalf("ask attribute shaped = %+v (declared %v), want it read from version 12 and created from version 15", shaped, declared)
 	}
 	if steps, declared := schema.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role is read from version 13 and created from version 16.
+	// plan_role is read from version 13 and created from version 17: this build, at version 16,
+	// writes no plan_role, so it reads the block and refuses to create it, as a build of version 13,
+	// 14 or 15 does.
 	role := schema.Types[7]
-	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 16 {
-		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 16", role.Content, role.Since, role.CreatableSince)
+	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 17 {
+		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 17", role.Content, role.Since, role.CreatableSince)
 	}
 	for _, name := range []string{"type", "model"} {
 		if attribute, declared := role.Attributes.Lookup(name); !declared || attribute.Kind != pmdoc.BlockAttributeString {

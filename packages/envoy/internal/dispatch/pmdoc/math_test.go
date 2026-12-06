@@ -70,7 +70,7 @@ func TestMathSharedFixtures(t *testing.T) {
 }
 
 func TestMathNodesAreReadAtNAndCreatedAtNPlusOne(t *testing.T) {
-	const n = 15
+	const n = 16
 	for _, row := range []struct{ name, markdown string }{
 		{"math_inline", "Before $e^{i\\pi}+\\{a_b*c\\}$ after. Literal \\$z\\$.\n"},
 		{"math_block", "$$\n\\sum_{i=1}^{n} a_i\n$$\n"},
@@ -236,7 +236,7 @@ func TestMathSourceSurvivesAdjacentEditsAndStorage(t *testing.T) {
 }
 
 func TestMathMixedStoredNodesSurviveReadBackAndEdits(t *testing.T) {
-	const n = 15
+	const n = 16
 	restore, err := UseManifestForTest(manifestAsOf(t, n))
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +321,7 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			restoreNext, err := UseManifestForTest(manifestAsOf(t, 16))
+			restoreNext, err := UseManifestForTest(manifestAsOf(t, 17))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -338,7 +338,7 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 				t.Fatal(err)
 			}
 			restoreNext()
-			restoreN, err := UseManifestForTest(manifestAsOf(t, 15))
+			restoreN, err := UseManifestForTest(manifestAsOf(t, 16))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -761,7 +761,7 @@ func TestMathEmptyInlineCanonicalizesStorage(t *testing.T) {
 	if err != nil || !back.Equal(got) {
 		t.Fatalf("erased browser formula does not read back: %v", err)
 	}
-	older, err := UseManifestForTest(manifestAsOf(t, 14))
+	older, err := UseManifestForTest(manifestAsOf(t, 15))
 	if err != nil {
 		t.Fatal(err)
 	}

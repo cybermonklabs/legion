@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -9,8 +9,8 @@
     { "name": "ordered_list" },
     { "name": "list_item" },
     { "name": "code_block" },
-    { "name": "math_inline", "since": 15, "creatable_since": 16 },
-    { "name": "math_block", "since": 15, "creatable_since": 16 },
+    { "name": "math_inline", "since": 16, "creatable_since": 17 },
+    { "name": "math_block", "since": 16, "creatable_since": 17 },
     { "name": "hr" },
     { "name": "hardbreak" },
     { "name": "image" },
@@ -107,7 +107,7 @@
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         }
       }
     },
@@ -201,7 +201,7 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 16
+          "creatable_since": 17
         }
       },
       "since": 3,
@@ -216,53 +216,53 @@
           "kind": "enum",
           "choices": ["low", "medium", "high"],
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "uncertainty_reason": {
           "kind": "string",
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "from_ask": {
           "kind": "ask",
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "replaced": {
           "kind": "bool",
           "default": false,
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "decided_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "kept_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         },
         "kept_text_sum": {
           "kind": "string",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 16
+          "creatable_since": 15
         }
       },
       "since": 12,
-      "creatable_since": 16
+      "creatable_since": 15
     },
     {
       "name": "reading",
@@ -271,7 +271,7 @@
       "attributes": {},
       "parents": ["decision", "ask"],
       "since": 12,
-      "creatable_since": 16
+      "creatable_since": 15
     },
     {
       "name": "plan_role",
@@ -288,7 +288,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 16
+      "creatable_since": 17
     }
   ]
 }

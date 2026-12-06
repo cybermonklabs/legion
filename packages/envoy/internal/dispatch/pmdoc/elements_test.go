@@ -79,7 +79,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, true, budget)
+				_, err := parseForWrite(markdown, nil, true, "", budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -403,7 +403,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 					// Existing math opts in for one read. Do not change the process-wide
 					// staged setting while this parallel test measures the actual budget.
 					budget := NewWriteBudget()
-					tree, err = parseMarkdownReadingMath(markdown, fromStart, true, budget, nil, true, false)
+					tree, err = parseMarkdownReadingMath(markdown, fromStart, true, "", budget, nil, true, false)
 					weight = budget.elements.made
 				} else {
 					size := MeasureDocument(markdown)

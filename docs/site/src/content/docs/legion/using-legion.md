@@ -91,23 +91,20 @@ mention made then gets no reply, so ask again once it runs.
 
 Shortly after admission the architect claims the issue (the issue shows **Claimed by** Legion's
 session), then grows your spec into a design: how the work splits, how each outcome is proven, and
-the decisions it needs from you. Each open question is a **decision block** in the spec, with
+the decisions it needs from you. Each open question is an **ask block** in the spec, with
 options and a recommendation, and it reaches your Inbox.
 
-1. Answer each decision block. The architect reads every answer and revises the spec.
+1. Answer each ask block. The architect reads every answer and revises the spec.
 2. When nothing is open, the architect asks you to approve the spec, with a short summary of what
    the work will do that you have not already agreed to. Approve it from the approval question in
    your Inbox or with **Approve** in the document's header.
 3. If it is not right, choose **Request changes** and say why. The architect revises the spec and
    asks again.
 
-No code is written until you approve. The approval is for that version of the spec: if the spec
-changes afterwards, you are asked again. (`gates.design` says which documents of the root issue a
-person approves: by default the spec, and also the issue's Verification document when the
-architect asks you to approve both in one request, and a deployment can add the issue's decisions
-document or its Verification document, each approved the same way. A deployment that sets
-`gates.design: []` turns the design gate off; then the work starts as soon as the spec is written,
-and nobody is asked.)
+No code is written until you approve.
+The approval is for that version of the spec: if the spec changes afterwards, you are asked again.
+(`gates.design` says which documents of the root issue a person approves: by default the spec, and also the issue's Verification document when the architect asks you to approve both in one request, and a deployment can add the issue's Verification document, approved the same way.
+A deployment that sets `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written, and nobody is asked.)
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
 same way: a question in your Inbox that says what is blocked, the options, and what it recommends.
@@ -156,7 +153,11 @@ onto the default branch.
 
 ## Merge
 
-When the task's steps and the retro have passed, the merger merges the pull request itself. It
+When the task's steps have passed, the merger merges the pull request itself, while the
+implementer's retro runs beside it: the pass of the last step starts the two together, and the retro
+moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
+reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved
+beside the merge keeps the retro before the merge. The merger
 merges as the implement App, at the head it read, which it names as the head GitHub must match. It
 writes the squash commit's message itself — the pull request's title and number, and an empty
 body — so GitHub's own default, which joins every commit message of the branch, never puts
@@ -243,5 +244,5 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
-| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge. |
+| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
 | `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: the pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |

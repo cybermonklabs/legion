@@ -90,7 +90,7 @@ func holdsMath(node *Node) bool {
 // dollars as a math_inline and a dollar fence as a math_block where readMath says so or this build
 // creates both nodes (readsMath), and a fence whose language is math as code.
 func parseMathRendering(markdown string, readMath bool) (*Node, error) {
-	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, readBackBudget(), nil, readMath, true)
+	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, "", readBackBudget(), nil, readMath, true)
 	if err != nil {
 		return nil, err
 	}

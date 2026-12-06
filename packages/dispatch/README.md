@@ -33,7 +33,7 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
-Schema 15 reads `math_inline` and `math_block`; schema 16 creates them.
+Schema 16 reads `math_inline` and `math_block`; schema 17 creates them.
 An ordinary dashboard always reads native math nodes, but never offers to create them.
 No browser runtime setting enables math.
 An ordinary build keeps the earlier Markdown grammar, including fenced `math` code blocks, and loads no KaTeX for that content.

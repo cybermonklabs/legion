@@ -66,9 +66,11 @@ func execResolved(t *testing.T, database *store.Store, what, sql string, argumen
 // issue's project changed; a chain deeper than refs.IssueDepthCap (32), whose issue 32 links below
 // the root takes the root's values and whose issue 33 below takes none and reads its repository
 // walk too deep, and then the same chain shortened; a two-issue cycle and a self-loop, then broken.
-// An event append's update of issues fires no trigger (it commits under REPEATABLE READ), while a
-// priority write under REPEATABLE READ is refused naming READ COMMITTED. Last, the two writes no
-// route makes and a direct write can: an attachment's row moved to another issue (the trigger on
+// An event append's update of issues queues none of issue_resolved's triggers (under REPEATABLE
+// READ, setting its update trigger immediate raises nothing; its commit there is refused by
+// issues_priority_members_pair, which every event append fires), while a priority write under
+// REPEATABLE READ is refused naming READ COMMITTED. Last, the two writes no route makes and a
+// direct write can: an attachment's row moved to another issue (the trigger on
 // an update of issue_components.issue_key), and an issue's delete, which takes the issue's row
 // (issue_resolved's key, on delete cascade) and leaves the rows of the issues above it.
 func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
@@ -181,8 +183,13 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requireIssueResolvedEqual(t, database, "after breaking the cycles")
 	requireResolved(t, database, "after breaking the cycles", cycLeaf, resolvedRow{priority: "0", source: cycA})
 
-	// 9. An event append's update of issues names no column a trigger follows, so it commits under
-	// REPEATABLE READ; a priority write there is refused at its commit, naming READ COMMITTED.
+	// 9. An event append's update of issues names none of the four columns issue_resolved's update
+	// trigger follows, so it queues none of its triggers: under REPEATABLE READ, setting that trigger
+	// immediate, which would fire a queued one at once and be refused, raises nothing. The update
+	// moves last_seq, so it fires issues_priority_members_pair (20261206010101), and its commit
+	// there is refused naming that trigger. A priority write there is refused at its commit, naming
+	// READ COMMITTED.
+	var pgErr *pgconn.PgError
 	eventTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin a repeatable-read event update: %v", err)
@@ -191,8 +198,13 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		_ = eventTx.Rollback(ctx)
 		t.Fatalf("an event's update under REPEATABLE READ: %v", err)
 	}
-	if err := eventTx.Commit(ctx); err != nil {
-		t.Fatalf("commit an event's update under REPEATABLE READ (a trigger fired on it): %v", err)
+	if _, err := eventTx.Exec(ctx, `set constraints issues_issue_resolved_update immediate`); err != nil {
+		_ = eventTx.Rollback(ctx)
+		t.Fatalf("fire issue_resolved's update trigger at once after an event's update under REPEATABLE READ (the update queued it): %v", err)
+	}
+	err = eventTx.Commit(ctx)
+	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "issues_priority_members_pair") {
+		t.Fatalf("commit an event's update under REPEATABLE READ = %v, want SQLSTATE 55000 from issues_priority_members_pair", err)
 	}
 	priorityTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -203,7 +215,6 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("a priority write under REPEATABLE READ: %v", err)
 	}
 	err = priorityTx.Commit(ctx)
-	var pgErr *pgconn.PgError
 	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "READ COMMITTED") {
 		t.Fatalf("commit a priority write under REPEATABLE READ = %v, want SQLSTATE 55000 naming READ COMMITTED", err)
 	}
@@ -294,8 +305,8 @@ func TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedPriorityProject(t, database, "RCON")
-	raceMoveAgainstAncestorWrite(t, database, "RCON", [2]string{"move_first", "ancestor_first"},
-		func(ctx context.Context, tx pgx.Tx, round racedRound) error {
+	raceMoveAgainstAncestorWrite(t, database, "RCON",
+		[]racedWrite{{"ancestor", func(ctx context.Context, tx pgx.Tx, round racedRound) error {
 			if _, err := tx.Exec(ctx, `update issues set repo = $1, priority = 2 where key = $2`, "acme/"+round.priority, round.ancestor); err != nil {
 				return fmt.Errorf("write the ancestor's repository and priority: %w", err)
 			}
@@ -306,6 +317,10 @@ func TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk(t *testing.T) {
 				return fmt.Errorf("assert %s on the ancestor: %w", round.priority, err)
 			}
 			return nil
+		}}},
+		[]racedOrder{
+			{"move_first", []string{"move", "ancestor"}},
+			{"ancestor_first", []string{"ancestor", "move"}},
 		},
 		func(t *testing.T, round racedRound, stage string) {
 			requireIssueResolvedEqual(t, database, stage)
