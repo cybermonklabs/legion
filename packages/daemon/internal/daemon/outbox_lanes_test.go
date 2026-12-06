@@ -164,6 +164,9 @@ func (d *postingDispatch) ListChildren(context.Context, string) ([]dispatch.Issu
 func (d *postingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
+func (d *postingDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *postingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, errors.New("postingDispatch takes no status")
 }
@@ -253,6 +256,9 @@ func (d *laneBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, err
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return dispatch.Issue{Key: key, Status: d.status}, nil
+}
+func (d *laneBoard) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *laneBoard) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()

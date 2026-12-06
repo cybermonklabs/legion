@@ -163,6 +163,12 @@ func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, erro
 	return d.issue, d.getErr
 }
 
+// SetStatusAtKeyed is this stand-in's own SetStatusAt, the key aside: no outbox row sends one, and
+// a route a test drives over this stand-in writes as SetStatusAt takes a write.
+func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes at any
 // sequence: a test that drives the sequence fence runs against the real Dispatch
 // (status_scratch_dispatch_test.go).

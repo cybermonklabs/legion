@@ -3951,17 +3951,32 @@ type Store interface {
 	// MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row
 	// id's empty read (MergeRead.ToldAt).
 	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
-	// RecordOwnWriteAsker records asker, who asked for a route's own status write, before that
-	// write goes to Dispatch, and answers whether it recorded it. A row of the same issue and
-	// reading that stands is left as it is, another route's write in flight, unless it was
-	// recorded longer ago than finished: that write's route has finished with it, and asker is
-	// written over it.
-	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, finished time.Duration) (bool, error)
-	// DropOwnWriteAsker deletes the asker issue's write fenced on readingSeq recorded, where one
-	// stands: Dispatch refused that write, so no event of it comes.
-	DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, readingSeq int64) error
+	// RecordOwnWriteAsker records asker, a status write the daemon is about to make in Dispatch
+	// fenced on its reading and who asked for it, before that write goes, where no row stands at
+	// that reading of the issue, and answers the row that holds the reading and whether this call
+	// recorded it. A row that stands is answered as it is and never written over, whatever its age:
+	// its write may land, so its asker stands until Dispatch refuses that write or a real event of
+	// the issue past the reading takes it. A row another transaction commits while the insert
+	// waits on it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
+	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands:
+	// Dispatch refused that very write, so no event of it comes. A row of another operation at the
+	// reading is left.
+	DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) error
+	// LandOwnWriteAsker keeps on asker's row, by its issue, reading and operation, where it stands,
+	// landedSeq: the sequence of the write's last event on the issue as Dispatch answered the write,
+	// which must lie past the reading. Every event of the write then lies between the two.
+	LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, landedSeq int64) error
+	// OwnWriteAskersBelow is every row of issue recorded at a reading below seq, lowest reading
+	// first: the writes whose events, where they landed, lie below a fact at seq.
+	OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]OwnWriteAsker, error)
+	// OwnWriteAskerIssues is each issue that holds a row of a write a caller asked for (a
+	// Requester), in key order: the issues a listing must not move past such a write's event.
+	OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error)
 	// TakeOwnWriteAsker deletes every asker of issue recorded at a reading below seq, the sequence
-	// of a fact of issue, and answers the one of the highest reading, nil where none stood.
+	// of a real event of issue, and answers the one of the highest reading, nil where none stood.
+	// The fact path takes them only once no earlier caller's write among them may still hold an
+	// event below seq that the daemon has not applied (intake's PendingOwnWrite).
 	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)

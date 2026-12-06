@@ -108,6 +108,11 @@ func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold ch
 	return answer(n)
 }
 
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *stepRecordDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // SetStatusAt is the write the outbox's status row makes (record.StatusWrite's fence). Without it
 // the embedded stand-in's own SetStatusAt would take the write, and statusWrites would show none.
 func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {

@@ -254,6 +254,6 @@ func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
 	}
 }
 
-func (d refusedStatusWrites) SetStatusAt(ctx context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.client.SetStatusAt(ctx, reading, status)
+func (d refusedStatusWrites) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	return d.client.SetStatusAtKeyed(ctx, reading, status, key)
 }

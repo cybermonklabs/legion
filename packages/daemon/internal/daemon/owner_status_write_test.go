@@ -118,6 +118,10 @@ func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, er
 		ResolvedRepo: "acme/widgets", LastSeq: last.seq}, nil
 }
 
+func (d *issueLogDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
 	if write := d.onWrite; write != nil {
 		d.onWrite = nil

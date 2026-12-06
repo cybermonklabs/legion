@@ -991,7 +991,8 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 // closedByAPersonAfterItsMerge walks issue to its merge with a pass of its check before the merge at
 // its head. Its production check opens at the first read after the merge, and the tester's look 1
 // reports pass, so the check closes recorded at generation 1. Its check after the merge has no
-// pass, so it waits in verifying, and a person's done closes it. It answers the closed check.
+// pass, so it waits in verifying, and a person's done closes it. The done queues the close's
+// message, which waits until Dispatch holds it (awaitCloseMessage). It answers the closed check.
 func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
 	t := r.t
 	t.Helper()
@@ -1022,7 +1023,51 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
+	r.awaitCloseMessage(issue)
 	return check
+}
+
+// awaitCloseMessage waits until Dispatch holds the message a person's done of issue queued in the
+// same fact (workflow's personClosedPast, "A person closed <issue> before the checks of its goal
+// closed it.") and the outbox holds no message row of issue. The message is an event of the issue,
+// so a reading taken before it is posted is one Dispatch refuses a write fenced on once it is
+// posted: the controller's request reads the issue after it.
+func (r *doneByChecksRig) awaitCloseMessage(issue string) {
+	t := r.t
+	t.Helper()
+	opening := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue)
+	var why error
+	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
+		var queued int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
+			issue, string(record.OutboxKindDispatchMessage)).Scan(&queued); err != nil {
+			why = err
+			return false
+		}
+		if queued != 0 {
+			why = fmt.Errorf("the outbox still holds %d message rows of %s", queued, issue)
+			return false
+		}
+		var threads []struct {
+			Message struct {
+				Body string `json:"body"`
+			} `json:"message"`
+		}
+		if err := r.personRead("/api/v1/issues/"+issue+"/messages", &threads); err != nil {
+			why = err
+			return false
+		}
+		for _, thread := range threads {
+			if strings.HasPrefix(thread.Message.Body, opening) {
+				return true
+			}
+		}
+		why = fmt.Errorf("Dispatch holds %d messages of %s, none of them the close's", len(threads), issue)
+		return false
+	}) {
+		t.Fatalf("the message of the person's close of %s: %v", issue, why)
+	}
+	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
 }
 
 // forgetMerge takes issue's merge snapshot and its pull request row out of the daemon's store, as a

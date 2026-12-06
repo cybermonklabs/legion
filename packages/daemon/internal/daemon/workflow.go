@@ -2345,9 +2345,17 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// (listingAncestry); each listed issue's fact carries that chain, or that setter, to admission.
 	// The records are what say which arm a summary takes, and what keep judges a summary against,
 	// so they are read with that walk once for the whole listing, before any summary is judged.
+	//
+	// A listed issue's status write a caller asked for whose event the listing would pass over is
+	// applied first, as its event, from Dispatch's event log (catchUpListedOwnWrites): the listing
+	// names no actor, so in that event's place it would make the request a person's. The records
+	// are read after it, so they hold what it applied.
+	held, err := w.catchUpListedOwnWrites(ctx, issues)
+	if err != nil {
+		return nil, err
+	}
 	var records map[string]*record.Issue
 	var walk ancestry
-	var err error
 	if keep != nil || len(issues) > 0 {
 		if records, walk, err = w.listingAncestry(ctx, issues); err != nil {
 			return nil, err
@@ -2505,8 +2513,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				return err
 			}
 		}
-		var err error
-		if refused, err = w.admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+		// A write the catch-up still left pending, one whose writer has not had Dispatch's answer
+		// yet, keeps its issue out of admission's decision: the listing's actorless view must not
+		// stand in for the event that says who asked, which applies when it arrives.
+		decided, err := w.outsidePendingOwnWrites(ctx, tx, listed, held)
+		if err != nil {
+			return err
+		}
+		if refused, err = w.admission.Reconcile(ctx, tx, decided, target, position); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

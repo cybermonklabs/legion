@@ -18,17 +18,19 @@ const requestAskerRelease = "the release whose request on a closed issue starts 
 // requestAskerColumn reads the person each request keeps, which only the migration adds.
 const requestAskerColumn = `select person from defects order by id`
 
-// ownWriteAskersRows reads each asker a route's own status write recorded, which only the
-// migration's table holds.
-const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, person)::text from own_write_askers order by issue, reading_seq`
+// ownWriteAskersRows reads each fenced status write of the daemon's that the migration's table
+// holds, with who asked for it and its operation.
+const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, person, operation)::text from own_write_askers order by issue, reading_seq`
 
 // The migration adds defects.person, the person who asked for a request of a person, which every
 // row the upgrade finds holds empty: such a request names nobody, so any person's done ends it as
 // before. Before it the column is not there. After it a request of a person takes a person, and
 // the check refuses one on a request of the controller and on a production check's reason. It
-// adds the table own_write_askers too, which is not there before it: who asked for a route's own
-// status write, one row for each issue and reading, at a reading of a sequence and by a person, the
-// controller or an architect, which its checks and its key hold.
+// adds the table own_write_askers too, which is not there before it: each fenced status write of
+// the daemon's with who asked for it, one row for each issue and reading, at a reading of a
+// sequence, asked by a person, the controller, an architect or no one (the daemon's own write),
+// naming a person only where a person asked, and naming its operation, which its checks and its
+// key hold. The table keeps no time, so no row of it expires.
 //
 // Its way back is the rollback of its release to the release before it, run as the migration's
 // header carries it. It prints the three lists a person keeps: each open request of a person with
@@ -77,22 +79,33 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			t.Fatalf("%s that names a person = %v, want it refused by defects_person_check", name, err)
 		}
 	}
-	execAll(t, store, `insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-1', 4, 'todo', 'controller')`,
-		`insert into own_write_askers (issue, reading_seq, status, requester, person) values ('ACME-1', 5, 'todo', 'person', 'operator')`)
-	if got, want := rowsAsText(t, store, ownWriteAskersRows), []string{`(ACME-1,4,todo,controller,"")`, "(ACME-1,5,todo,person,operator)"}; !reflect.DeepEqual(got, want) {
+	execAll(t, store, `insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-1', 4, 'todo', 'controller', 'legion:set_status:ACME-1:k1')`,
+		`insert into own_write_askers (issue, reading_seq, status, requester, person, operation) values ('ACME-1', 5, 'todo', 'person', 'operator', 'legion:set_status:ACME-1:k2')`,
+		`insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-1', 6, 'in_progress', '', 'legion:outbox:7')`)
+	if got, want := rowsAsText(t, store, ownWriteAskersRows), []string{`(ACME-1,4,todo,controller,"",legion:set_status:ACME-1:k1)`,
+		"(ACME-1,5,todo,person,operator,legion:set_status:ACME-1:k2)", `(ACME-1,6,in_progress,"","",legion:outbox:7)`}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the askers after the migration = %q, want %q", got, want)
 	}
 	for name, refusal := range map[string]struct{ statement, constraint string }{
-		"a second asker at one reading": {`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-1', 4, 'backlog', 'architect')`,
+		"a second asker at one reading": {`insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-1', 4, 'backlog', 'architect', 'legion:rerun_child:ACME-1:k3')`,
 			"own_write_askers_pkey"},
-		"an asker at no reading": {`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-2', 0, 'todo', 'controller')`,
+		"an asker at no reading": {`insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-2', 0, 'todo', 'controller', 'legion:set_status:ACME-2:k4')`,
 			"own_write_askers_reading_seq_check"},
-		"an asker of no requester's role": {`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-2', 3, 'todo', 'reviewer')`,
+		"an asker of no requester's role": {`insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-2', 3, 'todo', 'reviewer', 'legion:set_status:ACME-2:k5')`,
 			"own_write_askers_requester_check"},
+		"a person named on no person's request": {`insert into own_write_askers (issue, reading_seq, status, requester, person, operation) values ('ACME-2', 3, 'todo', 'controller', 'operator', 'legion:set_status:ACME-2:k6')`,
+			"own_write_askers_person_check"},
+		"a write of no operation": {`insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-2', 3, 'todo', 'controller', '')`,
+			"own_write_askers_operation_check"},
+		"a write landed at its own reading": {`insert into own_write_askers (issue, reading_seq, status, requester, operation, landed_seq) values ('ACME-2', 3, 'todo', 'controller', 'legion:set_status:ACME-2:k7', 3)`,
+			"own_write_askers_landed_seq_check"},
 	} {
 		if _, err := store.Pool().Exec(ctx, refusal.statement); err == nil || !strings.Contains(err.Error(), refusal.constraint) {
 			t.Fatalf("%s = %v, want it refused by %s", name, err, refusal.constraint)
 		}
+	}
+	if _, err := store.Pool().Exec(ctx, `select recorded_at from own_write_askers`); err == nil {
+		t.Fatal("own_write_askers keeps a time, want none: no row of it may expire")
 	}
 
 	block := wayBackOf(t, requestAskerVersion, requestAskerRelease)
@@ -126,7 +139,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('merge_read', 'ACME-2', '{"issue": "ACME-2", "generation": 2, "requester": "controller", "request": "set_status todo", "toldAt": "2026-11-29T00:00:00Z"}', 0, now(), '')`,
 			notice("notice", "merge-unread"), notice("controller_notice", "merge-unread"), notice("notice", "worker-died"),
-			`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-1', 2, 'todo', 'controller')`)
+			`insert into own_write_askers (issue, reading_seq, status, requester, operation) values ('ACME-1', 2, 'todo', 'controller', 'legion:set_status:ACME-1:k1')`)
 		const defects = `select row(id, issue, kind, text, role, reported_at, withdrawn_at, withdraw_reason)::text from defects order by id`
 		keptDefects := rowsAsText(t, store, defects)
 

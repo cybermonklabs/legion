@@ -1411,12 +1411,15 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
 			return nil
 		}
-		_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+		err := r.ownWrite(ctx, row, read, payload.Status, func() error {
+			_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+			return err
+		})
 		if err == nil {
 			return nil
 		}
 		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+		if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
 			return fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 		}
 		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
@@ -1439,6 +1442,64 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 	}
 	return fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
 		row.Issue, payload.Status, statusWriteReads)
+}
+
+// errOwnWriteFenced is ownWrite's answer where another status write's row held the reading the
+// daemon's write was due at: ownWrite posted that write's fence and sent nothing, and the row reads
+// the issue again past the fence.
+var errOwnWriteFenced = errors.New("another status write held the reading, and was fenced")
+
+// ownWrite makes write, the daemon's own status write of row's issue to status, fenced on read
+// (dispatch.Client.SetStatusAt, or a hand-over's HandOver), as one of the daemon's fenced status
+// writes: before it goes, its row is recorded with no asker, under this outbox row's operation
+// (record.Store.RecordOwnWriteAsker), in a transaction of its own that commits before the write,
+// so the write's event takes no asker a route recorded below it (intake's takeOwnWriteAsker). A
+// row of this outbox row's own earlier attempt at the same reading is its own, and the write goes
+// again. Any other row at the reading is a write that has not settled and may still land, whose
+// asker no other write may take: ownWrite posts its fence (record.OwnWriteAsker.Fence), after which
+// that write has landed or never will, sends nothing, and answers errOwnWriteFenced, so the row reads
+// the issue again past the fence rather than wait on a write no one may settle. Dispatch's own
+// refusal of the request that recorded the row (dispatch.Unlanded) drops the row, since that write
+// never lands; every other answer keeps it for the write's event, which takes it. A read that names
+// no sequence, which only a Dispatch from before sequences answers, fences nothing, so the write
+// goes with no row.
+func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispatch.Issue, status string, write func() error) error {
+	if read.LastSeq < 1 {
+		return write()
+	}
+	own := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d", row.ID)}
+	// A refused route leaves this request alone until its answer and any refusal are kept.
+	defer intake.OwnWriteInFlight(own.Operation)()
+	var held record.OwnWriteAsker
+	var recorded bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, recorded, err = r.records.RecordOwnWriteAsker(ctx, tx, own)
+		return err
+	}); err != nil {
+		return fmt.Errorf("record the status write of %s to %s at sequence %d before it goes: %w", row.Issue, status, read.LastSeq, err)
+	}
+	if !recorded && !held.SameWrite(own) {
+		if held.Issue != "" {
+			if err := r.dispatch.PostMessage(ctx, row.Issue, held.Fence()); err != nil {
+				return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
+			}
+		}
+		r.log.Info("outbox status write found another unsettled status write at its reading, fenced it, and reads the issue again",
+			"row", row.ID, "issue", row.Issue, "status", status, "sequence", read.LastSeq, "held", held.Status, "requester", string(held.Requester),
+			"operation", held.Operation)
+		return errOwnWriteFenced
+	}
+	err := write()
+	if err != nil && recorded && dispatch.Unlanded(err) {
+		if dropErr := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.DropOwnWriteAsker(ctx, tx, own)
+		}); dropErr != nil {
+			r.log.Warn("outbox could not drop the row of a status write Dispatch refused; the issue's next event past its reading takes it",
+				"row", row.ID, "issue", row.Issue, "sequence", read.LastSeq, "error", dropErr)
+		}
+	}
+	return err
 }
 
 // statusRowRule is what one kind of status row (record.StatusRowKind) does: what its first
@@ -1681,8 +1742,10 @@ func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.Outb
 		return false, r.consumeHandover(ctx, row, payload, issue)
 	}
 	// Every hand-over write is conditional on the sequence just read (dispatch HandOver), the
-	// label added when the child lacks it, so a person's move since that read stands.
-	if err := r.dispatch.HandOver(ctx, issue, payload.Status); err != nil {
+	// label added when the child lacks it, so a person's move since that read stands. It is one of
+	// the daemon's fenced status writes (ownWrite), so its event takes no route's asker; a reading
+	// another unsettled write holds is fenced, and the row reads the child again on its retry.
+	if err := r.ownWrite(ctx, row, issue, payload.Status, func() error { return r.dispatch.HandOver(ctx, issue, payload.Status) }); err != nil {
 		return false, fmt.Errorf("hand Dispatch issue %s to Legion as %s: %w", row.Issue, payload.Status, err)
 	}
 	return false, r.consumeHandover(ctx, row, payload, issue)

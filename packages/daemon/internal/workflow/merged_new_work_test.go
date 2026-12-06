@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -485,8 +484,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			closedChild(t, rig, tc.merged)
 			own := todoBy(tc.asker, 2)
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				recorded, err := record.NewStore().RecordOwnWriteAsker(t.Context(), tx, record.OwnWriteAsker{Issue: waitChild, ReadingSeq: 1,
-					Status: own.Status, Requester: tc.role}, dispatch.RequestTimeout)
+				_, recorded, err := record.NewStore().RecordOwnWriteAsker(t.Context(), tx, record.OwnWriteAsker{Issue: waitChild, ReadingSeq: 1,
+					Status: own.Status, Requester: tc.role, Operation: "legion:route:" + waitChild + ":" + tc.asker})
 				if err == nil && !recorded {
 					err = fmt.Errorf("the asker of %s's write was not recorded", tc.asker)
 				}

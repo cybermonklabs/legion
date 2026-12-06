@@ -98,7 +98,14 @@ type mnwRig struct {
 // engine as attach gives the daemon's its own, so a merge read judges a candidate's base by it.
 func newMNWRig(t *testing.T, client dispatch.Client, githubAPI string) *mnwRig {
 	t.Helper()
-	r := &mnwRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(), seen: &outboxFactHandler{},
+	return newMNWRigOn(t, isolatedOutboxPool(t), client, githubAPI)
+}
+
+// newMNWRigOn is newMNWRig on a store the caller owns. A schedule runner can give each run fresh
+// handlers and a fresh clock while reusing its isolated database between fully finished runs.
+func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubAPI string) *mnwRig {
+	t.Helper()
+	r := &mnwRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), seen: &outboxFactHandler{},
 		notices: &outboxPublisher{}, now: mnwStart()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: r.clock}, quietLogger())

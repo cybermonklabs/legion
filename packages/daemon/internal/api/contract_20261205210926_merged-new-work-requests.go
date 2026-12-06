@@ -9,12 +9,20 @@ package api
 // `409 DEFECT_REQUEST_OF_A_PERSON` refusal of `POST /legion/v1/defects/withdraw` is now answered:
 // the owning architect's withdrawal of a request a person made meets it, and the architect asks the
 // person instead. A route that writes such a status in Dispatch records who asked before its write
-// (the store's table `own_write_askers`, of migration `20261205184157_request_asker`), so the
-// write's event keeps that asker whichever of the event and the route's own record the daemon
-// applies first. A write through the operator's grant confirms no never-merged work, since under
-// `controller: operator` the controller's agent holds the operator token too: only a person's
-// `backlog` in Dispatch does. No request or answer shape of any route changes, and no state key
-// arrives.
+// (the store's table `own_write_askers`, of migration `20261205184157_request_asker`), with the
+// Idempotency-Key it sends the write under, so the write's event keeps that asker whichever of the
+// event and the route's own record the daemon applies first. A later write's event or record, and
+// the boot's listing, which names no actor, apply that write's own event first, read from the
+// issue's Dispatch event log, so an earlier request keeps its asker. No other write takes or
+// writes over that asker while the write may still land: a call for another write at that reading
+// is answered `409 ISSUE_CHANGED` and sends no status write, a call for the same write sends it
+// again under its key, and `set_status` reads the issue first and writes only at the sequence
+// Dispatch shows. Where the write that holds the reading no longer waits on Dispatch's answer, that
+// `409` first posts a message on the issue that fences it, after which it has landed or never
+// lands, so the caller's next reading is past it. A write through the operator's grant confirms
+// no never-merged work, since under `controller: operator` the controller's agent holds the
+// operator token too: only a person's `backlog` in Dispatch does. No request or answer shape of
+// any route changes, and no state key arrives.
 const mergedNewWorkRequestsContract = 20261205210926
 
 func init() {

@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,11 +83,13 @@ type DispatchIssue struct {
 	// wrote. A Dispatch user's own event is DispatchUser: a confirmation that work never merged and
 	// the asker of a request need that, never PersonActor alone.
 	PersonActor string
-	// Requester is who asked for the status a route's own write made (OwnStatusWrite): the
-	// controller's set_status, an architect's rerun_child or release_children, or a person's,
-	// the operator's legion issue status among them. A request for new work on a merged issue
-	// carries it to the request it writes. It is empty for a decoded event, whose actor says who
-	// wrote it.
+	// Requester is who asked for the status the daemon's own write made for a caller
+	// (OwnStatusWrite): the controller, an architect, or a person, the operator's legion issue
+	// status among them, as the write's row names it (record.OwnWriteAsker; the header of
+	// migration 20261205184157_request_asker lists each writer). A request for new work on a
+	// merged issue carries it to the request it writes. A decoded event, whose actor says who
+	// wrote it, carries none, but the event of such a write, which takes the asker its writer
+	// recorded before the write (ApplyFact's takeOwnWriteAsker).
 	Requester claim.Role
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
@@ -173,12 +176,13 @@ type DispatchIssue struct {
 	// place of no event (release_children's view of a child Dispatch already showed todo).
 	Delivered *DispatchIssue
 	// StatusMove is a status Dispatch confirmed the daemon wrote: the fact an API route applies for
-	// its own write (OwnStatusWrite), at the sequence Dispatch answered it with. The workflow takes
-	// its status as a move even when the record already shows Dispatch at that status: the record
-	// can be behind events the consumer has not delivered (a session's status and the daemon's
-	// re-assert of its own), so Dispatch's status at the event before this one is not known, and the
-	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
-	// a decoded event.
+	// its own write (OwnStatusWrite), at the sequence Dispatch answered it with, or that write's
+	// event as decoded, once it takes the asker its route recorded (ApplyFact's takeOwnWriteAsker).
+	// The workflow takes its status as a move even when the record already shows Dispatch at that
+	// status: the record can be behind events the consumer has not delivered (a session's status
+	// and the daemon's re-assert of its own), so Dispatch's status at the event before this one is
+	// not known, and the edit test (a status equal to the one Dispatch showed before) does not hold
+	// for it. No other decoded event sets it.
 	StatusMove bool
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
@@ -293,13 +297,14 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
 // decodes it (decodeDispatchEvent): written is the issue Dispatch answered that write with
-// (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
-// is the daemon's own session. An API route that writes a status applies it in the request, so the
-// record does not wait for the event to come back through the consumer; the event, at a sequence no
-// later than this one, then finds its fence. requester is who asked the route for the write
-// (DispatchIssue.Requester), and personActor the person who asked through the operator's grant,
-// "" for any other asker (DispatchIssue.PersonActor): Dispatch records every such write as the
-// daemon's, so only the route can say who asked.
+// (dispatch.Client.SetStatusAtKeyed), the state the event carries, at the event's sequence, and its
+// actor is the daemon's own session. An API route that writes a status applies it in the request,
+// so the record does not wait for the event to come back through the consumer; the event, at a
+// sequence no later than this one, then finds its fence. requester is who asked the route for the
+// write (DispatchIssue.Requester), and personActor the person who asked through the operator's
+// grant, "" for any other asker (DispatchIssue.PersonActor): Dispatch records every such write as
+// the daemon's, so only the route can say who asked, and its event, applied first, takes the same
+// asker and StatusMove from the row the route recorded before the write (takeOwnWriteAsker).
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMove, event.Type = false, true, true, "issue.updated"
@@ -3122,15 +3127,15 @@ func LookIDLine(id string) string {
 // API, or supervision. It records the event before running handlers, skips duplicates before any
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
 // back when any handler returns an error. An Observed issue fact is settled first, under the lock
-// (settleObserved): the handlers see its view only while the workflow records no such issue. An
-// issue fact whose handlers run then takes the asker a route's own status write recorded before the
-// write, the asker of the write's event (takeOwnWriteAsker). A fact a durable consumer delivered
-// (withStreamPosition) records that consumer's stream position in the same transaction
-// (recordStreamPosition), so a consumer found missing is created at the last message it applied
-// (openConsumer). A fact a replay applies (withReplayClose) closes the give-up it was stored in, in
-// the same transaction too, as applied or, for a duplicate, as already applied (closeReplayed). The
-// fact commits through store.Transact, so a fact whose commit's reply is lost is reported by what
-// the store says of it.
+// (settleObserved): the handlers see its view only while the workflow records no such issue. A real
+// event of an issue whose handlers run then takes the rows of the daemon's fenced status writes
+// below its sequence, and the asker of the write it is the event of (takeOwnWriteAsker); a view,
+// which no event wrote, takes nothing. A fact a durable consumer delivered (withStreamPosition)
+// records that consumer's stream position in the same transaction (recordStreamPosition), so a
+// consumer found missing is created at the last message it applied (openConsumer). A fact a replay
+// applies (withReplayClose) closes the give-up it was stored in, in the same transaction too, as
+// applied or, for a duplicate, as already applied (closeReplayed). The fact commits through
+// store.Transact, so a fact whose commit's reply is lost is reported by what the store says of it.
 //
 // Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
 // every tree, so two facts in flight together would each act on what the other is about to change;
@@ -3206,15 +3211,16 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
 
-		fact, apply, err := settleObserved(ctx, tx, fact)
+		settled, apply, err := settleObserved(ctx, tx, fact)
 		if err != nil {
 			return err
 		}
 		if !apply {
 			handlers = nil
-		} else if fact, err = takeOwnWriteAsker(ctx, tx, fact); err != nil {
+		} else if settled, err = takeOwnWriteAsker(ctx, tx, fact, settled); err != nil {
 			return err
 		}
+		fact := settled
 		ctx, settle := OpenSettlers(ctx, handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
 		if err != nil {
@@ -3385,47 +3391,144 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 	}
 }
 
-// takeOwnWriteAsker is the fact ApplyFact gives its handlers in fact's place once fact has settled
-// (settleObserved) and its handlers will run: an issue fact past the reading a route's own status
-// write was fenced on, with who asked for that write where the fact is that write's event.
+// takeOwnWriteAsker is the fact ApplyFact gives its handlers in settled's place once arrived, the
+// fact as it arrived, has settled (settleObserved) and its handlers will run: settled, with who
+// asked for the daemon's status write it is the event of, where it is one.
 //
-// A route that writes an issue's status for its caller (api's setDispatchStatus: set_status,
-// rerun_child, release_children) records who asked before its Dispatch write
-// (record.Store.RecordOwnWriteAsker), at the sequence of the reading the write is fenced on, since
-// Dispatch records the write as the daemon's and only the route knows who asked. Dispatch's fence
-// makes the write's event the issue's first event after that reading. So the first fact of the
-// issue past the reading is that event, as the Dispatch consumer delivers it, or the route's own
-// fact at the same sequence (OwnStatusWrite), and either may apply first. Every issue fact past a
-// reading takes the issue's rows recorded below its sequence (record.Store.TakeOwnWriteAsker),
-// whatever it is, so a row is taken once and never outlives the first fact past its reading.
+// Every status write the daemon makes in Dispatch fenced on a reading records its row before the
+// write goes (record.Store.RecordOwnWriteAsker), naming who asked for it, or no one for a write no
+// caller asked for: the header of migration 20261205184157_request_asker lists each writer and
+// what it records. Dispatch records every such write as the daemon's, so only its writer knows who
+// asked. A real event of the issue, as the Dispatch consumer delivers it or as a route applies its
+// own write (OwnStatusWrite, carried as an Observed fact's Delivered event), takes every row below
+// its sequence (record.Store.TakeOwnWriteAsker): no write fenced on a reading below an event that
+// Dispatch made can land after it. It takes them only once no row of a write a caller asked for
+// may still hold an event below it that the daemon has not applied (PendingOwnWrite): until then
+// the fact answers a RetryLater that is Waiting, which rolls it back, and the daemon's preparation
+// of the fact applies that write's own event first, from Dispatch's event log. So a later write's
+// event, or its route's own fact, never takes an earlier request's row with no asker of its own,
+// whichever applies first. A view, an Observed fact prepared in place of no event, is no event, so
+// it takes nothing and leaves every row to the event of its write: that is read from arrived
+// (takingEvent), since settling drops a view's Observed.
 //
-// The fact takes the row's asker — Requester, and PersonActor where the row names a person — only
-// where it is the write's event as the consumer decodes it: it carries no Requester of its own, it
-// is the daemon's own event (DaemonActor) that no person (PersonActor) and no session
-// (ActorSession) wrote, and it shows the status the row's write wrote. The route's own fact carries
-// its Requester already, and any other fact past the reading — a person's move, a session's, or the
-// daemon's own write of another status — is no event of that write, so it takes nothing from the
-// row it deletes. It runs inside the fact's transaction, under the fact lock and before every
-// handler, so the engine, admission and the Dispatch mirror all see the same asker; a fact that
-// joins a transaction already open on ctx runs it too, and a fact that rolls back puts the row
-// back.
-func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, error) {
-	issue, ok := fact.(DispatchIssue)
-	if !ok || issue.Seq <= 0 {
-		return fact, nil
+// Dispatch's fence makes a write's events the first after its reading, and its status event the
+// first issue event among them, while every reading the daemon writes at is a sequence Dispatch
+// showed (set_status reads Dispatch before it records its row), which never falls inside one
+// write's events. So where the event is the daemon's own write, the newest row below it is that
+// write's own row, which the write recorded before it went and nothing took since: any row above
+// it would be at a reading inside the write's events. The event takes that row's asker as the
+// route's own fact names it — Requester, PersonActor where the row names a person, and StatusMove,
+// since it is the explicit move that route wrote — only where all of these hold: the row names a
+// caller who asked, the event carries no Requester of its own, it is the daemon's own event
+// (DaemonActor) that no person (PersonActor) and no session (ActorSession) wrote, it shows the
+// row's status, the row's reading is at or past the newest issue fact the daemon applied
+// (record.Store.DispatchIssueApplied), so that event is no echo of a write whose row an earlier
+// event took, and the row's write is known to have made it. That is so where the row's landed
+// sequence, Dispatch's own answer to the write (record.OwnWriteAsker.LandedSeq), reaches the
+// event: every event of the write lies between its reading and that sequence. Where the row holds
+// no landed sequence and its writer in this process still waits on Dispatch (OwnWriteInFlight),
+// the event is no fact to decide yet: it answers a RetryLater that is Waiting, which rolls the
+// fact back, every row with it, and has the consumer apply the event again once the writer has
+// its answer. Where the writer finished with no answer that settles the write — a lost answer, a
+// 5xx, a daemon that stopped — no other write could make the event, since every writer of the
+// daemon's records its row before its write, so the event is the row's write's. The route's own
+// fact carries its Requester already; a person's move, a session's, the daemon's own write of
+// another status, and the event of a write the daemon made for no caller take nothing from the
+// rows they delete.
+//
+// It runs inside the fact's transaction, under the fact lock and before every handler, so the
+// engine, admission and the Dispatch mirror all see the same asker; a fact that joins a
+// transaction already open on ctx runs it too, and a fact that rolls back puts the rows back.
+func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, arrived, settled Fact) (Fact, error) {
+	issue, ok := settled.(DispatchIssue)
+	if !ok {
+		return settled, nil
 	}
-	asker, err := record.NewStore().TakeOwnWriteAsker(ctx, tx, issue.Key, issue.Seq)
+	arrivedIssue, _ := arrived.(DispatchIssue)
+	event := takingEvent(arrivedIssue)
+	if event == nil {
+		return settled, nil
+	}
+	// No row is taken past a caller's write whose event may lie below this one unapplied: the
+	// fact waits for that event to apply first (PendingOwnWrite, which the daemon's preparation
+	// settles from Dispatch's event log before the fact comes here).
+	pending, applied, err := pendingOwnWrite(ctx, tx, event.Key, event.Seq, event)
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || issue.Requester != "" || !issue.DaemonActor || issue.PersonActor != "" || issue.ActorSession != "" || issue.Status != asker.Status {
-		return fact, nil
+	if pending != nil {
+		return nil, pending.Wait()
 	}
-	issue.Requester = asker.Requester
+	records := record.NewStore()
+	asker, err := records.TakeOwnWriteAsker(ctx, tx, event.Key, event.Seq)
+	if err != nil {
+		return nil, err
+	}
+	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+		return settled, nil
+	}
+	if applied < 0 {
+		// No row below the event named an asker when pendingOwnWrite read them: this one was
+		// recorded since, so the applied sequence it did not read is read now.
+		if applied, err = records.DispatchIssueApplied(ctx, tx, event.Key); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case asker.ReadingSeq < applied:
+		return settled, nil
+	case asker.LandedSeq > 0 && event.Seq > asker.LandedSeq:
+		return settled, nil
+	case asker.LandedSeq == 0 && OwnWriteIsInFlight(asker.Operation):
+		return nil, &RetryLater{After: ownWriteSettleWait, Waiting: true, Err: fmt.Errorf(
+			"the event of %s at sequence %d waits for the daemon's status write of it at sequence %d to %s to settle", event.Key, event.Seq, asker.ReadingSeq, asker.Status)}
+	}
+	issue.Requester, issue.StatusMove = asker.Requester, true
 	if asker.Person != "" {
 		issue.PersonActor = asker.Person
 	}
 	return issue, nil
+}
+
+// ownWriteSettleWait is how long an event whose write is still in flight waits before it is applied
+// again (takeOwnWriteAsker): the writer answers within its Dispatch client's own bound on a request.
+const ownWriteSettleWait = time.Second
+
+// ownWritesInFlight counts, by operation, the daemon's fenced status writes this process is
+// making that have not settled (OwnWriteInFlight).
+var ownWritesInFlight = struct {
+	sync.Mutex
+	operations map[string]int
+}{operations: map[string]int{}}
+
+// OwnWriteInFlight marks the write of operation in flight in this process, from before its row is
+// recorded until done is called, once its writer has its answer and has kept what it settled
+// (record.Store.LandOwnWriteAsker, DropOwnWriteAsker): an event of that write's issue that would
+// take its asker waits until then (takeOwnWriteAsker), and a route refused at that write's reading
+// posts no fence of it (OwnWriteIsInFlight). Two requests of one operation in flight at once each
+// hold it.
+func OwnWriteInFlight(operation string) (done func()) {
+	ownWritesInFlight.Lock()
+	ownWritesInFlight.operations[operation]++
+	ownWritesInFlight.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			ownWritesInFlight.Lock()
+			defer ownWritesInFlight.Unlock()
+			if ownWritesInFlight.operations[operation]--; ownWritesInFlight.operations[operation] <= 0 {
+				delete(ownWritesInFlight.operations, operation)
+			}
+		})
+	}
+}
+
+// OwnWriteIsInFlight says whether this process is making the write of operation
+// (OwnWriteInFlight): its writer still waits on Dispatch's answer, or has not yet kept it.
+func OwnWriteIsInFlight(operation string) bool {
+	ownWritesInFlight.Lock()
+	defer ownWritesInFlight.Unlock()
+	return ownWritesInFlight.operations[operation] > 0
 }
 
 // SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx

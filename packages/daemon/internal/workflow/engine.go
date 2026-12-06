@@ -722,6 +722,28 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	return intake.Result{}, nil
 }
 
+// runsNextChange says whether issue's next change is open (record.OnNextChange) and works in the
+// workflow: in it (record.InWorkflow), not held, whose todo releases it (ReenterChild), not waiting
+// in verifying on its close, where a todo is a request for new work (requestDoor), and not at done,
+// whose stranded todo admission re-enters (admit's reenterStrandedChildren).
+func runsNextChange(issue record.Issue) bool {
+	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
+}
+
+// keepNextChange takes a todo on a child whose next change runs in its live tree (runsNextChange,
+// ReenterChild): the change keeps its generation, its markers, its tasks, its gates and the
+// requests it carries. The observation is kept with the change's status (keepStatus), which stops
+// admission at its sequence fence, and the daemon writes that status back over the todo
+// (record.ReassertStatusWrite), as it sets back a session's status (sessionStatusWrite).
+func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	e.logOnCommit(ctx, "workflow: a todo on a child whose next change runs keeps that change; the daemon re-asserts its status", "issue", issue.Key,
+		"generation", issue.Generation, "phase", issue.Phase, "status", issue.Status, "sequence", fact.Seq)
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq))
+}
+
 // releaseHeldRoot takes a todo written on a held root whose tree does not linger: the one status
 // a person's move in the Dispatch dashboard, the controller's set_status and an operator's
 // `legion issue status` all reach the record as (R7). The hold is cleared, the issue returns to the
@@ -1151,6 +1173,14 @@ func recordedResolution(issue record.Issue) Resolution {
 // admission's promotion of a stranded child no live event ever reopened, so the run is exported
 // for that caller too: one re-entry, not two.
 //
+// A todo on a child whose next change runs in that live tree (runsNextChange) asks for the work
+// that change is doing already: the change carries the request that opened it, and a later todo on
+// it only reasserts its status (dispatch://INFRA-6369/comment/f3e91a73-59ee-4f83-80c0-69f6a05263e0).
+// So such a child is not re-entered: a new generation would no longer be that change, and its
+// request would move to a run that is no change (keepNextChange). A child of a tree that is not
+// live is left to admission's orphan door as before, a held child is re-entered, and admission
+// re-enters only stranded children at done, whose change no longer runs.
+//
 // A done child's open production check stays open, at its look, through the new run, as a
 // re-admitted root's does: no look starts while the run holds the child (endLookPending,
 // checkWakeDue), and the check closes by its own report, at its bound (checkBound), when the run's
@@ -1176,6 +1206,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
 	if err != nil || !live {
 		return err
+	}
+	if runsNextChange(child) {
+		return e.keepNextChange(ctx, tx, child, fact)
 	}
 	next := child.Generation + 1
 	// The worker of the phase the child was taken out of may still finish its old turn, but its

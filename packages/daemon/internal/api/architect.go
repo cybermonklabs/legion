@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
@@ -1244,7 +1243,13 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	// wrote is each child this request wrote todo, in the order written, which a refused write's
 	// answer names.
 	var wrote []string
-	route := statusWriteRoute{name: releaseChildrenRoute, changed: func(reading dispatch.Issue) string { return releaseChanged(reading, wrote) }}
+	route := statusWriteRoute{
+		name:    releaseChildrenRoute,
+		changed: func(reading dispatch.Issue) string { return releaseChanged(reading, wrote) },
+		held: func(reading dispatch.Issue) string {
+			return releaseRefused(reading, wrote, heldStatusWriteRefusal(reading))
+		},
+	}
 	caller := callerOf(grant)
 	write := func(child releasedChild) bool {
 		issue, ok := s.setDispatchStatus(w, r, route, caller, child.view, "todo", claim.RoleArchitect, "")
@@ -1332,15 +1337,24 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 // nothing from the refused write. The architect reads the child again and calls the same wave
 // again, which finds the children already written todo.
 func releaseChanged(reading dispatch.Issue, wrote []string) string {
+	return releaseRefused(reading, wrote, fmt.Sprintf(
+		"%[1]s changed in Dispatch after this release read it at sequence %[2]d, so %[1]s was not written todo, and the record takes nothing from that write.",
+		reading.Key, reading.LastSeq))
+}
+
+// releaseRefused adds the release's partial-write accounting and retry guidance to why, the
+// refusal of reading's child. A Dispatch sequence refusal and a held write use the same accounting:
+// neither undoes the earlier writes or the other changes the release already made.
+func releaseRefused(reading dispatch.Issue, wrote []string, why string) string {
 	before := "This request wrote no child todo before it."
 	if len(wrote) > 0 {
 		before = fmt.Sprintf("This request wrote %s todo before it: those writes stand, and the daemon records each of those children, at the latest from its write's event.",
 			strings.Join(wrote, ", "))
 	}
-	return fmt.Sprintf("%[1]s changed in Dispatch after this release read it at sequence %[2]d, so %[1]s was not written todo, and the record takes nothing from that write. %[3]s "+
+	return fmt.Sprintf("%[1]s %[2]s "+
 		"What else this request did before the refused write stands too: a child it adopted into the tree, and the record of a child that was already todo. "+
-		"Read %[1]s again (dispatch read --issue %[1]s), decide again, and call release_children again with the same wave.",
-		reading.Key, reading.LastSeq, before)
+		"Read %[3]s again (dispatch read --issue %[3]s), decide again, and call release_children again with the same wave.",
+		why, before, reading.Key)
 }
 
 // releasedChild is one child of a release as its answer judges it: Dispatch's view of it as the
@@ -1814,13 +1828,19 @@ type acceptAct struct {
 //     and the close's own event, once applied, would take the record out of the workflow while
 //     Dispatch kept that status, which the status repair, reading only issues in the workflow,
 //     would never put back.
-//  3. It queues, before each request it sends, the request's set-back (queueSetBack): the status
-//     step 2 read written back over a.status, observed at the sequence the request is fenced on.
-//     The fact, taken, drops it in its own transaction; every end that leaves the write unsettled
-//     or unrecorded leaves it standing, for the outbox to run once this act releases the issue's
-//     lock: a daemon that stopped between the write and the fact, an answer Dispatch never
-//     settled, and a write back that failed. A set-back that cannot be queued is answered 500
-//     RECORD_UNAVAILABLE: its request is not sent, and nothing is written or recorded.
+//  3. It records, before each request it sends, the request's row of the daemon's fenced status
+//     writes, with no asker, under the request's key (record.Store.RecordOwnWriteAsker): so the
+//     request's event takes no route's asker. Where another write's row holds that reading, a write
+//     that has not settled, it fences that write (writeAtRead, fenceOwnWrite) and reads again; a
+//     row that cannot be recorded is answered 500 RECORD_UNAVAILABLE, and nothing is written or
+//     recorded. Dispatch's verdict refusing the request drops the row; its event, once applied,
+//     takes it otherwise. It then queues the request's set-back (queueSetBack): the status step 2
+//     read written back over a.status, observed at the sequence the request is fenced on. The fact,
+//     taken, drops it in its own transaction; every end that leaves the write unsettled or
+//     unrecorded leaves it standing, for the outbox to run once this act releases the issue's lock:
+//     a daemon that stopped between the write and the fact, an answer Dispatch never settled, and a
+//     write back that failed. A set-back that cannot be queued is answered 500 RECORD_UNAVAILABLE:
+//     its request is not sent, and nothing is written or recorded.
 //  4. It writes a.status with refuse_open_foreign_children (dispatch.Client.SetAcceptanceStatus),
 //     at the sequence of the read of step 2, under an Idempotency-Key of the request's own
 //     (sendAcceptance), and reads Dispatch's answer as the agents' client reads a keyed answer
@@ -1917,6 +1937,10 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 	}
 	var dispatchError *dispatch.Error
 	switch {
+	case errors.Is(err, errOwnWriteUnrecorded):
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+			fmt.Sprintf("could not record the %s write of %s's %s before it, so nothing was written or recorded: %v; retry %s", a.status, a.issue, a.act, err, a.act))
+		return
 	case errors.Is(err, errQueueSetBack):
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
 			fmt.Sprintf("could not queue the set-back of the %s of %s before its %s write, so nothing was written or recorded: %v; retry %s", a.act, a.issue, a.status, err, a.act))
@@ -2017,10 +2041,26 @@ func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch
 	var pending int64
 	written, read, err := s.writeAtRead(ctx, shown, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
 		write := dispatch.AcceptanceWrite{Key: acceptanceKey(a), Issue: a.issue, Status: a.status, Sequence: read.LastSeq}
+		// The request is the daemon's own fenced status write, so its row holds its reading before
+		// anything of it is queued or sent (recordOwnWrite): a write another writer holds that
+		// reading for is fenced by writeAtRead, and no event of this request takes another
+		// write's asker.
+		own := record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: a.status, Operation: write.Key}
+		// A refused route leaves this request alone while its writer still waits on Dispatch.
+		defer intake.OwnWriteInFlight(own.Operation)()
+		held, recorded, err := s.recordOwnWrite(ctx, own)
+		switch {
+		case err != nil:
+			return dispatch.Issue{}, fmt.Errorf("%w of %s at sequence %d: %w", errOwnWriteUnrecorded, a.issue, read.LastSeq, err)
+		case !recorded:
+			return dispatch.Issue{}, &ownWriteHeld{held: held}
+		}
 		// Dispatch naming no status, or showing the act's status already, leaves nothing to set back.
 		if shown.Status != "" && shown.Status != a.status {
 			id, err := s.queueSetBack(ctx, write, shown.Status)
 			if err != nil {
+				// Nothing of the request was sent, so its row holds the reading for no write.
+				s.dropOwnWrite(ctx, own)
 				return dispatch.Issue{}, fmt.Errorf("%w: %v", errQueueSetBack, err)
 			}
 			pending = id
@@ -2044,8 +2084,12 @@ func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch
 			}
 			return landed, nil
 		}
-		// Dispatch's verdict on this exact request: it never lands, so its set-back goes, and an
-		// ISSUE_CHANGED has writeAtRead send a new request at a fresh read's sequence.
+		// Dispatch's verdict on this exact request: it never lands, so its row and its set-back go,
+		// and an ISSUE_CHANGED has writeAtRead send a new request at a fresh read's sequence.
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Code != dispatch.IdempotencyKeyReused {
+			s.dropOwnWrite(ctx, own)
+		}
 		s.retireSetBack(ctx, a, pending)
 		pending = 0
 		return dispatch.Issue{}, err
@@ -2094,10 +2138,10 @@ func (s *server) committedStatus(ctx context.Context, write dispatch.AcceptanceW
 	return issue, nil
 }
 
-// acceptanceKey is a fresh Idempotency-Key for one request of a's act: the act, the issue and a
-// random part, well inside Dispatch's bound (dispatch.IdempotencyKeyMax).
+// acceptanceKey is a fresh Idempotency-Key for one request of a's act (ownWriteKey): the act, the
+// issue and a random part, well inside Dispatch's bound (dispatch.IdempotencyKeyMax).
 func acceptanceKey(a acceptAct) string {
-	return "legion:" + a.act + ":" + a.issue + ":" + uuid.NewString()
+	return ownWriteKey(a.act, a.issue)
 }
 
 // readAndJudge reads the record of issue, nil for none, and asks judge of the act, in one
@@ -2207,20 +2251,29 @@ var (
 
 // writeAtRead makes write at the sequence of read, and again at the sequence of a fresh read each
 // time Dispatch refuses it because the issue changed (ISSUE_CHANGED), while that fresh read still
-// shows read's status: an event that kept the status, a message, leaves the write to make. It
-// answers the issue as Dispatch answered the write and the last read. It answers errStatusMoved,
-// with the read that shows another status, where someone moved the issue since, which no write
-// here lands over; errChangedUnderEachRead after statusWriteAttempts refusals; errRereadFailed
-// where a fresh read fails, the read's error kept as text alone, so that no caller takes a code of
-// the read (a 404, a 503) for Dispatch's refusal of the write; and any other error as write
-// answered it. sendAcceptance calls it with a write that makes each request under a key of its
-// own.
+// shows read's status: an event that kept the status, a message, leaves the write to make. A write
+// that sent nothing because another status write's row holds its reading (an *ownWriteHeld) waits
+// on that write no further: writeAtRead fences the held write (fenceOwnWrite), so that it has landed
+// before the fence or never will, and reads again as for ISSUE_CHANGED. It answers the issue as
+// Dispatch answered the write and the last read. It answers errStatusMoved, with the read that
+// shows another status, where someone moved the issue since, which no write here lands over;
+// errChangedUnderEachRead after statusWriteAttempts refusals;
+// errRereadFailed where a fresh read fails, the read's error kept as text alone, so that no caller
+// takes a code of the read (a 404, a 503) for Dispatch's refusal of the write; and any other error,
+// a fence that could not be posted among them, as it came. sendAcceptance calls it with a write
+// that makes each request under a key of its own, and writeBack with its write back.
 func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write func(context.Context, dispatch.Issue) (dispatch.Issue, error)) (dispatch.Issue, dispatch.Issue, error) {
 	from := read.Status
 	for range statusWriteAttempts {
 		written, err := write(ctx, read)
 		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+		var held *ownWriteHeld
+		switch {
+		case errors.As(err, &held):
+			if err := s.fenceOwnWrite(ctx, held.held); err != nil {
+				return dispatch.Issue{}, read, err
+			}
+		case !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED":
 			return written, read, err
 		}
 		reread, err := s.dispatch.IssueRow(ctx, read.Key)
@@ -2232,6 +2285,21 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 		}
 	}
 	return dispatch.Issue{}, read, errChangedUnderEachRead
+}
+
+// fenceOwnWrite posts held's fence on its issue (record.OwnWriteAsker.Fence): held is a status write
+// whose row holds the reading one of the daemon's own writes is due at, or a route's write for its
+// caller (fenceHeldWrite), and which has not settled, so after the fence it has landed or never
+// will, and the issue's next reading is past it. A held row that names no issue, one another
+// transaction recorded beside the write's own, names nothing to fence: the write reads again.
+func (s *server) fenceOwnWrite(ctx context.Context, held record.OwnWriteAsker) error {
+	if held.Issue == "" {
+		return nil
+	}
+	if err := s.dispatch.PostMessage(ctx, held.Issue, held.Fence()); err != nil {
+		return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
+	}
+	return nil
 }
 
 // writeBack writes the status Dispatch showed before the act's own write (shown) back in Dispatch
@@ -2314,8 +2382,13 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", read.Status)
 		return ""
 	}
+	// The write back is the architect's act undone (sign_off or close_root), so it names the
+	// architect as who asked, as release_children's write does: its row says so before it goes
+	// (sendOwnWrite), and its own fact below says so too, so its event names the architect
+	// whichever of the two applies first.
 	back, now, err := s.writeAtRead(ctx, read, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
-		return s.dispatch.SetStatusAt(ctx, read, shown.Status)
+		return s.sendOwnWrite(ctx, read, record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: shown.Status,
+			Requester: claim.RoleArchitect, Operation: ownWriteKey("write_back", a.issue)})
 	})
 	switch {
 	case errors.Is(err, errStatusMoved):
@@ -2327,8 +2400,7 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"wrote", a.status, "back", shown.Status, "error", err)
 		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since writing %s back failed: %v", a.issue, a.status, shown.Status, err)
 	}
-	// The write back is the architect's act undone (sign_off or close_root), so its event names the
-	// architect as who asked, as release_children's does.
+	// The record takes the write back as the architect's, as its row named it.
 	if failure := s.recordOwnStatusWrite(ctx, back, claim.RoleArchitect, ""); failure != nil {
 		s.log.Warn("api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it",
 			"issue", a.issue, "act", a.act, "status", shown.Status, "code", failure.code, "reason", failure.message)

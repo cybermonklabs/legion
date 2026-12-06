@@ -22,11 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
 
-// RequestTimeout bounds each request the client makes (HTTPClient.callKeyed): past it the client
-// gives the request up and answers the context's deadline. So no route waits on a status write
-// longer than this, and api's setDispatchStatus reads an asker recorded longer ago than this as a
-// write whose route has finished with it.
-const RequestTimeout = 10 * time.Second
+const requestTimeout = 10 * time.Second
 
 // unstampedUserAgent is the User-Agent of a client given no release (Release).
 const unstampedUserAgent = "legion-daemon/(devel)"
@@ -82,7 +78,7 @@ func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPCl
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
-		timeout:    RequestTimeout,
+		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
 		log:        slog.Default(),
 	}
@@ -193,7 +189,7 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 }
 
 // IssueRow is Client.IssueRow over HTTP. Each read is a request of its own, bounded by
-// RequestTimeout, and the caller's context bounds them all.
+// requestTimeout, and the caller's context bounds them all.
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	var response issueResponse
 	if _, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response); err != nil {
@@ -360,11 +356,25 @@ func deref(value *string) string {
 // them, so a refusal says only that the read is stale: the caller reads the issue again and decides
 // from what it then shows (the outbox's status row), or answers its own caller so (the routes that
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
-// left it, at the sequence of the event the write made (issue.updated, or issue.closed for done).
-// Dispatch appends that event for every status it is sent, the issue's own status included.
+// left it, at the sequence of the last event the write made on the issue (issue.updated, or
+// issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
+// for every status it is sent, the issue's own status included.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
+	return c.setStatus(ctx, issue, status, "")
+}
+
+// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), the same body sent under the
+// same key on every retry of one write, so Dispatch's keyed layer settles the write: the error,
+// nil included, reads as a Verdict (VerdictOf), and a 2xx that names no key back is answered as an
+// *Error whose verdict is Unsettled.
+func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error) {
+	return c.setStatus(ctx, issue, status, key)
+}
+
+// setStatus is the PATCH of SetStatusAt and SetStatusAtKeyed, under key, "" for none.
+func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
 	var response issueResponse
-	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{
+	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
 		Status:           status,
 		ExpectedSequence: issue.LastSeq,
 		Actor:            c.actor(issue.Key),

@@ -1,7 +1,7 @@
 -- 20261205184157_request_asker.up.sql — the person who asked for a request for new work is kept on
--- the request's row, so only that person's done ends it with no pull request, and a route's own
--- status write keeps who asked for it whichever of its own fact and its Dispatch event applies
--- first.
+-- the request's row, so only that person's done ends it with no pull request, and a status write
+-- the daemon makes for a caller keeps who asked for it whichever of its own fact and its Dispatch
+-- event applies first.
 --
 -- defects.person (record's Defect.Person) is the Dispatch id of the person whose own event asked
 -- for a request of a person (kind request, role person): the user who wrote the todo. A check
@@ -15,21 +15,41 @@
 -- apply of the read's answer writes it on the request's row. It changes no kind check or row of
 -- outbox_kinds.
 --
--- own_write_askers (record's OwnWriteAsker) holds the asker a route's own status write records
--- before the write, and keeps it until the issue's first fact past the reading takes it (intake's
--- ApplyFact). set_status, rerun_child and release_children each write an issue's status in
--- Dispatch fenced on a reading, and Dispatch records the write as the daemon's, so only the route
--- knows who asked. A row names the issue, the sequence of the reading the write is fenced on
--- (reading_seq), the status written, who asked (requester: person, controller or architect) and
--- the person where one asked through the operator's grant. The route records it in a transaction
--- of its own that commits before the write, and deletes it where Dispatch refuses the write.
--- Dispatch's fence makes the write's event the issue's first event after the reading, so the first
--- fact of the issue past the reading is that event or the route's own fact at the same sequence:
--- whichever applies first takes the row, and the event no longer records the request as a
--- person's that names nobody. The key (issue, reading_seq) holds one write in flight at a reading:
--- a second route at the same reading finds the row and is refused, as Dispatch would refuse it.
--- A row recorded longer ago than the Dispatch client waits on a write is a write whose route has
--- finished with it, and a route at the same reading then writes its own row over it.
+-- own_write_askers (record's OwnWriteAsker) holds each status write the daemon makes in Dispatch
+-- fenced on a reading, from before the write goes until a real event of the issue past that
+-- reading takes it (intake's ApplyFact), with who asked for it. Dispatch records every such write
+-- as the daemon's, so only its writer knows who asked: set_status, rerun_child and
+-- release_children record their caller (requester: person, controller or architect, and person,
+-- the person who asked through the operator's grant), an acceptance's write back records the
+-- architect whose act it undoes, and the daemon's own writes, the outbox's status rows and
+-- hand-overs and an acceptance, record none (requester ''). A row names the issue, the sequence of
+-- the reading the write is fenced on (reading_seq), the status written, and the write's operation:
+-- the Idempotency-Key a write a caller asked for is sent under, or the identity of the daemon's
+-- own writer. The writer records it in a transaction of its own that commits before the write
+-- goes. The key (issue, reading_seq) holds one write at a reading: any other writer at that reading
+-- sends no status request at it, and only a writer asking again for the same status for the same
+-- caller sends the write again, under the row's key. A route answers that the issue changed,
+-- without recording an intent or request for its refused call; where the held writer no longer
+-- waits on Dispatch, it first posts that write's fence message, so its caller's next reading
+-- advances. A failed fence is logged and the next call at that reading tries it again. The
+-- daemon's own writer fences and reads again too. The message ends any chance that the standing
+-- write lands later; a write that landed before the fence stands, with its own asker. A row goes
+-- only on Dispatch's own refusal of the write's first request, or of a request its key's stored
+-- answer replays, since such a write never lands, or once a real event of the issue past its
+-- reading applies. No row expires, and none is written over. Once its writer learns that the write
+-- landed, the row keeps the sequence of the write's last event on the issue as Dispatch's answer
+-- names it (landed_seq, 0 until then): every event of the write lies between its reading and that
+-- sequence, so its status event, the one issue event among them, is the event the row's asker
+-- belongs to.
+--
+-- Dispatch's fence makes a write's events the first after its reading, and its status event the
+-- first issue event among them, and every reading of the daemon's is a sequence Dispatch showed,
+-- which never falls inside one write's events. So an event of the daemon's own, at the row's status,
+-- takes the asker of the newest row below it, at a reading the daemon had not applied past, only
+-- where that row's write is known to have made it: its landed_seq reaches the event, or its writer
+-- finished with no answer that settles it, and then no other write could make the event, since
+-- every writer of the daemon's records its row first. While that writer still waits on Dispatch,
+-- the event waits for it and is applied again. Every other fact takes no asker.
 --
 -- This is the one migration of the release whose request on a closed issue starts one next
 -- change, so its way back is the rollback of that release to the release before it. That release
@@ -55,7 +75,7 @@
 -- merge-unread notices. It drops the table own_write_askers and the column, and deletes this
 -- migration's schema_version row, so the roll forward applies this file again. Each statement
 -- that names the table or the column runs only where it still exists, so the block runs again with
--- no error. The drop costs the asker of a route's own status write still in flight at the
+-- no error. The drop costs the asker of a route's own status write still unsettled at the
 -- rollback, whose event the daemon has not applied: that write is recorded as its event makes it,
 -- which is how the release before records every one.
 --
@@ -82,8 +102,11 @@ create table own_write_askers (
   issue text not null,
   reading_seq bigint not null check (reading_seq > 0),
   status text not null,
-  requester text not null check (requester in ('person', 'controller', 'architect')),
+  requester text not null check (requester in ('', 'person', 'controller', 'architect')),
   person text not null default '',
-  recorded_at timestamptz not null default now(),
-  primary key (issue, reading_seq)
+  operation text not null check (operation <> ''),
+  landed_seq bigint not null default 0,
+  primary key (issue, reading_seq),
+  constraint own_write_askers_person_check check (person = '' or requester = 'person'),
+  constraint own_write_askers_landed_seq_check check (landed_seq = 0 or landed_seq > reading_seq)
 );
