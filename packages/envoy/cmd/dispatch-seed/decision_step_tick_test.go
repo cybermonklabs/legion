@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -18,11 +19,14 @@ import (
 
 // TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt holds the seeded asks to the
 // first tick of the decisions step, which a server with no test hook runs as it starts to listen
-// (cmd/dispatch's go decisionStep.Run, docs.DecisionStep.Tick). No process is registered, so that
-// tick is the step's final catch-up pass (phase 2): on a seeded database its window opens at the
-// first event (catchUpWindowOpens), and it states each ask event that no tuple of the ask's node
-// names unless the node's newest answer_state names a newer event (applyCaughtUpEvent). A node
-// whose answer state the server's own writers stated (an ask's create and transitions, or
+// (cmd/dispatch's go decisionStep.Run, docs.DecisionStep.Tick). The step is given a document
+// service over the test database (UseDocuments), as the server gives it its own, so the tick runs
+// the third phase, the restore and the conversion (RestoreAndConvert), wherever the count its
+// probe takes finds work for them. No process is registered, so that tick is also the step's final
+// catch-up pass (phase 2): on a seeded database its window opens at the first event
+// (catchUpWindowOpens), and it states each ask event that no tuple of the ask's node names unless
+// the node's newest answer_state names a newer event (applyCaughtUpEvent). A node whose answer
+// state the server's own writers stated (an ask's create and transitions, or
 // graphcensus.BackfillAsks over a row that named no node) names an event the catch-up reads as
 // stated or newer, so the tick leaves the ask as it is. A seeded ask must read the same. The test
 // reads the seeded asks' rows and nodes before and after the tick, not only their states: the tick
@@ -32,6 +36,12 @@ import (
 // issue holding a withdrawn one (api.IssueAsksOwed), or a seeded measurement reads a data set the
 // server rewrote under it, and the repair's interval pass reads and logs the closed issues again
 // every api.IssueAskRepairInterval.
+//
+// A pass also requires that count (DecisionStep.Owed) to find nothing left for the restore and the
+// conversion, in each of its parts. A restore that fails rolls its issue back, so it leaves every
+// digest the test reads equal to the one before the tick, and only the count shows the work the
+// step left, which it takes up and logs again on every tick and /healthz answers as
+// decisions_step_owed.
 //
 // kept for one release: decisions-step
 func TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testing.T) {
@@ -54,8 +64,22 @@ func TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testin
 
 	var logged bytes.Buffer
 	step := docs.NewDecisionStep(database, "", slog.New(slog.NewTextHandler(&logged, nil)))
+	documents := docs.New(docs.Deps{Store: database})
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	step.UseDocuments(documents)
 	if err := step.Tick(ctx); err != nil {
 		t.Fatalf("the decisions step's first tick: %v", err)
+	}
+	switch owed := step.Owed(); {
+	case owed == nil:
+		t.Errorf("the decisions step's first tick took no count of what the restore and the conversion owe (Owed is nil)")
+	case owed.Total != 0:
+		t.Errorf("the decisions step's first tick counted %d owed to the restore and the conversion: DecisionsDocuments %d, AnswersLeftSpec %d, GatedStepsLists %d",
+			owed.Total, owed.DecisionsDocuments, owed.AnswersLeftSpec, owed.GatedStepsLists)
 	}
 	if strings.Contains(logged.String(), "level=ERROR") {
 		t.Fatalf("the decisions step's first tick logged an error, so it did not run whole:\n%s", logged.String())

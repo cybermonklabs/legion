@@ -381,6 +381,16 @@ func (p *seedPlan) planComponents() {
 // shape a reader of them meets: an ask that is its question alone, one that offers options, and,
 // where the cycle of the states falls on answered, one whose answer is a part of its own.
 //
+// Another tenth are block asks: asks of an issue whose row names a paragraph of a document
+// (block_artifact_id, block_id). That document is one planDocuments lays out after the issues'
+// primary specs, a project's brief or an issue's notes, and never a spec. The decisions step's
+// restore (docs.DecisionStep's third phase, whose work graphcensus.ReadRestoreWork reads) writes
+// back into its spec every answered ask whose row names its own issue's spec and whose block id
+// the spec does not hold as an ask block, and the seed's documents hold no ask block. So an
+// answered block ask on its issue's spec would be work the server's step takes up on its ticks,
+// writing into a spec the seed wrote, or failing and logging an error on every tick, and /healthz
+// would count it in decisions_step_owed.
+//
 // The states cycle open, answered and resolved over every owner, but an issue the seed writes
 // closed (issuePlan.closed) holds no open ask: a close withdraws every open ask of its issue, and
 // api's RepairIssueAsks lists a closed issue still holding one, withdraws it on the server's boot,
@@ -393,6 +403,7 @@ func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
 	states := []string{"open", "answered", "resolved"}
+	briefsAndNotes := len(p.documents) - len(p.issues)
 	for index := range p.asks {
 		ask := askPlan{
 			ID:        uuidFor("ask", index),
@@ -413,10 +424,16 @@ func (p *seedPlan) planAsks() {
 			ask.Document = index % len(p.documents)
 		case 2:
 			ask.Issue = index % len(p.issues)
-			// asks_block_id_unique holds one ask to a block, so each block ask takes a
-			// document of its own and, once the documents run out, the next paragraph of it.
-			ask.BlockDoc = index % len(p.documents)
-			ask.BlockID = fmt.Sprintf("b%d", 2+(index/len(p.documents))%paragraphsPerVersion)
+			// A block ask names one of the documents after the specs, so no answered one is the
+			// decisions step's restore work (graphcensus.ReadRestoreWork). asks_block_id_unique
+			// holds one ask to a block, so each block ask takes a document of its own among them
+			// and, once they run out, the next paragraph of it. A scale small enough to round the
+			// documents down to one for each issue (newSizes) leaves none, and there a block ask
+			// is an ask of its issue with no block.
+			if briefsAndNotes > 0 {
+				ask.BlockDoc = len(p.issues) + index%briefsAndNotes
+				ask.BlockID = fmt.Sprintf("b%d", 2+(index/briefsAndNotes)%paragraphsPerVersion)
+			}
 		default:
 			ask.Issue = index % len(p.issues)
 		}
