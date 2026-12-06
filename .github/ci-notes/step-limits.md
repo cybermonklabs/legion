@@ -119,7 +119,7 @@ The job and clone notes describe their current behavior: .github/ci-notes/ci-job
 
 ### The race-api Bun steps
 
-`step-limits-entry8.tsv.gz` accounts for all 752 current acquisition steps: the 750 rows of `step-limits-entry7.tsv.gz` plus the two Bun steps of `.github/workflows/ci-job-envoy-go-race-api.yaml#envoy-go-race-api-legs`.
+`step-limits-entry8.tsv.gz` accounts for 752 acquisition steps: the 750 rows of `step-limits-entry7.tsv.gz` plus the two Bun steps of `.github/workflows/ci-job-envoy-go-race-api.yaml#envoy-go-race-api-legs`.
 Both steps have 474 successful observations in the same 7-day window, from 2026-11-27T17:00:00Z to T0 = 2026-12-04T17:00:00Z.
 `.github/scripts/step-limits.py#ALIASES` maps this site's old `bun install --frozen-lockfile` to `.github/scripts/install-frozen-bun.sh 90`, preserving its historical successful durations.
 Both rows use their own site's measurements, with no fallback; their limits do not depend on a merge date.
@@ -163,6 +163,29 @@ To regenerate the candidate ids after `read` populates the cache's listings, dow
 
 ```sh
 python3 "$TMPDIR/select-race-api-runs.py" . "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" 2026-11-27T17:00:00Z 2026-12-04T17:00:00Z "$TMPDIR/step-limits-entry7.tsv" "$TMPDIR/step-limits-entry8-runs.txt" ci-job-envoy-go-race-api.yaml
+```
+
+### The steps of the merge of main at 1b5ea0a0
+
+`step-limits-entry9.tsv.gz` on the linked issue accounts for all 752 current acquisition steps.
+The merge of `main` at 1b5ea0a0 changes the key of four steps, removes one and adds one, and changes no other.
+
+- The four `docker/setup-buildx-action` steps (`.github/workflows/browser-image.yaml#build`, `.github/workflows/release-envoy-listener.yaml#docker` and `#merge_window_docker`, `.github/workflows/worker-image.yaml#build`) gain `cleanup: false` in their `with:`, which changes each step's key and not what it fetches.
+  `rebound` takes each from the row of the same file, job and step name whose key the head lacks (`.github/scripts/step-limits.py#cmd_rebound`), so each keeps its limit.
+- The second checkout of `.github/workflows/worker-image.yaml#build` is gone, and `rebound` drops its row.
+- The checkout of the new job `.github/workflows/e2e.yaml#head-worker-image` is in no revision of the window's runs.
+  The step-kind rule gives it `1.5 × 58 s`, 87 s, `actions/checkout`'s longest in the spec's table: 2 minutes (`new-step`).
+
+Its row comes from a reading of two runs of `e2e.yaml` inside the window, 47377764591 and 47367961233, which reads the workflow's definitions at their revisions.
+`rebound --add` takes from that TSV only the new checkout's row:
+
+```sh
+gunzip "$TMPDIR/step-limits-entry8.tsv.gz"
+printf '%s\n' 47377764591 47367961233 > "$TMPDIR/step-limits-entry9-runs.txt"
+python3 .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files e2e.yaml --runs "$TMPDIR/step-limits-entry9-runs.txt"
+python3 .github/scripts/step-limits.py limits --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files e2e.yaml --runs "$TMPDIR/step-limits-entry9-runs.txt" > "$TMPDIR/step-limits-entry9-added.tsv"
+python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-entry8.tsv" --add "$TMPDIR/step-limits-entry9-added.tsv" > "$TMPDIR/step-limits-entry9.tsv"
+python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-entry9.tsv"
 ```
 
 ### The mirror-chain correction

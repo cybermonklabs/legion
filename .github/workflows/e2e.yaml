@@ -101,7 +101,7 @@ jobs:
     needs: select
     if: needs.select.outputs.head_worker_image == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45 # the build step's 42 and the checkout's 3
+    timeout-minutes: 45 # the build step's 42 and the checkout's 2, and 1 for the runner
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
@@ -111,7 +111,7 @@ jobs:
     steps:
       # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           sparse-checkout: .github
           persist-credentials: false

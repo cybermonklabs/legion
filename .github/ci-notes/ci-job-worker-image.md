@@ -353,7 +353,7 @@ The step's limit is 42 minutes, set while the script waited for the whole run: w
 The script now waits for the build job alone, so the limit leaves 12 for runners.
 A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
-The job's 45 minutes add the checkout's 3.
+The job's 45 minutes add the checkout's 2 (.github/ci-notes/step-limits.md#the-steps-of-the-merge-of-main-at-1b5ea0a0) and 1 for the runner.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
 The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
