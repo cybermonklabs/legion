@@ -317,6 +317,7 @@ daemon and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
+That delivery is Dispatch's delivery of a comment's mention or a targeted message to a role's first holder.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
@@ -400,6 +401,38 @@ A role send the API refuses `404` also raises one exception on
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
 it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
 Legion daemon's own outbox notice, whose row retries by itself.
+
+Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
+its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
+`GET /v1/roles/<role>` for a role. Each lookup says on its `404` whether a Legion daemon takes a
+send. The session lookup's `404` carries `handoff: true` when a send to that session would now be
+handed to its daemon: the Legion agent registry names the session, the answering record of its
+project last said it answers, and the session has no record within the gone horizon. The role
+lookup's `404` for a role no live session holds carries `answering: true` when the role is a
+Legion role token whose project's answering record last said it answers, whether or not a session
+of the role has run. Each field is left out when it is false, and the send and publish routes'
+`404`s never carry it. An edge listener, which hands nothing off, sets neither, and Dispatch reads
+a field that a listener of an earlier release leaves out as false.
+
+After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
+whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
+when the listener hands the message off, and the reply the daemon posts as that session answers
+the attempt. After a role's `404` with `answering`, Dispatch publishes the message on the role's
+topic, on its own identity, with `keep` and naming the post it delivers (`dispatch_post`), and the
+attempt records what the listener's answer names: `sent` to the session a `200` names, the role's
+stopped session the listener handed the message to (`recipient`) or a live session that took the
+role meanwhile (`holder`), or `queued` with no session for a `202`, while the listener keeps the
+copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
+session the listener returns by its own record of session titles. When the listener's expiry
+notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
+session answered as `failed`, with no envelope, so a person can retry it. When the notice says
+`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+targeted message's card warns beside its Retry that sending it in a different mode delivers it
+again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
+Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
+when its send reports. A target whose lookup carries neither field, and a send the listener then
+refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
+daemon writes an answering record yet, so until one does no lookup carries either field.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event

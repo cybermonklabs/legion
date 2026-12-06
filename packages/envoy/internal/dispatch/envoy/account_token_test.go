@@ -329,7 +329,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+account || got[0].role != "reviewer" || got[1].role != "reviewer" {
 			t.Fatalf("the listener was called %+v, want two tries on the account token with the role mark and none on the shared token", got)
 		}
-		if n := logLines(&logs, "ERROR", refusedLine, map[string]any{"role_mark": true}); n != 1 {
+		if n := logLines(&logs, "ERROR", refusedLine, map[string]any{"identity_only": true}); n != 1 {
 			t.Fatalf("the client wrote %d Error lines %q, want one:\n%s", n, refusedLine, logs.String())
 		}
 		if n := logLines(&logs, "WARN", sharedLine, nil); n != 0 {
@@ -425,7 +425,7 @@ func TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout(t *testing.T) {
 		t.Fatalf("a second try that was never written = %v, want ErrUnreachable and not ErrReceiptTimeout", err)
 	}
 
-	if control := sendTransportError(context.DeadlineExceeded, true); !errors.Is(control, ErrReceiptTimeout) {
+	if control := sendTransportError(sendRoute, context.DeadlineExceeded, true); !errors.Is(control, ErrReceiptTimeout) {
 		t.Fatalf("control: a written send that timed out = %v, want ErrReceiptTimeout", control)
 	}
 }
