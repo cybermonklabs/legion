@@ -1,0 +1,49 @@
+package daemon
+
+import (
+	"path/filepath"
+
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/config"
+)
+
+// answerChainsUnreadable is the stable log message of each overlay a role may start on that the
+// daemon's own process cannot read, which boot logs once the answer loop is on (checkAnswersHost)
+// with answerchains.BootLine's text as its line.
+const answerChainsUnreadable = "answers: a role's overlay the daemon cannot read"
+
+// answerOperatorOverlays is the operator's share of every launch's PI_CONFIG_FILES, the overlays
+// it names before the role's own (answerchains.Overlays' operator). It is the list each runtime
+// names first:
+//
+//   - Under tmux, runtime.tmux.pi_config_files as the file lists it: runtime/tmux's panePairs
+//     joins it before the role's role_config_files and its arms' overlays, and its checkPaneEnv
+//     refuses a pane_env entry that would set PI_CONFIG_FILES itself.
+//   - Under kubernetes, the entries of runtime.kubernetes.pod.env's PI_CONFIG_FILES, empty ones
+//     left out as Oh My Pi leaves them out: runtime/sandbox's roleOperatorEnv puts the operator's
+//     value before a launch's own overlays, and its operatorOverlays reads the same entries. A
+//     launch that keeps a pod is told the whole value the pod was made with instead
+//     (runtime/sandbox's launch.overlays), whose operator share is this list as it read then.
+//
+// It is none where the runtime's block names none, or there is no block.
+func answerOperatorOverlays(cfg config.Config) []string {
+	switch {
+	case cfg.Runtime.Tmux != nil:
+		return cfg.Runtime.Tmux.PiConfigFiles
+	case cfg.Runtime.Kubernetes != nil:
+		return capabilities.OverlayEntries(cfg.Runtime.Kubernetes.Pod.Env["PI_CONFIG_FILES"])
+	}
+	return nil
+}
+
+// answerChainsHome is the HOME of the read of an asking agent's fallback chains
+// (answerchains.Read's home): a directory of its own under engineDir, the engine's directory
+// (answerEngineDir), so under Kubernetes it is on the answer runner's shared volume, where the
+// runner's container sees it too. It is not the engine's own home (`<engineDir>/home`): the engine
+// writes its own settings there as Oh My Pi's default profile (`.omp/agent/config.yml`, which sets
+// `retry.fallbackChains.judge` among others; answer's settings), and Oh My Pi reads that profile
+// under its HOME, so a read there would compose the engine's settings with the asking agent's
+// overlays and answer chains the agent never ran with.
+func answerChainsHome(engineDir string) string {
+	return filepath.Join(engineDir, "chains-home")
+}

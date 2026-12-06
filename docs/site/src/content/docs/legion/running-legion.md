@@ -1128,6 +1128,13 @@ What each part is for:
   A daemon in a Kubernetes pod without `answers.runner_socket` reports `answers: off` and does not start Oh My Pi for answers.
   A daemon on a host without a runner uses a 2 GiB systemd user scope when its probe confirms that limit.
   If the probe fails, it starts Oh My Pi directly and reports that each answer shares the daemon's memory.
+
+  An answer takes the asking agent's model fallback chains.
+  The daemon reads `retry.fallbackChains` at each question with the answering Oh My Pi, started the way the answer is (in the runner, or in the memory scope), under that agent's whole `PI_CONFIG_FILES`: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into, in that order.
+  A refused model call then moves to the next model of the chain, as the agent's own run does.
+  A file the daemon's process cannot read, or a list Oh My Pi refuses, gives that answer no chain; the daemon logs the file and the role, and boot logs each role whose overlays it cannot read.
+  On Kubernetes, mount those overlay files in the daemon's container and in the answer runner at the paths where the issue pods mount them.
+
   `bounds` controls time, tokens, calls, concurrency and daily spend.
   `web_search` configures the optional search tool.
 

@@ -2087,6 +2087,9 @@ The runner restricts the socket to its user (mode `0600`, `answerrunner.listen`)
   For `cloudsql-iam`, the shared volume already contains the proxy socket and its DSN file.
   Keep the agents' `models.yml` in the daemon container only.
   The daemon reads the routes there and writes the engine's files on the shared volume.
+  Also mount, in the runner and in the daemon's container, each overlay file that a role's `PI_CONFIG_FILES` names, at the paths where the issue pods mount it: the `PI_CONFIG_FILES` of `pod.env`, `role_config_files`, and the `config_files` of the memory block and of each experiment arm.
+  The daemon reads each asking agent's fallback chains through the runner, under that agent's whole list, after it checks in its own container that it can read each file.
+  The chains read keeps its own home, `engine/chains-home` on the shared volume, apart from the engine's home, whose settings would reach the read (`answerChainsHome`).
 
 The engine places its configuration, home, key directory and work directories under `/run/legion-answers/engine` (`answerEngineDir`).
 The engine creates the working directory for each answer.

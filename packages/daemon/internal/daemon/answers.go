@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/answerchains"
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -50,7 +52,13 @@ type answering struct {
 }
 
 // checkAnswersHost chooses the starter and checks the release after the image probe, before any
-// consumer or machine starts. A failed check leaves no answer loop.
+// consumer or machine starts. A failed check leaves no answer loop. Once the loop is on, it logs
+// each overlay a role may start on that the daemon's own process cannot read
+// (answerchains.UnreadableRoles: the operator's overlays, the role's role_config_files, and the
+// files of each arm the project declares that reaches the role) at Warn, with
+// answerchains.BootLine's text as its line: a question of that role's stopped agent whose list
+// holds the file carries no fallback chains, and the operator learns it here once rather than at
+// each question.
 func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Config, getenv func(string) string, lookup func(string) (string, bool), report bootprobe.ImageReport, options answerLaunchOptions) {
 	if cfg.Answers == nil {
 		return
@@ -76,6 +84,10 @@ func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Confi
 		}
 	}
 	w.answers = &answering{host: status.host, start: start}
+	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
+	for _, u := range answerchains.UnreadableRoles(answerOperatorOverlays(cfg), cfg.RoleConfigFiles, cfg.OverlayRoles(), declared) {
+		w.log.Warn(answerChainsUnreadable, "role", u.Role, "file", u.File, "why", u.Err.Error(), "line", answerchains.BootLine(u))
+	}
 }
 
 func (a *answering) run(ctx context.Context, connError func(error) error) error {
