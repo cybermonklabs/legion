@@ -101,7 +101,9 @@ func NewOutOfMemoryNote(issue string) OutOfMemoryNoteRecord {
 // answered none, and Oh My Pi's class of the error where it is one the daemon names (Code:
 // cost_cap, the session's cost cap, which a person raises; cyber_policy, OpenAI's refusal of the
 // session's content, after which the task goes again to the same session, whose next run Oh My
-// Pi serves on the next model of its chain that is not cooling).
+// Pi serves on the next model of its chain that is not cooling; no_route, no model the session
+// may use can serve its turn, so the run sent no request, which clears when the usage that held
+// the models back resets or a person raises the effort cap).
 type ProviderErrorNoteRecord struct {
 	TaskHead
 	HTTPStatus int    `json:"http_status,omitempty"`

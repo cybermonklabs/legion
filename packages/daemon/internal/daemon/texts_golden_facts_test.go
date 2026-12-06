@@ -264,6 +264,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"http_status"}},
 	{kind: texts.ProviderErrorNote, variants: []string{"code"}, from: "supervise/providererror.go:classifyProviderError, providerErrorTask (the class it named: cost_cap or cyber_policy)",
 		keys: []string{"code"}},
+	{kind: texts.ProviderErrorNote, variants: []string{"no-route"}, from: "supervise/providererror.go:ProviderErrorNote, namedCode (the class it named: no_route)",
+		keys: []string{"code"}},
 	// The sentence an earlier release sent of a task sent again names no value: it says the daemon read the process as
 	// ended, and that the process did not end.
 	{kind: texts.SentAgainNote, from: "supervise/delivery.go:sentAgainTask (read wrongly as ended; the process did not end)",
@@ -587,6 +589,9 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"last_turn_unprompted"}},
 	{kind: texts.ProviderErrors, variants: []string{"errors-code"}, from: "supervise/providererror.go:ProviderErrorsNotice, namedCode " +
 		"(the class of the last error, where the daemon names it)",
+		keys: []string{"code"}},
+	{kind: texts.ProviderErrors, variants: []string{"errors-no-route"}, from: "supervise/providererror.go:ProviderErrorsNotice, namedCode " +
+		"(the class of the last error: no_route)",
 		keys: []string{"code"}},
 	{kind: texts.TreeStalled, from: "admit/stalled.go:stalledTreeReason (each member, its phase, its pull request)",
 		keys: []string{"issue", "members[0].key", "members[0].phase", "members[0].pull_request", "members[1].key", "members[1].phase"}},

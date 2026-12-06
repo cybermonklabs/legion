@@ -951,4 +951,8 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 		codeWant["http_status"] = strconv.Itoa(codeStatus)
 	}
 	b.task(r, "code", claim.RoleImplementer, issue, supervise.ProviderErrorNote(issue, codeStatus, code), codeWant)
+	// A turn that no model the session may use can serve, which sent no request and so names no
+	// status: an implementer's (sample 1) and an architect's (sample 2).
+	b.task(r, "no-route", []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1], issue, supervise.ProviderErrorNote(issue, 0, "no_route"),
+		goldenWant("issue", issue, "code", "no_route"))
 }

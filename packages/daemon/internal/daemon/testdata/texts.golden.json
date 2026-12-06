@@ -2834,6 +2834,26 @@
     },
     {
       "kind": "provider-error-note",
+      "variant": "no-route",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: provider-error-note\nissue: ALPHA-1060\ncode: no_route"
+    },
+    {
+      "kind": "provider-error-note",
+      "variant": "no-route",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: provider-error-note\nissue: BRAVO-2060\ncode: no_route"
+    },
+    {
+      "kind": "provider-error-note",
       "variant": "no-status",
       "sample": 1,
       "reader": "merger",
@@ -10507,6 +10527,42 @@
         "turns": 7,
         "model": "model-qltovj",
         "code": "cost_cap"
+      }
+    },
+    {
+      "kind": "provider-errors",
+      "variant": "errors-no-route",
+      "sample": 1,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1223",
+      "summary": "provider-errors on ALPHA-1223",
+      "payload": {
+        "kind": "provider-errors",
+        "role": "implementer",
+        "issue": "ALPHA-1223",
+        "retry_every": "10m0s",
+        "turns": 6,
+        "code": "no_route"
+      }
+    },
+    {
+      "kind": "provider-errors",
+      "variant": "errors-no-route",
+      "sample": 2,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2223",
+      "summary": "provider-errors on BRAVO-2223",
+      "payload": {
+        "kind": "provider-errors",
+        "role": "implementer",
+        "issue": "BRAVO-2223",
+        "retry_every": "10m0s",
+        "turns": 7,
+        "code": "no_route"
       }
     },
     {

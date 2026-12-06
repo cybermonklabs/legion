@@ -860,6 +860,10 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 	providerCode := []string{"cyber_policy", "cost_cap"}[r.n-1]
 	b.notice(r, "errors-code", ctl, supervise.ProviderErrorsNotice(r.key(222), claim.RoleReviewer, 5+r.n, "model-"+r.words("model-code", 6), []int{400, 0}[r.n-1], providerCode, false),
 		goldenWant("issue", r.key(222), "role", claim.RoleReviewer, "turns", 5+r.n, "code", providerCode))
+	// A run whose last turn no model the session may use could serve (no_route), which sent no
+	// request, so it names no model and no status.
+	b.notice(r, "errors-no-route", ctl, supervise.ProviderErrorsNotice(r.key(223), claim.RoleImplementer, 5+r.n, "", 0, "no_route", false),
+		goldenWant("issue", r.key(223), "role", claim.RoleImplementer, "turns", 5+r.n, "code", "no_route"))
 	{
 		root := r.key(230)
 		members := []record.Issue{

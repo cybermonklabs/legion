@@ -993,12 +993,14 @@ type RetroHeldRecord struct {
 // ProviderErrorsRecord is the notice that a role ended turns in a row in a provider error
 // (supervise's tellOfProviderErrors): the role, the count of those turns, the model, the HTTP
 // status the provider answered, Oh My Pi's class of the last of those errors where it is one the
-// daemon names (Code: cyber_policy, OpenAI's refusal of the session's content, or cost_cap, the
-// session's cost cap, which a person raises), and what the daemon does about the last of those
-// turns. Where that turn ran a prompt of the daemon's, the daemon keeps its task and sends it
-// again, and RetryEvery names how often at most. Where it ran none — a phase reminder, an Envoy
-// message or a background job's result — LastTurnUnprompted says so, and the notice names no
-// RetryEvery: the daemon has no task to send again for that turn. An earlier release's notice said
+// daemon names (Code: cyber_policy, OpenAI's refusal of the session's content; cost_cap, the
+// session's cost cap, which a person raises; or no_route, no model the session may use can serve
+// its turn, which clears when the usage that held the models back resets or a person raises the
+// effort cap), and what the daemon does about the last of those turns. Where that turn ran a
+// prompt of the daemon's, the daemon keeps its task and sends it again, and RetryEvery names how
+// often at most. Where it ran none — a phase reminder, an Envoy message or a background job's
+// result — LastTurnUnprompted says so, and the notice names no RetryEvery: the daemon has no task
+// to send again for that turn. An earlier release's notice said
 // each in its reason ("%d turns in a row%s ended in %s; %s", the last part either "the daemon keeps
 // the task and sends it again every %s at most" or "the last of them ran no prompt of the daemon's
 // (a phase reminder, an Envoy message or a background job's result), so the daemon sends no task
