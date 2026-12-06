@@ -5,24 +5,28 @@
 -- when the owner resolves to no project. Author-only vectors belong in neither table: search reads
 -- them exactly for their author. Moving or revoking a vector deletes it from its old partition.
 --
--- Lock protocol. Every placement first takes pg_advisory_xact_lock(7302, lock_key), where lock_key
--- is hashtext(node_kind || ':' || node_id). These are the node kind and address refs.VisibleKind
--- reads: issue key, artifact ref_key, or comment/ask/message UUID. Identity lookup alone precedes
--- the lock; vector, owner-project and node-visibility reads follow it, in fresh statements. A hash
--- collision only serializes unrelated items. Statement triggers collect keys from transition
--- tables, lock distinct nodes in ascending (lock_key, node_kind COLLATE "C", node_id COLLATE "C")
--- order, then read and reconcile rows. They lock a newly inserted node even when it has no vector,
--- closing the first-node/first-vector race. They take no graph_nodes row lock in the reverse order.
+-- Lock protocol. Every path that can move a graph row takes one transaction-scoped advisory lock,
+-- pg_advisory_xact_lock(7302, 0) (meaning_project_graph_lock), before it enumerates dependents,
+-- resolves an owner, reads node visibility or reconciles a row. Each of those reads is a statement
+-- of its own after the lock, so under READ COMMITTED it sees everything the lock's previous holder
+-- committed. The paths are the embeddings, graph_nodes and owner-table triggers, the truncate
+-- trigger and each fill batch. Before the lock a trigger reads only its own statement's transition
+-- tables, to skip a statement that cannot move a graph row. The cost of this scheme: every write
+-- that can move a graph row serializes on this one lock until its transaction commits; the
+-- measurement reports that cost to the architect. A deadlock between this lock and row locks
+-- stays possible: a transaction that holds the lock can wait for a row that another transaction
+-- locked before that transaction's trigger began to wait for the lock. Postgres detects such a
+-- deadlock and aborts one of the two transactions; nothing here prevents it.
 --
--- Embedding triggers cover INSERT, UPDATE (only changed kind/id/model/vector/covers/project label
--- rows are reconciled), DELETE and TRUNCATE. Node triggers cover INSERT, DELETE and changes of
--- kind/id/visibility/project_key. Owner triggers cover INSERT and DELETE, plus UPDATE of the
--- fields read by the owner rule: issues.project_key; artifacts.project_key/issue_key/ref_key;
--- comments.issue_key/artifact_id; asks.issue_key/artifact_id/block_artifact_id; messages.issue_key.
--- Identity changes are covered too. An issue change also reconciles its comments, asks and messages;
--- an artifact change also reconciles comments and asks owned by that document. These lookups select
--- affected embedding keys, not vectors. Only meaning_project_graph_sync decides their placement,
--- under the same lock as embedding and node changes. No queue, mark or asynchronous upkeep is used.
+-- Embedding triggers cover INSERT of a row with a vector, UPDATE of kind, id, model, vector or
+-- covers, DELETE and TRUNCATE. Node triggers cover INSERT and DELETE of an author-only node and
+-- changes of kind, id, visibility or project_key. Owner triggers cover INSERT and DELETE, plus
+-- UPDATE of the fields read by the owner rule: issues.project_key; artifacts.project_key/issue_key/
+-- ref_key; comments.issue_key/artifact_id; asks.issue_key/artifact_id/block_artifact_id;
+-- messages.issue_key. Identity changes are covered too. An issue change also reconciles its
+-- comments, asks and messages; an artifact change also reconciles comments and asks owned by that
+-- document. The dependents are enumerated after the lock. Only meaning_project_graph_sync decides
+-- a row's placement. No queue, mark or asynchronous upkeep is used.
 --
 -- Fill. No migration calls the fill. meaning_project_graph_fill reads at most 1,000 embedding keys
 -- per call by default, in primary-key order, and stores its cursor. Each call's locks end
@@ -38,23 +42,24 @@
 -- catalog write, not for a backfill. The new graph_nodes triggers deliberately remain outside
 -- pgmigrate's reviewedTriggers for this measurement candidate.
 
--- Resolve only the node's identity here, before locking. An absent artifact has no owner project;
--- its provisional identity cannot admit it to a graph. Artifact insertion reconciles its windows.
+-- The node whose visibility decides who may read the embeddings row. A document window whose
+-- artifact is gone has no node (node_id null), so its owner resolves no project and it can enter
+-- no graph.
 create function public.meaning_project_graph_node(p_kind text, p_id text, out node_kind text, out node_id text)
 language sql stable as $$
   select case p_kind when 'issue' then 'issue' when 'document_block' then 'artifact' when 'comment_block' then 'comment'
                      when 'ask_part' then 'ask' when 'message_block' then 'message' end,
          case p_kind when 'issue' then p_id
-                     when 'document_block' then coalesce((
+                     when 'document_block' then (
                        select a.ref_key from public.artifacts a
                         where a.id = case when split_part(p_id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                                          then split_part(p_id, '#', 1)::uuid end),
-                       'missing-artifact/' || split_part(p_id, '#', 1))
+                                          then split_part(p_id, '#', 1)::uuid end)
                      else split_part(split_part(p_id, '#', 1), '/', 2) end
 $$;
 
-create function public.meaning_project_graph_lock_key(p_node_kind text, p_node_id text) returns integer
-language sql immutable strict as $$ select hashtext(p_node_kind || ':' || p_node_id) $$;
+-- The one placement lock (this file's header, "Lock protocol").
+create function public.meaning_project_graph_lock() returns void
+language sql as $$ select pg_advisory_xact_lock(7302, 0) $$;
 
 -- Each branch keeps the literal kind predicate needed by embeddings_window_owner.
 create function public.meaning_project_graph_rows(p_node_kind text, p_node_id text)
@@ -77,9 +82,10 @@ language sql stable as $$
    where p_node_kind = 'message' and e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || p_node_id
 $$;
 
--- The only placement decision. Re-read every value after the lock, including when an embedding
--- was deleted. Looking up the old location by (kind,id) also handles incorrect project labels.
-create function public.meaning_project_graph_sync(p_kind text, p_id text, p_node_kind text, p_node_id text) returns boolean
+-- The only placement decision. It takes the placement lock, then reads the node, the vector, the
+-- owner's project and the node's visibility, each in a statement after the lock. Looking up the
+-- old location by (kind, id) also handles incorrect project labels.
+create function public.meaning_project_graph_sync(p_kind text, p_id text) returns boolean
 language plpgsql as $$
 declare
   v_node_kind text;
@@ -90,14 +96,9 @@ declare
   v_covers text[];
   v_wanted boolean;
 begin
-  perform pg_advisory_xact_lock(7302, public.meaning_project_graph_lock_key(p_node_kind, p_node_id));
+  perform public.meaning_project_graph_lock();
   select n.node_kind, n.node_id into v_node_kind, v_node_id
     from public.meaning_project_graph_node(p_kind, p_id) n;
-  -- A concurrent artifact creation/rename can change the identity used to choose the lock.
-  -- Do not acquire a new key out of order or decide visibility under the old key.
-  if v_node_kind is distinct from p_node_kind or v_node_id is distinct from p_node_id then
-    raise exception using errcode = '40001', message = 'meaning graph node identity changed; retry the transaction';
-  end if;
   select e.model, e.embedding, e.covers into v_model, v_embedding, v_covers
     from public.embeddings e where e.kind = p_kind and e.id = p_id;
   v_wanted := found and v_embedding is not null
@@ -132,43 +133,30 @@ begin
 end;
 $$;
 
--- p_rows contains embedding identities; p_nodes contains node identities, including absent-vector
--- nodes. Collect and lock the complete set before the first sync, in the order documented above.
-create function public.meaning_project_graph_refresh(p_rows jsonb, p_nodes jsonb default '[]'::jsonb) returns bigint
+-- Places the embeddings rows p_rows names, the rows of the nodes p_nodes names, and the rows that
+-- depend on the owners p_owner_ids of table p_owner_table. It takes the placement lock first and
+-- enumerates the nodes' and owners' rows after it, so it sees a vector, an item or an owner change
+-- that the lock's previous holder committed. It answers how many of those rows the graph or the
+-- exact table holds after it.
+create function public.meaning_project_graph_refresh(p_rows jsonb, p_nodes jsonb default '[]'::jsonb,
+  p_owner_table text default null, p_owner_ids text[] default null) returns bigint
 language plpgsql as $$
 declare
-  v_targets jsonb;
-  v_node record;
   v_row record;
   v_placed bigint := 0;
 begin
-  select coalesce(jsonb_agg(jsonb_build_object('kind', r.kind, 'id', r.id,
-    'node_kind', n.node_kind, 'node_id', n.node_id)), '[]'::jsonb) into v_targets
-    from jsonb_to_recordset(p_rows) r(kind text, id text)
-    cross join lateral public.meaning_project_graph_node(r.kind, r.id) n;
-  for v_node in
-    select locks.kind, locks.id, public.meaning_project_graph_lock_key(locks.kind, locks.id) as lock_key
-      from (select r.node_kind as kind, r.node_id as id
-              from jsonb_to_recordset(v_targets) r(kind text, id text, node_kind text, node_id text)
-            union
-            select n.kind, n.id from jsonb_to_recordset(p_nodes) n(kind text, id text)) locks
-     where locks.kind is not null and locks.id is not null
-     order by lock_key, locks.kind collate "C", locks.id collate "C"
-  loop
-    perform pg_advisory_xact_lock(7302, v_node.lock_key);
-  end loop;
-  -- Re-enumerate a node's vectors after all waits, including a first vector that has just committed.
+  perform public.meaning_project_graph_lock();
   for v_row in
-    select r.kind, r.id, r.node_kind, r.node_id
-      from (select r.kind, r.id, r.node_kind, r.node_id
-              from jsonb_to_recordset(v_targets) r(kind text, id text, node_kind text, node_id text)
+    select targets.kind, targets.id
+      from (select r.kind, r.id from jsonb_to_recordset(p_rows) r(kind text, id text)
             union
-            select r.kind, r.id, n.kind, n.id from jsonb_to_recordset(p_nodes) n(kind text, id text)
-              cross join lateral public.meaning_project_graph_rows(n.kind, n.id) r) r
-     order by public.meaning_project_graph_lock_key(r.node_kind, r.node_id),
-              r.node_kind collate "C", r.node_id collate "C", r.kind collate "C", r.id collate "C"
+            select r.kind, r.id from jsonb_to_recordset(p_nodes) n(kind text, id text)
+              cross join lateral public.meaning_project_graph_rows(n.kind, n.id) r
+            union
+            select r.kind, r.id from public.meaning_project_graph_owner_rows(p_owner_table, p_owner_ids) r) targets
+     order by targets.kind collate "C", targets.id collate "C"
   loop
-    if public.meaning_project_graph_sync(v_row.kind, v_row.id, v_row.node_kind, v_row.node_id) then
+    if public.meaning_project_graph_sync(v_row.kind, v_row.id) then
       v_placed := v_placed + 1;
     end if;
   end loop;
@@ -183,7 +171,8 @@ declare
 begin
   if tg_op = 'INSERT' then
     select coalesce(jsonb_agg(jsonb_build_object('kind', n.kind, 'id', n.id)), '[]'::jsonb) into v_rows
-      from embedding_new n where n.kind in ('issue', 'document_block', 'comment_block', 'ask_part', 'message_block');
+      from embedding_new n
+     where n.embedding is not null and n.kind in ('issue', 'document_block', 'comment_block', 'ask_part', 'message_block');
   elsif tg_op = 'DELETE' then
     select coalesce(jsonb_agg(jsonb_build_object('kind', o.kind, 'id', o.id)), '[]'::jsonb) into v_rows
       from embedding_old o where o.kind in ('issue', 'document_block', 'comment_block', 'ask_part', 'message_block');
@@ -192,9 +181,11 @@ begin
       from (select coalesce(n.kind, o.kind) as kind, coalesce(n.id, o.id) as id
               from embedding_new n full join embedding_old o using (kind, id)
              where n.id is null or o.id is null or n.model is distinct from o.model
-                or n.embedding is distinct from o.embedding or n.covers is distinct from o.covers
-                or n.project_key is distinct from o.project_key) r
+                or n.embedding is distinct from o.embedding or n.covers is distinct from o.covers) r
      where r.kind in ('issue', 'document_block', 'comment_block', 'ask_part', 'message_block');
+  end if;
+  if v_rows = '[]'::jsonb then
+    return null;
   end if;
   perform public.meaning_project_graph_refresh(v_rows);
   return null;
@@ -208,10 +199,10 @@ declare
 begin
   if tg_op = 'INSERT' then
     select coalesce(jsonb_agg(jsonb_build_object('kind', n.kind, 'id', n.id)), '[]'::jsonb) into v_nodes
-      from node_new n where n.kind in ('issue', 'artifact', 'comment', 'ask', 'message');
+      from node_new n where n.visibility = 'author' and n.kind in ('issue', 'artifact', 'comment', 'ask', 'message');
   elsif tg_op = 'DELETE' then
     select coalesce(jsonb_agg(jsonb_build_object('kind', o.kind, 'id', o.id)), '[]'::jsonb) into v_nodes
-      from node_old o where o.kind in ('issue', 'artifact', 'comment', 'ask', 'message');
+      from node_old o where o.visibility = 'author' and o.kind in ('issue', 'artifact', 'comment', 'ask', 'message');
   else
     select coalesce(jsonb_agg(jsonb_build_object('kind', r.kind, 'id', r.id)), '[]'::jsonb) into v_nodes
       from (select distinct changes.kind, changes.id from (
@@ -220,6 +211,9 @@ begin
               (select kind, id, visibility, project_key from node_old except select kind, id, visibility, project_key from node_new)
             ) changes) r
      where r.kind in ('issue', 'artifact', 'comment', 'ask', 'message');
+  end if;
+  if v_nodes = '[]'::jsonb then
+    return null;
   end if;
   perform public.meaning_project_graph_refresh('[]'::jsonb, v_nodes);
   return null;
@@ -257,33 +251,27 @@ end;
 $$;
 
 -- Transition tables have the same names on all five owner tables. Only the PK name and the
--- watched-column comparison vary; the dynamic SQL below uses those fixed identifiers alone.
+-- watched-column comparison vary; the dynamic SQL below uses those fixed identifiers alone. It
+-- collects the changed owners from the statement's own transition tables, and leaves their
+-- dependents to meaning_project_graph_refresh, which enumerates them after the placement lock.
 create function public.meaning_project_graph_owners_changed() returns trigger
 language plpgsql as $$
 declare
   v_identity text := 'id';
-  v_node_kind text;
   v_changed text;
   v_ids text[];
-  v_rows jsonb;
-  v_nodes jsonb;
 begin
   case tg_table_name
     when 'issues' then
       v_identity := 'key';
-      v_node_kind := 'issue';
       v_changed := 'n.project_key is distinct from o.project_key';
     when 'artifacts' then
-      v_node_kind := 'artifact';
       v_changed := 'n.project_key is distinct from o.project_key or n.issue_key is distinct from o.issue_key or n.ref_key is distinct from o.ref_key';
     when 'comments' then
-      v_node_kind := 'comment';
       v_changed := 'n.issue_key is distinct from o.issue_key or n.artifact_id is distinct from o.artifact_id';
     when 'asks' then
-      v_node_kind := 'ask';
       v_changed := 'n.issue_key is distinct from o.issue_key or n.artifact_id is distinct from o.artifact_id or n.block_artifact_id is distinct from o.block_artifact_id';
     when 'messages' then
-      v_node_kind := 'message';
       v_changed := 'n.issue_key is distinct from o.issue_key';
   end case;
   if tg_op = 'INSERT' then
@@ -297,24 +285,7 @@ begin
   if coalesce(cardinality(v_ids), 0) = 0 then
     return null;
   end if;
-  if tg_table_name = 'artifacts' then
-    if tg_op = 'INSERT' then
-      select coalesce(jsonb_agg(jsonb_build_object('kind', 'artifact', 'id', n.ref_key)), '[]'::jsonb) into v_nodes
-        from owner_new n where n.id = any(v_ids::uuid[]);
-    elsif tg_op = 'DELETE' then
-      select coalesce(jsonb_agg(jsonb_build_object('kind', 'artifact', 'id', o.ref_key)), '[]'::jsonb) into v_nodes
-        from owner_old o where o.id = any(v_ids::uuid[]);
-    else
-      select coalesce(jsonb_agg(jsonb_build_object('kind', 'artifact', 'id', refs.ref_key)), '[]'::jsonb) into v_nodes
-        from (select ref_key from owner_new where id = any(v_ids::uuid[])
-              union select ref_key from owner_old where id = any(v_ids::uuid[])) refs;
-    end if;
-  else
-    select jsonb_agg(jsonb_build_object('kind', v_node_kind, 'id', owner.id)) into v_nodes from unnest(v_ids) owner(id);
-  end if;
-  select coalesce(jsonb_agg(jsonb_build_object('kind', r.kind, 'id', r.id)), '[]'::jsonb) into v_rows
-    from public.meaning_project_graph_owner_rows(tg_table_name, v_ids) r;
-  perform public.meaning_project_graph_refresh(v_rows, v_nodes);
+  perform public.meaning_project_graph_refresh('[]'::jsonb, '[]'::jsonb, tg_table_name, v_ids);
   return null;
 end;
 $$;
@@ -322,13 +293,14 @@ $$;
 create function public.meaning_project_graph_embeddings_truncated() returns trigger
 language plpgsql as $$
 begin
+  perform public.meaning_project_graph_lock();
   truncate public.meaning_project_graph, public.meaning_exact_rows;
   return null;
 end;
 $$;
 
--- Read a bounded primary-key batch, then let refresh sort its item locks. Sorting the whole
--- corpus by lock hash on every batch would repeatedly scan every embedding during a large fill.
+-- Reads a bounded primary-key batch after the placement lock, then places it. Each call's lock
+-- ends when its transaction commits, so fill_all lets other writers in between batches.
 create function public.meaning_project_graph_fill(p_limit integer default 1000,
   out examined bigint, out placed bigint, out kept_out bigint, out done boolean)
 language plpgsql as $$
@@ -339,6 +311,7 @@ begin
   if p_limit is null or p_limit < 1 then
     raise exception 'meaning graph fill batch size must be positive';
   end if;
+  perform public.meaning_project_graph_lock();
   insert into public.meaning_project_graph_fill_state (singleton) values (true) on conflict do nothing;
   select * into v_cursor from public.meaning_project_graph_fill_state where singleton for update;
   examined := 0;
@@ -418,6 +391,8 @@ language plpgsql as $$
 declare
   v_differences bigint;
 begin
+  -- Held, no other transaction has an uncommitted placement, so the count reads a settled state.
+  perform public.meaning_project_graph_lock();
   if not exists (select 1 from public.meaning_project_graph_fill_state s where s.singleton and s.done) then
     raise exception 'meaning graph fill is incomplete: call meaning_project_graph_fill_all() outside a transaction block';
   end if;

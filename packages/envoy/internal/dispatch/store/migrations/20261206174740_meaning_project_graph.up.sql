@@ -54,7 +54,7 @@ create table public.meaning_exact_rows (
   primary key (kind, id)
 );
 
--- The fill commits bounded batches so its per-item advisory locks do not fill the shared lock table.
+-- The fill commits bounded batches, so the placement lock it holds is released between batches.
 create table public.meaning_project_graph_fill_state (
   singleton boolean primary key default true check (singleton),
   last_kind text,
