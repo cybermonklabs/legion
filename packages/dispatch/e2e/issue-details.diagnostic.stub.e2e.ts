@@ -299,3 +299,31 @@ test("the generic click helper retries once when a pre-dispatch delay ends its c
   await expect(button).toHaveAttribute("data-clicks", "1");
   await expect(page.getByTestId("issue-details")).toBeVisible();
 });
+
+// A dispatched click is never retried, in the helper that names no state as in the one that does:
+// a second click could open what the first one's late input closes.
+test("the generic click helper never retries a dispatched click @pr", async ({ page }) => {
+  await drawDetails(page);
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const click = button.click.bind(button);
+  let attempts = 0;
+  button.click = async (options) => {
+    if (options?.trial) return click(options);
+    attempts += 1;
+    await click(options);
+    // A single Playwright action can wait for visibility, dispatch, then time out.
+    throw new errors.TimeoutError(
+      "locator.click: Timeout 1000ms exceeded.\nCall log:\n" +
+        "  - attempting click action\n" +
+        "  - element is not visible\n" +
+        "  - retrying click action\n" +
+        "  - performing click action"
+    );
+  };
+
+  await expect(clickWithRendererDiagnosis("Details", button)).rejects.toThrow(
+    "the renderer answers, but the click did not finish"
+  );
+  expect(attempts).toBe(1);
+  await expect(button).toHaveAttribute("data-clicks", "1");
+});
