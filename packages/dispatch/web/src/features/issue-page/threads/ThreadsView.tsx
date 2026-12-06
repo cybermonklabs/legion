@@ -426,6 +426,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       ) : lookup.kind === "failed" ? (
         // A read Retry sends makes the lookup reading again, so the line is never drawn busy.
         <FailedReadLine
+          controlClassName={THREADS_CONTROL}
           message={ANSWER_LINES.threads_record_unreadable}
           onRetry={lookup.retry}
           retrying={false}

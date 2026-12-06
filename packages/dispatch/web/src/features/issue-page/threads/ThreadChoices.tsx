@@ -30,6 +30,7 @@ import { authorText } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { filterCount, type ListView, personActor } from "./thread-address";
+import { THREADS_CONTROL } from "./thread-controls";
 
 /** The choice that is on when Threads opens on an address that names none (content CH-2): All,
  *  since Waiting on me would read a thread for each of its rows no page of All holds, which
@@ -294,6 +295,7 @@ export function ThreadsBar({
       />
       {agentsFailed ? (
         <FailedReadLine
+          controlClassName={THREADS_CONTROL}
           failure={collaborators.errorUpdateCount}
           message={ANSWER_LINES.threads_people_unreadable}
           onRetry={() => void collaborators.refetch()}

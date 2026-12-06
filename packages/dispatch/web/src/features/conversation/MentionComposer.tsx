@@ -678,6 +678,12 @@ export interface HostDraft {
  *  a host hands the composer to draw its box as that box is drawn (`inbox/AskThread.tsx`'s
  *  `AskReplyComposer`). */
 export interface CardReplyLook {
+  /** The box of the box's own small controls - Cancel reply, and a refused send's Retry and
+   *  Discard draft - in place of each one's own height, corners and size of words, their words
+   *  and colours kept: Threads' boxes give them Threads' control (`THREADS_CONTROL`,
+   *  `issue-page/threads/thread-controls.ts`). None by default, so each keeps the composer's own
+   *  box. */
+  readonly controlClassName?: string;
   /** Why the send refuses an empty draft, said once the reader presses it: "Write something
    *  first." */
   readonly empty: string;
@@ -1394,6 +1400,7 @@ export function MentionComposer({
       anchorRefusal={anchorRefusal}
       canSubmit={canSubmit}
       cardRefused={cardReply?.refused}
+      controlClassName={cardReply?.controlClassName}
       deletedReply={deletedReply}
       discard={discard}
       elsewhere={elsewhere}
@@ -1604,6 +1611,7 @@ function ComposerSendStateSection({
   anchorRefusal,
   canSubmit,
   cardRefused,
+  controlClassName,
   deletedReply,
   discard,
   elsewhere,
@@ -1628,6 +1636,9 @@ function ComposerSendStateSection({
   readonly canSubmit: boolean;
   /** The line a refused send draws in the card's reply look (`CardReplyLook.refused`). */
   readonly cardRefused: string | undefined;
+  /** The box of the refused send's Retry and Discard draft in the card's reply look
+   *  (`CardReplyLook.controlClassName`). */
+  readonly controlClassName: string | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
@@ -1650,6 +1661,7 @@ function ComposerSendStateSection({
           : outlineRefusalMessage(refusal, answers)));
   return (
     <ComposerSendState
+      controlClassName={controlClassName}
       discardLabel={composerDiscardLabel(
         refusedKind,
         elsewhere,
@@ -1690,6 +1702,7 @@ function ComposerSendStateSection({
                 : cardRefused
             }
             onRetry={retry}
+            retryClassName={controlClassName}
             retrying={sending}
           />
         ) : (
@@ -2132,6 +2145,7 @@ function ComposerControls({
       )}
       <ComposerReplyRow
         cancelReply={cancelReply}
+        controlClassName={cardReply?.controlClassName}
         footTone={tones.foot}
         replyQuote={replyQuote}
         sending={controls.sending}

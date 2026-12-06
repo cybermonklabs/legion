@@ -21,7 +21,7 @@ import { stoppedNote, useKeyedWrite } from "../../writes/useKeyedWrite";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { listedRecipient, MessageRecipient } from "./message-recipient";
-import { POINTER_HEIGHT } from "./thread-controls";
+import { POINTER_HEIGHT, THREADS_CONTROL } from "./thread-controls";
 
 /** A message answers an entry and keeps the server thread's target and delivery mode. */
 export interface MessageAddress {
@@ -223,8 +223,10 @@ export function MessageBox({
             {stoppedNote(write, reply ? CONTROL_LABELS.reply : THREADS_WORDS.message_box, "sent") ??
               (reply ? ANSWER_LINES.threads_reply_not_sent : ANSWER_LINES.threads_message_not_sent)}
           </span>
+          {/* Retry at Threads' control height (`THREADS_CONTROL`), with its 44 px press square
+              under a finger. */}
           <button
-            className={`font-medium underline ${pageMutedText}`}
+            className={`${THREADS_CONTROL} underline ${pageMutedText}`}
             onClick={() => write.retry()}
             type="button"
             {...pageChrome}

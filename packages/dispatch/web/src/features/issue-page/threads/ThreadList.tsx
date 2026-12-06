@@ -41,7 +41,7 @@ import { FailedReadLine } from "../slots/failed-read-line";
 import { type ListChange, ThreadsBar } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { filterCount, type ListView, narrows } from "./thread-address";
-import { THREADS_CONTROL_START } from "./thread-controls";
+import { THREADS_CONTROL, THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { type MergedRows, mergeThreads, type ThreadPage } from "./thread-merge";
 import {
@@ -1099,6 +1099,7 @@ export function ThreadList({
         {shown.failed.map((read) => (
           <div className="px-4 py-2" key={read.id}>
             <FailedReadLine
+              controlClassName={THREADS_CONTROL}
               failure={read.failure}
               message={read.message}
               onRetry={read.retry}
@@ -1109,6 +1110,7 @@ export function ThreadList({
         {shown.olderBuild === undefined ? null : (
           <div className="px-4 py-2">
             <FailedReadLine
+              controlClassName={THREADS_CONTROL}
               message={ANSWER_LINES.threads_older_build}
               onRetry={shown.olderBuild.retry}
               retrying={shown.olderBuild.retrying}

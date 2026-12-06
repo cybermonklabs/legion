@@ -17,12 +17,14 @@ import { useReachedAgents } from "../../dashboard/ThreadItem";
 import { partyMention } from "../../refs/party-mention";
 import { type DraftParties, draftParties } from "../../refs/party-references";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import { POINTER_HEIGHT } from "./thread-controls";
+import { POINTER_HEIGHT, THREADS_CONTROL } from "./thread-controls";
 
 /** A reply box's look in the card's words, its send at Threads' control height
  *  (`POINTER_HEIGHT`): the card's own box is 36 px below 768 px alone, and a coarse pointer takes
- *  36 px at every width. */
+ *  36 px at every width. Its Cancel reply, and a refused send's Retry and Discard draft, are
+ *  Threads' own control (`THREADS_CONTROL`), its 14 px words at that height. */
 const CARD_REPLY: CardReplyLook = {
+  controlClassName: THREADS_CONTROL,
   empty: ASK_FORM_WORDS.refused.empty,
   keySends: THREADS_WORDS.box.key_sends,
   refused: ANSWER_LINES.threads_reply_not_sent,
@@ -33,8 +35,9 @@ const CARD_REPLY: CardReplyLook = {
 
 /** New thread's post box in the card's look (content NEW-17, NEW-19, BOX-3): its field named
  *  "Post", its send "Send" at Threads' control height, "Sending…" while the send is out, and New
- *  thread's refusal. */
+ *  thread's refusal, its Retry and Discard draft Threads' own control. */
 const POST_LOOK: CardReplyLook = {
+  controlClassName: THREADS_CONTROL,
   empty: ASK_FORM_WORDS.refused.empty,
   field: THREADS_WORDS.post_box,
   keySends: THREADS_WORDS.box.key_sends,

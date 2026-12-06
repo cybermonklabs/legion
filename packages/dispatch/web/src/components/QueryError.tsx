@@ -14,6 +14,10 @@ export interface QueryErrorProps {
   /** Holds Retry while the retried request is in flight (`heldPress`): it keeps the focus and its
    *  Tab stop, and a press of it sends nothing then. */
   retrying?: boolean;
+  /** Retry's box, added to its own look: none, as every surface draws it, unless the host draws
+   *  its controls at another height, as Threads' boxes draw them by the pointer
+   *  (dispatch://INFRA-6935, content U8). */
+  retryClassName?: string;
 }
 
 /**
@@ -36,6 +40,7 @@ export function QueryError({
   error,
   message,
   onRetry,
+  retryClassName,
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
@@ -48,7 +53,7 @@ export function QueryError({
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
         <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+          className={`font-medium underline refused:cursor-not-allowed refused:opacity-50${retryClassName === undefined ? "" : ` ${retryClassName}`}`}
           {...heldPress(retrying, onRetry)}
           type="button"
         >

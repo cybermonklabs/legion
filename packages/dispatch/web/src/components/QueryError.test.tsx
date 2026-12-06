@@ -54,3 +54,19 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
     client.clear();
   }
 });
+
+test("a host can size Retry without changing its look or the default for other hosts", () => {
+  const props = { message: "References unavailable", onRetry: () => undefined };
+  const view = render(<QueryError {...props} />);
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    const own = retry.className;
+    expect(retry).not.toHaveClass("ds-control");
+    view.rerender(<QueryError {...props} retryClassName="ds-control h-7 pointer-coarse:h-9" />);
+    expect(retry.className).toBe(`${own} ds-control h-7 pointer-coarse:h-9`);
+    view.rerender(<QueryError {...props} />);
+    expect(retry.className).toBe(own);
+  } finally {
+    view.unmount();
+  }
+});

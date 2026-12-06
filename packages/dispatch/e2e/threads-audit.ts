@@ -38,6 +38,27 @@
  *   that clips its parts, two parts of a row drawn over each other, and a reference's key broken
  *   over two lines (`ROW-6` to `ROW-8`, `U9`).
  *
+ * Besides those, it reads the values the layouts name as drawn as built and not to Threads' scale
+ * (their section 4.3, "What stands, and why"), each as one exact exception and nothing wider:
+ *
+ * - S2: the ask card is drawn exactly as INFRA-6758 builds it, one component drawing an ask
+ *   everywhere, so what it draws is that card's own audit's to hold: an element inside a card's
+ *   root (`[data-ask-card]`, which every card `inbox/AskCard.tsx` draws carries) takes no `type`,
+ *   `gap`, `control`, `target` or `icon` finding here. Threads' own record frame, entries, boxes
+ *   and rows around the card are audited as ever;
+ * - S5: `MultiSelect` never cuts a name, so an option of a `MultiSelect` whose words run to two
+ *   lines or more may be taller than the control height; an option of one line is held to it;
+ * - S9: below 1280 px the page sets a field's words at 16 px (`styles.css`), so a press on a phone
+ *   does not zoom the page: a text field's words of 16 px there, and no other element's, nor a
+ *   field's from 1280 px;
+ * - S24: `main`'s bar draws sizes off the scale: inside the bar (`[data-control="control-row"]`,
+ *   its phone form included), its count badge's 10 px and its 16 px name and "+" as type, the
+ *   phone bar's 20 px shapes as icons, and under a coarse pointer the 2 px column gap of its switch
+ *   (`styles.css`, "Leave room at the shared edges for hit-test rounding"); and inside the two
+ *   panels it portals out of itself, the phone's options panel and Filter's panel, the 6 px gap of
+ *   a button and the 6 px sides of its count, as in the bar, and its controls at `comfortable`'s
+ *   44 px.
+ *
  * Each finding names its rule, the element it was found on, as a reader of a failure finds it, and
  * the value that breaks the rule.
  */
@@ -91,9 +112,29 @@ export const DESIGN_SCALE: {
   readonly kindMark: number;
   /** `main`'s own spacings in its control bar, named as exceptions by the layouts. */
   readonly barGaps: readonly number[];
+  /** `main`'s own type sizes in its control bar (the layouts' S24): its count badge's 10 px
+   *  (`bar-look.tsx`'s `BADGE`), and the phone bar's name and New thread's "+" at 16 px. */
+  readonly barFontSizes: { readonly badge: number; readonly name: number };
+  /** The side of the phone bar's shapes, 1em of its 20 px type (S24, `phone-controls.tsx`). */
+  readonly barIcon: number;
+  /** The column gap of the bar's switch under a coarse pointer (S24, `styles.css`). */
+  readonly barSwitchGap: number;
+  /** In the panels the bar portals out of itself (S24): the gap of a button and the sides of its
+   *  count, the bar's own 6 px, and the controls' height, `comfortable`'s 44 px. */
+  readonly barPanelGap: number;
+  readonly barPanelControl: number;
+  /** The size of a field's words below `below` px of window, the page's own so a press on a phone
+   *  does not zoom the page (S9, `styles.css`). */
+  readonly fieldWords: { readonly below: number; readonly size: number };
 } = {
+  barFontSizes: { badge: 10, name: 16 },
   barGaps: [6, 10],
+  barIcon: 20,
+  barPanelControl: 44,
+  barPanelGap: 6,
+  barSwitchGap: 2,
   controlHeight: { coarse: 36, fine: 28 },
+  fieldWords: { below: 1280, size: 16 },
   fontSizes: [12, 14, 20],
   gaps: [0, 4, 8, 12, 16, 24, 32],
   icon: 16,
@@ -213,6 +254,62 @@ export function auditThreads(
         });
       };
 
+      // The layouts' stands (their section 4.3, "What stands, and why"), each read as one exact
+      // exception in the rules below: S2 and S9 by the element's own marks, S5 and S24 by these.
+      //
+      // S5: `MultiSelect` never cuts a name. Its option buttons stand directly in its listbox,
+      // whose id ends in "-options"; the name is the direct child with `flex-1` (`rowWords` in
+      // `MultiSelect.tsx`). Measure that name, not its state, avatar or chosen mark.
+      const wrappedOption = (element: Element) => {
+        if (
+          !element.matches('button[role="option"]') ||
+          !element.parentElement?.matches('[role="listbox"][id$="-options"]')
+        ) {
+          return false;
+        }
+        const words = element.querySelector(":scope > .flex-1");
+        if (words === null) return false;
+        range.selectNodeContents(words);
+        const tops = new Set(
+          [...range.getClientRects()]
+            .filter((box) => box.width > 0)
+            .map((box) => Math.round(box.top))
+        );
+        return tops.size > 1;
+      };
+      // S24: `main`'s bar (`ControlRow`), its phone form included, and the two panels it portals
+      // out of itself, which stand outside it in the page: the phone's options panel, which the
+      // bar's control that opens it names (`aria-controls`, `ControlRow.tsx`'s `optionsId`), and
+      // Filter's panel, which `PanelTrigger` names by its trigger's label: the label of the open
+      // `panel-trigger` of the bar or of that options panel, without the ` · N` of its count.
+      const bar = '[data-control="control-row"]';
+      const barPanels: Element[] = [];
+      for (const opener of document.querySelectorAll(
+        `${bar} [data-threads-phone-bar] [aria-haspopup="dialog"][aria-controls]`
+      )) {
+        const panel = document.getElementById(opener.getAttribute("aria-controls") ?? "");
+        if (panel?.matches('[role="dialog"]')) barPanels.push(panel);
+      }
+      const openFilter = '[data-control="panel-trigger"][aria-expanded="true"]';
+      const filters = [
+        ...document.querySelectorAll(`${bar} ${openFilter}`),
+        ...barPanels.flatMap((panel) => [...panel.querySelectorAll(openFilter)]),
+      ];
+      for (const trigger of filters) {
+        const label = (trigger.getAttribute("aria-label") ?? trigger.textContent ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .replace(/ · \d+$/, "");
+        for (const panel of document.querySelectorAll('[role="dialog"]')) {
+          if (
+            panel.closest("[data-issue-page]") === null &&
+            panel.getAttribute("aria-label") === label
+          ) {
+            barPanels.push(panel);
+          }
+        }
+      }
+
       // Rule 1's words column, one indent beside a 20 px mark, at the places the rulings name it,
       // each by the marker its part draws: an entry's words and its parent-author line, a row's
       // first line and its metadata line, the quotation and its document and expansion controls.
@@ -245,11 +342,38 @@ export function auditThreads(
       for (const element of elements) {
         if (!drawn(element)) continue;
         const style = getComputedStyle(element);
+        // S2: an element inside an ask card's root is the card's, whose type, gaps, controls,
+        // targets and icons INFRA-6758's own audit holds; none of them is read here.
+        const askCard = element.closest("[data-ask-card]") !== null;
+        const inBarPanel = barPanels.some((panel) => panel.contains(element));
 
         // Type sizes.
+        const fontSize = Number.parseFloat(style.fontSize);
         if (
+          !askCard &&
           ownText(element) &&
-          !scale.fontSizes.includes(Math.round(Number.parseFloat(style.fontSize)))
+          !scale.fontSizes.includes(Math.round(fontSize)) &&
+          // S9: below 1280 px the page sets a field's words at 16 px, so a press on a phone does
+          // not zoom the page (`styles.css`): a text field's words of that size, while the window
+          // is narrower. Any other element's 16 px, and a field's from 1280 px, are off the scale.
+          !(
+            element.matches(
+              'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="password"]'
+            ) &&
+            same(fontSize, scale.fieldWords.size) &&
+            window.innerWidth < scale.fieldWords.below
+          ) &&
+          // S24: BADGE's hidden count at 10 px, the phone's choice name and the "+" at 16 px.
+          !(
+            element.closest(bar) !== null &&
+            ((same(fontSize, scale.barFontSizes.badge) &&
+              element.matches('span[aria-hidden="true"].absolute') &&
+              /^\d+$/.test(element.textContent?.trim() ?? "")) ||
+              (same(fontSize, scale.barFontSizes.name) &&
+                (element.closest("[data-threads-phone-choice]") !== null ||
+                  (element.matches('span[aria-hidden="true"]') &&
+                    element.textContent?.trim() === "+"))))
+          )
         ) {
           report("type", nameOf(element), `font-size ${style.fontSize}`);
         }
@@ -271,6 +395,8 @@ export function auditThreads(
           if (Number.isNaN(value) || value <= 0) continue;
           const rounded = Math.round(value);
           if (scale.gaps.includes(rounded)) continue;
+          // S2: an ask card's gaps are its own audit's.
+          if (askCard) continue;
           // A margin whose computed value is `auto` is the free space that pushes an element to
           // its edge, which no length of the scale governs; its used width says nothing of that,
           // so its computed value is read (CSS Typed OM), and a fixed margin of any width is
@@ -295,11 +421,38 @@ export function auditThreads(
           ) {
             continue;
           }
+          // S24: under a coarse pointer the bar's switch sets a 2 px column gap between its parts,
+          // room at their shared edges for hit-test rounding (`styles.css`).
+          if (
+            coarse &&
+            property === "columnGap" &&
+            same(value, scale.barSwitchGap) &&
+            element.matches(`${bar} [data-control="segmented-control"]`)
+          ) {
+            continue;
+          }
+          // S24: in the bar's panels, the bar's own 6 px: the gap of a button, a bar button's or a
+          // switch part's, and the sides of the count inside it.
+          if (
+            inBarPanel &&
+            same(value, scale.barPanelGap) &&
+            (((property === "rowGap" || property === "columnGap") &&
+              element.matches(
+                'button[data-control="panel-trigger"], button[data-control="display-menu"], [data-control="segmented-control"] button'
+              )) ||
+              ((property === "paddingLeft" || property === "paddingRight") &&
+                element.matches("span") &&
+                /^\d+$/.test(element.textContent ?? "") &&
+                element.closest('[data-control="segmented-control"] button') !== null))
+          ) {
+            continue;
+          }
           report("gap", nameOf(element), `${property} ${style[property]}`);
         }
 
         // Controls: their height, and under a coarse pointer their press target.
         if (
+          !askCard &&
           element.matches(controls) &&
           element.querySelector("img") === null &&
           element.closest("[data-ask-option]") === null
@@ -312,12 +465,19 @@ export function auditThreads(
             element.matches("input.bar-search-input") && parent?.classList.contains("bar-control")
               ? parent
               : element;
-          const height = Math.round(
-            painted === element ? box.height : painted.getBoundingClientRect().height
-          );
+          const paintedHeight =
+            painted === element ? box.height : painted.getBoundingClientRect().height;
+          const height = Math.round(paintedHeight);
           const wanted = coarse ? scale.controlHeight.coarse : scale.controlHeight.fine;
-          if (height !== wanted)
+          if (
+            height !== wanted &&
+            // S5: a `MultiSelect`'s option whose words run to two lines or more stands taller.
+            !(height > wanted && wrappedOption(element)) &&
+            // S24: in the bar's panels the controls stand at `comfortable`'s 44 px.
+            !(inBarPanel && same(paintedHeight, scale.barPanelControl))
+          ) {
             report("control", nameOf(element), `${height} px tall, not ${wanted} px`);
+          }
           if (coarse) {
             const after = getComputedStyle(element, "::after");
             const drawsTarget = after.content !== "none" && after.content !== "normal";
@@ -336,7 +496,7 @@ export function auditThreads(
         }
 
         // Icons.
-        if (element instanceof SVGSVGElement && element.ownerSVGElement === null) {
+        if (!askCard && element instanceof SVGSVGElement && element.ownerSVGElement === null) {
           const box = element.getBoundingClientRect();
           const width = Math.round(box.width);
           const height = Math.round(box.height);
@@ -345,7 +505,17 @@ export function auditThreads(
             width === scale.kindMark &&
             height === scale.kindMark &&
             element.closest("[data-thread-kind], [data-ask-kind]") !== null;
-          if ((width !== scale.icon || height !== scale.icon) && !avatar && !kindMark) {
+          // S24: the phone bar's shapes, 1em of its 20 px type (`phone-controls.tsx`).
+          const barShape =
+            same(box.width, scale.barIcon) &&
+            same(box.height, scale.barIcon) &&
+            element.closest(`${bar} [data-threads-phone-bar]`) !== null;
+          if (
+            (width !== scale.icon || height !== scale.icon) &&
+            !avatar &&
+            !kindMark &&
+            !barShape
+          ) {
             report("icon", nameOf(element), `${width} by ${height} px`);
           }
         }

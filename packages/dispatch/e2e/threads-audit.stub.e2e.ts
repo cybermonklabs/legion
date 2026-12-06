@@ -14,7 +14,11 @@
  *  an entry's words, a reply, a reply's box, a row's first line, a row's metadata line, the
  *  quotation, the quotation's document and expansion controls, and an entry's parent-author line.
  *  Each counterexample is drawn and must be reported by its rule, its element, its property and
- *  its value; each allowed case is drawn and must report nothing. */
+ *  its value; each allowed case is drawn and must report nothing. So too for each value the
+ *  layouts name as drawn as built (their section 4.3, "What stands, and why"), which the audit
+ *  takes where its stand names it and nowhere else: inside the ask card (S2), a `MultiSelect`'s
+ *  option of two lines (S5), a text field's 16 px words under 1280 px (S9), and `main`'s bar and
+ *  the two panels it portals out of itself (S24). */
 import { expect, type Page } from "@playwright/test";
 
 import { stubbed } from "./stub/stub-test";
@@ -24,13 +28,22 @@ import { type AuditFinding, auditThreads } from "./threads-audit";
 const test = stubbed(async () => ({}));
 
 /** Draws `body` as the Threads view the audit reads, its words 14 px on 20 px lines as the page
- *  sets them, and audits it with a fine pointer. */
-async function audit(page: Page, body: string): Promise<AuditFinding[]> {
-  await page.setViewportSize({ height: 900, width: 1440 });
+ *  sets them, with `panels` beside the page as the panels a view portals out of it, and audits it
+ *  in a window `width` px wide, 1440 unless named, with a fine pointer unless `coarse`. */
+async function audit(
+  page: Page,
+  body: string,
+  {
+    coarse = false,
+    panels = "",
+    width = 1440,
+  }: { readonly coarse?: boolean; readonly panels?: string; readonly width?: number } = {}
+): Promise<AuditFinding[]> {
+  await page.setViewportSize({ height: 900, width });
   await page.setContent(
-    `<!doctype html><html><body style="margin: 0; font: 14px/20px sans-serif"><div data-issue-page><section aria-label="Threads">${body}</section></div></body></html>`
+    `<!doctype html><html><body style="margin: 0; font: 14px/20px sans-serif"><div data-issue-page><section aria-label="Threads">${body}</section></div>${panels}</body></html>`
   );
-  return await auditThreads(page, { coarse: false });
+  return await auditThreads(page, { coarse });
 }
 
 /** A 16 px mark's box, set 2 px down: (20 - 16) / 2 beside a 20 px line. */
@@ -216,5 +229,198 @@ test("the audit reports a 28 px margin the indent does not name, and the indent 
     { detail: "marginLeft 28px", element: 'li[data-thread-box="deep"] "Box"', rule: "gap" },
     // A margin the scale's rounding would read as the indent, which no exact 28 px indent is.
     { detail: "marginLeft 28.4px", element: 'div[data-thread-words] "Near words"', rule: "gap" },
+  ]);
+});
+
+/** A button in the page's type with none of the browser's own border, padding or margin. */
+const BUTTON = "border: 0; font: inherit; margin: 0; padding: 0 8px";
+
+/** Values off Threads' scale, each element marked `<prefix>-…`: 15 px words, a 32 px send, a 6 px
+ *  margin and a 20 px icon. */
+function offScale(prefix: string): string {
+  return [
+    `<span data-case="${prefix}-words" style="font-size: 15px">Asked</span>`,
+    `<button data-case="${prefix}-send" style="${BUTTON}; height: 32px">Answer</button>`,
+    `<div data-case="${prefix}-set-down" style="margin-top: 6px">Set</div>`,
+    icon("flex: none; height: 20px; width: 20px", `data-case="${prefix}-mark"`),
+  ].join("");
+}
+
+test("the audit leaves the values inside an ask card's root to the card's own audit (S2), and reports them in Threads' own parts, the frame around the card among them @pr", async ({
+  page,
+}) => {
+  const findings = await audit(
+    page,
+    `<div data-case="frame" style="padding-left: 6px"><article data-ask-card="ask-1">${offScale("card")}</article></div>${offScale("own")}`
+  );
+  expect(findings).toEqual([
+    { detail: "paddingLeft 6px", element: 'div[data-case="frame"] "AskedAnswerSet"', rule: "gap" },
+    { detail: "font-size 15px", element: 'span[data-case="own-words"] "Asked"', rule: "type" },
+    {
+      detail: "32 px tall, not 28 px",
+      element: 'button[data-case="own-send"] "Answer"',
+      rule: "control",
+    },
+    { detail: "marginTop 6px", element: 'div[data-case="own-set-down"] "Set"', rule: "gap" },
+    { detail: "20 by 20 px", element: 'svg[data-case="own-mark"]', rule: "icon" },
+  ]);
+});
+
+test("under a coarse pointer the ask card's own audit holds its targets (S2), while Threads' own targets stay at least 44 px square @pr", async ({
+  page,
+}) => {
+  const button = `${BUTTON}; height: 36px; width: 32px`;
+  expect(
+    await audit(
+      page,
+      `<article data-ask-card="ask-1"><button style="${button}">×</button></article><button data-case="own-target" style="${button}">×</button>`,
+      { coarse: true }
+    )
+  ).toEqual([
+    {
+      detail: "a 32 by 36 px target",
+      element: 'button[data-case="own-target"] "×"',
+      rule: "target",
+    },
+  ]);
+});
+
+/** A row of a `MultiSelect`'s list as it draws one (`MultiSelect.tsx`'s `optionRow`): its words
+ *  12 px in from its sides, 72 px of them to a line, so "Builder session" takes two lines. */
+const OPTION = `${BUTTON}; align-items: center; box-sizing: border-box; display: flex; min-height: 28px; padding: 0 12px; text-align: left; width: 96px`;
+
+test("the audit takes a `MultiSelect` option whose words run to two lines (S5), and reports an option of one line and a button that is no option at the same heights @pr", async ({
+  page,
+}) => {
+  const findings = await audit(
+    page,
+    [
+      '<div id="chooser-options" role="listbox">',
+      `<button data-case="two-lines" role="option" style="${OPTION}"><span class="flex-1">Builder session</span></button>`,
+      `<button data-case="one-line" role="option" style="${OPTION}; height: 41px"><span class="flex-1">Quiet</span></button>`,
+      "</div>",
+      `<button data-case="no-option" style="${OPTION}"><span class="flex-1">Builder session</span></button>`,
+    ].join("")
+  );
+  expect(findings).toEqual([
+    {
+      detail: "41 px tall, not 28 px",
+      element: 'button[data-case="one-line"][role="option"] "Quiet"',
+      rule: "control",
+    },
+    {
+      detail: "40 px tall, not 28 px",
+      element: 'button[data-case="no-option"] "Builder session"',
+      rule: "control",
+    },
+  ]);
+});
+
+/** A text field and a line of words, each at 16 px, the field's padding on the scale. */
+const SIXTEEN = [
+  '<textarea data-case="field" style="box-sizing: border-box; display: block; font: 16px/20px sans-serif; height: 40px; margin: 0; padding: 8px; width: 200px">Words</textarea>',
+  '<span data-case="words" style="font-size: 16px">Words</span>',
+].join("");
+
+test("under 1280 px the audit takes a text field's 16 px words (S9), and reports 16 px words that stand in no field @pr", async ({
+  page,
+}) => {
+  expect(await audit(page, SIXTEEN, { width: 1024 })).toEqual([
+    { detail: "font-size 16px", element: 'span[data-case="words"] "Words"', rule: "type" },
+  ]);
+});
+
+test("from 1280 px the audit reports a text field's 16 px words @pr", async ({ page }) => {
+  expect(await audit(page, SIXTEEN)).toEqual([
+    { detail: "font-size 16px", element: 'textarea[data-case="field"] "Words"', rule: "type" },
+    { detail: "font-size 16px", element: 'span[data-case="words"] "Words"', rule: "type" },
+  ]);
+});
+
+/** A control of `main`'s bar at the bar's 28 px. */
+const BAR_BUTTON = `${BUTTON}; height: 28px`;
+
+/** A control of a panel the bar portals out of itself, at `comfortable`'s 44 px, its words 6 px
+ *  from what follows them, as the bar's buttons draw theirs (`bar-look.tsx`'s `BUTTON`). */
+const PANEL_BUTTON = `${BUTTON}; align-items: center; column-gap: 6px; display: inline-flex; height: 44px`;
+
+test("the audit takes `main`'s bar's own sizes (S24) in the bar and in the two panels it portals out of itself, and reports them anywhere else @pr", async ({
+  page,
+}) => {
+  const findings = await audit(
+    page,
+    [
+      '<div data-control="control-row">',
+      // The phone bar: its name at 16 px, its 20 px shape, and Thread options with its 10 px badge,
+      // which names the panel it opens.
+      '<header data-threads-phone-bar="" style="align-items: center; display: flex">',
+      '<span data-threads-phone-choice="" style="font-size: 16px">Mine</span>',
+      icon("flex: none; height: 20px; width: 20px"),
+      `<button aria-controls="options" aria-expanded="true" aria-haspopup="dialog" style="${BAR_BUTTON}">Thread options<span aria-hidden="true" class="absolute" style="font-size: 10px">1</span></button>`,
+      '<span aria-hidden="true" style="font-size: 16px">+</span>',
+      "</header>",
+      // Filter, open, whose panel bears its label; and a 20 px shape outside the phone bar.
+      `<button aria-expanded="true" aria-haspopup="dialog" data-control="panel-trigger" style="${BAR_BUTTON}">Filter · 2</button>`,
+      icon("flex: none; height: 20px; width: 20px", 'data-case="wide-shape"'),
+      '<span data-case="bar-words" style="font-size: 16px">Other words</span>',
+      "</div>",
+      '<span data-case="badge" style="font-size: 10px">1</span>',
+    ].join(""),
+    {
+      panels: [
+        // The phone's options panel: a switch part with its count, and a 6 px that is no
+        // button's gap and no count's side.
+        '<div aria-label="Thread options" id="options" role="dialog">',
+        `<fieldset data-control="segmented-control" style="border: 0; margin: 0; padding: 0"><button style="${PANEL_BUTTON}">Waiting on me<span style="padding: 0 6px">25</span></button></fieldset>`,
+        '<div data-case="field" style="padding-left: 6px">Kind</div>',
+        "</div>",
+        `<div aria-label="Filter" role="dialog"><button data-control="panel-trigger" style="${PANEL_BUTTON}">Kind</button></div>`,
+        // A panel the bar did not open.
+        `<div aria-label="Agent" role="dialog"><button data-case="loose" style="${PANEL_BUTTON}">Agent</button></div>`,
+      ].join(""),
+    }
+  );
+  expect(findings).toEqual([
+    { detail: "20 by 20 px", element: 'svg[data-case="wide-shape"]', rule: "icon" },
+    {
+      detail: "font-size 16px",
+      element: 'span[data-case="bar-words"] "Other words"',
+      rule: "type",
+    },
+    { detail: "font-size 10px", element: 'span[data-case="badge"] "1"', rule: "type" },
+    { detail: "paddingLeft 6px", element: 'div[data-case="field"] "Kind"', rule: "gap" },
+    { detail: "columnGap 6px", element: 'button[data-case="loose"] "Agent"', rule: "gap" },
+    {
+      detail: "44 px tall, not 28 px",
+      element: 'button[data-case="loose"] "Agent"',
+      rule: "control",
+    },
+  ]);
+});
+
+/** The bar's switch, its parts 2 px apart, and a line of two parts 2 px apart outside the bar. */
+const TWO_PX = [
+  '<div data-control="control-row">',
+  '<fieldset data-control="segmented-control" style="border: 0; column-gap: 2px; display: flex; margin: 0; min-inline-size: 0; padding: 0"><span>All</span><span>Mine</span></fieldset>',
+  "</div>",
+  '<div data-case="loose" style="column-gap: 2px; display: flex"><span>Two</span><span>Parts</span></div>',
+].join("");
+
+test("under a coarse pointer the audit takes the 2 px column gap of the bar's switch (S24), and reports it under a fine pointer and outside the bar @pr", async ({
+  page,
+}) => {
+  const loose = {
+    detail: "columnGap 2px",
+    element: 'div[data-case="loose"] "TwoParts"',
+    rule: "gap",
+  };
+  expect(await audit(page, TWO_PX, { coarse: true })).toEqual([loose]);
+  expect(await audit(page, TWO_PX)).toEqual([
+    {
+      detail: "columnGap 2px",
+      element: 'fieldset[data-control="segmented-control"] "AllMine"',
+      rule: "gap",
+    },
+    loose,
   ]);
 });

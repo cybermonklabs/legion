@@ -17,6 +17,9 @@ export const FAILED_READ_RETRY = "[data-failed-read] button";
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
 
 export interface FailedReadLineProps {
+  /** Retry's control box. Without an override it keeps the page's header control. Threads uses
+   *  its own 14 px control with pointer-based height (dispatch://INFRA-6935, content U8). */
+  controlClassName?: string;
   /** Which failure the line says, which keys its alert: a read's `errorUpdateCount`, as the
    *  outline gives it for a read its rows come from (`outline-reads.ts`); for the names,
    *  `NamesFailure.failure`; or for an address's item whose read failed, the failures of that
@@ -56,6 +59,7 @@ export interface FailedReadLineProps {
  * unless something else took the focus in that render.
  */
 export function FailedReadLine({
+  controlClassName = pageHeaderControl,
   failure,
   message,
   onRetry,
@@ -93,7 +97,7 @@ export function FailedReadLine({
       </p>
       <button
         aria-busy={retrying || undefined}
-        className={`${pageHeaderControl} aria-busy:opacity-50`}
+        className={`${controlClassName} aria-busy:opacity-50`}
         onClick={() => {
           if (!retrying) onRetry();
         }}
