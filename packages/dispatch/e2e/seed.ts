@@ -22,7 +22,7 @@ import { harnessApplicationName, sql } from "./psql";
  *  be able to check: it says what happens in the world when the reset takes this table's rows,
  *  never that keeping them is safer.
  *
- *  Seven of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
+ *  Nine of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
  *  are entries here, each for what its own absence does to the code that reads it. The comment
  *  under this list says what the reset does to the others. */
 const keptTables: readonly { table: string; why: string }[] = [
@@ -54,11 +54,11 @@ const keptTables: readonly { table: string; why: string }[] = [
     table: "search_coverage_filled",
     why: "The one row the fill of the search coverage counts inserts when it ends (migration 20261124011834 inserts none). The counts loop runs that fill only at a process's start, where the table holds no row (embedqueue/counts.go, fillUnlessFilled), and GET /api/v1/search/coverage answers 503 SEARCH_COVERAGE_NOT_FILLED while it holds none, so a reset that emptied it would leave that route refusing until each process started again. The counts the row marks filled are emptied beside it, with every item they count, so an empty count is the count of what the database then holds.",
   },
-  // The six rows below are each a migration's own: the migration inserts it once, when it runs,
+  // The eight rows below are each a migration's own: the migration inserts it once, when it runs,
   // nothing inserts it again, and each is read as exactly one row. The suite measured what
   // emptying them costs: with document_search_backfill emptied, the next server to boot logged
   // "read the document_search fill's progress: no rows in result set" and exited 1, and the
-  // harness refused to start at all. The other five are read the same way.
+  // harness refused to start at all. The other seven are read the same way.
   // `e2e/reset-kept-rows.e2e.ts` checks that the reset keeps each of these rows, and a new row of
   // this kind goes into its `oneRowTables` too.
   {
@@ -78,8 +78,16 @@ const keptTables: readonly { table: string; why: string }[] = [
     why: "The one row that says how far the boot fill of priority_members for the issues stored before that release has got (migration 20261203101734). A process reads it as one row, `select done from priority_members_fill` and the fill's `select cursor, done from priority_members_fill for update`, and nothing inserts it again: with no row, every priorities read of a process that has not already read the fill done walks the issues instead of priority_members for the rest of that process's life, and a process that boots after such a reset never fills the table, since its fill finds no progress row and stops (store.ErrPriorityMembersProgressGone).",
   },
   {
+    table: "priority_members_fields_fill",
+    why: "The one row that says how far the boot fill of the seven issue values priority_members stores on each row has got (migration 20261206010102). The fill reads it as one row, its cursor, its migration_xid and done, and nothing inserts it again: a fill that finds no row stops for good (store.ErrPriorityMembersFieldsProgressGone), and the priorities read takes those values from the issues rather than from priority_members until that row reads done (api.priorityMembersFieldsFilled), so a reset that emptied it would leave every process that boots after it on that slower read.",
+  },
+  {
+    table: "issue_resolved_fill",
+    why: "The same shape for the issue_resolved fill (migration 20261205103102): one row of cursor, migration_xid and done, which the fill reads and nothing inserts again. A fill that finds no row stops for good (store.ErrIssueResolvedProgressGone), and the listing keeps the walk for the values issue_resolved holds until that row reads done.",
+  },
+  {
     table: "suggestion_outcome_cursor",
-    why: "The one row holding the last event the suggestion sweep read (migration 0154), which that sweep reads as `select event_id from suggestion_outcome_cursor for update`. Emptying it leaves the sweep reading no row at all. What the row then holds is an event id of a scenario that has ended, and the reset restarts the events sequence under it, so the sweep reads no event of the next scenario either - a leak this reset cannot close by emptying a table, and the one the suite has always run with.",
+    why: "The one row holding the last event the suggestion sweep read (migration 0154), which that sweep reads as `select event_id from suggestion_outcome_cursor for update`. Emptied, it leaves the sweep reading no row at all. Kept as an earlier scenario left it, it names an event id of a scenario that has ended, under which the reset restarts the events sequence, so the sweep would read no event of the next scenario. So the reset keeps the row and writes event_id back to the null its migration seeded (`rewrites`).",
   },
   {
     table: "embeddings_rate_limit",
@@ -109,7 +117,7 @@ const keptTables: readonly { table: string; why: string }[] = [
 //   kept past a reset of the event log would name a position in the log the reset emptied.
 // - session_titles_backfill, a migration's own row too (20261117100016), which says that the fill
 //   of session_titles for the events stored before that release is owed and how far it has got.
-//   Unlike the six rows above, it is read as one row or none: the fill deletes it once it is
+//   Unlike the eight rows above, it is read as one row or none: the fill deletes it once it is
 //   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
 //   this reset, which empties session_titles and events beside it.
 // - eval_days_cursor, where the eval day-row refresher stands in the delivery change log and in
@@ -159,6 +167,15 @@ const storeDeletes = [
   { table: "graph_nodes", keep: "kind IN ('supertag', 'attribute')" },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
+// The singleton rows the reset keeps and writes back to the value their migration seeded, because
+// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
+// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
+// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
+// it would pass over every event of the next one below that id. Its pass needs the row, so it is
+// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
+// holding it waits for the reset rather than meeting it in a cycle.
+const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
  *  variable inside a quoted literal, so text reaches Postgres as written. */
 export function sqlLiteral(value: string): string {
@@ -173,6 +190,10 @@ const keptTableList = keptTables.map((kept) => sqlLiteral(kept.table)).join(", "
 // The store's own tables as one SQL list, which the reset leaves out of the schema read's targets
 // and locks beside them, so the one list is what the read skips and the lock takes.
 const storeTableList = storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ");
+
+// The rows the reset writes back, as one SQL list, which the reset locks beside the tables it
+// empties.
+const rewriteTableList = rewrites.map((entry) => sqlLiteral(entry.table)).join(", ");
 
 export async function insertExternalLink(issueKey: string, url: string): Promise<void> {
   await sql(
@@ -545,10 +566,11 @@ async function resetDatabaseOnce(): Promise<void> {
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind = 'r'
             AND c.relname <> ALL (ARRAY[${keptTableList}, ${storeTableList}, ${sqlLiteral(retiredBuildsTable)}]::text[]);
-        -- Every table this block empties, which is the targets plus the store's own two: the
-        -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
-        -- tuple between the projection's delete and theirs.
-        locked := targets || ARRAY[${storeTableList}]::regclass[];
+        -- Every table this block empties, which is the targets plus the store's own two, and every
+        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
+        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
+        -- theirs, and no pass reads a cursor between the log's delete and its write-back.
+        locked := targets || ARRAY[${storeTableList}, ${rewriteTableList}]::regclass[];
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -579,13 +601,13 @@ async function resetDatabaseOnce(): Promise<void> {
         END LOOP;
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
-        -- Unlike TRUNCATE, a DELETE fires the row triggers, and the delivery tables' log their
-        -- own deletions into delivery_changes. So a pass that emptied a table whose deletion
-        -- fires one (pg_trigger's tgtype bit 8) probes again; the log table itself has no such
-        -- trigger, so the second pass ends it. The search coverage counts' triggers (migration
-        -- 20261124011834) also write delta rows when a delete takes an item away, and their
-        -- deltas table has no such trigger either, so a reset of issues or documents ends at the
-        -- second pass too.
+        -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
+        -- delivery tables log their own deletions into delivery_changes, a delete of a text's
+        -- references or blocks owes refs_forms_owed its source, a delete of an issue, a text or a
+        -- document queues search_items_queue and search_term_queue, and the search coverage
+        -- counts' triggers (migration 20261124011834) write delta rows when a delete takes an item
+        -- away. So a pass that emptied a table whose deletion fires one (pg_trigger's tgtype bit 8)
+        -- probes again; none of those tables has such a trigger, so the second pass ends them.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
@@ -642,6 +664,12 @@ ${storeDeletes
   .map(
     (entry) =>
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+  )
+  .join("\n")}
+${rewrites
+  .map(
+    (entry) =>
+      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own

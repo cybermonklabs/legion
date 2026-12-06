@@ -152,6 +152,12 @@ export const exemptions: readonly Exemption[] = [
     reason:
       "it runs the reset every row of this suite starts from and reads how many rows each table that a migration seeds with one row holds: what it asserts is that reset, not anything a page draws",
   },
+  {
+    file: "reset-kept-rows.e2e.ts",
+    title: `"the reset writes the suggestion sweep's cursor back to the null its migration seeded"`,
+    reason:
+      "it moves the suggestion sweep's cursor as an earlier scenario's sweep would, runs the reset every row of this suite starts from, and reads the cursor back as its migration seeded it: what it asserts is that reset, not anything a page draws",
+  },
 ];
 
 /** The fixtures that are a browser. Playwright's `request` is not one of them: it is
