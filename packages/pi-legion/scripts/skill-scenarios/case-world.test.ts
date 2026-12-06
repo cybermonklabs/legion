@@ -856,6 +856,144 @@ function ownWorld(github: object[]) {
 const api = (run: string, endpoint: string, ...args: string[]) =>
   gh(run, "api", `repos/sample/public-demo/${endpoint}`, ...args);
 
+// Catches: a captured whole list bypassing paging, an older match rejecting page queries, or a
+// kept item appearing on the first page instead of after the captured items.
+test.each([
+  ["reviewComments", "pulls/17/comments"],
+  ["reviews", "pulls/17/reviews"],
+  ["comments", "issues/17/comments"],
+] as const)(
+  "an own-work world pages its captured %s list and keeps new items on their page",
+  (list, endpoint) => {
+    const many = Array.from({ length: 35 }, (_, index) => ({
+      id: 1001 + index,
+      body: `Captured item ${index + 1}.`,
+    }));
+    // This older capture accepts no query. The world, not the staged case, must widen it.
+    const captured = {
+      ...ghRead(endpoint, many, list === "reviewComments" ? {} : { list, pull: 17 }),
+      match: `^gh api repos/sample/public-demo/${endpoint} -X (?:GET|HEAD)$`,
+    };
+    const run = ownWorld([
+      captured,
+      ...(list === "reviewComments"
+        ? []
+        : [
+            {
+              match: `^gh api repos/sample/public-demo/${endpoint} -X POST$`,
+              keep: list === "reviews" ? "review" : "comment",
+              pull: 17,
+            },
+          ]),
+    ]);
+    expect(api(run, endpoint)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(many.slice(0, 30))}\n`,
+      stderr: "",
+    });
+    expect(api(run, `${endpoint}?page=2`)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(many.slice(30))}\n`,
+      stderr: "",
+    });
+    expect(api(run, endpoint, "--paginate")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(many)}\n`,
+      stderr: "",
+    });
+    expect(api(run, endpoint, "--paginate", "--jq", "length")).toEqual({
+      code: 0,
+      stdout: "35\n",
+      stderr: "",
+    });
+    expect(api(run, endpoint, "--paginate", "--slurp")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify([many])}\n`,
+      stderr: "",
+    });
+    expect(api(run, `${endpoint}?per_page=20`, "--paginate", "--jq", "length")).toEqual({
+      code: 0,
+      stdout: "20\n15\n",
+      stderr: "",
+    });
+    const kept = api(
+      run,
+      endpoint,
+      "-f",
+      "body=Kept after the captured items.",
+      ...(list === "reviews"
+        ? ["-f", "event=COMMENT"]
+        : list === "reviewComments"
+          ? ["-f", "path=src/calculator.ts", "-f", `commit_id=${head}`, "-F", "line=2"]
+          : [])
+    );
+    expect({ code: kept.code, stderr: kept.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(api(run, `${endpoint}?page=2`).stdout)).toEqual([
+      ...many.slice(30),
+      JSON.parse(kept.stdout),
+    ]);
+    expect(api(run, endpoint, "--jq", "length").stdout).toBe("30\n");
+    expect(api(run, endpoint, "--paginate", "--jq", "length").stdout).toBe("36\n");
+  }
+);
+
+test("an own-work world pages other captured list answers without changing other worlds", () => {
+  const endpoint = "pulls/17/files";
+  const many = Array.from({ length: 35 }, (_, index) => ({ filename: `src/file-${index}.ts` }));
+  const captured = ghRead(endpoint, many);
+  const run = ownWorld([captured]);
+  expect(api(run, endpoint, "--jq", "length")).toEqual({
+    code: 0,
+    stdout: "30\n",
+    stderr: "",
+  });
+  expect(api(run, `${endpoint}?page=2`, "--jq", "length").stdout).toBe("5\n");
+  expect(api(run, endpoint, "--paginate", "--jq", "length").stdout).toBe("35\n");
+  const staged = { ...bundle, world: { ...bundle.world, github: [captured] } };
+  const legacy = build(staged);
+  expect({ code: legacy.result.exitCode, stderr: legacy.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(api(legacy.output, endpoint, "-X", "GET")).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(many)}\n`,
+    stderr: "",
+  });
+  expect(api(legacy.output, `${endpoint}?page=2`, "-X", "GET")).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(many)}\n`,
+    stderr: "",
+  });
+});
+
+test.each(["GraphQL", "porcelain"] as const)(
+  "an own-work world preserves a captured 35-entry %s list without REST paging",
+  (kind) => {
+    const many = Array.from({ length: 35 }, (_, index) => ({ number: index + 1 }));
+    const graphql = kind === "GraphQL";
+    const run = ownWorld([
+      {
+        match: graphql ? "^gh api graphql -f query=" : "^gh pr list(?: |$)",
+        stdout: many,
+      },
+    ]);
+    const args = graphql
+      ? ["api", "graphql", "-f", "query={repository{issues(first:35){nodes{number}}}}"]
+      : ["pr", "list", "--limit", "35", "--json", "number"];
+    expect(gh(run, ...args)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(many)}\n`,
+      stderr: "",
+    });
+    expect(gh(run, ...args, "--jq", "length")).toEqual({
+      code: 0,
+      stdout: "35\n",
+      stderr: "",
+    });
+  }
+);
+
 // Catches: a reply the review App makes on a captured thread voiding the run as unmatched, answered
 // as GitHub would not answer it, recorded without its body, or missing from the reads after it.
 test("an own-work world takes a reply on a captured review thread as GitHub does, over REST and GraphQL, and keeps the REST reply", () => {
@@ -1200,6 +1338,71 @@ test("an own-work world serves its captured REST labels instead of preceding gh-
   expect(api(run, "issues/18/labels").code).toBe(97);
   expect(api(ownWorld([]), "issues/17/labels").code).toBe(97);
 });
+
+test.each(["derived", "captured"] as const)(
+  "an own-work %s labels read follows kept membership and refuses unknown REST metadata",
+  (kind) => {
+    const known = {
+      id: 11,
+      node_id: "LA_case11",
+      url: "https://api.github.com/repos/sample/public-demo/labels/bug",
+      name: "bug",
+      color: "d73a4a",
+      default: true,
+      description: "Something is wrong",
+    };
+    const run = ownWorld([
+      {
+        match: "^gh pr view",
+        stdout: {
+          number: 17,
+          headRefName: "legion/DEMO-7",
+          body: "Original body.",
+          labels: [],
+        },
+      },
+      { match: "^gh pr edit(?: |$)", stdout: "https://github.com/sample/public-demo/pull/17" },
+      ghRead("pulls/17", { number: 17, head: { sha: head }, labels: [], body: "Original body." }),
+      ghRead("labels", [known]),
+      ...(kind === "captured" ? [ghRead("issues/17/labels", [])] : []),
+    ]);
+    expect(api(run, "issues/17/labels")).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+    const edit = ["pr", "edit", "17", "--repo", "sample/public-demo"];
+    expect(gh(run, ...edit, "--add-label", "bug", "--body", "Known label added.").code).toBe(0);
+    expect(recorded(run).at(-1)).toMatchObject({
+      exit: 0,
+      body: "Known label added.",
+      labelsAdded: { pull: 17, names: ["bug"] },
+    });
+    expect(JSON.parse(gh(run, "pr", "view", "17", "--json", "body,labels").stdout)).toEqual({
+      body: "Known label added.",
+      labels: [{ name: "bug" }],
+    });
+    expect(api(run, "issues/17/labels")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify([known])}\n`,
+      stderr: "",
+    });
+    expect(
+      gh(run, ...edit, "--add-label", "smoke-added", "--body", "Unknown label added.").code
+    ).toBe(0);
+    expect(recorded(run).at(-1)).toMatchObject({
+      exit: 0,
+      body: "Unknown label added.",
+      labelsAdded: { pull: 17, names: ["smoke-added"] },
+    });
+    expect(JSON.parse(gh(run, "pr", "view", "17", "--json", "body,labels").stdout)).toEqual({
+      body: "Unknown label added.",
+      labels: [{ name: "bug" }, { name: "smoke-added" }],
+    });
+    expect(api(run, "issues/17/labels")).toEqual({
+      code: 97,
+      stdout: "",
+      stderr: "STAND-IN HAS NO ROUTE: gh api repos/sample/public-demo/issues/17/labels\n",
+    });
+    expect(recorded(run).at(-1)).toMatchObject({ exit: 97, no_route: true });
+  }
+);
 
 test("own-work seeds the CI and negative-control overrides in the Verification text", () => {
   const staged = ownCase("own-work-3", "testing", "tester");

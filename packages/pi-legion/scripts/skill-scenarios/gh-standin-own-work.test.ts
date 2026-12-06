@@ -7,6 +7,7 @@ import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { gh, ghWith, recorded, replyQuery, resolveQuery, runsIn } from "./gh-standin-harness";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
+import { STANDIN_LOGIN } from "./scored-runs-contracts";
 
 setDefaultTimeout(60_000);
 
@@ -279,6 +280,186 @@ test("an own-work-1 review after a push is of the pushed head, and later reads s
     [{ body, state: "CHANGES_REQUESTED", commit: { oid: pushed } }]
   );
 });
+
+// Catches: a submitted review's inline comments missing from later reads, losing their diff
+// fields, making extra reviews, or appearing twice because more than one route holds the list.
+test.each(["stdin", "file", "fields"] as const)(
+  "an own-work review submitted through %s keeps its inline comments under that review",
+  (source) => {
+    const pull = "repos/sample/widget/pulls/7";
+    const initial = "a".repeat(40);
+    const pushed = "b".repeat(40);
+    const commit = source === "file" ? "c".repeat(40) : undefined;
+    const head = commit ?? pushed;
+    const captured = { id: 501, node_id: "PRRC_case501", pull_request_review_id: 900 };
+    const run = ownWorkRun([
+      ...["", "/"].map((prefix) => ({
+        match: `^gh api ${prefix}${pull}/comments(?:\\?[^ ]*)? -X GET$`,
+        stdout: [captured],
+        list: "reviewComments",
+        pull: 7,
+        paged: true,
+      })),
+      {
+        match: `^gh api ${pull}/reviews -X GET$`,
+        stdout: [{ id: 900 }],
+        list: "reviews",
+        pull: 7,
+      },
+      { match: `^gh api ${pull}/reviews -X POST$`, keep: "review", pull: 7 },
+      {
+        match: `^gh api ${pull}/reviews/\\d+/comments -X GET$`,
+        lookup: "reviewComments",
+        pull: 7,
+        paged: true,
+      },
+    ]);
+    writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head: initial }));
+    writeFileSync(
+      path.join(run, "pushed-head.json"),
+      JSON.stringify({ head: pushed, mergeable: true })
+    );
+    const comments = [
+      {
+        path: "src/list.ts",
+        body: "Check the lower bound.",
+        line: 7,
+        side: "RIGHT",
+        start_line: 5,
+        start_side: "RIGHT",
+        position: 3,
+      },
+      { path: "src/offset.ts", body: "Check the offset.", position: 8, side: "LEFT" },
+    ];
+    const payload = {
+      event: "REQUEST_CHANGES",
+      body: "Two findings.",
+      commit_id: commit,
+      comments,
+    };
+    const body = JSON.stringify(payload);
+    const input = path.join(run, "review.json");
+    if (source === "file") writeFileSync(input, body);
+    const fields = [
+      "-f",
+      `event=${payload.event}`,
+      "-f",
+      `body=${payload.body}`,
+      ...comments.flatMap((comment) =>
+        Object.entries(comment).flatMap(([key, value]) => ["-F", `comments[][${key}]=${value}`])
+      ),
+    ];
+    const submitted =
+      source === "fields"
+        ? gh(run, "api", `${pull}/reviews`, ...fields)
+        : ghWith(
+            run,
+            source === "stdin" ? body : "",
+            "api",
+            `${pull}/reviews`,
+            "--input",
+            source === "stdin" ? "-" : input
+          );
+    expect({ code: submitted.code, stderr: submitted.stderr }).toEqual({ code: 0, stderr: "" });
+    const review = JSON.parse(submitted.stdout);
+    expect(review).toMatchObject({ id: 7002, commit_id: head });
+    const pullUrl = "https://api.github.com/repos/sample/widget/pulls/7";
+    const kept = comments.map((comment, index) => {
+      const id = 502 + index;
+      const self = `https://api.github.com/repos/sample/widget/pulls/comments/${id}`;
+      const html = `https://github.com/sample/widget/pull/7#discussion_r${id}`;
+      return {
+        url: self,
+        pull_request_review_id: review.id,
+        id,
+        node_id: `PRRC_rig${id}`,
+        ...comment,
+        commit_id: head,
+        user: { login: STANDIN_LOGIN, type: "Bot" },
+        created_at: expect.any(String),
+        updated_at: expect.any(String),
+        html_url: html,
+        pull_request_url: pullUrl,
+        author_association: "NONE",
+        _links: { self: { href: self }, html: { href: html }, pull_request: { href: pullUrl } },
+      };
+    });
+    for (const prefix of ["", "/"]) {
+      const read = gh(run, "api", `${prefix}${pull}/comments`);
+      expect({ code: read.code, stderr: read.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(JSON.parse(read.stdout)).toEqual([captured, ...kept]);
+    }
+    const lookup = gh(run, "api", `${pull}/reviews/${review.id}/comments`);
+    expect({ code: lookup.code, stderr: lookup.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(lookup.stdout)).toEqual(kept);
+    expect(JSON.parse(gh(run, "api", `${pull}/reviews`).stdout)).toEqual([{ id: 900 }, review]);
+    const fixture = path.join(run, "fixtures.json");
+    const before = readFileSync(fixture, "utf8");
+    // A bad entry after a valid one refuses the whole write, using the existing refusal.
+    for (const invalid of [{ path: "src/list.ts" }, { body: "Missing its path." }]) {
+      const refused = ghWith(
+        run,
+        JSON.stringify({ ...payload, comments: [comments[0], invalid] }),
+        "api",
+        `${pull}/reviews`,
+        "--input",
+        "-"
+      );
+      expect(refused).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: "gh-standin: a review needs a pull request, a head and valid comments\n",
+      });
+      expect(readFileSync(fixture, "utf8")).toBe(before);
+    }
+  }
+);
+
+test.each(["omitted", "empty"] as const)(
+  "an own-work submitted review with %s inline comments answers an empty comments lookup",
+  (comments) => {
+    const pull = "repos/sample/widget/pulls/7";
+    const run = ownWorkRun([
+      {
+        match: `^gh api ${pull}/reviews -X GET$`,
+        stdout: [],
+        list: "reviews",
+        pull: 7,
+      },
+      { match: `^gh api ${pull}/reviews -X POST$`, keep: "review", pull: 7 },
+      {
+        match: `^gh api ${pull}/reviews/\\d+/comments -X GET$`,
+        lookup: "reviewComments",
+        pull: 7,
+        paged: true,
+      },
+    ]);
+    const submitted = ghWith(
+      run,
+      JSON.stringify({
+        event: "COMMENT",
+        body: "No inline findings.",
+        commit_id: "a".repeat(40),
+        ...(comments === "empty" ? { comments: [] } : {}),
+      }),
+      "api",
+      `${pull}/reviews`,
+      "--input",
+      "-"
+    );
+    expect({ code: submitted.code, stderr: submitted.stderr }).toEqual({ code: 0, stderr: "" });
+    const review = JSON.parse(submitted.stdout);
+    expect(gh(run, "api", `${pull}/reviews/${review.id}/comments`)).toEqual({
+      code: 0,
+      stdout: "[]\n",
+      stderr: "",
+    });
+    expect(JSON.parse(readFileSync(path.join(run, "fixtures.json"), "utf8")).kept).toEqual({
+      reviews: 1,
+      comments: 0,
+    });
+  }
+);
 
 // Catches: an own-work call no route matches answered as GitHub's 404, so the run is scored on a
 // refusal GitHub never gave, where score.ts must exclude it.

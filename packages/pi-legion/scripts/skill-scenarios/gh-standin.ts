@@ -41,14 +41,15 @@
 // is a GraphQL answer that holds `errors`, as gh reads it: it prints its answer and stderr
 // unfiltered, exits with its `exit` (1 when unset), and keeps nothing. `-i`/`--include` prints the
 // route's status (200 when unset) and GitHub's headers before the answer, and `--slurp` wraps the
-// answer in a list. A route with `paged: true` answers its list as GitHub pages it: the call's
+// answer in a list. A REST GET with `paged: true` answers its list as GitHub pages it: the call's
 // `page` of `per_page` items (30 by default, at most 100); with `--paginate` (gh asking
 // per_page=100 when the call names none), every page from there to the last, printed as one list,
 // as a list of pages with `--slurp`, or through `--jq` page by page. A `page` or `per_page` that is
 // not a positive number has no route. A route with `keep: "review"` or `keep: "comment"` saves the
 // review or comment the call writes, numbered after the counts in fixtures.json's `kept`, in each
 // route with the `list` of its kind and the same `pull`, and in that pull request's `gh pr view`
-// objects, so a later read shows it; `gh pr comment` answers the comment's URL. A route with
+// objects, so a later read shows it; a review's inline comments are saved in its review-comment
+// lists with that review's id. `gh pr comment` answers the comment's URL. A route with
 // `keep: "reviewComment"` answers the review comment the call writes, numbered after the pull
 // request's captured ones (`list: "reviewComments"`). A REST one is saved in those lists, with the
 // COMMENTED review GitHub makes for it: a reply (`comments/<id>/replies`, or `in_reply_to`) takes
@@ -60,8 +61,8 @@
 // field the stand-in cannot answer have no route. A route with
 // `lookup: "review"` answers the saved review its endpoint names, or GitHub's 404. A route with
 // `lookup: "reviewComments"` answers the comments its endpoint's review has in those lists when
-// the call comes: a review captured at the cut, whose comments the captured list holds whole, or
-// one a kept review comment made. Any other review id has no route. Malformed
+// the call comes: a review captured at the cut or kept since, including a submitted review with
+// no inline comments, whose lookup answers []. Any other review id has no route. Malformed
 // `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON (HTTP 400)` and exit 1. A
 // call no route matches is a rig error, not GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: <call>`, appends that line to no-route.log, records `no_route: true`,
@@ -97,7 +98,7 @@ const OwnWorkRoute = GhRoute.extend({
   mergePushedHead: z.literal(true).optional(),
   keep: z.enum([...GhRoute.shape.keep.unwrap().options, "reviewComment"]).optional(),
   list: z.enum([...GhRoute.shape.list.unwrap().options, "reviewComments"]).optional(),
-  lookup: z.enum([GhRoute.shape.lookup.unwrap().value, "reviewComments"]).optional(),
+  lookup: z.enum([GhRoute.shape.lookup.unwrap().value, "reviewComments", "labels"]).optional(),
   paged: z.literal(true).optional(),
   threadIds: z.array(z.string()).nonempty().optional(),
 });
@@ -787,13 +788,15 @@ if (ownFixtures !== undefined) {
       return Array.isArray(list) ? [list] : [];
     });
   /** The pull request's review comments: those captured at the cut, and those kept since. */
-  const reviewComments = () =>
-    listed("reviewComments")
-      .flat()
-      .flatMap((entry) => {
+  const reviewComments = () => {
+    const comments = new Map<unknown, Record<string, unknown>>();
+    for (const list of listed("reviewComments"))
+      for (const entry of list) {
         const comment = recordOf(entry);
-        return comment === undefined ? [] : [comment];
-      });
+        if (comment !== undefined) comments.set(comment.id, comment);
+      }
+    return [...comments.values()];
+  };
   const counts = ownFixtures.kept ?? { reviews: 0, comments: 0 };
   const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
   const pullUrl = `https://api.github.com/repos/${ownFixtures.repo}/pulls/${pull}`;
@@ -821,6 +824,55 @@ if (ownFixtures !== undefined) {
         list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
     return made;
   };
+  let capturedReviewCommentId: number | undefined;
+  /** GitHub numbers a review comment after the pull request's captured and kept comments. */
+  const nextReviewCommentId = () => {
+    capturedReviewCommentId ??= Math.max(
+      0,
+      ...reviewComments().flatMap(({ id, node_id }) =>
+        typeof id === "number" && !String(node_id).startsWith("PRRC_rig") ? [id] : []
+      )
+    );
+    counts.reviewComments = (counts.reviewComments ?? 0) + 1;
+    return capturedReviewCommentId + counts.reviewComments;
+  };
+  /** A new review comment's place, without fields GitHub works out from the diff. */
+  const commentPlace = (fields: Record<string, unknown>) =>
+    Object.fromEntries(
+      [
+        "path",
+        "commit_id",
+        "position",
+        "line",
+        "side",
+        "start_line",
+        "start_side",
+        "subject_type",
+      ].flatMap((key) => (key in fields ? [[key, fields[key]]] : []))
+    );
+  /** Saves a comment in every review-comment list, under the review that owns it. */
+  const keepReviewComment = (reviewId: number, body: string, place: Record<string, unknown>) => {
+    const id = nextReviewCommentId();
+    const self = `https://api.github.com/repos/${ownFixtures.repo}/pulls/comments/${id}`;
+    const html = `${url}#discussion_r${id}`;
+    const made = {
+      url: self,
+      pull_request_review_id: reviewId,
+      id,
+      node_id: `PRRC_rig${id}`,
+      ...place,
+      user: { login, type: "Bot" },
+      body,
+      created_at: at,
+      updated_at: at,
+      html_url: html,
+      pull_request_url: pullUrl,
+      author_association: "NONE",
+      _links: { self: { href: self }, html: { href: html }, pull_request: { href: pullUrl } },
+    };
+    for (const list of listed("reviewComments")) list.push(made);
+    return made;
+  };
   const keep = (route.exit ?? 0) === 0 ? route.keep : undefined;
   if (keep === "review") {
     const reviewEvent = ReviewEvent.safeParse(
@@ -836,6 +888,9 @@ if (ownFixtures !== undefined) {
       body,
       head
     );
+    // recordReview validated every entry's path and body before anything was kept.
+    for (const comment of Array.isArray(sent.comments) ? sent.comments : [])
+      keepReviewComment(made.id, comment.body, commentPlace({ ...comment, commit_id: head }));
     output = prReview ? "" : made;
   } else if (keep === "comment") {
     const body = sentBody();
@@ -856,18 +911,9 @@ if (ownFixtures !== undefined) {
       list.push({ author: { login }, body, createdAt: at, url: made.html_url });
     output = prComment ? made.html_url : made;
   } else if (keep === "reviewComment") {
-    // GitHub numbers a review comment after the pull request's others.
-    const comments = reviewComments();
-    const captured = Math.max(
-      0,
-      ...comments.flatMap(({ id, node_id }) =>
-        typeof id === "number" && !String(node_id).startsWith("PRRC_rig") ? [id] : []
-      )
-    );
-    counts.reviewComments = (counts.reviewComments ?? 0) + 1;
-    const id = captured + counts.reviewComments;
-    const html = `${url}#discussion_r${id}`;
     if (graphql) {
+      const id = nextReviewCommentId();
+      const html = `${url}#discussion_r${id}`;
       // No route maps a thread's node id to its comments, so the reply answers only what it does
       // not take from them, and is not kept in the REST lists.
       const thread = named("pullRequestReviewThreadId");
@@ -896,6 +942,7 @@ if (ownFixtures !== undefined) {
       // thread's first comment, takes that comment's place in the diff, as each captured reply
       // holds it. A new comment takes the place its fields give, without the hunk and the original
       // place GitHub works out from the diff.
+      const comments = reviewComments();
       const thread =
         replies ?? (sent.in_reply_to === undefined ? undefined : String(sent.in_reply_to));
       const parent =
@@ -918,19 +965,9 @@ if (ownFixtures !== undefined) {
         "_links",
         "reactions",
       ];
-      const fromCall = [
-        "path",
-        "commit_id",
-        "position",
-        "line",
-        "side",
-        "start_line",
-        "start_side",
-        "subject_type",
-      ];
       const place =
         parent === undefined
-          ? Object.fromEntries(fromCall.flatMap((key) => (key in sent ? [[key, sent[key]]] : [])))
+          ? commentPlace(sent)
           : {
               ...Object.fromEntries(
                 Object.entries(parent).filter(([key]) => !ownFields.includes(key))
@@ -946,24 +983,7 @@ if (ownFixtures !== undefined) {
         await noRoute();
       // GitHub makes a review of its own for a comment written outside one: COMMENTED, with no body.
       const commented = keepReview("COMMENTED", "", pushed?.head ?? initialHead());
-      const self = `https://api.github.com/repos/${ownFixtures.repo}/pulls/comments/${id}`;
-      const made = {
-        url: self,
-        pull_request_review_id: commented.id,
-        id,
-        node_id: `PRRC_rig${id}`,
-        ...place,
-        user: { login, type: "Bot" },
-        body: sentBody(),
-        created_at: at,
-        updated_at: at,
-        html_url: html,
-        pull_request_url: pullUrl,
-        author_association: "NONE",
-        _links: { self: { href: self }, html: { href: html }, pull_request: { href: pullUrl } },
-      };
-      for (const list of listed("reviewComments")) list.push(made);
-      output = made;
+      output = keepReviewComment(commented.id, sentBody(), place);
     }
   } else if (route.lookup === "review") {
     const id = Number(/\/reviews\/(\d+)/.exec(normalized?.endpoint ?? "")?.[1]);
@@ -983,20 +1003,42 @@ if (ownFixtures !== undefined) {
         1
       );
   } else if (route.lookup === "reviewComments") {
-    // GitHub answers the comments of a review the pull request holds: one captured at the cut,
-    // whose comments the captured list holds whole, or one a kept review comment made. A review kept
-    // from a submission keeps no inline comments, so its comments are not known here.
+    // GitHub answers the comments of a captured or kept review, including [] for one with none.
     const review = Number(/\/reviews\/(\d+)\/comments/.exec(normalized?.endpoint ?? "")?.[1]);
     const comments = reviewComments().filter(
       (comment) => comment.pull_request_review_id === review
     );
-    const captured = listed("reviews")
+    const known = listed("reviews")
       .flat()
-      .some((entry) => {
-        const held = recordOf(entry);
-        return held?.id === review && !String(held.node_id).startsWith("PRR_rig");
-      });
-    output = comments.length === 0 && !captured ? await noRoute() : comments;
+      .some((entry) => recordOf(entry)?.id === review);
+    output = comments.length === 0 && !known ? await noRoute() : comments;
+  } else if (route.lookup === "labels") {
+    // Membership comes from the same pull records that label writes update. Only captured REST
+    // label objects can supply metadata; a newly added name alone cannot answer this REST read.
+    let current: unknown[] | undefined;
+    const metadata = new Map<string, Record<string, unknown>>();
+    const prefix = `https://api.github.com/repos/${ownFixtures.repo}/labels/`;
+    for (const entry of fixtureRecords(routes.map(({ stdout }) => stdout))) {
+      if (current === undefined && entry.number === pull) {
+        const connection = recordOf(entry.labels);
+        const labels = Array.isArray(entry.labels) ? entry.labels : connection?.nodes;
+        if (Array.isArray(labels)) current = labels;
+      }
+      if (
+        typeof entry.id === "number" &&
+        typeof entry.name === "string" &&
+        typeof entry.url === "string" &&
+        entry.url.startsWith(prefix)
+      )
+        metadata.set(entry.name, entry);
+    }
+    const labels: Record<string, unknown>[] = [];
+    for (const value of current ?? (await noRoute())) {
+      const name = typeof value === "string" ? value : recordOf(value)?.name;
+      const label = typeof name === "string" ? metadata.get(name) : undefined;
+      labels.push(label ?? (await noRoute()));
+    }
+    output = labels;
   }
   if (keep !== undefined)
     writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes, kept: counts }));
@@ -1083,7 +1125,7 @@ const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
 const argvFilter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
 const filter = normalized === undefined ? argvFilter : normalized.jq || undefined;
 let text: string;
-if (route.paged && Array.isArray(output)) {
+if (route.paged && normalized?.method === "GET" && !graphql && Array.isArray(output)) {
   // gh prints a list read with --paginate as one list, runs --jq on each page, and wraps the pages
   // in a list with --slurp.
   const pages = await pagesOf(output);

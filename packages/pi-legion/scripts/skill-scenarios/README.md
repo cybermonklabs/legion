@@ -131,18 +131,24 @@ voids the run.
   routes.
 - A review's comments, `pulls/<n>/reviews/<id>/comments`, are that review's comments in the pull
   request's review comments when the call comes: those captured at the cut and those kept since.
-  The review must be one captured at the cut or one a kept reply or review comment made; any other
-  review id has no route, and so has a review kept from a submission, whose inline comments are not
-  kept.
+  A submitted review keeps each inline comment under that review, with the review's commit and the
+  place in the diff the comment's fields give. This works for fields, stdin and `--input` bodies.
+  A captured or kept review with no inline comments answers `[]`; an unknown review id has no route.
 - The base branch's ref, `git/ref/heads/<base>` or `git/refs/heads/<base>`, names the cut's base
   commit.
-- `commits/<base>` is answered only where the case holds GitHub's answer for the base commit, and
-  `issues/<n>/labels` only where it holds the pull request's or the issue's REST answer with labels.
-  A label added during the run does not show in that read.
-- A review's comments and the labels are paged as GitHub pages them: the call's `page` of
-  `per_page` items, 30 by default and at most 100. With `--paginate`, gh asks for 100 to a page
-  unless the call names a size, and reads every page from there to the last: it prints them as one
-  list, as a list of pages with `--slurp`, or through `--jq` one page at a time. A `page` or
-  `per_page` that is not a positive number has no route.
+- `commits/<base>` is answered only where the case holds GitHub's answer for the base commit.
+  `issues/<n>/labels` follows the pull request's current label membership and uses captured REST
+  objects for each label's metadata. Label additions still update PR views and the write log,
+  including when combined with a body edit. If any current label has no captured REST metadata,
+  the labels read is unmatched rather than stale or filled with invented fields.
+- Every captured REST collection GET, including reviews, issue comments and review comments, and
+  every derived REST list read is paged as GitHub pages it: the call's `page` of `per_page` items,
+  30 by default and at most 100. Kept items appear after the captured ones, on their own page. With
+  `--paginate`, gh asks for 100 to a page unless the call names a size, and reads every page from
+  there to the last: it prints them as one list, as a list of pages with `--slurp`, or through
+  `--jq` one page at a time. A `page` or `per_page` that is not a positive number has no route.
+  GraphQL and porcelain commands such as `gh pr list` keep their captured answers and limits.
 - A GraphQL read of the pull request's state, such as `mergeable` or `mergeStateStatus`, has no
   route: the captured `gh pr view` object does not hold those fields.
+
+These behaviours apply only to own-work worlds. Other worlds keep their existing route answers.

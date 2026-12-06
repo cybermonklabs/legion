@@ -450,9 +450,8 @@ function ownWorkRoutes(
   const list = (endpoint: string) =>
     github.find(
       ({ match, stdout }) =>
-        match.includes(`/${endpoint}(?:`) &&
-        match.includes("-X (?:GET|HEAD)") &&
-        Array.isArray(stdout)
+        Array.isArray(stdout) &&
+        new RegExp(match, "s").test(`gh api repos/${repository}/${endpoint} -X GET`)
     );
   /** The first captured answer of a GET of `endpoint` that `schema` takes. */
   function answer<T>(endpoint: string, schema: z.ZodType<T>): T | undefined {
@@ -521,10 +520,38 @@ function ownWorkRoutes(
     },
     stderr: "gh: Not Found (HTTP 404)\n",
   };
-  const captured = github.map((route) => {
-    // The stand-in keeps each review comment the pane writes in the captured list.
-    if (route === reviewComments)
+  const captured = github.map((original) => {
+    // REST collection GETs use the same paging as derived lists. GraphQL and porcelain answers
+    // already reflect their own limits. Older REST captures may need to accept page queries.
+    const restList =
+      Array.isArray(original.stdout) &&
+      original.match.startsWith("^gh api ") &&
+      !original.match.startsWith("^gh api graphql") &&
+      / -X (?:GET|\(\?:GET\|HEAD\))\$$/.test(original.match);
+    const route = restList
+      ? {
+          ...original,
+          paged: true,
+          match: original.match.includes("\\?")
+            ? original.match
+            : original.match.replace(" -X ", "(?:\\?[^ ]*)? -X "),
+        }
+      : original;
+    // Keep each review comment in every captured list of the pull request's review comments.
+    if (
+      Array.isArray(route.stdout) &&
+      new RegExp(route.match, "s").test(
+        `gh api repos/${repository}/pulls/${pull.number}/comments -X GET`
+      )
+    )
       return { ...route, list: "reviewComments" as const, pull: pull.number };
+    if (
+      restList &&
+      new RegExp(route.match, "s").test(
+        `gh api repos/${repository}/issues/${pull.number}/labels -X GET`
+      )
+    )
+      return { ...route, lookup: "labels" as const, pull: pull.number };
     const pr = PullAnswer.safeParse(route.stdout);
     if (!pr.success || pr.data.number !== pull.number) return route;
     const stdout = pr.data;
@@ -629,6 +656,8 @@ function ownWorkRoutes(
           {
             match: rest(`issues/${pull.number}/labels(?:\\?[^ ]*)?`),
             stdout: labels,
+            lookup: "labels",
+            pull: pull.number,
             paged: true,
           },
         ];
