@@ -30,6 +30,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/pi-legion/scripts/skill-scenarios/rig-world.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#RIG_WORLD` imports it, and "
                                                                  f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} "
                                                                  "compiles daemon-pane.ts, which `scripts/e2e/plan-pointer-drive.ts#workerPane` imports"),
+    ("packages/pi-legion/scripts/skill-scenarios/go-overlay.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#withGoOverlay` imports it, and "
+                                                                 f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} "
+                                                                 "compiles daemon-pane.ts, which `scripts/e2e/plan-pointer-drive.ts#workerPane` imports"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path, and "
                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
     ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` "

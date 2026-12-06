@@ -1,0 +1,202 @@
+// This file is the skill-scenario rig's, not Dispatch's: dispatch-blocks.ts adds it to the docs
+// package of the checkout it builds dispatch-blocks.go in (`go build -overlay`), so that program
+// reaches the steps a read of a document's blocks, an upload over a document and an edit take of
+// the document's text alone, which docs keeps unexported behind the store. Each function here runs
+// those steps of the build it is compiled into, in their order, and leaves out each step that
+// reads or writes the database or the live room: what a blocks read writes onto each block from the
+// document's rows (the api package's describeBlocks), the block pointers' targets and a check's
+// recorded result (refuseBlockPointers, refuseCICheckBlocks), the asks rows an edit's dropped ask
+// block is read against (refuseBatchDroppedAskBlocks), the open anchors an upload marks again, the
+// margin and the live state's decode bound. The rig's stand-in refuses none of those either.
+//
+// The steps whose functions changed at d25252d5b are the form's of the docs glue that
+// dispatch-blocks.ts adds beside this file, the one whose names the checkout's docs package
+// declares: dispatch-blocks-docs-with-renderings.go, which calls SeedRendering,
+// ReplacementRendering, refuseCICheckText and introducedCIChecks, or
+// dispatch-blocks-docs-without-renderings.go, which calls the steps SeedText and ReplaceText run
+// before that commit. Each defines SkillScenariosDocsGlue, SkillScenariosSeed,
+// SkillScenariosReplacement, skillScenariosReplaceRefusal and refuseWrittenText; the functions here
+// call the last two.
+
+package docs
+
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// SkillScenariosBlocks is tree's rendering and its blocks as GET /api/v1/artifacts/{id}/blocks
+// lists them before describeBlocks writes onto each what the document's rows say of it
+// (documentBlocks): each block at any depth, placed in the rendering, with its token, a typed
+// block's attributes, and a table's rows and the blocks it holds.
+func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
+	return documentBlocks(tree)
+}
+
+// SkillScenariosReplace is what an upload of markdown over live, the document it replaces,
+// stores, or its refusal: ReplaceText's steps of the text (its parse over live, which carries the
+// id of each block live holds that the markdown leaves unchanged and refuses a block id named on
+// two blocks that live does not already name twice; its asks' content rule; its render), and then,
+// where the rendering changed, applyLiveOperation's checks of the text the write leaves
+// (refuseWrittenText, the form's). Its refusal is answered as ReplaceText answers it
+// (skillScenariosReplaceRefusal, the form's).
+func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
+	target, canonical, err := skillScenariosReplace(live, markdown)
+	if err != nil {
+		return nil, "", skillScenariosReplaceRefusal(err)
+	}
+	return target, canonical, nil
+}
+
+func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
+	before, err := renderTree(live)
+	if err != nil {
+		return nil, "", err
+	}
+	target, _, err := parseWrittenReplacing(live, markdown)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := refuseChangedAsks(live, target, readWrittenAskBlockStrictly, newAskMarkdown()); err != nil {
+		return nil, "", &ErrInvalidAskBlock{Reason: err}
+	}
+	canonical, _, _, err := renderTreeWithLayout(target)
+	if err != nil {
+		return nil, "", err
+	}
+	if canonical == before {
+		return target, canonical, nil
+	}
+	if err := refuseWrittenText(live, target, before, canonical); err != nil {
+		return nil, "", err
+	}
+	return target, canonical, nil
+}
+
+// SkillScenariosTokens is the token of a document the stand-in holds and the token of each of its
+// blocks by id, as the stand-in's own reads of it give them, which are made up as its versions
+// are: the tokens an edit's precondition is checked against.
+type SkillScenariosTokens struct {
+	Document string            `json:"document"`
+	Blocks   map[string]string `json:"blocks"`
+}
+
+// SkillScenariosEdit is what an edit's ops leave of live, or their refusal, as ApplyOps answers
+// them under precondition, nil for an edit that names none: a batch of no operation leaves live
+// as it stands once the precondition is checked; any other has the precondition checked
+// (skillScenariosPrecondition, then adviseRemovedPreconditionBlock), the missing ask block ids
+// stamped, the batch applied (applyBatch), the blocks it resolves held to the precondition
+// (requirePreconditionCoverage), and finishBatch's steps of the text (the ids the result lacks,
+// the asks' content rule, the outcome and, where the batch changed the document, its read-back),
+// then applyLiveOperation's checks of the text the batch leaves (refuseWrittenText, the form's).
+// Its error is ApplyOps', an edit's refusal as the batch made it and any other wrapped as ApplyOps
+// wraps it.
+func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
+	if len(ops) == 0 {
+		if precondition != nil {
+			if err := skillScenariosPrecondition(*precondition, tokens); err != nil {
+				return EditOutcome{}, nil, err
+			}
+		}
+		return EditOutcome{}, live, nil
+	}
+	outcome, written, err := skillScenariosEdit(live, ops, precondition, tokens)
+	if err != nil {
+		err = invalidBlockPointerOp(err)
+		if !isEditRefusal(err) {
+			err = fmt.Errorf("apply live document operations: %w", err)
+		}
+		return EditOutcome{}, nil, err
+	}
+	return outcome, written, nil
+}
+
+func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
+	before, err := renderTree(live)
+	if err != nil {
+		return EditOutcome{}, nil, err
+	}
+	start := newBatchTree(live)
+	if precondition != nil {
+		if err := skillScenariosPrecondition(*precondition, tokens); err != nil {
+			return EditOutcome{}, nil, adviseRemovedPreconditionBlock(start, ops, err)
+		}
+	}
+	stampAskBlockIDs(start.node)
+	batch, err := applyBatch(start, ops, nil, "")
+	if err != nil {
+		return EditOutcome{}, nil, err
+	}
+	if precondition != nil {
+		if err := requirePreconditionCoverage(start, ops, *precondition, ""); err != nil {
+			return EditOutcome{}, nil, err
+		}
+	}
+	next := batch.tree
+	pmdoc.EnsureBlockIDs(next)
+	if err := validateEditedAskBlocks(start.node, next); err != nil {
+		return EditOutcome{}, nil, &ErrInvalidAskBlock{Reason: err}
+	}
+	outcome, written, err := batch.outcome(len(ops))
+	if err != nil {
+		return EditOutcome{}, nil, err
+	}
+	if outcome.Changed {
+		if outcome.Written, err = batch.readBack(written); err != nil {
+			return EditOutcome{}, nil, err
+		}
+	}
+	after, err := renderTree(written.Node())
+	if err != nil {
+		return EditOutcome{}, nil, joinedSchemaError(err, func() error { return nil })
+	}
+	if after != before {
+		if err := refuseWrittenText(start.node, written.Node(), before, after); err != nil {
+			return EditOutcome{}, nil, err
+		}
+	}
+	return outcome, written.Node(), nil
+}
+
+// skillScenariosPrecondition is checkEditPrecondition over tokens, the stand-in's own: a
+// malformed precondition refused as validateEditPrecondition refuses it, then each token it names
+// that is not the one tokens give its document or its block refused as ErrPreconditionFailed,
+// whose route renders the refusal (editPreconditionBody).
+func skillScenariosPrecondition(precondition model.EditPrecondition, tokens SkillScenariosTokens) error {
+	if err := validateEditPrecondition(precondition); err != nil {
+		return err
+	}
+	current := tokens.Document
+	if precondition.Document != "" {
+		if precondition.Document == current {
+			return nil
+		}
+		return &ErrPreconditionFailed{
+			CurrentDocument: current,
+			Mismatches: []model.EditPreconditionMismatch{{
+				Scope: "document", Expected: precondition.Document, Current: &current,
+			}},
+		}
+	}
+	mismatches := make([]model.EditPreconditionMismatch, 0)
+	for _, expected := range precondition.Blocks {
+		token, found := tokens.Blocks[expected.ID]
+		if !found {
+			mismatches = append(mismatches, model.EditPreconditionMismatch{
+				Scope: "block", BlockID: expected.ID, Expected: expected.Token,
+			})
+			continue
+		}
+		if expected.Token != token {
+			mismatches = append(mismatches, model.EditPreconditionMismatch{
+				Scope: "block", BlockID: expected.ID, Expected: expected.Token, Current: &token,
+			})
+		}
+	}
+	if len(mismatches) == 0 {
+		return nil
+	}
+	return &ErrPreconditionFailed{CurrentDocument: current, Mismatches: mismatches}
+}

@@ -1,0 +1,160 @@
+// This file is the skill-scenario rig's, not Dispatch's: dispatch-blocks.ts adds it to the api
+// package of the checkout it builds dispatch-blocks.go in (`go build -overlay`), so that program
+// reads a write's body as its route reads it, through this package's own functions, which it
+// keeps unexported, answers a refusal with the status and the body Dispatch's routes answer it
+// with (SkillScenariosRefusal), through skillScenariosWriteHandlerError, which the form of the
+// glue that calls writeHandlerError as the checkout declares it defines
+// (dispatch-blocks-api-with-request.go, dispatch-blocks-api-without-request.go), added beside
+// this file, answers Dispatch's two round trips through their own handlers
+// (SkillScenariosRoundTrip), and answers the position a single comment read gives its anchor's
+// block through that read's own step (SkillScenariosAnchorPosition).
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// SkillScenariosRefusal is the status and the body every /api/v1 route answers err with
+// (writeHandlerError, called by the glue's form).
+func SkillScenariosRefusal(err error) (int, []byte) {
+	answer := httptest.NewRecorder()
+	skillScenariosWriteHandlerError(answer, err)
+	return answer.Code, answer.Body.Bytes()
+}
+
+// skillScenariosMarkdownRoundTrip and skillScenariosFileRoundTrip are the server's handlers of
+// Dispatch's two round trips (markdown_round_trip.go), each the method of its route: a server of
+// a commit whose api package declares that method holds it, and one of a commit that does not, as
+// one before d25252d5b holds no file round trip, does not, which SkillScenariosRoundTrip reads
+// when it is called rather than when it is built.
+type skillScenariosMarkdownRoundTrip interface {
+	postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request)
+}
+
+type skillScenariosFileRoundTrip interface {
+	postFileRoundTrip(w http.ResponseWriter, r *http.Request)
+}
+
+// SkillScenariosRoundTrip is the status, the headers and the body route, one of Dispatch's two
+// round trips named by its method and pattern, answers body with: its own handler
+// (postMarkdownRoundTrip, postFileRoundTrip) given body as a JSON request whose caller the keyed
+// layer resolved (keyedWrites, resolvedCallerKey), as every write route's is before its handler
+// runs, so the handler decodes body within its route's limit, makes each refusal its route makes
+// of the text, and answers what the store would hold. A zero status means the route has no handler
+// in this commit; the program then asks the router's fallback. Its error names an unknown route.
+func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byte, error) {
+	var handler http.HandlerFunc
+	switch route {
+	case "POST /api/v1/markdown/round-trip":
+		if trip, ok := any(&server{}).(skillScenariosMarkdownRoundTrip); ok {
+			handler = trip.postMarkdownRoundTrip
+		}
+	case "POST /api/v1/markdown/file-round-trip":
+		if trip, ok := any(&server{}).(skillScenariosFileRoundTrip); ok {
+			handler = trip.postFileRoundTrip
+		}
+	default:
+		return 0, nil, nil, fmt.Errorf("the stand-in answers no round trip %s", route)
+	}
+	if handler == nil {
+		return 0, nil, nil, nil
+	}
+	_, pattern, _ := strings.Cut(route, " ")
+	request := httptest.NewRequest(http.MethodPost, pattern, bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{}))
+	answer := httptest.NewRecorder()
+	handler(answer, request)
+	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
+}
+
+// SkillScenariosEditInput is the ops and the precondition body holds, as POST
+// /api/v1/artifacts/{id}/edits reads its body before it reads the document (editArtifact's
+// decodeJSONBody, applyEdits' replaceFieldsRefusal), or that read's refusal.
+func SkillScenariosEditInput(body []byte) ([]model.EditOp, *model.EditPrecondition, error) {
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	var input editArtifactInput
+	read, err := decodeJSONBody(request, &input)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := replaceFieldsRefusal(input.Ops, read); err != nil {
+		return nil, nil, err
+	}
+	return input.Ops, input.Precondition, nil
+}
+
+// SkillScenariosReadBody is the refusal route, one of the stand-in's write routes with a JSON body
+// named by its method and pattern, makes of body as it reads it, each route into its own input
+// type with its own reader: the status and the body it answers, or 0 and no body where it reads
+// body. Its error names a route the stand-in reads no JSON body of.
+func SkillScenariosReadBody(route string, body []byte) (int, []byte, error) {
+	request := httptest.NewRequest(http.MethodPost, "/api/v1", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	var err error
+	switch route {
+	case "POST /api/v1/issues":
+		err = decodeJSON(request, new(createIssueInput))
+	case "PATCH /api/v1/issues/{key}":
+		err = decodeJSON(request, new(updateIssueInput))
+	case "POST /api/v1/issues/{key}/messages":
+		err = decodeJSON(request, new(createMessageInput))
+	case "POST /api/v1/issues/{key}/claim":
+		err = decodeJSON(request, new(claimIssueInput))
+	case "DELETE /api/v1/issues/{key}/claim":
+		err = decodeJSON(request, new(actorInput))
+	case "POST /api/v1/issues/{key}/comments":
+		err = decodeJSON(request, new(commentInput))
+	case "POST /api/v1/artifacts/{id}/approval-requests":
+		// decodeOptionalJSON: a request with no body reads as none.
+		if len(body) > 0 {
+			err = decodeJSON(request, new(approvalRequestInput))
+		}
+	case "POST /api/v1/issues/{key}/artifacts":
+		answer := httptest.NewRecorder()
+		if _, read := (&server{}).jsonArtifactUpload(answer, request); !read {
+			return answer.Code, answer.Body.Bytes(), nil
+		}
+		return 0, nil, nil
+	default:
+		return 0, nil, fmt.Errorf("the stand-in reads no JSON body of %s", route)
+	}
+	if err != nil {
+		status, refusal := SkillScenariosRefusal(err)
+		return status, refusal, nil
+	}
+	return 0, nil, nil
+}
+
+// skillScenariosHeldDocument is the document service of a server whose one document is tree, a
+// document the stand-in holds: its BlockPath is docs.SkillScenariosBlockPath over tree. Every
+// other method is the nil docs.API's, which anchorBlock does not call.
+type skillScenariosHeldDocument struct {
+	docs.API
+	tree *pmdoc.Node
+}
+
+func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID string) (model.BlockPath, error) {
+	return docs.SkillScenariosBlockPath(held.tree, blockID)
+}
+
+// SkillScenariosAnchorPosition is the position GET /api/v1/comments/{id} gives anchor's block in
+// live, the anchored document's live tree: anchorBlock's own answer, from a server whose document
+// service holds live (skillScenariosHeldDocument): no position for no anchor or an anchor naming no
+// block, none for a block live no longer holds, else the block's path, or the code anchorBlock
+// names an error of the read by. Its error is anchorBlock's, a request gone away, which a
+// background context never is.
+func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
+	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
+}

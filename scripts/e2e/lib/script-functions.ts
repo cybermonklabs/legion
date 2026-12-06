@@ -2,18 +2,22 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
 /**
- * Reads the shell script at `path` once and returns `fn`, which gives the definition of the
- * function `name` exactly as the script writes it at the start of a line: `name() { … }` when it
- * is one line, else from `name() {` to the first line that is `}` alone. `fn` throws, naming the
- * script by its path under scripts/e2e, when the script defines no such function.
+ * Reads the shell scripts at `paths` once and returns `fn`, which gives the definition of the
+ * function `name` exactly as the first script among them that defines it writes it at the start
+ * of a line: `name() { … }` when it is one line, else from `name() {` to the first line that is
+ * `}` alone. `fn` throws, naming the scripts by their paths under scripts/e2e, when none defines
+ * such a function.
  */
-export function scriptFunctions(path: string): (name: string) => string {
-  const script = readFileSync(path, "utf8");
-  const shown = relative(dirname(import.meta.dir), path);
+export function scriptFunctions(...paths: string[]): (name: string) => string {
+  const scripts = paths.map((path) => readFileSync(path, "utf8"));
+  const shown = paths.map((path) => relative(dirname(import.meta.dir), path)).join(" or ");
   return (name) => {
-    const found = new RegExp(`^${name}\\(\\) \\{(?:.*\\}$|[\\s\\S]*?\\n\\}$)`, "m").exec(script);
-    if (found === null) throw new Error(`${shown} defines no ${name}()`);
-    return found[0];
+    const definition = new RegExp(`^${name}\\(\\) \\{(?:.*\\}$|[\\s\\S]*?\\n\\}$)`, "m");
+    for (const script of scripts) {
+      const found = definition.exec(script);
+      if (found !== null) return found[0];
+    }
+    throw new Error(`${shown} defines no ${name}()`);
   };
 }
 

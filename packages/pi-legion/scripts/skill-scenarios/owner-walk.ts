@@ -49,6 +49,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { closesFence, fenceOpener } from "./markdown-blocks";
 import { runFields } from "./run-names";
 import {
   type DispatchProxyLine,
@@ -113,27 +114,26 @@ export interface PlanTaskBlock {
   attributes: Record<string, string>;
   text: string;
 }
-const FENCE = /^[ \t]*(`{3,}|~{3,})/;
 const TASK_OPEN = /^:::plan_task\{([^}]*)\}[ \t]*$/;
 const BLOCK_CLOSE = /^:::[ \t]*$/;
 const ATTRIBUTE = /#([^\s"]+)|([A-Za-z_][\w-]*)="([^"]*)"/g;
 /** The `plan_task` blocks of a plan's markdown, in its order. A block's opening line is
  * `:::plan_task{#<id> steps="…" …}` and its close a line `:::`, as Dispatch reads them. An opening
- * line inside a fenced code block is a quote of the form, and no block. */
+ * line inside a fenced code block (markdown-blocks.ts `fenceOpener`, `closesFence`) is a quote of
+ * the form, and no block. */
 export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   const blocks: PlanTaskBlock[] = [];
   let fence: string | undefined;
   let open: { attributes: Record<string, string>; id: string; lines: string[] } | undefined;
   for (const line of markdown.split("\n")) {
-    const marker = FENCE.exec(line)?.[1];
     if (fence !== undefined) {
-      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length)
-        fence = undefined;
+      if (closesFence(line, fence)) fence = undefined;
       open?.lines.push(line);
       continue;
     }
-    if (marker !== undefined) {
-      fence = marker;
+    const opener = fenceOpener(line);
+    if (opener !== undefined) {
+      fence = opener;
       open?.lines.push(line);
       continue;
     }
@@ -163,17 +163,19 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   return blocks;
 }
 /** A step word's role: `implementer:cd` is the implementer, `acceptance:owner` the acceptance. */
-const roleOf = (step: string) => step.split(":")[0] ?? step;
+export const roleOf = (step: string) => step.split(":")[0] ?? step;
+/** Whether a block's steps put a reviewer after its implementer. */
+export function reviewed(block: PlanTaskBlock): boolean {
+  const roles = block.steps.map(roleOf);
+  const implementer = roles.indexOf("implementer");
+  return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
+}
 /** The blocks whose steps put a reviewer after an implementer. */
 function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
-  return blocks.filter((block) => {
-    const roles = block.steps.map(roleOf);
-    const implementer = roles.indexOf("implementer");
-    return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
-  });
+  return blocks.filter(reviewed);
 }
 /** A family's words, as words in any case; a model id holds them (`openai/gpt-6.1-sol`). */
-const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
+export const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
   claude: /\b(?:claude|anthropic)\b/i,
   gpt: /\b(?:gpt|openai)\b/i,
 };
@@ -345,8 +347,8 @@ function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
   };
 }
 
-/** The stages of owner-walk. `guidance` is `v-guidance-judge` at the piece dispatch://INFRA-4115,
- * version 9 of the Verification document; each clause's sentence is the check's. */
+/** The stages of owner-walk. `guidance` is the check `v-guidance-judge`; each clause's sentence is
+ * the check's. */
 export const OWNER_WALK_STAGES: Record<string, OwnerWalkStage> = {
   guidance: {
     check: "v-guidance-judge",

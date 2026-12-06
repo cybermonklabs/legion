@@ -16,29 +16,36 @@ import (
 )
 
 const (
-	leakCheckPrePushUsage = "usage: legion leak-check pre-push <remote> <url>  (git's pre-push hook runs it, never a person: git's update lines on standard input, the repository as the working directory)"
-	leakCheckTextUsage    = "usage: legion leak-check text <kind>  (the text on standard input, <kind> what a refusal calls the write)"
+	leakCheckPrePushUsage     = "usage: legion leak-check pre-push <remote> <url>  (git's pre-push hook runs it, never a person: git's update lines on standard input, the repository as the working directory)"
+	leakCheckTextUsage        = "usage: legion leak-check text <kind>  (the text on standard input, <kind> what a refusal calls the write)"
+	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rule set and a rule for Dispatch's agent token, with the allowlists of a Dispatch document token, a personal token's id (\"token_id\":\"<uuid>\") and an SSH key's fingerprint (key SHA256:<43 base64>); a refusal ends with the line `rules: <id>,<id>`)"
 )
 
 // leakCheckStdin is where the command reads the write it checks — git's update lines for a
-// pre-push, the text itself for a text: the process's own standard input, which a test replaces.
+// pre-push, the text itself for a text or a credentials scan: the process's own standard input,
+// which a test replaces.
 var leakCheckStdin io.Reader = os.Stdin
 
 // newLeakCheckCommand is `legion leak-check`, the image's shell door to
 // packages/daemon/internal/leakguard: the guard the daemon runs in process is the one a pod's git
 // hook and a pod's own scripts run here, so one set of rules answers for every write the guard
-// reads. Its two commands are the two shapes a write reaches the guard in from a shell: a push,
+// reads. Two of its commands are the two shapes a write reaches the guard in from a shell: a push,
 // which git's pre-push hook runs, and a piece of text, which anything about to publish one runs.
 // The pre-push form clears with no check a push that can only write to a path on this machine,
-// and the guard reads no such push (runLeakCheckPrePush).
+// and the guard reads no such push (runLeakCheckPrePush). The third, credentials, is no write to a
+// public place: it scans a text that may stay inside the company but must hold no secret with
+// gitleaks' default rule set and a rule for Dispatch's agent token, with the allowlists of a
+// Dispatch document token, a personal token's id and an SSH key's fingerprint
+// (runLeakCheckCredentials).
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
 		Use:    "leak-check",
-		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, and the rule file's port test runs its text form (never a person)",
+		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, the rule file's port test runs its text form, and the rebuild tool's stage runs its credentials form (never a person)",
 		Hidden: true,
 	},
 		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it, and clear with no check one that can only write to a path on this machine", runLeakCheckPrePush, stderr),
 		leakCheckCommand("text <kind>", 1, leakCheckTextUsage, "check a text about to be published", runLeakCheckText, stderr),
+		leakCheckCommand("credentials <kind>", 1, leakCheckCredentialsUsage, "check a text for credentials and private keys alone, by gitleaks' default rules and a rule for Dispatch's agent token", runLeakCheckCredentials, stderr),
 	)
 }
 
@@ -157,6 +164,29 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 	return leakCheckReport(ctx, stderr, kind, guard.Text(ctx, leakguard.TextRequest{Text: string(text)}))
 }
 
+// runLeakCheckCredentials is the credentials half: the whole of standard input is the text, and
+// kind is what a refusal calls it ("rebuilt case"). It runs gitleaks' own default rule set and a
+// rule for Dispatch's agent token, `dsp_` and 43 URL-safe base64 characters, with the allowlists
+// of a Dispatch document token, a personal token's id in a Dispatch act (`"token_id":"<uuid>"`)
+// and an SSH key's fingerprint after the word key (`key SHA256:<43 base64>`), and nothing else
+// (leakguard.CheckCredentials): no shared
+// check, no private-name rule file, no visibility read, so a customer's name, a private name or
+// private code passes it, and a credential or a private key does not. Its caller is the rebuild
+// tool's stage (packages/pi-legion/scripts/skill-scenarios/rebuild.ts), for a planning case that
+// opts in: the case goes to a build bucket that other builds of the company read and that must
+// hold no secret, not to a public place. A refusal names the line and the id of each rule that
+// matched, to 40 lines, then the line `rules: <id>,<id>` with the id of every rule that matched,
+// and never the text, so the stage keeps every id in its record however many findings there are
+// (leakCheckReport prints it); its statuses are the text form's.
+func runLeakCheckCredentials(ctx context.Context, args []string, stderr io.Writer) int {
+	kind := args[0]
+	text, err := io.ReadAll(leakCheckStdin)
+	if err != nil {
+		return leakCheckReport(ctx, stderr, kind, &leakguard.SetupFailure{What: kind, Why: "the text could not be read", Err: err})
+	}
+	return leakCheckReport(ctx, stderr, kind, leakguard.CheckCredentials(ctx, kind, string(text)))
+}
+
 // leakCheckReport prints one answer of the guard and is the status to exit with. A cleared write
 // prints nothing here, and so does one cleared with no rule file named: the guard then ran the
 // shared check alone, where one runs, and the daemon's boot has said once that the deployment
@@ -168,7 +198,10 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 // file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the
 // rule's description, the text that matched and the line it stands on: the agent about to make
 // the write wrote that text, so there is nothing in it to hide from the agent the refusal is shown
-// to. A setup failure prints the guard's own line, which says it is one, so a person reading a log
+// to. One by the credential rules (the credentials form) shows, for each finding, the line and
+// the rule's id alone, and last the ids of every rule that matched, since its caller keeps the
+// report where the text must not go. A setup
+// failure prints the guard's own line, which says it is one, so a person reading a log
 // tells a broken pod from a write that names something private; and a not-found prints the
 // guard's line for a destination GitHub answers 404 for, which is neither.
 //

@@ -3,9 +3,10 @@
  * entry (`label-texts.sh` and its three tests), the stand-ins, the seed, the scorer and the
  * acceptance worker. The side that reads a file parses it with the schema here, so a file that one
  * side writes and the other reads in two shapes fails at the read, and the error names the field.
- * Every object is strict: a field this module does not name is refused. The one exception is the
- * recorded plans answer, a Dispatch answer whose fields are Dispatch's: it is read as far as the
- * rig needs it (`RecordedPlans`).
+ * Every object is strict: a field this module does not name is refused. The exception is a
+ * Dispatch answer whose fields are Dispatch's, the recorded plans answer, read as far as the rig
+ * needs it (`RecordedPlans`). owner-cases' own shapes are owner-cases-contracts.ts's, which builds
+ * on the shapes here.
  *
  * A value that can be absent is `null`, never a missing key or an empty string. An instant is UTC
  * with `Z`, as Bun's `Date.toISOString()` and `date -u` write it. A path that a test binary of the
@@ -17,13 +18,14 @@ import path from "node:path";
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
+import { scoredFacts } from "./scored-scenarios";
 
 export const nonEmpty = z.string().min(1);
-const absolutePath = z.string().startsWith("/");
-const instant = z.iso.datetime();
+export const absolutePath = z.string().startsWith("/");
+export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const positive = z.number().int().positive();
-const httpStatus = z.number().int().min(100).max(599);
+export const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
 export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */
@@ -130,8 +132,11 @@ export const PodCallLine = z.discriminatedUnion("tool", [
 ]);
 export type PodCallLine = z.infer<typeof PodCallLine>;
 
-/** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet. */
-export const ClausePass = z.union([z.boolean(), z.literal("pending")]);
+/** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet, and
+ * `"split"` a judged clause the two panels of a scenario whose row has `panels` (scored-scenarios.ts
+ * SCORED) gave two verdicts, which an arm's cell counts against the side it proves (owner-cases.ts
+ * shownRuns). */
+export const ClausePass = z.union([z.boolean(), z.literal("pending"), z.literal("split")]);
 export type ClausePass = z.infer<typeof ClausePass>;
 
 /** A clause of a run: its id (the stage clause's id, or the bound's), the check's sentence, its
@@ -186,45 +191,200 @@ export const Reach = z.strictObject({
 });
 export type Reach = z.infer<typeof Reach>;
 
-/** `score.json`: the run's clauses, what is reported beside them, and its reach. */
+/** A write the replay stand-in refused (`answered: false` in `case/dispatch-writes.jsonl`): its
+ * method, its path with its query, as the request sent it, and the stand-in's reason. */
+export const RefusedWrite = z.strictObject({
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  reason: nonEmpty,
+});
+export type RefusedWrite = z.infer<typeof RefusedWrite>;
+/** A block pointer an answered write introduced that Dispatch's `pmdoc.CheckBlockPointers`
+ * (`packages/envoy/internal/dispatch/pmdoc/pointers.go`) would refuse, as the replay stand-in names
+ * it on the write's line of `case/dispatch-writes.jsonl` (`brokenPointers`, replay-writes.ts
+ * `#brokenPointers`): the write's path as written, and the canonical pointer. */
+export const BrokenPointer = z.strictObject({
+  path: absolutePath,
+  pointer: nonEmpty,
+});
+export type BrokenPointer = z.infer<typeof BrokenPointer>;
+/** A refusal Dispatch's own code made of a write, as the replay stand-in answered it from the
+ * case's parser (dispatch-blocks.ts): of its body (its route's read of it), of its precondition, or
+ * of its text (its parse, its block schema): the status, and the code and the words of the body,
+ * Dispatch's route answers it with. */
+export const DispatchCodeRefusal = z.strictObject({
+  status: z.number().int().min(400).max(599),
+  code: nonEmpty,
+  error: z.string(),
+});
+export type DispatchCodeRefusal = z.infer<typeof DispatchCodeRefusal>;
+/** A write the replay stand-in answered with a refusal Dispatch's own code made, as it names the
+ * refusal on the write's line of `case/dispatch-writes.jsonl` (`dispatchRefusal`): the write's
+ * method, its path with its query, as the request sent it, and the refusal (DispatchCodeRefusal). */
+export const DispatchCodeRefusedWrite = z.strictObject({
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  refusal: DispatchCodeRefusal,
+});
+export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
+/** The forms of the glue through which the replay's Dispatch parser answers a refusal as
+ * Dispatch's routes answer it (dispatch-blocks.ts GLUE_SOURCES): each the call of Dispatch's own
+ * mapping, `writeHandlerError`, as the api package of the commit the parser is built at declares
+ * it, with the request from 91be99d7c and without it before. */
+const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
+export const parserGlue = z.enum(PARSER_GLUE_FORMS);
+export type ParserGlue = z.infer<typeof parserGlue>;
+/** The forms of the docs glue through which the replay's Dispatch parser answers the steps of a
+ * write that read the text alone (dispatch-blocks.ts DOCS_GLUE_SOURCES): the one for a docs package
+ * that declares SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks, as
+ * it does from d25252d5b, and the one for a docs package that declares none of them, which calls
+ * the steps SeedText and ReplaceText run before that commit and leaves out the rule of a check
+ * block's own attributes, which such a commit makes only in a step that reads the database
+ * (refuseCICheckBlocks). */
+const PARSER_DOCS_GLUE_FORMS = [
+  "SeedRendering and ReplacementRendering",
+  "SeedText's and ReplaceText's steps",
+] as const;
+export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
+export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
+/** What a run's record names of its case's Dispatch parser: the commit it was built from
+ * (dispatch-blocks.ts), the one production Dispatch served at the case's time where the case's
+ * world names it (`world.served`), else the case's own, the form of its glue (parserGlue) and the
+ * form of its docs glue (parserDocsGlue). */
+export const ParserBuilt = z.strictObject({
+  parser: commitId,
+  glue: parserGlue,
+  docsGlue: parserDocsGlue,
+});
+export type ParserBuilt = z.infer<typeof ParserBuilt>;
+
+/** What a run of a replayed case did and met beside its clauses, changing none of them
+ * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
+ * it wrote a plan of; `uncaptured`, the path of each Dispatch read the replay stand-in answered
+ * `REBUILD_NOT_CAPTURED` (the `captured: false` rows of `case/dispatch-reads.jsonl` but the
+ * withheld), each once in the order first read; `withheld`, likewise the path of each read of a
+ * document the stage held out of the records (the `withheld: true` rows); `noRoute`, each line of
+ * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
+ * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
+ * `case/dispatch-writes.jsonl`), in log order; `dispatchRefusals`, each write the stand-in
+ * answered with a refusal Dispatch's own code made (the rows of `case/dispatch-writes.jsonl` that
+ * name a `dispatchRefusal`, DispatchCodeRefusedWrite), in log order; `commit`, the case's commit,
+ * and `parser`, the commit the case's parser was built from (dispatch-blocks.ts), the one
+ * production Dispatch served at the turn's start, with `glue`, the form of the glue it was built
+ * with (parserGlue), and `docsGlue`, the form of its docs glue (parserDocsGlue), as the run's
+ * case.json names each; `ownerTextReads`, each
+ * read of the arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of
+ * the run made, each once in the order first made: a path of one of them that it named, or the
+ * command of a git call that reaches them or the history of the case's commit, or of a search of a
+ * directory above them (owner-cases-score.ts ownerTextReads); `brokenPointers`, each block pointer
+ * the answered rows of `case/dispatch-writes.jsonl` name in their `brokenPointers`
+ * (BrokenPointer), in log order, each once with the path of the write that first names it;
+ * `uncheckedFilings`, how many filings the stand-in stored, each unforced `POST /api/v1/issues` it
+ * answered with a 2xx, a child's among them, without Dispatch's near-copy check, which answers an
+ * unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project that no
+ * capture can answer (replay-writes.ts, owner-cases.ts uncheckedFilings);
+ * `uncheckedCheckBlockWrites`, how many writes the stand-in stored that add a `:::check` block or
+ * change one, without the rule of a check block's own attributes, which the docs glue of a commit
+ * before d25252d5b leaves out (parserDocsGlue): the answered rows of `case/dispatch-writes.jsonl`
+ * that name `uncheckedCheckBlocks` (replay-writes.ts, owner-cases.ts uncheckedCheckBlockWrites),
+ * none for a parser built with the other form; `capturedBlockReads`, how many reads of a captured
+ * document's blocks (`GET /api/v1/artifacts/{id}/blocks`) the case's parser answered from the
+ * captured text, each with a token the stand-in makes up, no ask and no embedding, where
+ * Dispatch's answer carries its own token, the asks anchored to each block and its embedding state
+ * (the `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
+const ReplayRecords = z.strictObject({
+  planned: count,
+  uncaptured: z.array(nonEmpty),
+  withheld: z.array(nonEmpty),
+  noRoute: z.array(nonEmpty),
+  refusedWrites: z.array(RefusedWrite),
+  dispatchRefusals: z.array(DispatchCodeRefusedWrite),
+  commit: commitId,
+  ...ParserBuilt.shape,
+  ownerTextReads: z.array(nonEmpty),
+  brokenPointers: z.array(BrokenPointer),
+  uncheckedFilings: count,
+  uncheckedCheckBlockWrites: count,
+  capturedBlockReads: count,
+});
+
+/** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
+ * replayed case, also its replay records (ReplayRecords), which its row holds to its scenario. */
 export const Score = z.strictObject({
   run: nonEmpty,
   clauses: ScoreClauses,
   reported: z.array(Reported),
   reach: z.array(Reach),
+  ...ReplayRecords.partial().shape,
 });
 export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
- * fails and a clause waits for its judgment, and `true` when every clause passes. */
+ * fails and a clause waits for its judgment, `"split"` when no clause fails or waits and the panels
+ * split on a clause, and `true` when every clause passes. */
 export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
+  if (clauses.some((clause) => clause.pass === "split")) return "split";
   return true;
 }
 
-/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. */
-export const ScoredRow = z
-  .strictObject({
-    outcome: z.literal("scored"),
-    run: nonEmpty,
-    scenario: nonEmpty,
-    label: nonEmpty,
-    case: nonEmpty,
-    pass: ClausePass,
-    clauses: ScoreClauses,
-    reach: z.array(Reach),
-  })
-  .superRefine((row, context) => {
-    const pass = runPass(row.clauses);
-    if (row.pass !== pass) {
+/** The fields of every `row.json` of a scored run: its clauses, its verdict over them (`runPass`),
+ * and its reach. */
+const scoredRow = {
+  outcome: z.literal("scored"),
+  run: nonEmpty,
+  label: nonEmpty,
+  case: nonEmpty,
+  pass: ClausePass,
+  clauses: ScoreClauses,
+  reach: z.array(Reach),
+};
+/** The rules of every scored row: its pass is its clauses' (runPass), and only a run of a scenario
+ * whose row has `panels` (scored-scenarios.ts SCORED) has a split clause. */
+function scoredRowRules(
+  row: { scenario: string; pass: ClausePass; clauses: readonly ScoreClause[] },
+  context: z.RefinementCtx
+): void {
+  const pass = runPass(row.clauses);
+  if (row.pass !== pass)
+    context.addIssue({
+      code: "custom",
+      path: ["pass"],
+      message: `the row says ${row.pass}, and its clauses say ${pass}`,
+    });
+  if (scoredFacts(row.scenario)?.panels !== true)
+    for (const clause of row.clauses.filter((each) => each.pass === "split"))
       context.addIssue({
         code: "custom",
-        path: ["pass"],
-        message: `the row says ${row.pass}, and its clauses say ${pass}`,
+        path: ["clauses"],
+        message: `a run of ${row.scenario} has one judge, so its clause ${clause.id} cannot be split`,
       });
-    }
-  });
+}
+/** `row.json` of a scored run of a scenario whose runs replay a rebuilt case (scored-scenarios.ts
+ * SCORED's `replay`: owner-cases): every scored row's fields, and each replay record. */
+export const ReplayScoredRow = z
+  .strictObject({
+    ...scoredRow,
+    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay === true, {
+      message: "a row with the replay's records is of a scenario whose runs replay a case",
+    }),
+    ...ReplayRecords.shape,
+  })
+  .superRefine(scoredRowRules);
+export type ReplayScoredRow = z.infer<typeof ReplayScoredRow>;
+/** `row.json` of a scored run of any other scenario: every scored row's fields, and no replay
+ * record. */
+const PlainScoredRow = z
+  .strictObject({
+    ...scoredRow,
+    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay !== true, {
+      message: "a run of a scenario whose runs replay a case carries each replay record",
+    }),
+  })
+  .superRefine(scoredRowRules);
+/** `row.json` of a scored run: a replayed case's run's, or any other's. */
+export const ScoredRow = z.union([ReplayScoredRow, PlainScoredRow]);
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
 /** `row.json` of a run that the rig could not score, with the reason. */
@@ -239,8 +399,11 @@ export const RigErrorRow = z.strictObject({
 export type RigErrorRow = z.infer<typeof RigErrorRow>;
 
 /** `row.json`: the run's row, or its rig error. */
-export const RunRow = z.discriminatedUnion("outcome", [ScoredRow, RigErrorRow]);
+export const RunRow = z.union([ScoredRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
+/** `row.json` of a run of a scenario whose runs replay a case: its replay row, or its rig error. */
+export const ReplayRunRow = z.union([ReplayScoredRow, RigErrorRow]);
+export type ReplayRunRow = z.infer<typeof ReplayRunRow>;
 
 // C2. The entry's files.
 
@@ -505,7 +668,7 @@ export const OWNER_WALK_PROJECT = "LWEVAL";
 /** The forms whose owner gets no guidance file. */
 const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
 export const FAMILIES = ["claude", "gpt"] as const;
-const family = z.enum(FAMILIES);
+export const family = z.enum(FAMILIES);
 
 /** The guidance an owner of form A, C or D gets: its file, relative to the world's directory, and
  * the families and models it names for the implementer and the reviewer. */
@@ -708,9 +871,12 @@ export type Judgment = z.infer<typeof Judgment>;
 
 // C7. A scored cell.
 
-/** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count.
- * A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a pending run is
- * `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
+/** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count; for
+ * a cell of a scenario whose row has `panels` (scored-scenarios.ts SCORED) its split runs
+ * (`splits`), and for one whose row has `replay` its runs that wrote no plan (`noPlan`), which a
+ * cell of any other scenario has none of. Its passes, splits and pending runs are of the runs that
+ * wrote a plan. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a
+ * pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
 export const CellLine = z
   .strictObject({
     scenario: nonEmpty,
@@ -719,15 +885,38 @@ export const CellLine = z
     count: positive,
     scored: count,
     passes: count,
+    splits: count.optional(),
+    noPlan: count.optional(),
     pending: count,
     verdict: z.enum(["pass", "fail", "UNKNOWN", "PENDING"]),
   })
   .superRefine((cell, context) => {
-    if (cell.passes + cell.pending > cell.scored) {
+    const facts = scoredFacts(cell.scenario);
+    const panels = facts?.panels === true;
+    if (panels !== (cell.splits !== undefined))
+      context.addIssue({
+        code: "custom",
+        path: ["splits"],
+        message: panels
+          ? `a cell of ${cell.scenario} counts its split runs`
+          : `a cell of ${cell.scenario} has one judge, so it has no split runs`,
+      });
+    const replay = facts?.replay === true;
+    if (replay !== (cell.noPlan !== undefined))
+      context.addIssue({
+        code: "custom",
+        path: ["noPlan"],
+        message: replay
+          ? `a cell of ${cell.scenario} counts its runs that wrote no plan`
+          : `a cell of ${cell.scenario} replays no case, so it counts no run that wrote no plan`,
+      });
+    const splits = cell.splits ?? 0;
+    const noPlan = cell.noPlan ?? 0;
+    if (cell.passes + splits + noPlan + cell.pending > cell.scored) {
       context.addIssue({
         code: "custom",
         path: ["passes"],
-        message: `${cell.passes} passes and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
+        message: `${cell.passes} passes, ${splits} splits, ${noPlan} runs with no plan and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
       });
     }
     let due: "UNKNOWN" | "PENDING" | undefined;
