@@ -39,10 +39,10 @@ send the command and its output to the architect's topic on your `Legion address
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
 
    - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
-     A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
-     A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
-     Name each run that has not concluded, with the time you read it, in step 5's `Runs still going` line, and go on; when CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
-     Send any other name that no run answers (`absent`) to the architect as a finding, since the check's words are wrong, and the same for a check whose `run` is a whole test suite.
+     It has no pass when its result is a fail, `skipped`, `neutral` or `cancelled`, or when a held-back job lacks its label.
+     A running or unreadable check is not settled: never wait for, watch or poll it.
+     Name each running check and the read time in step 5's `Runs still going` line, and go on; the daemon notifies when CI settles.
+     Send any other `absent` check name or whole-suite `run` to the architect as a finding.
 
    - A `ci_check` check whose derived result is a fail is the merger's: the change passed every step of its task, and the merger decides at the merge whether the base or the change broke it.
      Name it in your retro message and complete.
@@ -56,8 +56,11 @@ send the command and its output to the architect's topic on your `Legion address
 
 2. **Get a second reading.**
    First list in your session the constraints the issue did not state, choices between two working options, abandoned approaches and reusable code.
-   Then run `task(agent="oracle")` with the issue, the pull request body and the diff, asking for reusable learnings, and `wait` for its answer.
-   Drop a point that cites no file, symbol, quoted text or commit of this pull request.
+   Then run `task(agent="goal-red-team")` with the approved spec, the plan, the pull request body and the diff.
+   Ask it to check the goal and every requirement, and identify reusable learnings from the constraints, choices and code.
+   Read its answer with `wait`.
+   Report each unmet requirement as a defect under "What the retro finds".
+   Keep only learnings supported by a file, symbol, quoted text or commit of this pull request.
 
 3. **Record the learnings** as one `dispatch comment` on the issue, per `skill://legion-retro/references/learnings.md`.
    When no point qualifies, write no comment and say so in step 5's message.
@@ -90,13 +93,11 @@ send the command and its output to the architect's topic on your `Legion address
    EOF
    ```
 
-   A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs the footer.
+  A Dispatch comment or message never carries the `<!-- legion: … -->` footer; only pull-request comments and reviews do.
 
-6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences for the architect.
-   In the same call, rate the plan the issue ran (its steps and the role that worked each, not the planner's `plan.md`):
-   send both `plan_rating`, a whole number from 1 (the plan cost the work) to 5 (the plan fit the work), and `plan_reason`, one sentence of why from step 1's evidence, or neither where your `legion` tool's `handoff_complete` takes neither field.
-   The daemon refuses a completion without them (`PLAN_RATING_REQUIRED`), with one alone, a rating off that scale or a reason blank or over 2,000 characters (`PLAN_RATING_INPUT`), and with both on any other completion (`PLAN_RATING_UNEXPECTED`).
-   A refusal records nothing: complete again.
+6. **Complete** with `handoff_complete` (two-sentence summary for the architect).
+   Rate the workflow plan the issue ran (its steps and roles, not `plan.md`): pass `plan_rating` (1 = cost the work, 5 = fit the work) and `plan_reason` (one sentence from step 1's evidence), or neither if your tool lacks those fields.
+   The daemon refuses missing, single, out-of-range, blank or over-2,000-character ratings (`PLAN_RATING_REQUIRED`, `PLAN_RATING_INPUT`, `PLAN_RATING_UNEXPECTED`) and records nothing; fix and complete again.
 
 ## Before you complete
 

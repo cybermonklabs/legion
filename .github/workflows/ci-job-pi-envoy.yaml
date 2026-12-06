@@ -92,7 +92,7 @@ jobs:
           bun pm pack --destination ../../out/pr-artifacts
           listing=$RUNNER_TEMP/pi-envoy-listing
           tar tzf ../../out/pr-artifacts/*.tgz > "$listing"
-          for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/dispatch/SKILL.md; do
+          for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md; do
             grep -qxF "$shipped" "$listing" || { echo "::error::the pi-envoy tarball does not ship $shipped"; exit 1; }
           done
           for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-worker/; do

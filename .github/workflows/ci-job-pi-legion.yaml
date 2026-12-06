@@ -223,7 +223,7 @@ jobs:
           for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
             grep -qxF "$shipped" "$listing" || { echo "::error::the pi-legion tarball does not ship $shipped"; exit 1; }
           done
-          for envoy in package/dist/envoy.js package/dist/skills/dispatch/; do
+          for envoy in package/dist/envoy.js package/dist/skills/dispatch/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
             if grep -qF "$envoy" "$listing"; then
               echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's"
               exit 1

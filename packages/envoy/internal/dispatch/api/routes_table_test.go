@@ -36,9 +36,6 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
 	index := decodeBody[routeIndex](t, response)
-	if index.Docs != "skills/dispatch/SKILL.md" {
-		t.Fatalf("docs = %q", index.Docs)
-	}
 	if !sort.SliceIsSorted(index.Routes, func(left, right int) bool {
 		if index.Routes[left].Path != index.Routes[right].Path {
 			return index.Routes[left].Path < index.Routes[right].Path

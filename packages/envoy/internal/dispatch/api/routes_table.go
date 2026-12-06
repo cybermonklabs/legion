@@ -472,7 +472,7 @@ type routeIndexEntry struct {
 }
 
 // routeIndexDocs names the agent-facing guide for the routes below.
-const routeIndexDocs = "skills/dispatch/SKILL.md"
+const routeIndexDocs = "skills/using-dispatch/SKILL.md"
 
 func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. A second search for the rarest words has its own limit. ", searchStatementBound) +
