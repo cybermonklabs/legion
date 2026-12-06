@@ -69,7 +69,7 @@ func TestItsOwnPostgresAnswersOnLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect to the target's PostgreSQL server: %v", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	var version string
 	if err := conn.QueryRow(ctx, "select version()").Scan(&version); err != nil {
 		t.Fatalf("read the target's PostgreSQL server's version: %v", err)

@@ -87,7 +87,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("subscribe to role-lane exceptions: %v", err)
 			}
-			defer subscription.Unsubscribe()
+			defer func() { _ = subscription.Unsubscribe() }()
 			if err := conn.Flush(); err != nil {
 				t.Fatalf("flush the exceptions subscription: %v", err)
 			}

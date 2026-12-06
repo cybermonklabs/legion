@@ -38,7 +38,7 @@ func TestTheServerAcceptsBeforeTheTestStarts(t *testing.T) {
 		}
 		var one int
 		err = conn.QueryRow(t.Context(), "select 1").Scan(&one)
-		conn.Close(t.Context())
+		_ = conn.Close(t.Context())
 		if err != nil {
 			t.Fatalf("select 1 on the first connection to the server %s names: %v", name, err)
 		}
@@ -261,7 +261,7 @@ func scramLogin(t *testing.T, admin *pgx.Conn) {
 	parsed.User = url.UserPassword(role, "not-"+secret)
 	refused, err := pgx.Connect(t.Context(), parsed.String())
 	if err == nil {
-		refused.Close(t.Context())
+		_ = refused.Close(t.Context())
 		t.Fatalf("the role %s signed in with a wrong password: the server's pg_hba does not ask for one", role)
 	}
 	var pgErr *pgconn.PgError
@@ -274,7 +274,7 @@ func scramLogin(t *testing.T, admin *pgx.Conn) {
 	if err != nil {
 		t.Fatalf("the role %s signs in over TCP with its password: %v", role, err)
 	}
-	defer conn.Close(t.Context())
+	defer func() { _ = conn.Close(t.Context()) }()
 	// system_user is the method and the identity the server authenticated the session by.
 	var by string
 	if err := conn.QueryRow(t.Context(), "select system_user").Scan(&by); err != nil {
@@ -292,7 +292,7 @@ func connect(t *testing.T, name string) *pgx.Conn {
 	if err != nil {
 		t.Fatalf("connect to the server %s names: %v", name, err)
 	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
 }
 
