@@ -1,5 +1,5 @@
-// Package processes is the registry of live envoy-dispatch server processes (INFRA-555, migration
-// 0135): one server_processes row per process that serves requests, written once the process has
+// Package processes is the registry of live envoy-dispatch server processes (migration 0135):
+// one server_processes row per process that serves requests, written once the process has
 // bound its port and before it serves anything, kept alive by a heartbeat, and deleted once its
 // HTTP drain has ended. Which rows are live is measured on the database's clock, never a process's
 // own, since two hosts' clocks differ by whatever theirs do.
@@ -193,14 +193,13 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 }
 
 // RankLockOrder is the rank lock order this build registers in server_processes (rank_lock_order,
-// migration 20261206124739_server_processes_rank_lock_order; admit): 1, a build that takes every
-// owner lock of an issue write before its board rank locks, and the rank locks of several projects
-// in the order of their advisory keys, each once. A row at 0, the column's default, is written by a
-// build before this one, which records no order: a release before cybermonklabs/legion#6825 takes
-// a project's rank lock before the owner locks. While such a row is live
-// (EarlierRankLockOrder), a board move between equal neighbours, which takes the rank locks of
-// other projects after its owner locks, is refused before it takes any lock, so it never waits
-// for a rank lock that build holds.
+// migration 20261206124739_server_processes_rank_lock_order; admit): 1, owner locks before rank
+// locks. A row at the default 0 records no order. EarlierRankLockOrder is the early rollout
+// refusal, not a lock-safety guarantee: an older process can register after the probe or keep
+// serving with a lapsed heartbeat. Equal-rank rewrites try distinct rank keys in ascending numeric
+// order, roll back the entire attempt on contention, then wait only for the contended key in a
+// separate transaction holding no owner or dependency locks. That transaction ends before retry.
+// Ordinary moves and creates retain their existing blocking lock behaviour.
 const RankLockOrder = 1
 
 // selectEarlierRankLockOrder finds a row at rank_lock_order 0 whose heartbeat is within $1
@@ -220,7 +219,7 @@ type RowQuerier interface {
 // EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
 // server_processes row at rank_lock_order 0 that has heartbeated within LiveWindow of the
 // database's now(), as Live counts a process. A row whose heartbeat has lapsed does not count, so
-// the refusal it decides ends with the roll, not with the prune.
+// the early rollout refusal ends with the roll, not with the prune. It proves no lock-safety rule.
 func EarlierRankLockOrder(ctx context.Context, q RowQuerier) (bool, error) {
 	var earlier bool
 	if err := q.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {

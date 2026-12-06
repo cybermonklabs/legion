@@ -6,6 +6,7 @@ package advisorystore
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -16,8 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
@@ -168,8 +167,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
 	case &IssueRank:
-		if statement.SQL == issueRanksSQL {
-			return LockIssueRanks([]string{in["project"]})
+		if statement.Mode == Tried {
+			return TryLockIssueRanks([]string{in["project"]})
 		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
@@ -328,6 +327,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			}
 			rows.Close()
 			must(t, rows.Err())
+		case row == &IssueRank && statement.Mode == Tried:
+			var project string
+			var key int64
+			var granted bool
+			must(t, take.Scan(ctx, q, &project, &key, &granted))
+			if !granted || project != want.input["project"] {
+				t.Fatal("uncontended rank try did not grant its project")
+			}
 		case statement.Mode == Tried:
 			granted, err := take.Try(ctx, q)
 			must(t, err)
@@ -422,84 +429,101 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	}
 }
 
-// The issue-rank take of several projects (LockIssueRanks) takes each distinct key once, in
-// ascending key order, whatever the names are. Of two projects whose names sort one way and whose
-// keys sort the other, a take waiting for the higher key, which another transaction holds, already
-// holds the lower one: a take in the order of names would wait for the higher key holding nothing.
-// And two project names that share one key take that key once.
-func TestTheIssueRanksTakeTakesEachKeyOnceInKeyOrder(t *testing.T) {
+// Nonblocking tries cannot prove acquisition order with a wait deadline. The actual PostgreSQL
+// plan must sort and deduplicate numeric keys before evaluating the volatile try function.
+func TestTheIssueRanksTryTakesEachKeyOnceInKeyOrder(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)
 	ctx := t.Context()
-	const keyOf = `hashtext('issue-rank:' || $1)::bigint`
-	var first, second string
-	if err := pool.QueryRow(ctx, `
-		with names as (select 'R' || g as p, hashtext('issue-rank:R' || g) as k from generate_series(1, 64) as g)
+	var high, low string
+	must(t, pool.QueryRow(ctx, `
+		with names as (select 'R' || g as p, hashtext('issue-rank:R' || g)::bigint as k from generate_series(1, 64) as g)
 		select a.p, b.p from names a join names b on a.p collate "C" < b.p collate "C" and a.k > b.k
-		order by a.p collate "C", b.p collate "C" limit 1`).Scan(&first, &second); err != nil {
-		t.Fatalf("find two names whose keys sort against their names: %v", err)
+		order by a.p collate "C", b.p collate "C" limit 1`).Scan(&high, &low))
+	sql, args := TryLockIssueRanks([]string{high, low, high}).SQL()
+	var plan json.RawMessage
+	must(t, pool.QueryRow(ctx, "explain (verbose, format json) "+sql, args...).Scan(&plan))
+	// The full JSON is retained in verbose test output as PostgreSQL-version evidence.
+	t.Logf("PostgreSQL try-lock plan: %s", plan)
+	// This query deliberately leaves a Subquery Scan over a sorted grouped relation.
+	// Check the structural order below, rather than relying on the returned row order alone.
+	requireRankTryPlan(t, plan)
+	type grant struct {
+		Project string
+		Key     int64
+		Granted bool
 	}
-	holder, err := pool.Begin(ctx)
-	must(t, err)
-	defer holder.Rollback(context.Background())
-	_, err = LockIssueRank(first).Exec(ctx, holder)
-	must(t, err)
-	waiting, err := pool.Acquire(ctx)
-	must(t, err)
-	defer waiting.Release()
-	pid := waiting.Conn().PgConn().PID()
-	waiter, err := waiting.Begin(ctx)
-	must(t, err)
-	defer waiter.Rollback(context.Background())
-	took := make(chan error, 1)
-	go func() {
-		tag, err := LockIssueRanks([]string{first, second}).Exec(ctx, waiter)
-		if err == nil && tag.RowsAffected() != 2 {
-			err = fmt.Errorf("the take of two keys answered %d rows", tag.RowsAffected())
-		}
-		took <- err
-	}()
-	holds := func(project string, granted bool) bool {
-		var found bool
-		must(t, pool.QueryRow(ctx, `select exists (select 1 from pg_locks
-			where pid = $2 and locktype = 'advisory' and objsubid = 1 and granted = $3
-				and database = (select oid from pg_database where datname = current_database())
-				and ((classid::bigint << 32) | objid::bigint) = `+keyOf+`)`, project, pid, granted).Scan(&found))
-		return found
+	read := func(tx pgx.Tx, projects []string) []grant {
+		rows, err := TryLockIssueRanks(projects).Query(ctx, tx)
+		must(t, err)
+		got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[grant])
+		must(t, err)
+		return got
 	}
-	testwait.Eventually(t, "the take of "+first+" and "+second+" to wait for "+first+"'s key", func() bool {
-		select {
-		case err := <-took:
-			t.Fatalf("the take finished while another transaction held %s's key: %v", first, err)
-		default:
-		}
-		var queued bool
-		must(t, pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity a
-			where a.datname = current_database() and a.pid = $1 and a.`+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&queued))
-		return queued && holds(first, false)
-	})
-	if !holds(second, true) {
-		t.Errorf("the take waits for %s's key holding no lock of %s, whose key is lower: it takes the keys in another order than theirs", first, second)
+	for _, blocked := range []string{high, low} {
+		t.Run("held-"+blocked, func(t *testing.T) {
+			holder, err := pool.Begin(ctx)
+			must(t, err)
+			defer holder.Rollback(context.Background())
+			_, err = LockIssueRank(blocked).Exec(ctx, holder)
+			must(t, err)
+			tx, err := pool.Begin(ctx)
+			must(t, err)
+			defer tx.Rollback(context.Background())
+			got := read(tx, []string{high, low, high})
+			if len(got) != 2 || got[0].Project != low || got[1].Project != high || got[0].Key >= got[1].Key {
+				t.Fatalf("tries = %+v, want distinct ascending numeric keys", got)
+			}
+			for _, row := range got {
+				if row.Granted != (row.Project != blocked) {
+					t.Fatalf("held %s: %+v", blocked, got)
+				}
+			}
+		})
 	}
-	must(t, holder.Commit(ctx))
-	must(t, testwait.Receive(t, "the take once the higher key is free", took))
-	if !holds(first, true) || !holds(second, true) {
-		t.Errorf("the take does not hold both keys once it finished")
-	}
-
 	var shared []string
-	if err := pool.QueryRow(ctx, `
+	must(t, pool.QueryRow(ctx, `
 		select array_agg(p order by p collate "C") from (
 			select 'K' || g as p, hashtext('issue-rank:K' || g) as k from generate_series(1, 300000) as g
-		) as names group by k having count(*) > 1 limit 1`).Scan(&shared); err != nil {
-		t.Fatalf("find two project names of one key: %v", err)
+		) as names group by k having count(*) > 1 limit 1`).Scan(&shared))
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer tx.Rollback(context.Background())
+	got := read(tx, shared)
+	if len(got) != 1 || got[0].Project != shared[0] || !got[0].Granted {
+		t.Fatalf("colliding projects %v: %+v, want one granted representative", shared, got)
 	}
-	once, err := pool.Begin(ctx)
-	must(t, err)
-	defer once.Rollback(context.Background())
-	tag, err := LockIssueRanks(shared).Exec(ctx, once)
-	must(t, err)
-	if tag.RowsAffected() != 1 {
-		t.Errorf("the take of %v, of one key, took %d keys, want the one key once", shared, tag.RowsAffected())
+}
+
+func requireRankTryPlan(t *testing.T, raw []byte) {
+	t.Helper()
+	type node struct {
+		Type     string   `json:"Node Type"`
+		Strategy string   `json:"Strategy"`
+		Output   []string `json:"Output"`
+		SortKey  []string `json:"Sort Key"`
+		GroupKey []string `json:"Group Key"`
+		Plans    []node   `json:"Plans"`
+	}
+	var plans []struct{ Plan node }
+	must(t, json.Unmarshal(raw, &plans))
+	valid := false
+	if len(plans) == 1 && len(plans[0].Plan.Plans) == 1 {
+		root := plans[0].Plan
+		keys := root.Plans[0]
+		numeric := func(terms []string) bool {
+			return len(terms) == 1 && strings.Contains(terms[0], "hashtext(") &&
+				strings.Contains(terms[0], IssueRank.Key.First.Text) && strings.Contains(terms[0], "::bigint")
+		}
+		if strings.Count(strings.Join(root.Output, " "), "pg_try_advisory_xact_lock") == 1 && len(keys.Plans) == 1 {
+			child := keys.Plans[0]
+			valid = keys.Type == "Aggregate" && keys.Strategy == "Sorted" && numeric(keys.GroupKey) &&
+				child.Type == "Sort" && slices.Equal(keys.GroupKey, child.SortKey) ||
+				keys.Type == "Sort" && numeric(keys.SortKey) && child.Type == "Aggregate" && slices.Equal(keys.SortKey, child.GroupKey)
+			valid = valid && !strings.Contains(strings.Join(keys.Output, " ")+strings.Join(child.Output, " "), "pg_try_advisory_xact_lock")
+		}
+	}
+	if !valid {
+		t.Fatalf("try-lock call must consume sorted distinct bigint keys: %s", raw)
 	}
 }

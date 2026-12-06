@@ -2,11 +2,13 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
@@ -265,8 +267,7 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 	case boardRankLock:
 		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.IssueRank.Key.First.Text + statementArg(s.Args, 0)}}
 	case boardRanksLock:
-		// One key for each project the take binds, in the order it binds them. The order in which
-		// PostgreSQL takes them, by key, is the statement's own, which advisorystore's key tests hold.
+		// One key per bound project. PostgreSQL tries numeric keys in the order its plan proves.
 		var projects []string
 		if len(s.Args) > 0 {
 			projects, _ = s.Args[0].([]string)
@@ -304,6 +305,55 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 	default:
 		return StatementEffect{Class: PlainRead}
 	}
+}
+
+// RequireRankTryKeyOrder inspects PostgreSQL's plan of the registered equal-path statement.
+// The volatile try call must consume numeric keys after sorting and deduplication.
+func RequireRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.RowQuerier, projects []string) {
+	t.Helper()
+	var sql string
+	for _, statement := range advisorystore.IssueRank.Statements {
+		if statement.Mode == advisorystore.Tried {
+			sql = statement.SQL
+		}
+	}
+	var raw json.RawMessage
+	if err := q.QueryRow(ctx, "explain (verbose, format json) "+sql, projects).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		Type     string   `json:"Node Type"`
+		Strategy string   `json:"Strategy"`
+		Output   []string `json:"Output"`
+		SortKey  []string `json:"Sort Key"`
+		GroupKey []string `json:"Group Key"`
+		Plans    []node   `json:"Plans"`
+	}
+	var plans []struct{ Plan node }
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		t.Fatal(err)
+	}
+	valid := false
+	if len(plans) == 1 && len(plans[0].Plan.Plans) == 1 {
+		root := plans[0].Plan
+		keys := root.Plans[0]
+		numeric := func(terms []string) bool {
+			return len(terms) == 1 && strings.Contains(terms[0], "hashtext(") &&
+				strings.Contains(terms[0], advisorystore.IssueRank.Key.First.Text) && strings.Contains(terms[0], "::bigint")
+		}
+		if strings.Count(strings.Join(root.Output, " "), "pg_try_advisory_xact_lock") == 1 && len(keys.Plans) == 1 {
+			child := keys.Plans[0]
+			// PostgreSQL can group already sorted keys, or sort the result of hash grouping.
+			valid = keys.Type == "Aggregate" && keys.Strategy == "Sorted" && numeric(keys.GroupKey) &&
+				child.Type == "Sort" && slices.Equal(keys.GroupKey, child.SortKey) ||
+				keys.Type == "Sort" && numeric(keys.SortKey) && child.Type == "Aggregate" && slices.Equal(keys.SortKey, child.GroupKey)
+			valid = valid && !strings.Contains(strings.Join(keys.Output, " ")+strings.Join(child.Output, " "), "pg_try_advisory_xact_lock")
+		}
+	}
+	if !valid {
+		t.Fatalf("try-lock call must consume sorted distinct bigint keys: %s", raw)
+	}
+	t.Logf("PostgreSQL equal-path try-lock plan: %s", raw)
 }
 
 func statementArg(args []any, index int) string {

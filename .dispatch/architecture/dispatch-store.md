@@ -46,14 +46,21 @@ A board PATCH (`writeIssue`) resolves its writer's credential once and reads `Pl
 A missing or hidden named neighbour is left out of the owner-lock set and gets the same `400 RANK_INPUT` refusal, even if its row appears meanwhile.
 An unequal-rank move writes the moved issue alone and takes only its project's rank lock.
 An equal-path move rewrites only the suffix of that equal-rank run, including issues of hidden projects, while keeping every other issue's place.
-It takes all run owners in the same canonical owner-lock call as the moved issue and its named neighbours, then takes rank locks only for the moved and rewritten projects.
-`LockPlacement` takes each distinct advisory key once in ascending key order through the `issue-rank` registry row's multi-project statement, not in project-name order.
+It takes all run owners in the same canonical owner-lock call as the moved issue and its named neighbours, then tries rank locks only for the moved and rewritten projects.
+`LockPlacement` tries each distinct numeric advisory key once in ascending key order through the `issue-rank` registry row's nonblocking multi-project statement, not in project-name order.
+On contention, the entire attempt rolls back, releasing its owners, dependency locks, acquired rank locks and queued work.
+Only then does `WaitRankLock` wait for the first contended key in a separate transaction holding no owner or dependency locks.
+The request context ends that wait; the waiting transaction releases its lock before the next attempt begins.
+Rank-lock contention does not spend the three changed-placement attempts and never causes a contention refusal by itself.
 `AllocateMove` reads the placement and ordered run again under those locks; a changed case or run restarts the entire transaction and discards its document ledger, events, writes and locks.
 After three changed attempts the PATCH answers retryable `409 RANK_CONTENDED` with nothing applied; pre-transaction close settlement runs only once.
 Each rewritten issue gets its own quiet `issue.updated`, with a full new issue payload, `changed: ["rank"]`, the writer as actor, and `cause: {kind: "rank", issue: <moved key>}`.
 The moved issue's answer and event name no rewritten issue.
 This build registers `server_processes.rank_lock_order = 1`; while `processes.EarlierRankLockOrder` finds a live row at the default 0, equal-path moves answer `409 RANK_CONTENDED` before any lock, and unequal moves continue.
 That check uses `processes.LiveWindow`, so a lapsed heartbeat does not prolong the rollout refusal until pruning.
+`EarlierRankLockOrder` is the early rollout refusal, not the lock-safety guarantee: an older process can register after the probe or keep serving with a lapsed heartbeat.
+Equal-rank rewrites never wait for rank keys while holding issue-owner locks.
+Ordinary moves and creates keep their existing blocking locks, including the older/newer deadlock risk documented by the base.
 A priority create takes the list's rank lock in `prioritystore.RankAt` before its insert.
 A priority PATCH (`patchPriorityFrom`) takes the same lock before `prioritystore.ReadForWrite` or `SetAttributes` can lock or write the row, and passes the held lock to `prioritystore.Move`.
 `TestEachRankWriteTakesTheRankLockInTheOneOrder` (`api/rank_lock_order_test.go`) checks the SQL order.

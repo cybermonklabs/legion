@@ -96,6 +96,9 @@ func readBoardPlacement(ctx context.Context, tx pgx.Tx, key string, input rankIn
 	}
 	read.placement = placement
 	if placement.Equal() {
+		// This is the early rollout refusal, not a lock-safety guarantee: an older process
+		// can register later or keep serving with a lapsed heartbeat. LockPlacement tries
+		// rank keys without blocking; a failed attempt releases its owners before waiting.
 		earlier, err := processes.EarlierRankLockOrder(ctx, tx)
 		if err != nil {
 			return read, err

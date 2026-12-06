@@ -262,6 +262,44 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&OwnerIssue, 1, 0)
 			r.counts(&OwnerProject, 1, 1)
 		}},
+		{"rank tries time only granted keys", func(r timerTest) {
+			holder, tx := r.tx(), r.tx()
+			sql, args := LockIssueRank("ACME").SQL()
+			r.sql(holder, sql, args...)
+			rows, err := TryLockIssueRanks([]string{"ACME", "OTHER"}).Query(r.ctx, tx)
+			must(r.t, err)
+			grants := map[string]bool{}
+			for rows.Next() {
+				var project string
+				var granted bool
+				must(r.t, rows.Scan(&project, nil, &granted))
+				grants[project] = granted
+			}
+			must(r.t, rows.Err())
+			if len(grants) != 2 || grants["ACME"] || !grants["OTHER"] {
+				r.t.Fatalf("rank try grants = %v", grants)
+			}
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"failed rank try starts no hold", func(r timerTest) {
+			holder, tx := r.tx(), r.tx()
+			sql, args := LockIssueRank("ACME").SQL()
+			r.sql(holder, sql, args...)
+			rows, err := TryLockIssueRanks([]string{"ACME"}).Query(r.ctx, tx)
+			must(r.t, err)
+			for rows.Next() {
+				var granted bool
+				must(r.t, rows.Scan(nil, nil, &granted))
+				if granted {
+					r.t.Fatal("rank try granted a held key")
+				}
+			}
+			must(r.t, rows.Err())
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 1, 0)
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)

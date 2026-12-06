@@ -682,7 +682,7 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 }
 
 func rankAllocatorEntry(name string) bool {
-	return slices.Contains([]string{"Lock", "Allocate", "AllocateNewIssue", "PlaceOnBoard", "LockPlacement", "AllocateMove", "WriteRun"}, name)
+	return slices.Contains([]string{"Lock", "Allocate", "AllocateNewIssue", "PlaceOnBoard", "LockPlacement", "WaitRankLock", "AllocateMove", "WriteRun"}, name)
 }
 
 func TestAChildCreateAndARankMoveOfItsParentBothCommit(t *testing.T) {

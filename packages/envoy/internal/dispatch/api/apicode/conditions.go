@@ -429,9 +429,9 @@ var (
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid = Condition{"rank invalid"}
-	// RankLockContended is a board move between equal neighbours refused with nothing applied:
-	// the run it rewrites changed at each attempt to lock it, or a live process of an earlier
-	// release, which records no rank lock order, serves beside this one.
+	// RankLockContended is the early older-live-process rollout refusal or three changed
+	// placements, with nothing applied. Rank-lock contention alone rolls back, waits in a
+	// separate transaction with no owner or dependency locks, releases it, and retries.
 	RankLockContended     = Condition{"rank lock contended"}
 	IssueRouteInvalid     = Condition{"issue route invalid"}
 	AdvancesFilterInvalid = Condition{"advances filter invalid"}

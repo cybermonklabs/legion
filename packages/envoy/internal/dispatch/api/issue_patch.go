@@ -428,14 +428,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	// Each attempt owns its transaction and document ledger. Returning the placement sentinel
-	// discards the queue and rolls back all writes, events and locks before the next read.
+	// Each attempt owns its transaction and document ledger. Either retry cause discards the
+	// queue and rolls back all writes, events, owners, dependency locks and acquired rank locks.
+	// Equal-rank contention waits only after that rollback, in a transaction of its own.
 	attempt := func() (issueWriteResult, error) {
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
 			return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer tx.Rollback(context.WithoutCancel(ctx))
 		// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
 		// into the issue's documents, which reach their rooms through the ledger's commit. That
 		// document work runs before the patch's first write, holding no transaction id; its
@@ -865,8 +866,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 				return issueWriteResult{}, err
 			}
 		}
-		// Rank is the last new advisory lock. Every equal-run owner is already held. If the
-		// placement changed while these locks were acquired, abandon this whole attempt.
+		// Rank is the last new advisory lock. Every equal-run owner is already held. Equal-path
+		// tries never wait here: contention abandons the complete attempt before a separate wait.
+		// A changed placement also abandons the attempt, but alone spends the placement limit.
 		var heldRank rankorder.Held
 		var rankMove rankorder.Move
 		if input.Rank != nil {
@@ -1216,13 +1218,25 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved,
 		}, nil
 	}
-	for range rankMoveAttempts {
+	for changed := 0; ; {
 		written, err := attempt()
-		if !errors.Is(err, rankorder.ErrPlacementChanged) {
+		var contended *rankorder.ContendedError
+		switch {
+		case errors.As(err, &contended):
+			// attempt has returned: no owner or dependency lock survives into this wait.
+			// Rank contention does not spend the changed-placement limit.
+			if err := rankorder.WaitRankLock(ctx, pool, contended); err != nil {
+				return issueWriteResult{}, err
+			}
+		case errors.Is(err, rankorder.ErrPlacementChanged):
+			changed++
+			if changed == rankMoveAttempts {
+				return issueWriteResult{}, rankContended()
+			}
+		default:
 			return written, err
 		}
 	}
-	return issueWriteResult{}, rankContended()
 }
 
 // githubIssueLink is the link an import records for the GitHub issue it imports (externalURL),

@@ -138,11 +138,12 @@ const (
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
 	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
-	// issueRanksSQL takes the issue-rank key of each project in $1 once, in ascending key order, as
-	// public.owner_lock takes owner keys: two project names can share one key, so an order of names
-	// could take one key twice, or two keys in opposite orders, and only PostgreSQL computes
-	// hashtext. Its key is issueRankSQL's, hashtext widened to bigint.
-	issueRanksSQL            = `select pg_advisory_xact_lock(k) from (select distinct hashtext('issue-rank:' || p) as k from unnest($1::text[]) as p) as keys order by k`
+	// issueRanksSQL tries each distinct bigint key once. The ordered, grouped subquery feeds
+	// the volatile try call, so neither project-name order nor hash collisions change key order.
+	// min(p) names a representative project for waiting with the existing single-project take.
+	issueRanksSQL = `select p, k, pg_try_advisory_xact_lock(k) as granted
+		from (select min(p) as p, hashtext('issue-rank:' || p)::bigint as k
+			from unnest($1::text[]) as p group by k order by k offset 0) as keys`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
 	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
@@ -251,9 +252,9 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
 	}
 	IssueRank = Row{
-		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Rank allocation and moves on one project's issue board, and the equal run of other projects that a move between equal neighbours rewrites.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}, {Exclusive, Transaction, issueRanksSQL}},
+		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}, {Tried, Transaction, issueRanksSQL}},
 	}
 	SpecTerms = Row{
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

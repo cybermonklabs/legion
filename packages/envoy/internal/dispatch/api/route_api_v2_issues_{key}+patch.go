@@ -38,9 +38,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"created_at, key). A missing or hidden neighbour is 400 RANK_INPUT, rank neighbor does not exist; "+
 			"self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites "+
 			"only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet "+
-			"issue.updated on each rewritten issue with this move as its cause. While a live earlier release "+
-			"serves, or when placement changes at all three lock attempts, an equal-path move answers retryable "+
-			"409 RANK_CONTENDED with nothing applied. "+
+			"issue.updated on each rewritten issue with this move as its cause. The early rollout probe refuses "+
+			"a live earlier release before locks; it is not the lock-safety guarantee. Equal-rank rewrites try "+
+			"distinct rank keys in ascending numeric order and never wait for them while holding issue owners. "+
+			"On contention the whole attempt rolls back, then a separate transaction waits only for the "+
+			"contended key with no owner or dependency locks and releases it before retrying. The request "+
+			"context bounds the wait. Rank-lock contention does not spend the three changed-placement attempts "+
+			"or cause a refusal. The early rollout refusal or three changed placements answers retryable "+
+			"409 RANK_CONTENDED with nothing applied. Ordinary moves and creates keep their existing blocking lock behaviour. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+

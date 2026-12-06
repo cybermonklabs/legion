@@ -41,6 +41,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	t.Run("k", testCrossRankCollidingProjectKeys)
 	t.Run("l", testCrossRankHiddenRun)
 	t.Run("m", testCrossRankEarlierProcess)
+	t.Run("n", testCrossRankContention)
 	t.Run("j", func(t *testing.T) {
 		handler, database, settle := newIssueAtCutServer(t)
 		priority := createTestPriority(t, handler, map[string]any{
@@ -1020,8 +1021,9 @@ func (c *crossRankChurn) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 
 // Waiting for a particular advisory key, not merely for some lock or for elapsed time, is the
 // observation that proves the move takes a rewritten project's rank lock.
-func awaitCrossRankKey(t *testing.T, ctx context.Context, r *crossRankRig, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, key int64) {
+func awaitCrossRankKey(t *testing.T, ctx context.Context, r *crossRankRig, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, key int64) uint32 {
 	t.Helper()
+	var pid uint32
 	testwait.Eventually(t, call.name+" to wait for its required rank key", func() bool {
 		select {
 		case early := <-answer:
@@ -1032,6 +1034,11 @@ func awaitCrossRankKey(t *testing.T, ctx context.Context, r *crossRankRig, trace
 			t.Fatalf("%s did not wait for key %d: %v", call.name, key, ctx.Err())
 		}
 		for _, transaction := range trace.Transactions(call.name) {
+			// Only the separate one-key wait is eligible, not the abandoned write's PID.
+			if len(transaction) != 2 || storetest.ClassifyStatement(transaction[1]).Class != storetest.RankLock ||
+				strings.Contains(transaction[1].SQL, "pg_try_") {
+				continue
+			}
 			var waiting bool
 			err := r.db.Pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity a join pg_locks l using(pid)
 				where a.datname = current_database() and a.pid = $1 and a.`+lockwaittest.WaitingOn("advisory")+`
@@ -1042,11 +1049,13 @@ func awaitCrossRankKey(t *testing.T, ctx context.Context, r *crossRankRig, trace
 				t.Fatal(err)
 			}
 			if waiting {
+				pid = transaction[0].PID
 				return true
 			}
 		}
 		return false
 	})
+	return pid
 }
 
 func testCrossRankWaitsForCreate(t *testing.T) {
@@ -1100,6 +1109,7 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 		t.Fatalf("find a real hash collision: %v", err)
 	}
 	p, q := pair[0], pair[1]
+	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, []string{p, q, p + "A", p})
 	middle := p + "A"
 	if !projectKeyPattern.MatchString(p) || !projectKeyPattern.MatchString(q) || !projectKeyPattern.MatchString(middle) || !(p < middle && middle < q) {
 		t.Fatalf("collision names cannot form P < R < T: %v, %s", pair, middle)
@@ -1109,8 +1119,8 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 	x, y := r.issue(p, "z", 5), r.issue(middle, "y", 6)
 	ctx, cancel := crossRankContext(t)
 	defer cancel()
-	// Hold both distinct keys. A correct pair of overlapping takes queues on the same lower
-	// key first; project-name order queues on opposite keys because P < R < T and hash(P)=hash(T).
+	// Hold both numeric keys. Each move must abandon its owners and enter a separate wait
+	// on the lower key. EXPLAIN above, not this nonblocking schedule, proves try-call order.
 	guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
 	one, err := guards.Pool.Begin(ctx)
 	if err != nil {
@@ -1286,4 +1296,255 @@ func testCrossRankEarlierProcess(t *testing.T) {
 	r.between(moved, a, b, true)
 	r.keepsOthers(before, moved)
 	r.events(before, moved)
+}
+
+// Each new attempt pauses at its early rollout probe so the test can install the next rank
+// blocker without changing placement. No elapsed-time assumption schedules these collisions.
+func testCrossRankContention(t *testing.T) {
+	t.Run("four-collisions", func(t *testing.T) {
+		const name = "four unchanged placements"
+		trace := &storetest.StatementTrace{}
+		pauses := make([]*storetest.StatementPause, 4)
+		tracers := []pgx.QueryTracer{trace}
+		for index := range pauses {
+			reads := 0
+			target := index + 2
+			pauses[index] = storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
+				if s.Request != name || !strings.Contains(s.SQL, "where rank_lock_order = 0") {
+					return false
+				}
+				reads++
+				return reads == target
+			})
+			defer pauses[index].Release()
+			tracers = append(tracers, pauses[index])
+		}
+		r := newCrossRankRig(t, storetest.CombineTracers(tracers...))
+		a, b := r.issue("AA", "M", 1), r.issue("BB", "M", 2)
+		c, moved := r.issue("CC", "M", 3), r.issue("PP", "z", 4)
+		r.issue("TAIL", "zz", 5)
+		before, untouched := r.snapshot(), r.written()
+		ctx, cancel := crossRankContext(t)
+		defer cancel()
+		guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
+		block := func() pgx.Tx {
+			tx, err := guards.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			if _, err := rankorder.Lock(ctx, tx, rankorder.Board("BB")); err != nil {
+				t.Fatal(err)
+			}
+			return tx
+		}
+		holder := block()
+		var key int64
+		if err := guards.Pool.QueryRow(ctx, `select hashtext('issue-rank:BB')::bigint`).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		call := crossRankCall(name, moved, a, b)
+		// Exercise dependency-lock rollback and a queued field alongside the rank move.
+		call.body["blocked_by"] = []string{}
+		call.body["title"] = "Only the final attempt writes this title"
+		answer := call.start(t, ctx, r.h)
+		for collision := range 4 {
+			pid := awaitCrossRankKey(t, ctx, r, trace, call, answer, key)
+			requireCrossRankWaitAlone(t, ctx, r, pid)
+			requireCrossRankOwnersFree(t, ctx, guards, moved, a, b, c)
+			if got := r.written(); got != untouched {
+				t.Fatalf("collision %d persisted a row or event", collision+1)
+			}
+			transactions := trace.Transactions(name)
+			if len(transactions) != 2*(collision+1) {
+				t.Fatalf("collision %d: %d transactions, want one write and wait per collision", collision+1, len(transactions))
+			}
+			for _, statement := range transactions[len(transactions)-2] {
+				if storetest.ClassifyStatement(statement).Class == storetest.RowWrite {
+					t.Fatalf("abandoned attempt sent a write: %s", statement)
+				}
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			awaitRankRacePause(t, ctx, call, answer, pauses[collision].Arrived())
+			if collision < 3 {
+				holder = block()
+			}
+			pauses[collision].Release()
+		}
+		requireCrossRankAnswer(t, trace, call, answer)
+		r.between(moved, a, b, true)
+		r.keepsOthers(before, moved)
+		r.events(before, moved)
+		var events int
+		if err := r.db.Pool.QueryRow(ctx, `select count(*) from events where id > $1`, before.cursor).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		if events != 3 {
+			t.Fatalf("events = %d, want exactly the moved issue and two rewritten issues", events)
+		}
+	})
+	t.Run("cancel-separate-wait", func(t *testing.T) {
+		trace := &storetest.StatementTrace{}
+		r := newCrossRankRig(t, trace)
+		a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
+		untouched := r.written()
+		ctx, cancel := crossRankContext(t)
+		defer cancel()
+		guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
+		holder, err := guards.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(context.Background())
+		if _, err := rankorder.Lock(ctx, holder, rankorder.Board("BB")); err != nil {
+			t.Fatal(err)
+		}
+		var key int64
+		if err := guards.Pool.QueryRow(ctx, `select hashtext('issue-rank:BB')::bigint`).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		call := crossRankCall("cancel rank wait", moved, a, b)
+		call.body["blocked_by"] = []string{}
+		call.body["title"] = "Never written"
+		handled := make(chan *httptest.ResponseRecorder, 1)
+		httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			record := httptest.NewRecorder()
+			r.h.ServeHTTP(record, request.WithContext(storetest.MarkStatements(request.Context(), call.name)))
+			handled <- record
+			w.WriteHeader(record.Code)
+		}))
+		defer httpServer.Close()
+		request := newDispatchRequest(t, call.method, call.target, call.body, "alice").WithContext(ctx)
+		target, err := url.Parse(httpServer.URL + call.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.URL, request.RequestURI = target, ""
+		clientDone := make(chan error, 1)
+		go func() {
+			response, err := httpServer.Client().Do(request)
+			if response != nil {
+				_ = response.Body.Close()
+			}
+			clientDone <- err
+		}()
+		pid := awaitCrossRankKey(t, ctx, r, trace, call, handled, key)
+		requireCrossRankWaitAlone(t, ctx, r, pid)
+		requireCrossRankOwnersFree(t, ctx, guards, moved, a, b)
+		cancel()
+		if err := testwait.Receive(t, "cancelled client request", clientDone); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled request error = %v", err)
+		}
+		response := testwait.Receive(t, "handler to return while rank blocker stays held", handled)
+		if response.Code == http.StatusOK {
+			t.Fatalf("cancelled move succeeded: %s", response.Body)
+		}
+		// pgx can close a cancelled connection before PostgreSQL observes the disconnect.
+		// Keep the blocker held while observing the backend's lock cleanup, as well as the
+		// handler's return: neither a detached wait nor a surviving waiter can pass.
+		testwait.Until(t, "cancelled backend to release every advisory lock and waiter", func() (int, bool) {
+			var locks int
+			if err := guards.Pool.QueryRow(t.Context(), `select count(*) from pg_locks
+				where database = (select oid from pg_database where datname = current_database())
+					and pid = $1 and locktype = 'advisory'`, pid).Scan(&locks); err != nil {
+				t.Fatal(err)
+			}
+			return locks, locks == 0
+		})
+		if got := r.written(); got != untouched {
+			t.Fatal("cancelled attempt persisted a row or event")
+		}
+		// holder is deliberately released only after both client and handler returned.
+	})
+	t.Run("older-row-during-wait", func(t *testing.T) {
+		trace := &storetest.StatementTrace{}
+		r := newCrossRankRig(t, trace)
+		a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
+		untouched := r.written()
+		ctx, cancel := crossRankContext(t)
+		defer cancel()
+		holder, err := r.db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(context.Background())
+		if _, err := rankorder.Lock(ctx, holder, rankorder.Board("BB")); err != nil {
+			t.Fatal(err)
+		}
+		var key int64
+		if err := r.db.Pool.QueryRow(ctx, `select hashtext('issue-rank:BB')::bigint`).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		call := crossRankCall("older row arrives", moved, a, b)
+		call.status = http.StatusConflict
+		answer := call.start(t, ctx, r.h)
+		pid := awaitCrossRankKey(t, ctx, r, trace, call, answer, key)
+		requireCrossRankWaitAlone(t, ctx, r, pid)
+		seedExec(t, r.db, "older build registers during wait", `insert into server_processes
+			(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
+			values (gen_random_uuid(), 'earlier-build', '', '{}', 1, now() + interval '1 hour')`)
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		response := requireCrossRankAnswer(t, trace, call, answer)
+		if code, _ := refusalOf(t, response); code != "RANK_CONTENDED" {
+			t.Fatalf("older build retry: %s", response.Body)
+		}
+		if got := r.written(); got != untouched {
+			t.Fatal("older-build retry refusal persisted a row or event")
+		}
+		transactions := trace.Transactions(call.name)
+		if len(transactions) != 3 {
+			t.Fatalf("transactions = %d, want abandoned attempt, wait and refused retry", len(transactions))
+		}
+		for _, statement := range transactions[2] {
+			class := storetest.ClassifyStatement(statement).Class
+			if class != storetest.PlainRead && class != storetest.TransactionSQL {
+				t.Fatalf("retry acquired a lock or wrote before rollout refusal: %s", statement)
+			}
+		}
+	})
+}
+
+func requireCrossRankWaitAlone(t *testing.T, ctx context.Context, r *crossRankRig, pid uint32) {
+	t.Helper()
+	var locks int
+	if err := r.db.Pool.QueryRow(ctx, `select count(*) from pg_locks
+		where database = (select oid from pg_database where datname = current_database())
+			and pid = $1 and locktype = 'advisory' and (granted or objsubid <> 1)`, pid).Scan(&locks); err != nil {
+		t.Fatal(err)
+	}
+	if locks != 0 {
+		t.Fatalf("separate waiting backend %d holds %d advisory locks or non-rank waiters", pid, locks)
+	}
+}
+
+func requireCrossRankOwnersFree(t *testing.T, ctx context.Context, guards *store.Store, issues ...string) {
+	t.Helper()
+	tx, err := guards.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	owners := make([]string, len(issues))
+	for index, issue := range issues {
+		owners[index] = "issue:" + issue
+	}
+	// Actually acquire every owner without blocking. The rank blocker remains held.
+	rows, err := tx.Query(ctx, `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0)`,
+		int32(0x4F574E52), owners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	slices.Sort(owners)
+	if !slices.Equal(got, owners) {
+		t.Fatalf("competing owner writer acquired %v, want every abandoned owner %v", got, owners)
+	}
 }

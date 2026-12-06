@@ -67,7 +67,7 @@ func (a *attempt) untraced() {
 }
 
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
-	if (!a.traced && a.metrics != nil) || (a.traced && a.take.owners && a.take.statement.Mode == Tried) {
+	if (!a.traced && a.metrics != nil) || (a.traced && a.take.statement.Mode == Tried && (a.take.owners || a.take.row == &IssueRank)) {
 		return &watchedRows{Rows: rows, a: a}
 	}
 	return rows
@@ -160,7 +160,7 @@ func (a *attempt) hasGrant(key string) bool {
 	if a.take.statement.Mode != Tried {
 		return true
 	}
-	if !a.take.owners {
+	if !a.take.owners && a.take.row != &IssueRank {
 		return a.granted
 	}
 	if a.ownerGrants == nil {

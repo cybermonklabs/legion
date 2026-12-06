@@ -502,20 +502,71 @@ func PlaceOnBoard(ctx context.Context, q Queryer, project, self string, place Pl
 	return c.Placement, err
 }
 
-// LockPlacement takes the rank locks a move of placement takes, as the last advisory locks of its
-// transaction: its own project's alone off the equal path (Lock), and on it the rank lock of its
-// own project and of each project of the run, each key once in the order of the keys
-// (advisorystore.LockIssueRanks). Held names every project it locked.
+// ContendedError names the first unavailable rank key in ascending numeric key order.
+// The caller must roll back the entire attempt before passing it to WaitRankLock.
+type ContendedError struct {
+	Project string
+	Key     int64
+}
+
+func (e *ContendedError) Error() string {
+	return fmt.Sprintf("rank lock %d of project %s is contended", e.Key, e.Project)
+}
+
+// LockPlacement takes the last advisory locks of a move. Ordinary moves keep Lock's blocking
+// take. Equal-rank rewrites try each distinct numeric key in ascending order and return Held
+// only when every key is granted. They never wait for rank locks while holding issue owners.
+// On contention, roll back owners, dependency locks, granted rank locks and queued writes before
+// waiting separately. The early older-process probe is a rollout refusal, not this safety rule.
 func LockPlacement(ctx context.Context, tx pgx.Tx, placement Placement) (Held, error) {
 	board := Board(placement.project)
 	if !placement.Equal() {
 		return Lock(ctx, tx, board)
 	}
 	projects := placement.Projects()
-	if _, err := advisorystore.LockIssueRanks(projects).Exec(ctx, tx); err != nil {
-		return Held{}, fmt.Errorf("lock the rank allocation of projects %s: %w", strings.Join(projects, ", "), err)
+	rows, err := advisorystore.TryLockIssueRanks(projects).Query(ctx, tx)
+	if err != nil {
+		return Held{}, fmt.Errorf("try the rank allocation of projects %s: %w", strings.Join(projects, ", "), err)
+	}
+	defer rows.Close()
+	var contended *ContendedError
+	for rows.Next() {
+		var project string
+		var key int64
+		var granted bool
+		if err := rows.Scan(&project, &key, &granted); err != nil {
+			return Held{}, err
+		}
+		if !granted && contended == nil {
+			contended = &ContendedError{Project: project, Key: key}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Held{}, err
+	}
+	if contended != nil {
+		return Held{}, contended
 	}
 	return Held{collection: board, tx: tx, projects: projects}, nil
+}
+
+// WaitRankLock waits only for contended's existing issue-rank key in its own transaction, with
+// no owner or dependency locks. The write attempt must already have rolled back. The request
+// context bounds the wait; rollback releases the waiting transaction before the caller retries.
+// This changes neither ordinary moves' nor creates' blocking lock behaviour.
+func WaitRankLock(ctx context.Context, pool *store.Pool, contended *ContendedError) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := advisorystore.LockIssueRank(contended.Project).Exec(ctx, tx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
 }
 
 // AllocateMove reads the move's case again under held, the locks LockPlacement took for planned,

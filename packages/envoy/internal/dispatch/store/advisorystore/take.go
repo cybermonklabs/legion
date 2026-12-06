@@ -130,17 +130,16 @@ func LockIssueRank(project string) Take {
 	return take(&IssueRank, Exclusive, Transaction, project, project)
 }
 
-// LockIssueRanks takes the issue-rank key of each project in one statement: each distinct key
-// once, in ascending key order, which PostgreSQL computes (issueRanksSQL). The tracker names each
-// distinct project; two projects whose keys collide stay two identities there, as any colliding
-// inputs do.
-func LockIssueRanks(projects []string) Take {
+// TryLockIssueRanks tries each distinct issue-rank key once in ascending numeric key order.
+// Query returns its representative project, bigint key and grant boolean. A false grant requires
+// rolling back the complete write attempt before waiting for that project's key.
+func TryLockIssueRanks(projects []string) Take {
 	keys := projects
 	if keys == nil {
 		keys = []string{}
 	}
 	return Take{
-		row: &IssueRank, statement: Statement{Exclusive, Transaction, issueRanksSQL},
+		row: &IssueRank, statement: Statement{Tried, Transaction, issueRanksSQL},
 		keys: keys, args: []any{keys},
 	}
 }
@@ -278,8 +277,8 @@ func (t Take) try(ctx context.Context, q RowQuerier, started time.Time) (bool, e
 	return a.granted, err
 }
 
-// Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
-// the returned locked_key column tells the tracker which keys were granted.
+// Query returns a multi-key statement's rows. Consume or close them as with pgx.Query.
+// Owner tries return locked_key; rank tries return a representative project, key and grant.
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 	a := newAttempt(t)
 	rows, err := q.Query(a.context(ctx), t.statement.SQL, t.args...)
@@ -336,8 +335,14 @@ func (r *watchedRows) Next() bool {
 		r.a.untraced()
 		return false
 	}
-	if r.a.traced && r.a.take.owners && r.a.take.statement.Mode == Tried {
+	if r.a.traced && r.a.take.statement.Mode == Tried && (r.a.take.owners || r.a.take.row == &IssueRank) {
 		a := r.a
+		if a.take.row == &IssueRank {
+			var granted bool
+			if err := r.Rows.Scan(nil, nil, &granted); err != nil || !granted {
+				return true
+			}
+		}
 		key := string(r.Rows.RawValues()[0])
 		if a.ownerGrant == "" {
 			a.ownerGrant = key
