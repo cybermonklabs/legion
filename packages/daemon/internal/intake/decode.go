@@ -120,15 +120,19 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-// decodeMessage decodes the Envoy envelope first, then the subject's source-specific payload.
-// project is the daemon's Dispatch project: another project's issue event is a nil Fact. An issue
-// event's project is decided from the issue key its subject names before the envelope is read, so
-// a message of another project's that does not decode is no give-up of this daemon's, and no
-// record of it (every daemon hears every project's issue events). A name in neither form goes on to
-// the decode, which refuses it (errIssueNameInNeitherForm). repositories are its configured
-// repositories: a GitHub event whose payload names another repository is a nil Fact, whatever
-// subject carried it.
+// decodeMessage checks the subject's project, then decodes the Envoy envelope and its payload.
+// A private subject (private.<P>.<public subject>) of another project returns no fact. The
+// daemon decodes its own private issue and wake events as it decodes their public forms.
+// The issue key in the subject lets the daemon ignore another project's issue events without
+// decoding their envelopes. An unreadable issue name is poison (errIssueNameInNeitherForm).
+// A GitHub event returns no fact if its payload names a repository outside the heard set.
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, data []byte) (decodedMessage, error) {
+	if owner, public, ok := subjectforms.SplitPrivate(subject); ok {
+		if owner != project {
+			return decodedMessage{}, nil
+		}
+		subject = public
+	}
 	if key, legacy, ok := subjectforms.IssueEventKey(subject); ok && !projectIssueKey(key, project) {
 		return decodedMessage{LegacyName: legacy}, nil
 	}
@@ -216,12 +220,10 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
-// notifications.legion.>, which the stream already carries, so it needs no stream change and no
-// new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
-// A role report names its project in its token, so a daemon decodes another project's role
-// report to no fact (decodeListenerWake) and acknowledges it with no transaction.
+// legionWakeSubject is the public subject for listener wakes and the wake consumer's filter.
+// The private wake consumer uses the project's private form (natsgrant.DaemonConsumers).
+// Every daemon reads the public wakes. decodeListenerWake returns no fact for another project's
+// role report, so the daemon acknowledges it without a transaction.
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

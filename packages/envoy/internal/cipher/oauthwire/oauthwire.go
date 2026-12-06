@@ -410,7 +410,7 @@ func BaseProjectScope(word string) string {
 // AccountSubjectPrefix opens a Kubernetes service account's subject,
 // system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
 // address where a reader holds one string that may be either
-// (identity.Registry.ProjectsForAccount); whether a string is a whole subject is AccountSubject's
+// (identity.Registry.MappedForAccount); whether a string is a whole subject is AccountSubject's
 // to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 

@@ -52,36 +52,52 @@ var stateReads = []string{"$JS.API.STREAM.INFO.*", "$JS.API.CONSUMER.NAMES.*", "
 // holds each kind's grant to its row, and TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone
 // connects each row's entry to a hub that holds the bucket.
 //
-// Dispatch, a listener and the webhook listener name no subject of the bucket at this head.
-// cybermonklabs/legion#6234 (dispatch://INFRA-6180) gives each of them the bucket's read or write
-// (natsgrant.DispatchAnswer, ListenerAnswer and WebhookListenerAnswer); once it is merged forward,
-// those three rows list the entries of those answers that name the bucket and say why, and their
-// connections below open the bucket by those answers.
+// Dispatch, a listener and the webhook listener name the bucket by the auth service's answers
+// (natsgrant.DispatchAnswer, ListenerAnswer and WebhookListenerAnswer): Dispatch makes the bucket
+// and writes each private project's key, and the listeners read and watch it, so their rows list
+// the entries of those answers that name the bucket and say why. Their connections through the
+// hub are natsgrant's connection-reach live test's, which opens the bucket by those answers. The
+// measurement job's, the JetStream reader's and the operator's answers deny every JetStream call on
+// the bucket's stream (natsgrant.MeasureAnswer, JSReadAnswer, OperatorAnswer), which their allow
+// entries below would otherwise reach. The edge listener's entry gets no grant: the auth service
+// refuses its connection (scopeGrant).
 var bucketInventory = map[config.NATSServiceKind]bucketRow{
 	config.NATSPrivateProjects: {
 		entry: "private-projects/-/*=" + privateProjectsAccount, inbox: natsgrant.PrivateProjectsInbox,
 		reaches: natsgrant.KVRead(privatebucket.Bucket),
 		why:     "its grant is the bucket's read (natsgrant.PrivateProjects), which the deployment gives the operators' infrastructure alone",
 	},
-	config.NATSDispatch:        {entry: "dispatch/example-dispatch/*=system:serviceaccount:example-ns:example-dispatch"},
-	config.NATSListener:        {entry: "listener/example-hub/*=" + listenerAccount},
-	config.NATSWebhookListener: {entry: "webhook-listener/example-webhook/*=" + webhookListenerAccount},
-	config.NATSDaemon:          {entry: "daemon/-/*=" + daemonAccount},
+	config.NATSDispatch: {
+		entry:   "dispatch/example-dispatch/*=system:serviceaccount:example-ns:example-dispatch",
+		reaches: natsgrant.KVWrite(privatebucket.Bucket),
+		why:     "its answer (natsgrant.DispatchAnswer) makes the bucket and writes each private project's key, which Dispatch alone writes",
+	},
+	config.NATSListener: {
+		entry:   "listener/example-hub/*=" + listenerAccount,
+		reaches: natsgrant.KVRead(privatebucket.Bucket),
+		why:     "its answer (natsgrant.ListenerAnswer) reads and watches the bucket, where each private project's key names who sees it, and writes no key",
+	},
+	config.NATSWebhookListener: {
+		entry:   "webhook-listener/example-webhook/*=" + webhookListenerAccount,
+		reaches: natsgrant.KVRead(privatebucket.Bucket),
+		why:     "its answer (natsgrant.WebhookListenerAnswer) reads and watches the bucket as a listener's does, and writes no key",
+	},
+	config.NATSDaemon: {entry: "daemon/-/*=" + daemonAccount},
 	config.NATSMeasure: {
 		entry: "measure/-/*=system:serviceaccount:example-ns:example-measure", inbox: natsgrant.MeasureInbox,
 		reaches: stateReads,
-		why:     "it reads every stream's info and its consumers' names, list and infos, the bucket's stream among them, and no message of the bucket: its watch and its gets are refused",
+		why:     "it reads every stream's info and its consumers' names, list and infos, which its answer's deny refuses on the bucket's stream (natsgrant.MeasureAnswer), and no message of the bucket: its watch and its gets are refused",
 	},
 	config.NATSJSRead: {
 		entry: "jsread/-/*=" + jsreadAccount, inbox: natsgrant.JSReadInbox,
 		reaches: stateReads,
-		why:     "it reads every stream's info and its consumers' names, list and infos, the bucket's stream among them, and no message of any stream: its watch and its gets are refused",
+		why:     "it reads every stream's info and its consumers' names, list and infos, which its answer's deny refuses on the bucket's stream (natsgrant.JSReadAnswer), and no message of any stream: its watch and its gets are refused",
 	},
 	config.NATSStepDown: {entry: "stepdown/-/*=" + stepdownAccount, inbox: natsgrant.StepDownInbox},
 	config.NATSOperator: {
 		entry: "operator/-/*=system:serviceaccount:envoy-operator:envoy-operator", inbox: natsgrant.OperatorInbox,
 		reaches: []string{"$JS.API.CONSUMER.LIST.*", "$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.DELETE.*.*"},
-		why:     "under a held hold its census lists every stream's consumers and removes every undeclared stream and consumer, the bucket's among them, and it reads no key of the bucket in any phase",
+		why:     "under a held hold its census lists every stream's consumers and removes every undeclared stream and consumer, which its answer's deny refuses on the bucket's stream in every phase (natsgrant.OperatorAnswer), and it reads no key of the bucket in any phase",
 	},
 	config.NATSProbe:        {entry: "probe/-/*=system:serviceaccount:envoy-operator:envoy-hold-probe"},
 	config.NATSEdgeListener: {entry: "edge-listener/edge-a/PRIV=" + edgeAccount, inbox: natsgrant.EdgeInboxPrefix("edge-a")},
@@ -184,17 +200,22 @@ func parsedEntry(t *testing.T, text string) config.NATSService {
 }
 
 // kindGrants is each grant the auth service answers entry's token with: the grant Decide answers,
-// and, for the operator, natsgrant.Operator of the hold row's two other phases too, which
-// decideOperator answers while the row holds them (TestTheOperatorsGrantIsTheHoldsPhase).
+// and, for the operator, natsgrant.OperatorAnswer of the hold row's two other phases too, which
+// decideOperator answers while the row holds them (TestTheOperatorsGrantIsTheHoldsPhase). An edge
+// listener's entry has none: Decide refuses its connection (scopeGrant).
 func kindGrants(t *testing.T, entry config.NATSService) []natsgrant.Permissions {
 	t.Helper()
 	req := serviceRequest(unsignedServiceToken(entry.Account.Address, time.Hour))
 	req.User = entry.User()
 	decision, err := Decide(t.Context(), Deps{ServiceToken: readUnsignedToken}, []config.NATSService{entry}, req)
+	if entry.Kind == config.NATSEdgeListener {
+		require.Error(t, err, "the edge listener's entry %q was admitted: %+v", entry.Text, decision)
+		return nil
+	}
 	require.NoError(t, err, "the entry %q", entry.Text)
 	grants := []natsgrant.Permissions{decision.Grant}
 	if entry.Kind == config.NATSOperator {
-		grants = append(grants, natsgrant.Operator(natsgrant.OperatorPhasePrepare), natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+		grants = append(grants, natsgrant.OperatorAnswer(natsgrant.OperatorPhasePrepare), natsgrant.OperatorAnswer(natsgrant.OperatorPhaseHeld))
 	}
 	return grants
 }
@@ -248,9 +269,11 @@ const (
 //
 // The real callout/NATS path must admit the dedicated reader's open, initial watch values, later
 // updates and key get. It must refuse its default inbox, writes, unrelated bucket reads, project
-// messages and broad subscriptions. Other kinds and a session must be refused key reads and watch
-// creation. JSRead and Measure retain their baseline metadata-only permissions; their KeyValue
-// handle lookup is not a message read. An unlisted reader must be refused at authentication.
+// messages and broad subscriptions. Dispatch and the listeners reach the bucket by their answers,
+// as their rows say. Every other kind and a session must be refused key reads and watch creation,
+// and the edge listener its connection. JSRead and Measure retain their baseline metadata-only
+// permissions, which their answers deny on the bucket's stream; their KeyValue handle lookup is
+// not a message read. An unlisted reader must be refused at authentication.
 func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 	t.Parallel()
 
@@ -421,7 +444,12 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 
 		t.Run("every other kind is refused the bucket's read", func(t *testing.T) {
 			for _, kind := range slices.Sorted(maps.Keys(bucketInventory)) {
-				if kind == config.NATSPrivateProjects {
+				// The reader's reads are the subtests above; Dispatch's and the listeners' answers
+				// read the bucket, as their rows say (natsgrant's connection-reach live test opens
+				// it by them); and the edge listener's connection is refused
+				// (TestEveryEdgeListenerEntryIsRefused).
+				switch kind {
+				case config.NATSPrivateProjects, config.NATSDispatch, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
 					continue
 				}
 				t.Run(string(kind), func(t *testing.T) {

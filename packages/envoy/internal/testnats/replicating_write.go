@@ -32,11 +32,16 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()
+	MoveStreamLeaderOn(t, conn, stream, c.Name(i))
+}
+
+// MoveStreamLeaderOn sends step-down requests on conn until stream reports want as its leader with every copy current.
+func MoveStreamLeaderOn(t testing.TB, conn *natsgo.Conn, stream, want string) {
+	t.Helper()
 	js, err := conn.JetStream(MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	want := c.Name(i)
 	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}})
 	if err != nil {
 		t.Fatalf("encode the step-down request: %v", err)

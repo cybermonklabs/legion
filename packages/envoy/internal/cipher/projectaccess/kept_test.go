@@ -256,6 +256,47 @@ func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
+// TestMemberKindAsOfAnswersTheMomentItsAnswerRestsOn: beside the kind MemberKind answers,
+// MemberKindAsOf answers the moment that answer rests on. For an answer Dispatch gave it is when the
+// client asked, read before the question was sent, and the same from the cache; for a full kind
+// answered from what the client kept while Dispatch cannot be asked, it is the kept answer's as_of,
+// however late the read, up to KeptAnswerTTL after it, when the read is refused with the zero time.
+// So a caller that ages the kind from that moment (natscallout's heldAccess) holds a kept kind no
+// longer than the client serves it.
+//
+// The control: answer a kept kind with the read's own time (c.now()) in place of its as_of; the
+// kept read answers a later moment than the as_of, and the test fails there.
+func TestMemberKindAsOfAnswersTheMomentItsAnswerRestsOn(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+	r := keepingClientOf(dispatch, st)
+	fullAsOf := func(at time.Time, when string) {
+		t.Helper()
+		if kind, got, err := r.client.MemberKindAsOf(t.Context(), keptAda); err != nil || kind != projectaccess.MemberFull || !got.Equal(at) {
+			t.Fatalf("MemberKindAsOf(%s) %s = %q as of %v, %v; want full as of %v", keptAda, when, kind, got, err, at)
+		}
+	}
+
+	asked := r.clock.read()
+	fullAsOf(asked, "while Dispatch answers")
+	r.clock.advance(projectaccess.CacheTTL - time.Second)
+	fullAsOf(asked, "from the cache")
+	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
+	if asOf.Equal(asked) {
+		t.Fatalf("the kept answer's as_of %v is the moment the client asked; the rows below could not tell the two apart", asOf)
+	}
+
+	dispatch.SetDown(true)
+	r.clock.advance(time.Second)
+	fullAsOf(asOf, "while Dispatch is down, kept full")
+	r.clock.advance(asOf.Sub(r.clock.read()) + projectaccess.KeptAnswerTTL - time.Nanosecond)
+	fullAsOf(asOf, "a nanosecond before the kept-answer bound")
+	r.clock.advance(time.Nanosecond)
+	if kind, at, err := r.client.MemberKindAsOf(t.Context(), keptAda); err == nil || !projectaccess.Unanswered(err) || kind != "" || !at.IsZero() {
+		t.Fatalf("MemberKindAsOf(%s) at the kept-answer bound = %q as of %v, %v; want the failure of a read Dispatch did not answer, as of no time", keptAda, kind, at, err)
+	}
+}
+
 // TestTheKeptKindSurvivesARestart: a client of a second broker process over the same database,
 // or of this one restarted, whose Dispatch is down from its start, answers as the first: ada,
 // whom the first process last read full, full, and bob, whom it last read restricted, refused.

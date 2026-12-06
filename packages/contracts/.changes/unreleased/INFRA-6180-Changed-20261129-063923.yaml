@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The Legion state API lists five durable consumers without changing the JSON shape (contract entry `20261129032744`).
+  The order is public Dispatch issues, GitHub events, public wakes, private Dispatch issues, and private wakes.
+  `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement JetStream processed for any of the consumer's messages.
+  A recent acknowledgement does not mean the oldest waiting message was handled.
+  Both are null if nothing waits or JetStream reports no acknowledgement since the server started or the consumer's leader last reset it.
+  The GitHub consumer's `waiting` count includes all repositories.
+  `unavailable` can report a private consumer that has not opened or a failed consumer info read.
+time: 2026-11-29T06:39:23Z
+custom:
+    Issue: INFRA-6180

@@ -96,12 +96,15 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			testwait.Eventually(t, "the fact behind the failing messages applied", func() bool { return writeCount(t, pool) == 1 })
 			stop()
 
-			filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
+			filter := consumerInfo(t, stream, dispatch).Config.FilterSubject
+			if filter != tableRow(spec.Project, "dispatch").Filter {
+				t.Fatalf("the Dispatch durable filters %q, want its one filter %q, which the remade durable must keep", filter, tableRow(spec.Project, "dispatch").Filter)
+			}
 			if err := stream.DeleteConsumer(context.Background(), dispatch); err != nil {
 				t.Fatalf("delete the Dispatch durable: %v", err)
 			}
 			if row.deliverNew {
-				if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: dispatch, FilterSubjects: filters,
+				if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: dispatch, FilterSubject: filter,
 					AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait, DeliverPolicy: jetstream.DeliverNewPolicy}); err != nil {
 					t.Fatalf("make the Dispatch durable again at the next message: %v", err)
 				}
@@ -194,10 +197,11 @@ func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 	}
 }
 
-// A change of the GitHub consumer's filter while a message it took is naked delivers that message
-// again, and the delivery, which no longer decodes to a fact of a repository GitHub intake hears,
-// acknowledges it and deletes its open failure: nothing is left for the sweep.
-func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *testing.T) {
+// A change of the repositories GitHub intake hears while a message the GitHub consumer took is
+// naked leaves the consumer as it is: the message's next delivery no longer decodes to a fact of a
+// repository GitHub intake hears, so it is acknowledged and its open failure deleted, and nothing
+// is left for the sweep.
+func TestARepositoryNoLongerHeardEndsANakedMessagesOpenFailure(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
@@ -211,7 +215,7 @@ func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *test
 	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	github := githubConsumerName(spec.Project)
 	waitOpenFailures(t, pool, github, sent.Sequence)
-	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
+	if err := consumers.SetRepositories([]ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	assertAcknowledgedThrough(t, stream, github, sent)

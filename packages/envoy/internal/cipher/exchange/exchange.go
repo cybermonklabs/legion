@@ -410,7 +410,9 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 // Listed is the listing of principal, and false for a principal no listing names, a person's own
 // among them. It is how a reader holding no token reads what an operator's entry says of an
 // identity: the service a machine's account is listed for, and the person its entry names. A nil
-// set, a reader wired with no listed identities, lists nothing.
+// set, a reader wired with no listed identities, lists nothing. The person and the projects a
+// token minted for one account carries are identity.Registry.MappedForAccount's, which spells the
+// account's principal through its provider and reads MappedProjects.
 func (s *Set) Listed(principal string) (Listing, bool) {
 	if s == nil {
 		return Listing{}, false

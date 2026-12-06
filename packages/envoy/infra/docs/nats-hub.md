@@ -158,12 +158,14 @@ It refuses:
   GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
   refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
   deliveries and its CI settlements alike.
-- `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
-  `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
-  names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
-  user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
-  broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
-  ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
+
+- `dispatchMachineId` selects `DispatchPermissions(dispatchMachineId)` for `envoy-dispatch` and its listener.
+  Use the listener's `machineId`, which names its durable consumer and queue group.
+  A `gcp:Dispatch` with `natsAudience` renders no such user.
+  Its two pods connect through the auth service under `dispatch` entries in `BROKER_NATS_SERVICES` for machine id `<hostname>`.
+  `natsgrant.DispatchAnswer` adds private notifications, private role subscriptions and access to write `envoy_private_projects` to the rendered set.
+  See [`gcp:Dispatch`'s inputs](../README.md#inputs-1).
+
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -179,6 +181,9 @@ It refuses:
   daemon code that writes the bucket brings the daemon's grant.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
+
+Through the auth service, `daemon/-/-` permits `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each exchange project `<P>` and no other consumer delete.
+The `daemon/-/*` answer permits no consumer delete.
 
 `daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
