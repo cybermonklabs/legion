@@ -133,6 +133,17 @@ type Config struct {
 	// repository a clone is given for now and each commit a clone holds now that none held
 	// then; a directory whose marker is another collection's is refused.
 	Resume bool
+	// RefreshLogs has a resume read the daemon's and the launcher's lines again, from the files
+	// Logs and LauncherLogs name now, each held to the Manifests named now, where any other resume
+	// is held to the paths the directory was collected with and reuses the lines it wrote. It adds
+	// and corrects the lines of an issue pod's start and teardown (raw.PodStarted,
+	// raw.PodReleased) alone: every other line of the directory's log stays where it stands, byte
+	// for byte, and files whose other lines are not the log's, or whose pod lines name an issue
+	// no other line names, are refused with the log and the marker as they were (refreshLogs).
+	// The provider's record, every answer of Dispatch and GitHub and every git verdict the
+	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
+	// collector marked whose log is whole.
+	RefreshLogs bool
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request
 	// for one of them, and the reading of the work it recorded, which names the heads the git
@@ -438,8 +449,8 @@ func (c *collection) read(ctx context.Context) error {
 // names no rule, a clone named for no repository, a raw directory to read beside the one the
 // collection writes, the merges a git phase has left asked for with no raw directory to count
 // them of, the merges a git phase makes given as none of all, none and a whole number of at
-// least one, and an output directory that holds files already, which only a resume carries on
-// (readEarlier).
+// least one, a refresh of the gathered logs that resumes no output directory, and an output
+// directory that holds files already, which only a resume carries on (readEarlier).
 func (cfg Config) check() error {
 	_, capped := mergeCapOf(cfg.Merges)
 	switch {
@@ -469,6 +480,9 @@ func (cfg Config) check() error {
 	case cfg.MergesLeft && cfg.Raw == "":
 		return errors.New("collect: which merges a git phase still has to make rests on the window's own reading " +
 			"of the work the record holds: give --raw the raw directory whose merges left are counted")
+	case cfg.RefreshLogs && (!cfg.Resume || cfg.Out == ""):
+		return errors.New("collect: --refresh-logs reads the gathered logs of the collection --out holds again, and " +
+			"so carries that collection on: give it --resume and that --out")
 	case cfg.Merges != "" && cfg.Merges != MergesAll && cfg.Merges != MergesNone && !capped:
 		return fmt.Errorf("collect: the merges the git phase makes are given as %q; name %q, which makes each "+
 			"merge it has to make, %q, which makes none and names each one it leaves, or a whole number of at "+

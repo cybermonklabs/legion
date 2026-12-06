@@ -366,6 +366,7 @@ A resume whose own configuration differs is refused, naming each field that diff
 The collector's commit is the one field a resume may differ in: a collection of several days outlives the collector that started it, and the fix that lets it carry on is a commit of the collector's own repository.
 Such a resume says on its standard error which commits wrote the directory, and `collect.json` and `raw.json` name them all, in order, in `collectors`, which `build` carries into the window beside `collector`.
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
+A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 An input it reads again, as it reads the merge queue's settings each time, is listed as that read leaves it: no more where the read is answered, and with this read's own reason where it fails again.
@@ -391,6 +392,31 @@ The directories named are read and never written: the collection writes its own 
 It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken stands for the merge it leaves out.
 `collect-verdicts/<owner>__<repo>.jsonl` is the collection's own record of every verdict it merged, appended one batch of merges at a time so that a collection beside it reads a batch whole while this one still runs.
 `--verdicts-from` is no field of `collect.json`, so a resume may name directories the run that stopped did not: what it names changes no file the collection writes.
+
+#### Add the pod lines the gathered lines lacked
+
+A pod's lifetime runs from the first launch of a role in it to the outbox's line of its teardown.
+A window collected from lines that lacked those teardowns reads each pod as living on past them: to the next launch in another pod, to the issue's leave, or to the window's end.
+Gather the lines of each pod's start and teardown, and resume the collection with `--refresh-logs` beside `--resume`, naming the files it was collected from and the new ones:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded window' collect \
+  --resume --refresh-logs --out raw/w1 \
+  --log logs --log pods --log-manifest logs/manifest-2026-11-21.sha256 --log-manifest pods/manifest.sha256 \
+  ... every other flag of the run, unchanged ...
+```
+
+It reads the daemon's and the launcher's lines again from the `--log` and `--launcher-log` files given now, holds each file to the `--log-manifest` files given now, and takes from them the lines of an issue pod's start and teardown alone: `supervise: started a role's process in its issue pod`, and each wording of the outbox's `released the idle pod of an issue` and `released the pod of an issue no role can use`.
+The pod lines `log.jsonl` lacks join it at their moments, after its lines of the same moment; those no file given holds leave it; and every other line of it stays where it stands, byte for byte.
+A copy of a line, in another file or with its members in another order, is that one line.
+Every other line of the files must be a line of `log.jsonl`, and every other line of `log.jsonl` that the reader reads must be a line of the files, `supervise: launched` among them: its incarnation places the pod, and the work with it.
+The pod lines may name no issue that no other line names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
+A refresh that breaks either rule is refused, naming the lines, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
+
+The launcher's lines are written again from the files given.
+The provider's record, every answer of Dispatch and GitHub and every verdict of git stay as the directory holds them: the refresh sends no request for an answer the directory holds and makes no merge whose verdict it holds, and its `--provider`, its window and every other flag must be the run's own.
+No pod line moves the end of a stretch of an issue's recorded work, so a window whose log holds no read of a merge state keeps the reads the reader builds at those ends, and the heads its git phase merged.
+A refresh needs the directory's `collect.json` and a whole `log.jsonl`, and it writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
 
 ### 7. Build the window file
 

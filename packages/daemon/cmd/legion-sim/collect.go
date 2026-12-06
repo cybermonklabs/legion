@@ -19,9 +19,10 @@ import (
 // the raw directory records beside its inputs. Both commands take the same flags, since
 // git-wants reads the same window to say what the clones given do not answer; both take
 // --merges besides, which merges the git phase makes and git-wants names; collect takes
-// --resume, which carries on the raw directory it writes; and git-wants takes --raw, the raw
-// directory it reads and never writes, and --merges-left, what the git phase of that directory
-// has left to merge.
+// --resume, which carries on the raw directory it writes, and --refresh-logs, which has that
+// resume read the gathered logs again for the lines of a pod's start and teardown; and git-wants
+// takes --raw, the raw directory it reads and never writes, and --merges-left, what the git phase
+// of that directory has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -52,11 +53,12 @@ type collectFlags struct {
 	parts           []string
 	collector       string
 
-	out        string
-	resume     bool
-	merges     string
-	raw        string
-	mergesLeft bool
+	out         string
+	resume      bool
+	refreshLogs bool
+	merges      string
+	raw         string
+	mergesLeft  bool
 }
 
 // bind gives flags to the command every collection takes them from.
@@ -113,7 +115,8 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out, Resume: f.resume, Merges: f.merges, Raw: f.raw, MergesLeft: f.mergesLeft,
+		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs, Merges: f.merges, Raw: f.raw,
+		MergesLeft: f.mergesLeft,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -281,7 +284,16 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"merge queue's settings of each base branch are read again. What git failed to give, each merge a "+
 			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
 			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
-			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same")
+			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same, "+
+			"but the gathered logs and their manifests under --refresh-logs")
+	cmd.Flags().BoolVar(&flags.refreshLogs, "refresh-logs", false,
+		"with --resume, read the daemon's and the launcher's lines again from the --log, --launcher-log and "+
+			"--log-manifest files given now, and take from them the lines of an issue pod's start and teardown "+
+			"alone: those the directory's log lacks join it, those the files no longer hold leave it, every other "+
+			"line of it stays as it stands, and the launcher's lines are written again. Files whose other lines "+
+			"are not the log's, or whose pod lines name an issue no other line names, are refused, with the log and "+
+			"collect.json as they were; the provider's record, every answer of Dispatch and GitHub and every git "+
+			"verdict stay as the directory holds them")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+

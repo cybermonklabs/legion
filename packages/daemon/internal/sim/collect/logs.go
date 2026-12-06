@@ -55,9 +55,14 @@ type lineFacts struct {
 // inputs' reach from the files an operator gathered, writes each as an input of the raw
 // directory and keeps what the daemon's lines name (lineFacts). A resume whose directory holds
 // one of the three files reads it rather than the gathered files it was made from: the file
-// holds the lines the collection kept, which name what they named when they were gathered.
+// holds the lines the collection kept, which name what they named when they were gathered. A
+// refresh of the gathered logs (Config.RefreshLogs) reads the daemon's and the launcher's lines
+// again from the files it is given (refreshLogs).
 func (c *collection) readLogs() error {
 	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	if c.cfg.RefreshLogs {
+		return c.refreshLogs()
+	}
 	var digests gatheredDigests
 	// The manifests say what each gathered file must hash to, so they are read for the files
 	// this collection still has to gather and for no others.
@@ -98,15 +103,38 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 		}
 		return nil
 	}
-	files, err := filesOf(c.cfg.Logs, nil)
-	if err != nil {
-		return err
-	}
 	type kept struct {
 		at  time.Time
 		raw json.RawMessage
 	}
 	var lines []kept
+	err := c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, _ [sha256.Size]byte) {
+		lines = append(lines, kept{at: parsed.Head().Time, raw: bytes.Clone(line)})
+		c.lines.keep(parsed)
+	})
+	if err != nil {
+		return err
+	}
+	slices.SortStableFunc(lines, func(a, b kept) int { return a.at.Compare(b.at) })
+	content := make([]json.RawMessage, 0, len(lines))
+	for _, line := range lines {
+		content = append(content, line.raw)
+	}
+	c.counts.LogLines = len(content)
+	return c.putLines(raw.RawLogFile, content, true)
+}
+
+// eachDaemonLine hands keep each of the daemon's lines of the inputs' reach in the files an
+// operator gathered, each file held to its manifest, in the order the files give them and each
+// once, the first copy of a line standing for every other: its bytes, which keep copies to hold
+// them past the call, the line it reads as, and its identity (lineIdentity).
+func (c *collection) eachDaemonLine(digests gatheredDigests,
+	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte),
+) error {
+	files, err := filesOf(c.cfg.Logs, nil)
+	if err != nil {
+		return err
+	}
 	seen := map[[sha256.Size]byte]bool{}
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
@@ -137,30 +165,19 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				return nil
 			}
 			seen[identity] = true
-			lines = append(lines, kept{at: when, raw: bytes.Clone(line)})
-			c.lines.keep(parsed)
+			keep(line, parsed, identity)
 			return nil
 		})
 		if err != nil {
 			return err
 		}
 	}
-	slices.SortStableFunc(lines, func(a, b kept) int { return a.at.Compare(b.at) })
-	content := make([]json.RawMessage, 0, len(lines))
-	for _, line := range lines {
-		content = append(content, line.raw)
-	}
-	c.counts.LogLines = len(content)
-	return c.putLines(raw.RawLogFile, content, true)
+	return nil
 }
 
 // keep adds what one daemon line names to the facts the lines give.
 func (f *lineFacts) keep(line raw.LogLine) {
-	for _, key := range issuesOfLine(line) {
-		if key != "" {
-			f.issues[key] = true
-		}
-	}
+	nameIssues(f.issues, line)
 	switch l := line.(type) {
 	case raw.QueueLeftNothingRead:
 		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true
@@ -176,6 +193,15 @@ func (f *lineFacts) keep(line raw.LogLine) {
 		}
 		f.reads = append(f.reads, mergeStateRead{issue: l.Issue, repo: l.Repo, number: l.PullRequest, headSHA: l.HeadSHA,
 			recordedHead: l.RecordedHead, base: l.Base, at: at.UTC()})
+	}
+}
+
+// nameIssues adds each issue the line names (issuesOfLine) to issues.
+func nameIssues(issues map[string]bool, line raw.LogLine) {
+	for _, key := range issuesOfLine(line) {
+		if key != "" {
+			issues[key] = true
+		}
 	}
 }
 
@@ -278,16 +304,28 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 		c.counts.LauncherLines = count
 		return nil
 	}
-	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
+	content, err := c.gatherLauncherLines(digests)
 	if err != nil {
 		return err
+	}
+	c.counts.LauncherLines = len(content)
+	return c.putLines(raw.RawLauncherFile, content, true)
+}
+
+// gatherLauncherLines is the launcher's lines of the project's issue pods in the inputs' reach in
+// the files an operator gathered, each file held to its manifest, in time order and each once, as
+// the raw directory holds them.
+func (c *collection) gatherLauncherLines(digests gatheredDigests) ([]json.RawMessage, error) {
+	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
+	if err != nil {
+		return nil, err
 	}
 	var lines []raw.LauncherLine
 	seen := map[raw.LauncherLine]bool{}
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		err = readElements(file, want, func(file string, at int, element []byte) error {
 			line, err := raw.ParseLauncherEntry(element)
@@ -302,7 +340,7 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 			return nil
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	slices.SortStableFunc(lines, func(a, b raw.LauncherLine) int { return a.Time.Compare(b.Time) })
@@ -310,12 +348,11 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 	for _, line := range lines {
 		element, err := json.Marshal(raw.LauncherLine{Time: line.Time.UTC(), Pod: line.Pod, Text: line.Text})
 		if err != nil {
-			return fmt.Errorf("collect: encode a launcher line: %w", err)
+			return nil, fmt.Errorf("collect: encode a launcher line: %w", err)
 		}
 		content = append(content, element)
 	}
-	c.counts.LauncherLines = len(content)
-	return c.putLines(raw.RawLauncherFile, content, true)
+	return content, nil
 }
 
 // readProvider writes the deployment's record of the model provider over the inputs' reach, in
