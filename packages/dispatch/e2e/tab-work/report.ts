@@ -9,7 +9,7 @@
  * own page that a breach of the run names; else 1 when any checked bound breaks, or when an
  * UNKNOWN of a checked group stands whose one cause is such a crash; else 0. So a zero count with
  * no crash exits 2, as does an UNKNOWN of one page that names another page's crash, or a crash no
- * breach names (spec v6). A run that wrote no verdict file is UNKNOWN as well, which the runner
+ * breach names. A run that wrote no verdict file is UNKNOWN as well, which the runner
  * says itself.
  */
 

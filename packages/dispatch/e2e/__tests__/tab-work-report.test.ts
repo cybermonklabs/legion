@@ -150,8 +150,6 @@ test("the verdict file reads back as written, and a file that holds no verdict i
   expect(() => readVerdict(JSON.stringify({ ...written, lines: [1] }))).toThrow("is no string");
 });
 
-// A tab whose renderer crashed (spec v6): the breach that names the crash, and the UNKNOWNs it
-// caused, each with that crash as its one cause.
 const OOM = "V8 javascript OOM (MarkCompactCollector: young object promotion failed).";
 const crashed = judgeCrash({ page: "board", where: "architecture.sync_failed", words: OOM }, [
   "the load",
@@ -255,8 +253,6 @@ test("the verdict file reads a crash back as written, and refuses a malformed on
   ).toThrow("breaches[0].crash.page names no page: null");
 });
 
-// A tab that went silent with no crash (Verification v10, `c-measure-production-shape`'s second
-// negative control): its UNKNOWNs name the silence and no crash as their cause, so they exit 2.
 const wentSilent = judgeLost(
   { cause: "silent", missed: "marker", page: "inbox", where: "comment.created" },
   ["the load", "the quiet step", "the calibration", "comment.created", "the hidden step"]
@@ -292,9 +288,6 @@ test("a renderer crash the run names beside a tab that went silent exits 2", () 
   ).toEqual([...wentSilent.unknowns]);
 });
 
-// A tab whose renderer stopped answering with no crash
-// (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985): its UNKNOWNs name where it
-// stopped answering and no crash as their cause, so they exit 2 (spec v7 R1).
 const stoppedAnswering = judgeLost({ cause: "hung", page: "inbox", where: "comment.created" }, [
   "the load",
   "the quiet step",

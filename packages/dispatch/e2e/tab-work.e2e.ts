@@ -592,12 +592,7 @@ async function signInStep(
         // (`SignInChannel.unsentElsewhere`), and where one does not answer in 300 ms of real time
         // (`OTHER_TABS_ANSWER_MS`; this context installs no clock) it asks the reader with
         // `window.confirm`. Playwright dismisses a dialog no listener handles, and Cancel keeps the
-        // reader signed in. At production-10x the second tab is busy drawing and does not answer in
-        // time. This comment used to say that a large shape's signed-in page can take minutes to let
-        // go of its reads before the signed-out page draws (production-10x on the base build): the
-        // run at 648aad39 shows that was this question, since after this wait its page still said
-        // "Signed in as alice" and the server logged no `POST /auth/logout`. The wait stays the
-        // load's, as every wait on a tab after the load is.
+        // reader signed in.
         await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
           timeout: LOAD_TIMEOUT_MS,
         });

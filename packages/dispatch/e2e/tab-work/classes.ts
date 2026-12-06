@@ -6,9 +6,7 @@
  * harness write makes exactly that one event; and otherwise from the test hook that publishes an
  * event of a given type (`publishTestEvent`), with a payload built from the shape's subjects and
  * read by the type's contract (`EVENT_PAYLOAD_CONTRACTS`). Each hook entry names the reason no
- * single-event harness write serves it. Which source a class takes was read from the writers of
- * each type (the plan's "Writers of each event type") and from the run: a window whose write made
- * a second event is UNKNOWN, naming it, and such a class moves to the hook with that event named.
+ * single-event harness write serves it.
  *
  * A product write that changes or ends a row works on a row of its own (`ClassTargets`), which
  * `prepareTargets` writes before the pages load: an ask of A that is not the Inbox's subject ask, a
@@ -30,7 +28,7 @@
  * project P, A's spec, a real comment and ask of A, a listed session. The contract then parses it,
  * so a payload the server would refuse fails here, in the process that builds it.
  *
- * The Inbox's `ask.opened` line is made with the hook, not by writing an ask (D1): its payload's ask
+ * The Inbox's `ask.opened` line is made with the hook, not by writing an ask: its payload's ask
  * is on issue B, waits on `bob`, and has an id no ask row holds, so the Inbox answer holds no row of
  * it before the window or after it. The class `ask.opened` of every page takes the same event.
  */
@@ -166,7 +164,7 @@ export interface WriteSource<T extends EventType> {
 }
 
 /** Whom a hook event names as its owner: issue A, issue B, project P, or nobody, for the types the
- *  server writes with no owner (D7). */
+ *  server writes with no owner. */
 export type HookOwner = "subject" | "second" | "project" | "none";
 
 /** A class made by the test hook. */
@@ -390,7 +388,7 @@ function ofPullRequest<T extends EventType>(type: T): (context: ClassContext) =>
 }
 
 /**
- * The payload of the Inbox's `ask.opened` line (D1): an ask on issue B, opened by a listed
+ * The payload of the Inbox's `ask.opened` line: an ask on issue B, opened by a listed
  * session, waiting on `bob`, whose id no ask row holds, so the Inbox answer holds no row of it
  * before the window or after it, and it is no ask of the reader's.
  */

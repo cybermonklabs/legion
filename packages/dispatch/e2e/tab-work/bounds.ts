@@ -1,29 +1,16 @@
 /**
- * The bounds of the tab-work measure: the judgment of each of its seven groups, from INFRA-7103's
- * checks (`c-event-reads`, `c-lists-live`, `c-hidden`, `c-sign-in`, `c-tab-work-measure`) and its
- * Decisions, and the list of broad rules the measure prints with their reasons.
- *
  * Each judge takes what the browser spec counted and answers its breaches and its UNKNOWNs. A
  * breach names the page, the class, the read and its count; an UNKNOWN names what the measure
  * could not count, where the window had to make it.
  *
- * A TAB WHOSE RENDERER CRASHED (spec v6). The browser spec sees the crash by Playwright's
+ * A TAB WHOSE RENDERER CRASHED. The browser spec sees the crash by Playwright's
  * `page.on("crash")` alone, never by a timeout, and then reads and waits on that tab no more.
  * `judgeCrash` makes the crash a breach that names the page, the class or step and Chromium's
  * words, and makes each class window and group the tab could not then measure UNKNOWN, with that
  * crash as its one cause (`crashOf`). What the tab measured before the crash, and every other tab,
  * are judged as in a run with no crash.
  *
- * A TAB THAT WENT SILENT. A tab that, with no crash, holds the events view and receives no frame of
- * a window's marker in 60 s, or holds a `/ws/live` socket and receives no heartbeat on it in 90 s
- * (`SILENCE_WAITS`), went silent. The browser spec then steps, reads and waits on it no more, as on
- * a crashed tab, but leaves it open. `judgeLost` makes each class window and group the tab could
- * not then measure UNKNOWN as a crash does, naming where the tab went silent and what it did not
- * receive. A silence breaks no bound and is no `crashOf`, so its UNKNOWNs exit 2: spec v6 lets only
- * a named crash of the UNKNOWN's own page exit 1.
- *
- * A TAB WHOSE RENDERER STOPPED ANSWERING
- * (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985). A tab whose renderer,
+ * A TAB WHOSE RENDERER STOPPED ANSWERING. A tab whose renderer,
  * with no crash, answers no call of the browser spec's after the load in the load's time, and then
  * no probe of its own in `HANG_PROBE_MS`, stopped answering. Each call of the context's clock
  * waits on every page the context holds open, so the browser spec bounds each call after the load
@@ -31,13 +18,12 @@
  * (`unansweredPages`), closes each that does not answer, and then steps, reads and waits on it no
  * more. `judgeLost` judges it as a silence: it breaks no bound and is no `crashOf`, and each class
  * window and group the tab could not then measure is UNKNOWN, naming where it stopped answering,
- * so its UNKNOWNs exit 2 (spec v7 R1).
+ * so its UNKNOWNs exit 2.
  *
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
- * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c): the owner
+ * its event names: the owner
  * that Dispatch's broker gives the event (`EventOwnerKey`,
- * `packages/envoy/internal/dispatch/events/broker.go`;
- * dispatch://INFRA-7690/comment/c8081488-6909-46f6-ac44-0aab5c7f22c9), which `eventOwnerOf` reads
+ * `packages/envoy/internal/dispatch/events/broker.go`), which `eventOwnerOf` reads
  * off the frame. It is the event's issue (`issue_key`) where it names one, else its document
  * (`artifact_id`), else its project. An event of none of them is owned by its priority (the
  * payload's `id` of `priority.updated`), by its access group (the payload's `name` of
@@ -133,7 +119,7 @@ export interface Breach {
   readonly read: string | null;
   readonly count: number;
   readonly why: string;
-  /** Whether the window was made with the test hook (D6), which the breach says. */
+  /** Whether the window was made with the test hook, which the breach says. */
   readonly hookWindow: boolean;
   /** The crash of the page's renderer this breach names (`judgeCrash`); absent on every other. */
   readonly crash?: RendererCrash;
@@ -387,7 +373,6 @@ function projectOfIssue(issueKey: string): string {
   return issueKey.slice(0, Math.max(0, issueKey.lastIndexOf("-")));
 }
 
-/** The two broad rules INFRA-7103's Decisions name. */
 export const BROAD_RULES: readonly BroadRule[] = [
   {
     names: (event, key) => {
@@ -1041,8 +1026,8 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
 // ---------------------------------------------------------------------------------------------
 // sockets
 
-/** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document (the
- *  editor child's bound, INFRA-7133). Never UNKNOWN of its own: 0 sockets is a pass, and a tab
+/** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document.
+ *  Never UNKNOWN of its own: 0 sockets is a pass, and a tab
  *  whose renderer crashed or stopped answering, or that went silent, is UNKNOWN by `judgeLost`. */
 export function judgeSockets(
   pages: readonly { readonly page: TabWorkPage; readonly docSockets: number }[]
@@ -1066,9 +1051,8 @@ export interface TabCrash extends RendererCrash {
  *  `/ws/live` socket. */
 export const SILENCE_WAITS = {
   heartbeat: { ms: 90_000, what: "heartbeat on its /ws/live socket" },
-  // A tab's marker can wait behind its own work: at `production-10x` on 2026-12-05 the issue page,
-  // drawing a conversation of 4,630 comments, took more than 60 s to receive one. A tab that has
-  // stopped answering is caught before any window, by the heartbeat wait of the quiet step or by
+  // A tab's marker can wait behind its own work. A tab that has stopped answering is caught
+  // before any window, by the heartbeat wait of the quiet step or by
   // the bound on a call of the clock (`HANG_PROBE_MS`), so the marker wait is the load's and costs
   // time only on a tab that is busy.
   marker: { ms: 600_000, what: "frame of the marker" },

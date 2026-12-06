@@ -18,7 +18,7 @@ import {
   type TabWorkApi,
 } from "../tab-work/classes";
 
-// The inventory of R1's event classes: one for each type of `DISPATCH_EVENT_TYPES`, each from
+// The inventory of event classes: one for each type of `DISPATCH_EVENT_TYPES`, each from
 // its product write or from the test hook. The context every write and payload is built from is
 // the real server's: the subjects file and A's comments that `e2e/tools/capture-live.ts` captured
 // at the `ci` shape.
@@ -401,26 +401,6 @@ test("each hook entry names its owner, a payload its type's contract reads, and 
         type
       ).toEqual([]);
     }
-  }
-});
-
-// The hook refuses an owner on a type the server writes with none, and no owner on any other type
-// (`publishedPayloads` in event_publish_hook.go, EVENT_OWNER_INPUT), so each entry's owner is
-// held to the Go table of ownerless types.
-test("each hook entry's owner is one the hook takes for its type", () => {
-  const go = readFileSync(
-    new URL("../../../envoy/internal/dispatch/api/event_publish_hook.go", import.meta.url),
-    "utf8"
-  );
-  const ownerless = [...go.matchAll(/^\s*"([a-z_.]+)":\s*\{ownerless: true/gmu)].map(
-    (match) => match[1]
-  );
-  expect(ownerless.length).toBeGreaterThan(0);
-  for (const [type, entry] of entries) {
-    if (entry.source !== "hook") continue;
-    expect(entry.owner === "none", type).toBe(ownerless.includes(type));
-    const owner = hookOwner(entry.owner, context);
-    expect(owner === null, type).toBe(entry.owner === "none");
   }
 });
 

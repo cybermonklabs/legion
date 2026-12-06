@@ -45,10 +45,6 @@ import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
 import type { EventReading } from "../tab-work/window";
 
-// The bounds of each of the seven groups, each with a passing input, a breaking input and an
-// UNKNOWN input, and the rule a window the test hook makes is judged by: the owner its event
-// names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c).
-
 const onA = (type: string): EventReading => ({
   artifactId: null,
   eventId: "31",
@@ -337,7 +333,6 @@ describe("requests", () => {
     ]);
   });
 
-  // The four rows of the hook-window rule, which the decision names.
   test("hook window: one request to a shown read of the event's own issue, its answer unchanged, is counted and no breach", () => {
     const hook = window({
       reads: [{ answer: "unchanged", key: COMMENTS_A, requests: 1 }],
@@ -989,10 +984,6 @@ describe("sockets", () => {
   });
 });
 
-// A tab whose renderer crashes (spec v6, dispatch://INFRA-7690/comment/796ee984-9e0e-4216-98f8-2c78087dd877):
-// the crash is a breach that names the page, the class or step and Chromium's words; each class
-// window and group the tab could not then measure is UNKNOWN with the crash as its one cause; and
-// every other tab is measured as if no tab had crashed.
 describe("a renderer crash", () => {
   const OOM = "V8 javascript OOM (MarkCompactCollector: young object promotion failed).";
   /** The steps and class windows of a run, in the order the measure enters them. */
@@ -1184,11 +1175,6 @@ describe("a renderer crash", () => {
     expect(silent.filter((item) => "crashOf" in item)).toEqual([]);
   });
 
-  // A tab that went silent with no crash (Verification v10, `c-measure-production-shape`'s second
-  // negative control): it held the events view and received no frame of a window's marker, or
-  // held a /ws/live socket and received no heartbeat on it, in the measure's wait. The measure
-  // loses it as it loses a crashed tab, but the silence breaks no bound and is no UNKNOWN's
-  // `crashOf`, so its UNKNOWNs exit 2 (spec v6).
   const silentInComment: LostTab = {
     cause: "silent",
     missed: "marker",
@@ -1320,11 +1306,6 @@ describe("a renderer crash", () => {
     ]);
   });
 
-  // A tab whose renderer stopped answering with no crash
-  // (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985): a call of the measure
-  // that waits on it passed the load's bound, and it answered no probe of its own. The measure
-  // closes it, so that it holds the context's clock no more, and judges it as a silence: it breaks
-  // no bound and is no UNKNOWN's `crashOf`, so its UNKNOWNs exit 2 (spec v7 R1).
   const hungInComment: LostTab = { cause: "hung", page: "inbox", where: "comment.created" };
 
   test("a tab whose renderer stopped answering breaks no bound, and each class window and group it could not then measure is UNKNOWN, with no cause", () => {
@@ -1480,11 +1461,8 @@ describe("a renderer crash", () => {
   });
 });
 
-// The bound on a call after the load that waits on the measured pages, and the probe that finds
-// the page that stopped answering once the bound passes
-// (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985). A promise that has
-// settled wins its race against a bound of 1 ms however busy the machine is: its answer runs as
-// a microtask, and the bound's timer only after every microtask.
+// A promise that has settled wins its race against a bound of 1 ms however busy the machine is:
+// its answer runs as a microtask, and the bound's timer only after every microtask.
 describe("a call's bound, and the probe of each page once it passes", () => {
   /** A call that never answers, as one a renderer that stopped answering holds. */
   const never = () => new Promise<never>(() => undefined);

@@ -38,10 +38,8 @@ import {
   withoutOwnWrites,
 } from "../tab-work/window";
 
-// The window protocol of the tab-work measure, one row for each line of the plan's state table,
-// and the rules beside it: the clock rule that keeps timer reads out of every window, the live
-// socket's silence bound, and the subscriptions held per socket. The frames are the real server's,
-// as `e2e/tools/capture-live.ts` captured them (`fixtures/tab-work/frames.json`).
+// The frames are the real server's, as `e2e/tools/capture-live.ts` captured them
+// (`fixtures/tab-work/frames.json`).
 
 const ORIGIN = "http://127.0.0.1:4100";
 const fixtures = new URL("./fixtures/tab-work/", import.meta.url);
@@ -805,11 +803,6 @@ describe("the clock rule", () => {
   });
 });
 
-// The timers the quiet step of a `ci` run learned (the probe of 2026-12-04): each tab's roster and
-// credential polls every 14 steps at phases of their own, and two tabs' GitHub reads every 28. A
-// rule that jumped past only the timers due inside the coming span re-armed each group at a point
-// of its own and found no window in 60 jumps; one jump that fires every timer of the coming period
-// at one point opens a window at once.
 test("the timers a ci run learned place a window in a few jumps", () => {
   const learned: [TabWorkPage, string, number, number][] = [
     ["issue", "GET /api/v1/credential-requests?approver=me", 14, 283],

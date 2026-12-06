@@ -2,8 +2,7 @@
  * The `tab-work` line of one page and the summary block of a run.
  *
  * A line is `tab-work <json>`, one per page, printed before any bound is judged, and written into
- * the run directory's `tab-work.jsonl`. Its fields, which the later slices of INFRA-7103 read by
- * hand:
+ * the run directory's `tab-work.jsonl`. Its fields:
  *
  * - `page`, `shape`: the page and the data shape it was measured on.
  * - `drewAt`: the address that drew the page's mark; `entryChunk` and `entryChunkHash`: the module
@@ -12,7 +11,7 @@
  * - `load`: the page's requests from its navigation until it settled, each read by its key with its
  *   requests and their bytes.
  * - `classes`: one entry per event class, in `DISPATCH_EVENT_TYPES`'s order: its `source` (`write`
- *   or `hook`, D6), its `call` (the `e2e/api.ts` helper, or `publishTestEvent` and its owner), its
+ *   or `hook`), its `call` (the `e2e/api.ts` helper, or `publishTestEvent` and its owner), its
  *   `eventId`, each read the page requested in the window with its requests, its bytes and how it
  *   was judged (`owner`, `changed`, `unchanged`, `unchanged-broad`, `new`), the frames it received
  *   and how many carried the class event, the shown reads the event changed by the server's
@@ -160,8 +159,7 @@ export function pageTotalsLine(line: PageTotalsInput): string {
 /** The summary block: for each page, its totals and each of its breaches and UNKNOWNs by name;
  *  then for each judged group, its counts, whether it is checked, what it lists apart, and its
  *  breaches of no page; and last each UNKNOWN of no page, and each of a page that has no line, as
- *  the `empty` shape's per-page UNKNOWNs are. It is the part of a run the pull request body holds
- *  (D2). */
+ *  the `empty` shape's per-page UNKNOWNs are. */
 export function summaryBlock(
   lines: readonly TabWorkLine[],
   verdicts: readonly GroupVerdict[],

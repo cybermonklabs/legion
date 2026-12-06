@@ -1,19 +1,17 @@
 /**
  * The named data shapes every measure of Dispatch's web app runs on, and the one table of shape
- * counts under `e2e/` (dispatch://INFRA-7740/spec R2; `__tests__/shapes.test.ts` holds that no
- * other file keeps one):
+ * counts under `e2e/`:
  *
  * - `production`: each count of the dated census of production, `shapes/census.json`, each entry
  *   of which carries its count, its date and its source.
  * - `production-10x`: ten times each count of `production`, the subject issue's parts included.
- * - `ci`: the counts the browser lane runs, the subject issue at the counts `SHAPES.ci` of
- *   `question-map-load.e2e.ts` held before this module, and one hundredth of each other count,
- *   at least 1. Its Inbox holds one ask besides the subject issue's, which waits on the reader.
+ * - `ci`: the counts the browser lane runs. Its Inbox holds one ask besides the subject issue's,
+ *   which waits on the reader.
  * - `empty`: no row, so a measure that reads nothing prints UNKNOWN rather than passing.
  *
  * The resolved counts of a shape are what `bun run shapes:counts` (`shapes/counts.ts`) writes as
  * JSON and what `dispatch-seed --counts` decodes in Go, by these field names. The
- * subject issue is the issue of the shape of dispatch://INFRA-3862: its comments, those of them
+ * subject issue's counts are its comments, those of them
  * that write a `#` candidate, its asks that no question block opens, the asks the question blocks
  * of its spec open, and its spec's bytes. `project_issues` is the issues of the largest project,
  * `roster_agents` the agents of the roster, `other_open_asks` the open asks besides the subject
