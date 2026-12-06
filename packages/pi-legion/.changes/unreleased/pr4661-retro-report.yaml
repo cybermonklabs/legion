@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The `legion` tool's `handoff_complete` posts the implementer's completion that carries
+    `plan_rating` and `plan_reason` and no `verdict` while the issue waits in `verifying` as the
+    report of the retro beside the merge, with no handoff record and no commit, as it does while
+    the issue stands in `merging`. The retro goes on in `verifying` while the merged issue's close
+    waits. Before, the tool looked up the implementer's handoff and commit for that report.
+time: 2026-12-06T11:34:19Z
+custom:
+    Issue: pr4661

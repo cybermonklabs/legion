@@ -35,7 +35,8 @@ import (
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // Except for an unused post-pause disk, a round over breaking drift replaces
-// whatever the ordinary read found, since no role can keep working in that pod;
+// whatever the ordinary read found, since no role can keep working in that pod,
+// unless the work hold keeps the round open (replaceForRound, roundPodEndsAtLaunch);
 // the architect is told what it took. The unused disk's all-head proof still
 // keeps unpushed or unreadable work. The round uses the reasons it recorded at
 // its open, not drift that arrived later.

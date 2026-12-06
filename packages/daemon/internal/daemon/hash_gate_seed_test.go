@@ -584,8 +584,8 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		t.Parallel()
 		const root = "CAPTURE-100"
 		events := []json.RawMessage{
-			hashGateEvent(t, "artifact-version.json", root, 19),
-			hashGateEvent(t, "artifact-digest.json", root, 20),
+			hashGateEvent(t, "artifact-version.json", root, 19, settler, nil),
+			hashGateEvent(t, "artifact-digest.json", root, 20, settler, nil),
 		}
 		pool, w := catchUpRig(t, &awaitingDispatch{issue: dispatch.Issue{Key: root, LastSeq: 20}, events: events}, 1)
 		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -619,15 +619,19 @@ func withIssue(gate record.DesignGate, issue string) record.DesignGate {
 	return gate
 }
 
-func hashGateEvent(t *testing.T, name, key string, seq int64) json.RawMessage {
+// hashGateEvent is the event of key's Dispatch event log at seq by actor that the hash-gate event
+// fixture name holds (hashGateFixture), its payload changed by change where change is not nil.
+func hashGateEvent(t *testing.T, name, key string, seq int64, actor dispatch.Actor, change func(payload map[string]any)) json.RawMessage {
 	t.Helper()
-	raw := hashGateFixture(t, name)
 	var event struct {
 		Type    string         `json:"type"`
 		Payload map[string]any `json:"payload"`
 	}
-	if err := json.Unmarshal(raw, &event); err != nil {
-		t.Fatalf("decode the hash-gate fixture %s: %v", name, err)
+	if err := json.Unmarshal(hashGateFixture(t, name), &event); err != nil || event.Type == "" || event.Payload == nil {
+		t.Fatalf("the hash-gate fixture %s holds no event's type and payload (%v)", name, err)
 	}
-	return issueEvent(key, seq, event.Type, settler, event.Payload)
+	if change != nil {
+		change(event.Payload)
+	}
+	return issueEvent(key, seq, event.Type, actor, event.Payload)
 }

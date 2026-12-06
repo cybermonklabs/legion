@@ -106,9 +106,17 @@ const (
 	// retroCloseRunning: the issue stands in its retro, delivered to its agent, which keeps its
 	// turn, its step row and its claim.
 	retroCloseRunning
-	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered; the
-	// task goes out with no phase on the step row the move into retro started.
+	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered, or
+	// whose agent the work hold stopped (retroAgentHeld); the task goes out with no phase on the
+	// step row the move into retro started.
 	retroCloseQueued
+	// retroCloseHeld: the retro of no phase of the newest run is open, and the work hold stopped
+	// its agent with no start of it queued (heldRetroPlan); the task goes out again on the retro's
+	// open record, which keeps its step row, its bound and its entry.
+	retroCloseHeld
+	// retroClosePending: the retro's unread task is already on its agent. The close releases
+	// that task with a taskless start instead of handing it a second copy.
+	retroClosePending
 )
 
 // retroClosePlan is what a close does for the retro of the issue's run: kind, the run (its
@@ -128,9 +136,10 @@ type retroClosePlan struct {
 }
 
 // handsTask is whether the close hands the retro's agent the task of the retro plan names: a retro
-// owed, or one whose start was queued and not delivered. A running retro's turn goes on.
+// owed, one whose start was queued and not delivered, or an open one whose agent the work hold
+// stopped. A running retro's turn goes on.
 func (p retroClosePlan) handsTask() bool {
-	return p.kind == retroCloseOwed || p.kind == retroCloseQueued
+	return p.kind == retroCloseOwed || p.kind == retroCloseQueued || p.kind == retroCloseHeld
 }
 
 // retroAtClose is the one answer to whether the close of issue at status owes the retro of its
@@ -146,9 +155,15 @@ func (p retroClosePlan) handsTask() bool {
 // its merge, giveRetroBesideMerge), and not held for its children, whose retro has not started,
 // has that retro, and the close keeps it rather than owing another: running, or queued and not yet
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
-// start queued for news alone brings it none). Its bound counts from the start of the retro's row
+// start queued for news alone brings it none). A retro whose agent the work hold stopped
+// (retroAgentHeld) is read as queued: its turn does not go on, and the hold holds no work of an
+// issue out of the workflow, so the close hands it its task, whose start ends the hold
+// (internal/daemon's startOfAHeldClaim). Its bound counts from the start of the retro's row
 // that runs, which, in a run whose work went back from an earlier retro, is later than the run's
-// first retro start.
+// first retro start. A retro of no phase of the newest run that is still open, the retro beside
+// the merge, owes no other, and the close hands it its task again where the work hold stopped
+// its agent while the issue ran (heldRetroPlan): the opening starts no claim of an issue out of
+// the workflow (treeClaims), so that retro, its turn cut, would wait for its bound.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
 	if status != record.DoneStatus || !recordsSteps(issue) {
 		return retroClosePlan{}, nil
@@ -165,6 +180,16 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	switch {
 	case !newest.RetroHad():
 		plan.kind = retroCloseOwed
+		return plan, nil
+	case newest.Open():
+		run, err := e.store.RoleRun(ctx, tx, newest.Agent, issue, role)
+		if err != nil {
+			return retroClosePlan{}, err
+		}
+		plan, held := heldRetroPlan(*newest, role, run)
+		if !held && unreadRetroNeedsStart(run, *newest, false) {
+			return retroClosePlan{kind: retroClosePending, run: newest.Generation, role: role, agent: newest.Agent}, nil
+		}
 		return plan, nil
 	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
 		return retroClosePlan{}, nil
@@ -188,7 +213,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return retroClosePlan{}, err
 	}
-	if queuedStartActs(run, 0, phase.Retro) {
+	if queuedStartActs(run, 0, phase.Retro) || retroAgentHeld(run) {
 		plan.kind = retroCloseQueued
 		return plan, nil
 	}
@@ -200,12 +225,314 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return plan, nil
 }
 
+// retroAgentHeld is whether the work hold stopped the claim of the retro's agent, run being its
+// queued rows and claim at the issue's generation: the stored claim stands suspended by the hold
+// (supervise.HoldStopped). The close spares that claim for the retro (spareRole), and the hold's
+// opening starts no claim of an issue out of the workflow (treeClaims), so the retro's turn, which
+// the hold cut, would never go on. A stop the hold holds for the agent's turn lives in the
+// machine alone, and the claim's decision makes it no more once the issue has left the workflow
+// (supervise's readHoldForStop), so that turn goes on, and the retro reads as running. A stop
+// that its decision made on a read of the issue still in the workflow, and that was written after
+// the close, gets the retro's start from the daemon's report of that stop (workHoldStopAfterLeave).
+func retroAgentHeld(run record.RoleRun) bool {
+	return run.Claim != nil && supervise.HoldStopped(run.Claim.State, run.Claim.SuspendedBy)
+}
+
+// retroStartQueued is whether a start of the retro of no phase of run, by the agent whose role's
+// run this is, waits in the outbox (record.SuperviseRequest.RetroRun). With taskful, a wake
+// without a task does not count: a look replacing Pending needs a durable task of its own.
+func retroStartQueued(queued record.RoleRun, open record.RunRetro, taskful bool) bool {
+	project, _ := open.Agent.Project()
+	return slices.ContainsFunc(queued.Queued, func(q record.QueuedSupervise) bool {
+		if taskful && q.Request.Task == "" {
+			return false
+		}
+		agent, err := q.Request.ClaimOf(project, open.Issue)
+		return err == nil && agent == open.Agent && q.Request.Op == "start" && q.Request.RetroRun == open.Generation
+	})
+}
+
+// heldRetroPlan decides whether the work hold stopped open's agent and no start of that retro is
+// queued. The close, late-stop recovery and opening read this rule before handing the retro its
+// task again. The plan reuses the open retro's step row, bound and entry; its caller marks
+// besideMerge where the issue is still in the workflow.
+func heldRetroPlan(open record.RunRetro, role claim.Role, run record.RoleRun) (retroClosePlan, bool) {
+	if !retroAgentHeld(run) || retroStartQueued(run, open, false) {
+		return retroClosePlan{}, false
+	}
+	return retroClosePlan{kind: retroCloseHeld, run: open.Generation, role: role, agent: open.Agent}, true
+}
+
+// unreadRetroTask is a retro task already queued on a claim that no send or turn has taken.
+// Its opening needs only a taskless start: a second task would be delivered twice.
+func unreadRetroTask(run record.RoleRun) bool {
+	if run.Claim == nil {
+		return false
+	}
+	p := run.Claim.Pending
+	return p != nil && p.RetroRun != 0 && !p.Prompted && p.ConfirmedAt.IsZero()
+}
+
+// unreadRetroNeedsStart is an unread task of open's run without an already queued start of it.
+// taskful requires that start to carry a task, for a look that will consume the pending copy.
+func unreadRetroNeedsStart(run record.RoleRun, open record.RunRetro, taskful bool) bool {
+	return unreadRetroTask(run) && uint64(run.Claim.Pending.RetroRun) == open.Generation && !retroStartQueued(run, open, taskful)
+}
+
+// openHeldRetro preserves c's task when the hold stopped the recorded agent of the current
+// run's open retro beside the merge (record.RetroTaskHolds). It is read at the opening and
+// after a stop in verifying. The restart reuses the run's step, bound and entry, names its
+// actual agent, and is queued only where none is already queued (heldRetroPlan). It waits at
+// the start fence while the gate holds work, in merging and in verifying. At the opening it
+// restores the retro, not a phase task or a generic no-phase task. An exempt look may consume
+// the claim's hold first; the queued retro restart survives that look and the daemon's restart.
+// An unread retro already pending on a live claim needs no second task. Its taskless start
+// releases the existing delivery once the gate opens, including when a look still has its turn.
+func (e *Engine) openHeldRetro(ctx context.Context, tx pgx.Tx, c treeClaim, version int) (bool, error) {
+	if !record.StandsIn(c.issue, phase.Merging, phase.Verifying) {
+		return false, nil
+	}
+	open := c.retro
+	if !open.HeldBy(c.issue, c.token) {
+		return false, nil
+	}
+	role, run := e.retroAgentRole(c.issue), c.run
+	if c.role != role {
+		var err error
+		run, err = e.store.RoleRun(ctx, tx, open.Agent, c.issue, role)
+		if err != nil {
+			return true, err
+		}
+	}
+	plan, held := heldRetroPlan(*open, role, run)
+	if held {
+		if err := e.handHeldRetroTask(ctx, tx, c.issue, plan); err != nil {
+			return true, err
+		}
+		e.logOnCommit(ctx, "workflow: the work hold preserves the stopped retro's task in a start held until the opening",
+			"issue", c.issue.Key, "role", c.role, "run", open.Generation, "phase", c.issue.Phase, "version", version)
+	}
+	if !held && unreadRetroNeedsStart(run, *open, false) {
+		if err := e.wakeRetroTask(ctx, tx, c.issue, role, open.Agent, open.Generation); err != nil {
+			return true, err
+		}
+	}
+	// A look queued behind the cut retro's turn is exempt. Its start may consume WorkHeld;
+	// the retro's start above is durable before that happens and remains fenced until opening.
+	if record.StandsIn(c.issue, phase.Verifying) && retroAgentHeld(run) {
+		return true, e.reissueLookAfterHoldStop(ctx, tx, c.issue,
+			intake.WorkHoldStopAfterLeave{Issue: c.issue.Key, Claim: c.token, Version: version})
+	}
+	return true, nil
+}
+
+// handHeldRetroTask preserves the retro's actual task, not a wake that depends on Pending.
+func (e *Engine) handHeldRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan) error {
+	plan.besideMerge = true
+	rs, err := e.retroScope(ctx, tx, retroStood(issue, plan.run))
+	if err != nil {
+		return err
+	}
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	return e.handRetroTask(ctx, tx, issue, plan, rs, pr)
+}
+
+// wakeRetroTask releases an unread retro task the claim already holds. StartedBy sends that
+// pending copy; this start carries no task, so it queues no duplicate after that turn.
+func (e *Engine) wakeRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, agent claim.Token, run uint64) error {
+	named, err := retroClaimNamed(issue.Key, role, agent)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+		Role: role, Claim: named, Generation: issue.Generation, RetroRun: run})
+}
+
+// retroClaimNamed omits the claim only when agent is this role's own token on issue.
+func retroClaimNamed(issue string, role claim.Role, agent claim.Token) (claim.Token, error) {
+	project, _ := agent.Project()
+	return record.SuperviseClaimNamed(project, issue, role, agent)
+}
+
+// workHoldStopAfterLeave is the canonical recovery rule for a claim stopped by the work hold
+// outside running phase work (record.RunsAgain), including a stop written after a workflow
+// move or the gate's opening read the claim. It also preserves an unread retro before an
+// exempt look replaces it. Issues that run again and work the record does not hold are left
+// alone. The retro keeps its run's bound, step and entry.
+//
+//   - In verifying, the current run's open retro is held work of its recorded agent. Preserve
+//     its restart before an exempt look can consume WorkHeld (openHeldRetro). That start stays
+//     fenced until the gate opens, even if the look has cleared WorkHeld. The opening and boot
+//     use the same recovery, before holdEndingLook can skip the claim.
+//   - An unread retro on an unheld claim needs a taskful restart before a later look replaces
+//     Pending (handHeldRetroTask). A taskless wake alone would lose the task at that replacement.
+//   - The checking role's current open look is exempt. A stopped claim of that look is given
+//     its look's task again with the same id (reissueLookAfterHoldStop), whether the cut turn
+//     served the look or the look was queued behind a retro. Its start ends the claim's hold
+//     with that task alone (supervise.Machine.EndHold).
+//   - Every other stopped claim in verifying gets the opening's no-phase task once the tree's
+//     hold ends (openStoppedClaimsIn). A next change rewrites the recovery at its new generation
+//     (StartNextChange); the tree's hold and last opening remain of the tree run.
+//   - Outside the workflow the open retro's start ends its agent's hold, with the retro's task
+//     alone: the start the close queued, or the start queued here for a stop the close read
+//     before its write (heldRetroPlan, handRetroTask). A merged child's checking role is left
+//     to its look's start. Every other claim is the leave's own to stop or retire: a child's
+//     issue_close, a park's suspend or a root's linger suspend (beginLinger). A root's close
+//     spares only retro agents, so its linger also takes over its checking role's stop.
+func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact intake.WorkHoldStopAfterLeave) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || record.RunsAgain(*issue) {
+		return intake.Result{}, err
+	}
+	if record.InWorkflow(*issue) {
+		open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if open.HeldBy(*issue, fact.Claim) {
+			role := e.retroAgentRole(*issue)
+			run, err := e.store.RoleRun(ctx, tx, open.Agent, *issue, role)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			// The look will retire this unsent copy. A taskless wake cannot recover it, so
+			// preserve a taskful start before supervise replaces Pending, even if the
+			// opening raced this report and already queued a wake.
+			if !retroAgentHeld(run) && unreadRetroNeedsStart(run, *open, true) {
+				plan := retroClosePlan{kind: retroCloseHeld, run: open.Generation, role: role, agent: open.Agent}
+				if err := e.handHeldRetroTask(ctx, tx, *issue, plan); err != nil {
+					return intake.Result{}, err
+				}
+				return intake.Result{}, e.openStoppedClaimsIn(ctx, tx, issue.Tree, fact.Version, issue.Key)
+			}
+			if retro, err := e.openHeldRetro(ctx, tx, treeClaim{issue: *issue, role: role, token: open.Agent, run: run, retro: open}, fact.Version); err != nil {
+				return intake.Result{}, err
+			} else if retro {
+				return intake.Result{}, e.openStoppedClaimsIn(ctx, tx, issue.Tree, fact.Version, issue.Key)
+			}
+		}
+		if err := e.reissueLookAfterHoldStop(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStoppedClaimsIn(ctx, tx, issue.Tree, fact.Version, issue.Key)
+	}
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || !open.HeldBy(*issue, fact.Claim) {
+		return intake.Result{}, err
+	}
+	role := e.retroAgentRole(*issue)
+	run, err := e.store.RoleRun(ctx, tx, open.Agent, *issue, role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	plan, held := heldRetroPlan(*open, role, run)
+	if !held {
+		return intake.Result{}, nil
+	}
+	rs, err := e.retroScope(ctx, tx, retroStood(*issue, open.Generation))
+	if err != nil {
+		return intake.Result{}, err
+	}
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.handRetroTask(ctx, tx, *issue, plan, rs, pr); err != nil {
+		return intake.Result{}, err
+	}
+	e.logOnCommit(ctx, "workflow: the work hold's stop of the retro's agent was written after the close; the retro's start ends that hold",
+		"issue", issue.Key, "run", open.Generation, "agent", open.Agent, "version", fact.Version)
+	return intake.Result{}, nil
+}
+
+// reissueLookAfterHoldStop restores the current look of a stopped checking claim in verifying.
+// The stop may have cut that look during the move into verifying, or held its unread task behind
+// a retro's turn. The look remains exempt from the gate. The retro's restart is preserved first
+// (openHeldRetro), so this look can consume WorkHeld without losing that retro. Its start is
+// queued again where:
+//
+//   - the current look holds and fact.Claim is its claim (holdEndingLook);
+//   - the stored claim stands stopped by the hold (supervise.HoldStopped);
+//   - and no start of that look that holds waits in the outbox (record.Store.QueuedLookStarts): such
+//     a start ends the hold of the claim itself (internal/daemon's startOfAHeldClaim). A queued
+//     start of a look that ended, of a check a later merge replaced or with another look id does
+//     not hold, and finishes at the outbox's look fence (checkLookHolds) without ending the hold.
+//
+// The start is the look's own (lookStart): its number, its check instance, its look id and the
+// task checkTask writes now, marked as the start of a look that is open already
+// (record.SuperviseRequest.LookReissue), as the boot queues one (RepairOpenChecks): it opens no
+// look, the look keeps its wake and its bound, and a hold of the operator's or the controller's
+// makes it wait rather than end the look. It ends the hold of the claim with the look's task
+// alone, in place of the task the claim kept, whatever look that task named
+// (startOfAHeldClaim, supervise.Machine.EndHold). Each answer is one log line, which names the
+// look by its number and never its id or its task.
+func (e *Engine) reissueLookAfterHoldStop(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.WorkHoldStopAfterLeave) error {
+	var why string
+	check, token, err := e.holdEndingLook(ctx, tx, issue, &why)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		e.logOnCommit(ctx, "workflow: the work hold's stop was written as its issue entered verifying, and no look of the issue's production check is open to start again; the claim is started as the hold's opening starts it",
+			"issue", issue.Key, "claim", fact.Claim, "version", fact.Version, "why", why)
+		return nil
+	}
+	if token != fact.Claim {
+		return nil
+	}
+	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return err
+	}
+	stored := held[token]
+	if stored == nil || !supervise.HoldStopped(stored.State, stored.SuspendedBy) {
+		return nil
+	}
+	queued, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(queued, func(start record.SuperviseRequest) bool {
+		return record.LookHolds(&issue, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID)
+	}) {
+		e.logOnCommit(ctx, "workflow: the work hold's stop of the checking role was written as its issue entered verifying; the look's queued start ends that stop",
+			"issue", issue.Key, "look", check.Looks, "role", check.Role, "version", fact.Version)
+		return nil
+	}
+	checks, err := e.lookChecks(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	start := lookStart(issue, *check, checks)
+	start.LookReissue = true
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		return err
+	}
+	kept := "no task"
+	if stored.Pending != nil {
+		if kept = record.WhyLookDoesNotHold(&issue, check, stored.Pending.CheckLook, stored.Pending.LookID); kept == "" {
+			kept = "the look's own task"
+		}
+	}
+	e.logOnCommit(ctx, "workflow: the work hold's stop of the checking role was written as its issue entered verifying; the look's start is queued again, and it ends that stop",
+		"issue", issue.Key, "look", check.Looks, "role", check.Role, "version", fact.Version, "kept", kept)
+	return nil
+}
+
 // openRetroAfterClose opens the retro plan names on issue's run, in the close's transaction and
 // after the close wrote the issue out of the workflow (openRetroOn). The walk of the run is read
-// for a retro handed its task alone, whose step row and task stand on it.
+// for a retro handed its task alone, whose step row and task stand on it. A retro already open
+// whose agent the work hold stopped (retroCloseHeld) opens nothing again: its task alone is handed
+// again, on the record that opened it.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest) error {
 	if plan.kind == retroCloseNone {
 		return nil
+	}
+	if plan.kind == retroClosePending {
+		return e.wakeRetroTask(ctx, tx, issue, plan.role, plan.agent, plan.run)
 	}
 	var rs TaskScope
 	if plan.handsTask() {
@@ -213,6 +540,11 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		if rs, err = e.retroScope(ctx, tx, retroStood(issue, plan.run)); err != nil {
 			return err
 		}
+	}
+	if plan.kind == retroCloseHeld {
+		e.logOnCommit(ctx, "workflow: the close hands the open retro its task again, since the work hold stopped its agent while the issue ran",
+			"issue", issue.Key, "run", plan.run, "agent", plan.agent)
+		return e.handRetroTask(ctx, tx, issue, plan, rs, pr)
 	}
 	return e.openRetroOn(ctx, tx, issue, plan, rs, pr)
 }
@@ -270,14 +602,17 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // handRetroTask hands the agent of the retro plan names its task, on rs, the scope of the retro's
-// run (openRetroOn): the task of the retro after the close (retroAfterCloseTask), of the retro
-// beside the merge (retroBesideMergeTask), or of a pull request already merged into another
-// issue's branch (retroStackedMergeTask), each naming pr, the pull request row its caller hands
-// in, nil for none. Beside the merge it is the pull request of the task that merges, as the move
-// into merging read it (startMove; StartHeldRetro reads it on that task's scope,
-// scopePullRequestRow). After a close, a child's leave hands the row of the pull request of its
-// task that merges (record.Store.MergePullRequestRow), and a root's leave and the close of a root
-// a park lingered hand the row on the issue's own branch (taskPullRequest,
+// run (openRetroOn, and each start again of an agent the work hold stopped, heldRetroPlan): the
+// task of the retro after the close (retroAfterCloseTask), of the retro beside the merge
+// (retroBesideMergeTask), of a pull request already merged into another issue's branch
+// (retroStackedMergeTask), or, for a start again of the retro beside the merge while the issue
+// waits in verifying, of the merge already taken (retroVerifyingTask), each naming pr, the pull
+// request row its caller hands in, nil for none. Beside the merge it is the pull request of the
+// task that merges, as the move into merging read it (startMove; StartHeldRetro reads it on that
+// task's scope, scopePullRequestRow, and the work hold's opening as the merge's,
+// record.Store.MergePullRequestRow). After a close, a child's leave hands the row of the pull
+// request of its task that merges (record.Store.MergePullRequestRow), and a root's leave and the
+// close of a root a park lingered hand the row on the issue's own branch (taskPullRequest,
 // record.Store.PullRequestRow). The task is composed on rs's walk with its task standing at the
 // retro (retroWalk): neither the close nor the move into merging moves the task to its retro, so a
 // walk with plan rows still holds the place it stood at then, its merge's on the
@@ -317,6 +652,10 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	switch {
 	case !plan.besideMerge:
 		text = retroAfterCloseTask(stood, at, pr, topic)
+	// The move into merging hands the task with the issue in merging; only a start again of the
+	// retro (openHeldRetro) finds it waiting in verifying, where the merge has been taken.
+	case record.StandsIn(issue, phase.Verifying):
+		text = retroVerifyingTask(stood, at, pr, topic)
 	case mergeClosesAtMove(pr, phase.Merging):
 		text = retroMergedTask(stood, at, pr, topic)
 	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
@@ -325,7 +664,12 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	default:
 		text = retroBesideMergeTask(stood, at, pr, topic)
 	}
-	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation, RetroRun: plan.run, Task: text}
+	named, err := retroClaimNamed(issue.Key, plan.role, plan.agent)
+	if err != nil {
+		return err
+	}
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: named,
+		Generation: issue.Generation, RetroRun: plan.run, Task: text}
 	if plan.besideMerge && rs.walk.Stored {
 		start.PlanTask = rs.pullRequestTask()
 		if rs.walk.Branch != claim.IssueBranch(issue.Key) {
@@ -463,6 +807,8 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
 		"The retro moves the issue nowhere and holds neither the merge nor the close.")
 }
 
+const retroVerifyingTail = "and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close."
+
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
 // pull request already merged, into no other issue's branch, before the move into merging
 // (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
@@ -470,7 +816,16 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
 // the retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	return retroTask(stood, at, pr, topic, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
-		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+		retroVerifyingTail)
+}
+
+// retroVerifyingTask is the task of the retro beside the merge of stood's issue (retroTask) handed
+// again while the issue waits in verifying (openHeldRetro): its pull request merged and the merge
+// moved it there, so the issue is not closed and waits in verifying until the terms of its close
+// are met (record.CloseWait), and the retro moves the issue nowhere and holds no close.
+func retroVerifyingTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+	return retroTask(stood, at, pr, topic, " This issue is not closed: its pull request merged, "+
+		retroVerifyingTail)
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)

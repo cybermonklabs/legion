@@ -1,0 +1,32 @@
+-- 20261128170938_claim_round_hold_opened.up.sql — the mark a pod update round reads of a claim
+-- that a start ending the tree's work hold started again, when the hold kept a pod with breaking
+-- drift.
+--
+-- claims.update_hold_opened_at is supervise.Claim.UpdateHoldOpenedAt: when a start that ended the
+-- work hold for the claim started it again while it was a member of an open pod round that it had
+-- not left, null while no such start has. Such a start is the hold's opening (supervise's
+-- Machine.EndHold) or the operator's own resume or retry of the claim the hold stopped
+-- (supervise's stampHoldEnd). The claim goes on with the work the hold stopped, so the round owes
+-- it an ask again while the mark is later than claims.update_asked_again_at (internal/daemon's
+-- openedSinceAsk), and the round keeps its pod for that ask. It is in the store so that the mark
+-- lasts until the round asks the claim again, whatever turns of the claim end and whether or not
+-- the daemon restarts meanwhile: the opening's task goes when a turn of the claim ends, an
+-- operator's start gives no such task, and the daemon's record of the round's keep is in memory
+-- only. Without it the round replaced the pod with the claim's unpushed work on its disk.
+-- The round's end clears it, with every other column the round writes.
+--
+-- It back-fills nothing: no release before this one wrote the mark, so every row reads null,
+-- which is a claim no such start started in its round.
+--
+-- There is no down file: migrations here are forward-only. The release before this one names each
+-- column of claims it reads and writes (the claim store's claimSelect and upsertClaim), so it
+-- boots with the column standing, reads none of it, and leaves it as it is on every write; the
+-- database needs nothing taken off for a rollback. What a rollback costs is the mark's meaning
+-- while it runs: that release asks no claim of a round again after a start that ended the hold,
+-- and keeps no pod for it, as it always did. It also leaves a mark standing where it ends the
+-- round the mark is of, or opens the next round over the row. This release reads the mark back
+-- only where it is no older than the opening the row holds (the claim store's scanClaim,
+-- sinceOpening), so after the roll forward such a mark reads as none: a round that ended holds no
+-- opening, and the next round's opening is later than every mark of the round before it. No
+-- statement is owed on the way back, so this header carries none.
+alter table claims add column update_hold_opened_at timestamptz;

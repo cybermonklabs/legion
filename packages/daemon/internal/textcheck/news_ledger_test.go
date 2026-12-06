@@ -45,6 +45,10 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestARetriedAgentCarriesItsNews"}},
 	{file: "internal/daemon/design_news_send.go", fn: "readTreeMembers"}: {calls: 1, tests: []string{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},
+	{file: "internal/daemon/outbox.go", fn: "outbox.settleHeldOpening"}: {calls: 1, tests: []string{
+		"TestWorkHoldOpeningStartsRetryTellsTheOpeningOnceToAHolderOfANewPhase",
+		"TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTaskWithTheNews",
+		"TestWorkHoldPhaseStartWithNoOpeningStartQueuedGivesTheOpeningsSentences"}},
 	{file: "internal/record/design_news_store.go", fn: "TreeNewsFacts"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
 	{file: "internal/record/news_holders.go", fn: "NewsClaims.HolderOf"}: {calls: 1, tests: []string{
@@ -64,6 +68,14 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestHashGateFollowsDispatchApprovalVerdict"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.baselineTold"}: {calls: 1, tests: []string{
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"}},
+	{file: "internal/workflow/work_hold.go", fn: "Engine.readHeldOpening"}: {calls: 1, tests: []string{
+		"TestWorkHoldOpeningOwesTheOpeningToAHolderOwedNewsThatIsNotLive",
+		"TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTaskWithTheNews"}},
+	{file: "internal/workflow/work_hold.go", fn: "Engine.heldOpeningMessage"}: {calls: 1, tests: []string{
+		"TestWorkHoldOpeningOwesTheOpeningToAHolderOwedNewsThatIsNotLive",
+		"TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTaskWithTheNews"}},
+	{file: "internal/workflow/work_hold.go", fn: "Engine.openHeldClaims"}: {calls: 1, tests: []string{
+		"TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTask"}},
 }
 
 // The reader and writer list of the news record is complete. The daemon's non-test packages are

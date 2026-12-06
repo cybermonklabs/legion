@@ -89,7 +89,7 @@ func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *
 	if err := rig.runner.execute(ctx, teardown); err != nil {
 		t.Fatal(err)
 	}
-	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
+	starts := startRequestsOf(t, rig.pool, rig.issue.Key, "start")
 	want := workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease)
 	if len(starts) != 1 || starts[0].Task != want {
 		t.Fatalf("wake starts after the release's record = %+v, want one start saying the release took its pod: %q", starts, want)

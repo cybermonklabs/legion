@@ -199,6 +199,11 @@ func RetroTaskHolds(issue Issue, run uint64) bool {
 	return !InWorkflow(issue) || StandsIn(issue, phase.Merging, phase.Verifying) && issue.Generation == run
 }
 
+// HeldBy says whether this open retro is agent's work on issue, at the run the issue takes.
+func (r *RunRetro) HeldBy(issue Issue, agent claim.Token) bool {
+	return r != nil && r.Open() && r.Agent == agent && RetroTaskHolds(issue, r.Generation)
+}
+
 // RetroName is what each text an agent or an operator reads calls the retro of no phase of run
 // run of issue, the record as the caller read it: while issue is still at that run's generation,
 // the retro beside the merge while it is in the workflow, and the retro after the close once it has

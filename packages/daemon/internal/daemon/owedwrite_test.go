@@ -140,6 +140,10 @@ func (s *switchStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds
 	return s.now().ReleaseHolds(ctx, c, holds)
 }
 
+func (s *switchStore) WorkHoldStands(ctx context.Context, tree string, work supervise.HoldWork) (supervise.WorkHoldReading, error) {
+	return s.now().WorkHoldStands(ctx, tree, work)
+}
+
 func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	return s.now().ReadClaim(ctx, token)
 }

@@ -1076,6 +1076,18 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 		}
 		wantWait("a request", h.handle(RequestDeliver{Claim: h.token, Task: "review the plan"}))
 		wantWait("the entry given", h.m.EntryGiven(h.ctx, 3))
+		// The work hold's end and an update round's two marks of that hold are locked sections of
+		// their own (EndHold, PodUpdateHoldTold, PodUpdateAskedAgain), so each waits as EntryGiven
+		// does, and the hold's message is not queued.
+		_, ended := h.m.EndHold(h.ctx, nil)
+		wantWait("the work hold's end", ended)
+		_, told := h.m.PodUpdateHoldTold(h.ctx, testRound, func(context.Context) error {
+			t.Error("the work hold's message to the round's answer was queued while the read is owed")
+			return nil
+		})
+		wantWait("the work hold's message to the round's answer", told)
+		_, asked := h.m.PodUpdateAskedAgain(h.ctx, testRound, h.clock.Now())
+		wantWait("the round's ask again", asked)
 		if read := h.m.ReadProcess(h.ctx); read != ProcessUnanswered {
 			t.Fatalf("the read of the process while the read of the claim is owed answered %s, want %s: nothing is asked", read, ProcessUnanswered)
 		}

@@ -1236,17 +1236,18 @@ test("a retro report on a done issue with an open check posts the rating and no 
 });
 
 // The retro beside the merge is a task of no phase the implementer does while its issue stands in
-// merging, beside the merger, and goes on once the merge closes the issue. Its report is the
-// implementer's completion with the rating of the plan and its reason and no verdict, as the
-// report of the retro after a close is: the retro writes no handoff and pushes nothing, so the
-// tool looks nothing up and posts no commit, in merging and on the done issue alike, and the
-// daemon says from the claim's own assignment whether it serves that retro. The pane would report
-// the commit the workspace stands on for the implementer in merging (RETRO_REPORT), so a commit in
-// the post would be the pane's. The merger works merging, so its completion there with a rating
-// is no retro's report: it follows the step completion path.
-test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue", async () => {
+// merging, beside the merger, and goes on while the merged issue waits in verifying for its close,
+// and once the merge closes the issue. Its report is the implementer's completion with the rating
+// of the plan and its reason and no verdict, as the report of the retro after a close is: the retro
+// writes no handoff and pushes nothing, so the tool looks nothing up and posts no commit, in
+// merging, in verifying and on the done issue alike, and the daemon says from the claim's own
+// assignment whether it serves that retro. The pane would report the commit the workspace stands
+// on for the implementer (RETRO_REPORT), so a commit in the post would be the pane's. The merger
+// works merging, so its completion there with a rating is no retro's report: it follows the step
+// completion path, and so does the tester's in verifying, which is no retro's agent.
+test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging, in verifying and on a done issue", async () => {
   const reason = "The plan named the tests the change needed.";
-  for (const at of ["merging", "done"]) {
+  for (const at of ["merging", "verifying", "done"]) {
     const { ops, lookups, posted } = runtime(
       implementer,
       stateAtPhase(at),
@@ -1283,6 +1284,18 @@ test("the report of a retro beside the merge posts the rating with no commit and
   });
   expect(merger.lookups).toEqual(["merging merger"]);
   expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
+
+  const tester = runtime({ ...implementer, role: "tester" }, stateAtPhase("verifying"), undefined, {
+    commit: "e".repeat(40),
+  });
+  await executePhaseOp(tester.ops, {
+    op: "handoff_complete",
+    summary: "Tested.",
+    plan_rating: 4,
+    plan_reason: reason,
+  });
+  expect(tester.lookups).toEqual(["verifying tester"]);
+  expect(tester.posted.at(-1)).toMatchObject({ commit: "e".repeat(40), planRating: 4 });
 });
 
 // The retro beside the merge goes on while its issue is held from merging, here by an escalation:

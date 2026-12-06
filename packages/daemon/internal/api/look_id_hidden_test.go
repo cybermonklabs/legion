@@ -395,6 +395,24 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
+		"POST /legion/v1/claims/approval": {
+			search: func(t *testing.T) {
+				// The tester's claim holds the look's task; no approval stands for a phase worker,
+				// so the answer is `approval: null`, and the refusal of a wrong secret.
+				rec := readOnlySent.h.request(http.MethodPost, "/legion/v1/claims/approval", ClaimApprovalRequest{
+					ClaimToken: readOnlySent.token, SessionID: readOnlySent.session, Secret: readOnlySent.secret,
+				}, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("claims/approval = %d, want 200: %s", rec.Code, rec.Body)
+				}
+				assertBodyHidesLookID(t, "after send 200", rec)
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/approval", ClaimApprovalRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret",
+					}, nil)
+				})
+			},
+		},
 		"POST /legion/v1/handoff/complete": {
 			search: func(t *testing.T) {
 				f := newLookIDFixture(t, true)

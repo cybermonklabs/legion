@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -116,6 +117,38 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		if got := RetroTaskHolds(tc.issue, 2); got != tc.holds {
 			t.Errorf("%s: RetroTaskHolds = %t, want %t", tc.name, got, tc.holds)
 		}
+	}
+}
+
+func TestAnOpenRetroIsHeldByOnlyItsRecordedAgentWhereItsTaskHolds(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	issue := Issue{Key: "LEGION-208", Phase: phase.Verifying, Status: "testing", Generation: 2}
+	open := RunRetro{Issue: issue.Key, Generation: issue.Generation, OpenedAt: &at, Agent: "legion-legion-legion-208-planner"}
+	ended := open
+	ended.EndedAt = &at
+	old := open
+	old.Generation--
+	for _, tc := range []struct {
+		name  string
+		retro *RunRetro
+		issue Issue
+		agent claim.Token
+		want  bool
+	}{
+		{"nil", nil, issue, open.Agent, false},
+		{"the recorded agent in verifying", &open, issue, open.Agent, true},
+		{"another agent", &open, issue, "legion-legion-legion-208-implementer", false},
+		{"ended", &ended, issue, open.Agent, false},
+		{"earlier run", &old, issue, open.Agent, false},
+		{"returned to steps", &open, Issue{Phase: phase.Implementing, Status: "in_progress", Generation: 2}, open.Agent, false},
+		{"after close", &open, Issue{Phase: phase.Done, Status: DoneStatus, Generation: 2}, open.Agent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.retro.HeldBy(tc.issue, tc.agent); got != tc.want {
+				t.Fatalf("HeldBy = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 

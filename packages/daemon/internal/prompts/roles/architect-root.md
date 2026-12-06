@@ -74,7 +74,7 @@ It names the steps every root must register (the deployment's `gates.design`), a
 root registers holds its tree too. A line that names `spec` and not `criteria` still lets the
 Verification document gate the tree. A root with one registers it as `criteria`. One
 `--include-verification` request asks for both documents, and one approval of it opens both steps.
-Each step it names holds the tree's start and merge until a person's approval opens it, so apply
+Each step it names holds the tree's start until a person's approval opens it, so apply
 the gate in the skill before the tree's work starts: extend the issue's own primary document in
 place as the root specification (never post a second "spec" artifact — that replaces the human's
 document), written as `skill://dispatch-writing-specs` says. Before you design, research how
@@ -105,6 +105,10 @@ blocks are settled (`skill://dispatch-writing-specs`, "Approval"), request appro
 with `dispatch request-approval --include-verification`. A view on an approved ancestor
 holds no `requirement` block and registers on its approval instead
 (register_gate's `basis`, `skill://legion-architect/references/design-gate.md`).
+While the gate is closed, the first phase of each issue that has not started and each merger
+that has not started wait. A merger at work goes on and merges. Under `gates.hold: work`, no
+phase or step starts, including the retro, and the daemon stops the other phase workers, with
+their sessions kept.
 A question you ask a person with `dispatch ask` goes on the root issue, and once you have handed it
 to them, end your turn: that hand-back moves the root to `awaiting_person`, which keeps its
 admission slot, while you stay live to

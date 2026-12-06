@@ -521,8 +521,12 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // steps, which the configuration loader holds to these same checks, so none of its step causes
 // apply. Its reasons are bounded as reasons bounds each kind. The role each write of an issue
 // records of its task's step (pods.StepRoleSQL) reads a run's one task, so a release that takes
-// more than one changes that read too; the read of an issue's running steps (pods.RunningColumn)
-// reads each of its tasks.
+// more than one changes that read too. The work hold's opening reads a run's one task in the same
+// way (workflow.OpeningStartStands, supervise.OpeningKeeps, and internal/daemon's openingGoesFirst,
+// waitForOpeningInFlight, continuesTheOpening and openingStartFindsNoHold), and so do the two
+// places where a start gives way to the claim's opening start (internal/daemon's startOfAHeldClaim
+// and workflow's openHeldClaims), so a release that takes more than one changes those reads too.
+// The read of an issue's running steps (pods.RunningColumn) reads each of its tasks.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {

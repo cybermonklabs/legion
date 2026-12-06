@@ -3,8 +3,8 @@ body: |-
     The daemon no longer holds a claim an earlier daemon failed under OpenAI's `cyber_policy`
     refusal. Store migration 20261205174728_release_cyber_policy_holds clears `claims.held_for`,
     so each such claim reads as failed under `provider_error`, with its session and its failure
-    sentence, and every start retries it on that session, as for any provider error that cannot
-    clear: a role's next phase start, a re-admission, a production check's look, the architect's
+    sentence. Every start that passes its other fences retries it on that session, as for any
+    provider error that cannot clear: a role's next phase start, a re-admission, a production check's look, the architect's
     retry of the held phase, the operator's `legion claims retry` and the controller keeper. The
     refused model's cooldown in the session decides when the session goes back to that model.
     Before, only a start someone decided launched such an agent, always in a new session, and the
@@ -13,6 +13,7 @@ body: |-
     rollback needs no SQL; before this release boots again after one, with every daemon of the
     database stopped, run `update outbox set payload = payload - 'decided' where kind =
     'supervise' and payload ? 'decided';`.
+    This migration leaves all work-hold suspensions unchanged.
 time: 2026-12-02T21:59:23Z
 custom:
     Issue: LINUX-2309

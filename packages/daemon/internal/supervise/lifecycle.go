@@ -107,6 +107,9 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // queued, suspended, failed or retired — so the forget writes no record of a process that still
 // runs.
 //
+// The stamp of a start that ends the work hold is made at that same point, before admitted
+// (stampHoldEnd).
+//
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a
 // request, which the pod's start gate puts first among the starts waiting in the claim's pod
@@ -193,6 +196,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
 	}
+	m.stampHoldEnd()
 	if admitted != nil {
 		admitted()
 	}
