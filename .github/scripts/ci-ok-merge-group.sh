@@ -47,11 +47,12 @@
 #         `changes-outputs-<run>.none` where a read ahead found none;
 #       - `poll/`, the poll's kept answer of each route, and `poll-sets.json`, what it counts next;
 #       - the replacement runs': `replacements.json`, each kept run by id, with its work, attempt,
-#         whether a record named it and the full read that first showed it completed;
+#         whether a record named it, and the full read on which the wait's own read first showed it
+#         completed;
 #         `replacement-<id>.json`, its attempt 1 and that attempt's jobs; `records-seen.json`, the
 #         script's records read so far; `nori`, the jobs whose replacement was dispatched with no
-#         run id; `calls.ndjson`, each call of the script with its full read, its times and its
-#         records; `reads.ndjson`, each full read's start and end.
+#         run id; `calls.ndjson`, each call of the script with its full-read number and start,
+#         its call start and its records, the one source of the replacement's clock below.
 #
 #     Its bound. Its first read is of actions/runs/$GITHUB_RUN_ID, each attempt cut at 30 s, under
 #     no job or step limit and with GH_READ_NO_BUDGET_WAIT=1: no bound exists yet to wait within,
@@ -119,14 +120,22 @@
 #     attempt 1's `changes` has ended `success`, and kept as missing where they are not so, which
 #     fails the verdict only where `replaced` names that run.
 #
-#     At its end it logs one line for each replacement run it knows, from its dispatch to its
-#     work's answer. Its end for the 30-second bound is its completion where its dispatch returned
-#     its id; else no record tells which read first showed the script the run completed, so the
-#     line gives the range from the first full read that ended after its completion on which a
-#     record named it or its work was decided, to the read that decided its work. One ::warning::
-#     for each full read, poll or run read names each read the verdict decides from (a page, the
-#     run, the artifact, a poll, a call of ci-ok-replace.sh) that took more than 5 s or ran more
-#     than once (a retry, or a wait for a spent budget), and each jobs page past the fourth.
+#     The replacement's clock. Only ci-ok-replace.sh decides that a work is replaced, so for the
+#     30-second bound a replacement run ends at the first full read on which a call answers
+#     `replaced` for its work, whether its dispatch returned its id or a later call named it. No
+#     earlier read starts that bound, the wait's own or one the script makes, though GitHub can
+#     show the run completed to either more than one 30-second read before. At its end the wait
+#     logs one line for each replacement run it knows: the first full read and call that answered
+#     `replaced` for its work, from calls.ndjson, as its end for the 30-second bound; or, when a
+#     call answered `no-replacement`, the read on which its work ended without a replacement.
+#     Beside it, starting no bound, the line gives whether its dispatch returned its id (no call
+#     answered `replacing pending` for its work at or after that run's creation, through the read
+#     that first named it), the full read and call that first named it, the wait's own read that first
+#     showed it completed, the completion GitHub gives it and its work's jobs' end in this run.
+#
+#     One ::warning:: for each full read, poll or run read names each read the verdict decides from
+#     (a page, the run, the artifact, a poll, a call of ci-ok-replace.sh) that took more than 5 s or
+#     ran more than once (a retry, or a wait for a spent budget), and each jobs page past the fourth.
 #
 #     It ends, writing `needs` but on an ask for the upload:
 #       1. on an `upload` record: `wait` writes upload_dir=<dir> to $GITHUB_OUTPUT and exits 0, so
@@ -500,8 +509,8 @@ replace_states() {
       + [$replacing[] | select(.detail == "pending") | .job]
     | unique[]' "$3" > "$tmp/nori"
   mv "$tmp/nori" "$state/nori"
-  jq -c --argjson read "$read_n" --argjson read_start "$read_start_ms" --argjson at "$start" --argjson end "$(gh_read_now_ms)" \
-    '{read: $read, read_start: $read_start, at: $at, end: $end, records: .}' "$3" >> "$state/calls.ndjson"
+  jq -c --argjson read "$read_n" --argjson read_start "$read_start_ms" --argjson at "$start" \
+    '{read: $read, read_start: $read_start, at: $at, records: .}' "$3" >> "$state/calls.ndjson"
 }
 
 call_says() { jq -e 'any(.[]; .state | IN($ARGS.positional[]))' "$tmp/records.json" --args "$@" > /dev/null; }
@@ -557,15 +566,9 @@ read_calls() {
       *) break ;;
     esac
   done
-  read_done
 }
 
 call_again() { replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json"; call_end; }
-
-read_done() {
-  jq -n -c --argjson read "$read_n" --argjson start "$read_start_ms" --argjson end "$(gh_read_now_ms)" \
-    '{read: $read, start: $start, end: $end}' >> "$state/reads.ndjson"
-}
 
 # calls_more <extra> <calls>: whether the header's calls on one full read make one more: prints
 # `again: <why>`, `extra: <why>` (the one call for a work dispatched with no run id), `bound: <why>`
@@ -656,9 +659,9 @@ replacements_read() {
     jq -c --arg id "$id" --slurpfile a "$state/replacement-$id.json" --arg re "$title_re" \
       --argjson read "$read_n" --argjson read_start "$read_start_ms" '
       ([$a[0].display_title // "" | capture($re)] | first // {}) as $t
-      | .[$id] += {done: ($a[0].status == "completed"), work: (.[$id].work // $t.work), read: $read,
+      | .[$id] += {done: ($a[0].status == "completed"), work: (.[$id].work // $t.work),
                    attempt: (.[$id].attempt // ($t.attempt | if . == null then null else tonumber end))}
-      | if .[$id].done and .[$id].shown == null then .[$id].shown = {read: $read, start: $read_start} else . end' \
+      | if .[$id].done and .[$id].shown == null then .[$id].shown = {read: $read, read_start: $read_start} else . end' \
       "$state/replacements.json" > "$tmp/kept.json"
     mv "$tmp/kept.json" "$state/replacements.json"
   done
@@ -991,51 +994,42 @@ replacements_log() {
     echo '{}' > "$kept"
   fi
   kept_runs "$tmp/runs.json"
-  jq -s . "$state/reads.ndjson" > "$tmp/reads.json" 2> /dev/null || echo '[]' > "$tmp/reads.json"
-  if ! jq -n -r --slurpfile calls "$state/calls.ndjson" --slurpfile reads "$tmp/reads.json" --slurpfile runs "$tmp/runs.json" \
-    --slurpfile kept "$kept" \
-    --slurpfile j "$state/jobs.json" --argjson top "$top" --argjson t0 "$t0_ms" --argjson now "$(gh_read_now_ms)" \
-    --argjson cur "${read_n:-0}" --argjson cur_start "${read_start_ms:-0}" '
+  if ! jq -n -r --slurpfile calls "$state/calls.ndjson" --slurpfile runs "$tmp/runs.json" --slurpfile kept "$kept" \
+    --slurpfile j "$state/jobs.json" --argjson top "$top" --argjson t0 "$t0_ms" '
     def secs($ms): ($ms | floor) as $a | "\($a / 1000 | floor).\(($a % 1000) + 1000 | tostring | .[1:])";
     def off($ms): ($ms - $t0) as $d | if $d < 0 then "t0-\(secs(- $d)) s" else "t0+\(secs($d)) s" end;
     def ms: fromdate * 1000;
+    def read_of($c): "full read \($c.read) (\(off($c.read_start)))";
     ($kept[0] // {}) as $k
     | ($runs[0] | map({key: (.id | tostring), value: .}) | from_entries) as $r
     | [$calls[] | .records |= map(. + {top: $top[.job]})] as $cs
-    | ($reads[0] + (if any($reads[0][]; .read == $cur) then [] else [{read: $cur, start: $cur_start, end: $now}] end)) as $rd
     | ([$k | keys[]] + [$cs[].records[].run // empty] | unique) as $ids
     | $ids[] as $id
     | ($k[$id] // {}) as $kr
     | ($r[$id] // {}) as $run
-    | [$cs[] | select(any(.records[]; .run == $id))] as $namedc
-    | ($namedc[0] // null) as $named
+    | (first($cs[] | select(any(.records[]; .run == $id))) // null) as $named
     | ([$kr.work // empty] + [$cs[].records[] | select(.run == $id) | .top // empty] | unique) as $works
     | def of_work: .top as $t | $works | index([$t]) != null;
-      (first($cs[] | select(any(.records[]; (.state == "replaced" or .state == "no-replacement") and of_work))) // null) as $decided
+      def decides: (.state == "replaced" or .state == "no-replacement") and of_work;
+      (first($cs[] | select(any(.records[]; decides))) // null) as $decided
+    | (if $decided == null then null else first($decided.records[] | select(decides)) end) as $answer
     | (if $run.created_at then ($run.created_at | ms) else null end) as $created
     | any($cs[]; ($created == null or .at >= $created) and ($named == null or .read <= $named.read)
           and any(.records[]; .state == "replacing" and .detail == "pending" and of_work)) as $pending
-    | (if $run.status == "completed" and $run.updated_at then ($run.updated_at | ms) else null end) as $completed
-    | (if $named != null and ($pending | not) then "its dispatch returned its id"
-       elif $pending then "its dispatch returned no run id" else "its dispatch is not known" end) as $dispatch
-    | ([$namedc[].read] + [$decided.read // empty]) as $marked
-    | (if $completed == null then null
-       else [$rd[] | select(.end > $completed)] as $after
-         | first($after[] | select(.read as $x | $marked | index([$x]))) // (if $named == null then first($after[]) else null end) // null
-       end) as $lower
-    | (if $decided == null then null else first($decided.records[] | select((.state == "replaced" or .state == "no-replacement") and of_work)) end) as $answer
     | [$j[0][] | select(.name as $n | $top[$n] as $t | $t != null and ($works | index([$t])))] as $orig
-    | "replacement run \($id) (work \($kr.work // "not known"), attempt \($kr.attempt // "not known")): \($dispatch); "
-      + (if $completed then "completed at \($run.updated_at) (\(off($completed)))" else "not seen completed" end)
-      + (if $kr.shown then "; first shown completed by full read \($kr.shown.read) (\(off($kr.shown.start)))" else "" end)
-      + "; " + (if $named then "first named by a line on full read \($named.read) (\(off($named.read_start))), by the call at \(off($named.at))"
-                else "no line named it" end)
-      + "; " + (if $answer then "its work'\''s answer became \(if $answer.state == "replaced" then "replaced \($answer.detail) by run \($answer.run)" else "no-replacement, \($answer.detail)" end) on full read \($decided.read) (\(off($decided.read_start))), by the call at \(off($decided.at))"
-                else "its work'\''s answer was not decided" end)
-      + "; " + (if $completed == null then "its end for the 30-second bound is not known"
-                elif $named != null and ($pending | not) then "its end for the 30-second bound is its completion, \(off($completed))"
-                elif $lower == null then "its end for the 30-second bound is on no full read yet"
-                else "its end for the 30-second bound lies from full read \($lower.read) (\(off($lower.start))) to \(if $decided then "full read \($decided.read) (\(off($decided.read_start)))" else "a full read not made" end)" end)
+    | "replacement run \($id) (work \($kr.work // "not known"), attempt \($kr.attempt // "not known")): "
+      + (if $answer == null then "ci-ok-replace.sh has not answered that its work is replaced, so its end for the 30-second bound has not come"
+         elif $answer.state == "replaced" then "its end for the 30-second bound is \(read_of($decided)), the first on which ci-ok-replace.sh answered that its work is replaced (replaced \($answer.detail) by run \($answer.run), the call at \(off($decided.at)))"
+         else "its work ended on \(read_of($decided)), whose call at \(off($decided.at)) answered no-replacement, \($answer.detail)" end)
+      + "; beside it, starting no bound: "
+      + (if $named != null and ($pending | not) then "its dispatch returned its id"
+         elif $pending then "its dispatch returned no run id" else "its dispatch is not known" end)
+      + "; " + (if $named then "first named by ci-ok-replace.sh on \(read_of($named)), by the call at \(off($named.at))"
+                else "no line of ci-ok-replace.sh named it" end)
+      + "; " + (if $kr.shown then "first shown completed by the wait'\''s own read on \(read_of($kr.shown))"
+                else "not shown completed by the wait'\''s own reads" end)
+      + "; " + (if $run.status == "completed" and $run.updated_at then "GitHub gives its completion as \($run.updated_at) (\(off($run.updated_at | ms)))"
+                else "GitHub has not shown it completed" end)
       + "; " + (if ($orig | length) > 0 and all($orig[]; .status == "completed") then "the jobs of its work in this run ended by \(off([$orig[].completed_at | ms] | max))"
                 else "a job of its work in this run has not ended" end)' > "$tmp/replacements-log" 2> "$tmp/err"; then
     echo "::warning::the wait could not log its replacement runs: $(head -n 1 "$tmp/err")"

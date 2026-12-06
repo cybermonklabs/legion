@@ -29,7 +29,8 @@ GATE = harness("ci_ok_merge_group_test", "Test the merge-group verdict's wait (a
                                       "check runs is the verdict step's one read, which rows R47 and R47b bound"),
     (f"{SCRIPTS}/ci-ok-hold.sh", "`.github/scripts/ci-ok-merge-group.sh#cmd_hold` runs it in the hold step: rows R16b, R28, "
                                  "R28c, R44 and R49 run it on the run's creation the wait kept, against a stand-in git, and "
-                                 "the queue's table where the wait kept none, against the stand-in GitHub too"),
+                                 "the queue's table where the wait kept none, against the stand-in GitHub too; "
+                                 "R49b hands the real hold an invalid saved creation, tomorrow, which it rejects before any read"),
     (f"{SCRIPTS}/ci-ok-reconcile.sh", "`.github/scripts/ci-ok-merge-group.sh#cmd_reconcile` runs it in the reconcile step, "
                                       "and an NC row runs a mutant of a copy of it"),
     (f"{SCRIPTS}/ci_router_outputs.py",
