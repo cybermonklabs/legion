@@ -16,6 +16,7 @@ internal/dispatch/cipher internal/cipher/oauthwire dispatch-cipher-published-onl
 internal/dispatch/cipher internal/cipher/wire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cireconcile internal/dispatch/delivery dispatch-module-order-checks INFRA-7508
+internal/dispatch/decisionread internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/delivery internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/delivery internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery internal/dispatch/specresults dispatch-module-order-deploys INFRA-7505
@@ -66,6 +67,7 @@ internal/dispatch/routes internal/dispatch/embed dispatch-module-order-platform 
 internal/dispatch/routes internal/dispatch/githubapi dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/githubapp dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/identity dispatch-module-order-platform INFRA-7489
+internal/dispatch/routes internal/dispatch/mergewindow dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/refs dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/sessionanswers dispatch-module-order-platform INFRA-7489
 internal/dispatch/sessionanswers internal/dispatch/model dispatch-module-order-agents INFRA-7509

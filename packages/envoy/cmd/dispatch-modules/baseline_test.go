@@ -159,12 +159,13 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 			otherRule = testSupportRule
 		}
 		for message, want := range map[string]bool{
-			depguardMessage(row.importPath, row.line.Rule):                                           true,
-			depguardMessage(row.importPath, row.line.Rule) + ": a desc":                              true,
-			depguardMessage("github.com/sjawhar/envoy/internal/dispatch/mergewindow", row.line.Rule): false,
-			depguardMessage(row.importPath, otherRule):                                               false,
-			depguardMessage(row.importPath+"code", row.line.Rule):                                    false,
-			depguardMessage(row.importPath+"/below", row.line.Rule):                                  false,
+			depguardMessage(row.importPath, row.line.Rule):              true,
+			depguardMessage(row.importPath, row.line.Rule) + ": a desc": true,
+			// A path no package holds, so no line of the real baseline names it.
+			depguardMessage("github.com/sjawhar/envoy/internal/dispatch/nolinenamesthis", row.line.Rule): false,
+			depguardMessage(row.importPath, otherRule):                                                   false,
+			depguardMessage(row.importPath+"code", row.line.Rule):                                        false,
+			depguardMessage(row.importPath+"/below", row.line.Rule):                                      false,
 		} {
 			if got := text.MatchString(message); got != want {
 				t.Errorf("%s: text %s matches %q: %v, want %v", row.line, row.exclusion.Text, message, got, want)
