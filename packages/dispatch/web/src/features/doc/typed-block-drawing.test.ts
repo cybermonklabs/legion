@@ -1,13 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { DOMOutputSpec } from "@legion/proof-editor/display";
+import { DOMSerializer, type ProseMirrorNode, Schema } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import {
-  type DOMOutputSpec,
-  DOMSerializer,
-  type NodeSpec,
-  type Node as ProseMirrorNode,
-  Schema,
-} from "prosemirror-model";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -85,6 +80,9 @@ function sampleAttributeValue(name: string, schema: BlockAttributeSchema): unkno
   if (name === "title") return "Read this";
   return `sample-${name}`;
 }
+
+/** ProseMirror's node spec, read off a node's type: no proof-editor entry names it. */
+type NodeSpec = ProseMirrorNode["type"]["spec"];
 
 /** A minimal ProseMirror schema holding every typed block declared in `blocks.json`, with each
  *  block's `blockId` and every attribute its schema declares. */

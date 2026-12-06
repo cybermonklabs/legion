@@ -1,8 +1,8 @@
 import { beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/testing";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
