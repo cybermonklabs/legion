@@ -21,6 +21,8 @@ A new skill joins one list in `scripts/pi-plugin-prepack.sh` and that plugin's v
 - No history: no dates, incidents, issue keys or pull request numbers.
   No emphasis words used as force: a rule that needs force is a check.
 
+- A fact lives in one skill, and the others link to it.
+
 - Keep each skill file path that code, a prompt or another skill names, or change the namer in the same change.
 
 ## Links and names

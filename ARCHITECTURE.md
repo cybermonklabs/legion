@@ -70,7 +70,6 @@ Each package below belongs to one of them or is shared by several, and its line 
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
   `scripts/pi-plugin-prepack.sh` puts each skill in exactly one Oh My Pi plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`; a Legion pane installs both plugins, and any other session has only the skills of `@sjawhar/pi-envoy`.
   A skill links into another as `skill://<name>/<path>`, never by a relative path: each plugin's skills install on their own, so a relative link out of one dangles.
-  A fact lives in one skill, and the others link to it.
   An agent that a Legion prompt names ships in `packages/pi-legion/agents/` or in `packages/pi-legion/profiles/rebuilt/agents/`, unless Oh My Pi bundles it.
   A skill it names ships in `skills/`, in Oh My Pi or in a community package that `packages/pi-shared/src/role-skills.json` names and pi-legion bundles.
   `skills/AGENTS.md` says how to write a skill and the forms in which a prompt names a skill or a task agent.
@@ -95,6 +94,14 @@ Each package below belongs to one of them or is shared by several, and its line 
 
 `.dispatch/architecture/` holds one note for each component, which Dispatch imports as the project's architecture model.
 `packages/envoy/cmd/architecture-check` judges the notes as Dispatch's importer does.
-Each package's `ARCHITECTURE.md` links the notes of its components; `.dispatch/architecture/legion.md` is the root of the model.
+Each package's `ARCHITECTURE.md` links the notes of its components.
+The root notes are:
 
-A change to what a component holds or depends on updates its note in the same pull request.
+- `.dispatch/architecture/legion.md`: the root of the model.
+
+- `.dispatch/architecture/skills.md`: the skill catalogs and their distribution.
+
+- `.dispatch/architecture/release-engineering.md`: the cross-package CI and release automation.
+
+When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md` and `.dispatch/architecture/<id>.md` note.
+Make both updates in the same pull request.

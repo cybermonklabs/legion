@@ -1,13 +1,18 @@
 # Legion daemon architecture
 
 `packages/daemon` is the Go module `github.com/sjawhar/legion/daemon`: the Legion daemon and the `legion` CLI (`cmd/legion`), the role prompts the binary embeds (`internal/prompts`), and the worker image (`docker/worker.Dockerfile`).
-`docs/deployment.md` and `docs/kubernetes.md` at the repository root say how it runs; this package has no `AGENTS.md`.
+`docs/deployment.md` and `docs/kubernetes.md` at the repository root say how it runs.
+`docs/site/src/content/docs/legion/concepts.md` describes admission, the design gate, task steps, merge and production checks.
+This package has no `AGENTS.md`.
 
 ## Principles
 
 - The daemon is Legion's deterministic half: admission, the workflow, the issue record, process supervision and credentials.
 
 - Every fact enters through one transactional path: `internal/intake` turns durable Envoy notifications and the API's observations into facts, and `internal/workflow` applies the phase transition table inside intake's transaction.
+  JetStream delivery is at-least-once, and events can arrive out of order across topics.
+  Intake applies each consumed event exactly once: `ApplyFact` commits its `processed_events` mark with the workflow changes (`internal/intake/facts.go`).
+  Intake acknowledges the message after that commit (`internal/intake/consume.go`).
 
 - The rules that decide what an event does to the durable record are pure functions (`internal/classify`).
 
@@ -95,6 +100,12 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The planner's elements guide later steps but are not tasks Legion carries out (`internal/plan/plan.go`, `Element`).
   The plan validator refuses a tester, reviewer or owner-acceptance step with no implementer before it, because those steps read the pull request the implementer opens (`internal/plan/validate.go`).
 
+- `plan.Places` distinguishes top-level tasks, parts and planner elements (`internal/plan/place.go`).
+  A part is a `plan_task` whose `parent` names a task with `owner`.
+  That `owner` names the sub-owner's role, which writes the task's parts.
+  A part can define its own `steps`, unlike an `Element`, which Legion does not execute.
+  `register_plan` currently refuses `owner` and parts through `plan.Supported`, so the daemon starts no sub-owner (`internal/api/plan.go`, `internal/plan/validate.go`).
+
 - The daemon learns check conclusions from CI settlements delivered through Envoy.
   Its own GitHub head read counts checks still running (`internal/daemon/merge_state_query.go`, `graphQLPull.headChecks`).
   A settlement relays GitHub's conclusions to the workers and moves no issue; the worker holding the phase decides whether to wait, rerun or fix (`internal/workflow/review.go`).
@@ -112,6 +123,13 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - A role's claim keeps its session across process restarts and after the issue leaves the workflow; `supervise.forgetSession` is the operation that drops it for a new session.
   Plans can name more than one agent of a role: `internal/claim/agentname.go` names later agents `<role>-2` and onward.
   `holdsRole` in `internal/daemon/notice_routing.go` decides whether the claim holds its role, and `workflow.leave` in `internal/workflow/linger.go` decides how claims stop when their issue leaves.
+
+- Notice routing follows `record.OwningArchitect` (`internal/record/owning_architect.go`).
+  Ordinary notices go to the nearest architect at or above the issue whose claim holds its role, else the tree root.
+  A child architect that fails `holdsRole` leaves those notices to the architect above it.
+  Child status and close notices start at the parent (`record.NoticeStartsAtParent`).
+  Catch-ups and owner-step notices stay with the issue's own architect (`noticeArchitect`).
+  Notices waiting for that architect across relaunch or idle release stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
 
 - Every issue's roles share one workspace except the reviewer, whose `LEGION_WORKSPACE` names its own clone at the head under review; no other role writes it (`internal/workspace`, `internal/launcher`).
   That review clone's `origin` is the issue's shared clone, and `github` is the repository on GitHub.

@@ -18,11 +18,12 @@ Under `legacy`, which an absent variable also selects, a session gets the whole 
 It gets the agents of the plugin's root `agents/`.
 The manifest names its skill directory under `legion.skills`, not `omp.skills`, so Oh My Pi gives no session a skill of the plugin by itself.
 The `resources_discover` hook gives each session the skills of its profile, as one directory of links (`src/role-skills.ts`, `sessionSkills`).
-Under `rebuilt`, a role's session gets only its row of `role-skills.json`: Legion's own skills and the skills of `superpowers` and `compound-engineering`.
-The plugin pins and bundles those two packages (`dependencies`, `bundledDependencies`), and runs no extension or start text of either.
+Under `rebuilt`, this plugin supplies the role's row of `role-skills.json` through `src/role-skills.ts`, `sessionSkills`.
+Skills from the repository, deployment and Envoy plugin remain visible beside that row.
+The plugin pins and bundles `superpowers` and `compound-engineering` (`dependencies`, `bundledDependencies`), and runs no extension or start text of either.
 A role the deployment defines gets the implementer's Legion skills alone.
 A rebuilt launch adds `profiles/rebuilt` as an agent-only extension root before the plugin, so its agents replace those of the same name.
-`applyAgentProfile` adds the legacy-only agents, `plan-gap-analyst`, to `task.disabledAgents`, and keeps each name the operator disabled.
+`applyAgentProfile` adds `LEGACY_ONLY_AGENTS` from `packages/pi-shared/src/role-profile.ts` to `task.disabledAgents`, and keeps each name the operator disabled.
 For a controller of either profile, the plugin sets `watchedWorkflowsRoleOwned` on the shared interface (`pi-shared`'s `role-claim-bridge.ts`).
 Under `rebuilt` it also sets `controllerProcess`, which turns on pi-envoy's inbound filter for the controller.
 Under `rebuilt`, the controller session reads back each daemon notice with its controller grant (`src/controller-notice-reader.ts`, `readControllerNotice`).

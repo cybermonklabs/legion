@@ -40,3 +40,5 @@ outside a Legion pane or the operator's controller its entry does nothing.
 ## Component notes
 
 - `.dispatch/architecture/pi-legion.md` at the repository root: the Oh My Pi Legion plugin.
+
+- `.dispatch/architecture/skills.md` at the repository root: the skill catalogs and their distribution.

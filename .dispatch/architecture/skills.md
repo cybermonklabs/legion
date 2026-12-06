@@ -3,7 +3,10 @@ title: Skills
 parent: legion
 paths: [skills]
 ---
-The Markdown instructions that guide the architect, the phase workers, the controller, and every agent using Dispatch and Envoy.
+Reusable Markdown instructions under `skills/` for Legion roles and sessions that use Dispatch and Envoy.
+The daemon's embedded role workflow lives in `packages/daemon/internal/prompts/`.
+Repository-specific procedures live in `.legion/roles/` and the guides those files name.
+The root and package `ARCHITECTURE.md` files hold design guidance and link these component notes.
 
 The architect and the planner give each plan task that they write an estimate, as the block's `size`.
 The estimate is the task's expected working time, in minutes or hours.

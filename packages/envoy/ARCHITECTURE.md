@@ -11,6 +11,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - Deliver to a session only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
   The session reads its inbox and followed topics through that consumer, regardless of the sender.
+  JetStream delivery is at-least-once, and events can arrive out of order across topics.
+  The daemon applies each consumed event exactly once through its transactional `processed_events` record (`packages/daemon/internal/intake/facts.go`, `ApplyFact`).
 
 - A role claim belongs to a session, not its process.
   The listener forwards a role message only to the role's current holder, never to role-topic subscribers, and drops an echo whose source session is that holder (`cmd/listener/api.go`, `cmd/listener/confirmed.go`).
@@ -25,6 +27,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `cmd/cipherd` and `internal/cipher`: the secrets broker, with its clients `cmd/cipher` and `cmd/cipher-helper`;
   `cmd/cipherd/README.md`, `cmd/cipher/README.md` and `docs/site/src/content/docs/broker/` at the repository root describe them.
   `cmd/cipher` builds `agent-secrets`, which requests a broker grant and execs one command with the secrets in that command's environment, never in the calling shell's environment.
+  For a secret behind the broker's airlock, the command gets a placeholder instead of the real credential.
+  The default placeholder prefix is `agent-secrets-placeholder-` (`internal/cipher/placeholder`).
+  `cmd/cipher/airlock.go` sets the command's `HTTPS_PROXY` and proxy trust.
+  `internal/cipher/proxy` inserts the real credential only into requests its rules allow.
 
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
@@ -46,6 +52,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `cmd/dispatch` builds `envoy-dispatch`: the Dispatch API, document rooms, sign-in and the GitHub read proxy.
   It also serves the web app's build, `packages/dispatch/web/dist`, whose own architecture is `packages/dispatch/ARCHITECTURE.md`.
+
+- Dispatch produces the `merge-window` check through `internal/dispatch/mergewindow`, not through the Legion daemon.
+  `cmd/dispatch` starts `delivery.WindowReconcile.Run` and `mergewindow.Run` for configured `DISPATCH_MERGE_WINDOW_REPOS` with the GitHub App's private key.
+  `.dispatch/architecture/dispatch-server.md` and `.dispatch/architecture/dispatch-delivery.md` describe the reconcile, evaluator and conflict worker.
 
 - `cmd/dispatch` is the server's composition root: it reads its boot configuration from the environment and assembles the server.
 

@@ -5,13 +5,17 @@ depends_on: [envoy-client, contracts]
 paths: [packages/claude-envoy]
 ---
 The Claude Code plugin that delivers Envoy and Dispatch traffic into Claude Code sessions and carries the session's own conversation to Dispatch's live view. Its `dist/` bundles the envoy-client `dispatch` command, so a change there, such as `dispatch search` printing each ask hit's answer state, reaches Claude Code only with `dist/` rebuilt. It takes the session's messages from the listener's relay of the session's own durable consumer, asked for at every registration and acknowledged once the plugin has put the message into the session's conversation: the row the plugin's mod added in a terminal session, or the user message Claude Code re-emitted in a Legion pane (`packages/envoy/docs/architecture.md`, "Session consumers"); every Envoy message reaches it on that relay subject, and the one other subscription it holds, the live view's control subject (`agentstream.<session_id>.control`), carries a viewer's replay request and watch pings rather than Envoy traffic; a registration the listener can give no consumer is refused by name, which leaves the session with Envoy inbound unavailable until a later heartbeat gets one. It reaches the session through a Claude Code mod of its own (`hooks/mod.ts`) over a Unix socket, which is also where the live view's frames and a person's model and thinking picks go, and it advertises the delivery modes that link can carry. It dials NATS with the client's shared connection options (a ping every 10 s, so a frozen path is left within 30 s), and registers as `plugin` `@sjawhar/claude-envoy` with the install's commit (the version directory Claude Code's plugin cache holds it under) as `plugin_version`, or `source` outside the plugin cache. Its session hooks add context at every session start, resume, compaction and subagent start: the session's open asks, the `dispatch-first` skill, and what people wrote to the session in the last 72 hours, read from Dispatch's `GET /api/v1/agents/{session_id}/answers` through `@legion/envoy-client/session-answers` within 800 ms of the hook's start, a subagent reading its parent's.
-A role that the daemon launched under `rebuilt` gets no `dispatch-first` skill from these hooks (`hooks/session-hook.ts`, `daemonLaunchedRole`, `rebuiltRoles`).
+A role that the daemon launched under `rebuilt` gets no injected `dispatch-first` text from `hooks/session-hook.ts`.
+The hook uses `withholdsDispatchFirst` in `packages/pi-shared/src/daemon-launched.ts`, as pi-envoy does.
+An operator-started controller keeps the injected text because it has no daemon boot token.
 A test runs the Claude Code release `.claude-code-pin` pins against a stand-in model and Dispatch.
 
 Its build also writes `legion/`, the plugins that a Legion role's Claude Code pane loads beside this one (`buildLegionPlugins` in `scripts/build.ts`).
 The legacy plugin at `legion/` holds the legacy Legion skills, the task agents of `packages/pi-legion/agents/` and the phase hooks.
 For each row of `role-skills.json`, three plugins at `legion/roles/<role>/` hold the skills of that row: `legion`, `superpowers` and `compound-engineering`.
-The `legion` one also holds the rebuilt task agents, with `packages/pi-legion/profiles/rebuilt/agents/` over the legacy ones, and the phase hooks.
+The `legion` plugin also holds the rebuilt task agents and the phase hooks.
+`profileAgents` in `scripts/build.ts` overlays `packages/pi-legion/profiles/rebuilt/agents/` on the legacy agents.
+It excludes each name in `LEGACY_ONLY_AGENTS` from `packages/pi-shared/src/role-profile.ts`.
 The two community plugins are copies of the releases that this package pins in `devDependencies`, with no hook, command or agent of either package.
 The build drops the `disable-model-invocation` line of `ce-dogfood`, so a role can load that skill (`MODEL_INVOKED`).
 
