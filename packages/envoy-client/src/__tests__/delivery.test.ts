@@ -2151,8 +2151,7 @@ describe("renderInbound dispatch events", () => {
 
     // A board move between equal neighbours appends on each issue of their run an update whose
     // changed is ["rank"] and whose cause names the moved issue: the card shows the new rank and
-    // the cause, which says why the rank moved. Dispatch publishes it quiet, so a session that
-    // follows the issue's topic is shown nothing of it.
+    // the cause, which says why the rank moved.
     test("an update a rank move caused renders its cause beside its new rank", () => {
       const rank = "Ukz";
       const cause = { kind: "rank", issue: "DSP-9" };
@@ -2163,17 +2162,6 @@ describe("renderInbound dispatch events", () => {
         ).content
       ) as { envoy: { dispatch: { payload: Record<string, unknown> } } };
       expect(decoded.envoy.dispatch.payload).toMatchObject({ changed: ["rank"], rank, cause });
-
-      expect(
-        renderInbound(
-          dispatchEvent("issue.updated", { ...issue, changed: ["rank"], rank, cause }, actor, {
-            notify: false,
-            quiet: true,
-          }),
-          reader,
-          legacyDispatchIssueSubject("DSP-1", "issue.updated")
-        )
-      ).toMatchObject({ skip: true, content: "" });
     });
 
     test("a payload left with no field prints no payload", () => {

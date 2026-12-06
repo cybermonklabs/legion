@@ -303,9 +303,17 @@ func gapKey(row pgx.Row, fallback string) (string, error) {
 	return key, err
 }
 
-func neighbour(ctx context.Context, q Queryer, c Collection, self, id string) (string, error) {
+// refuseSelf refuses a neighbour id that names no row other than self.
+func refuseSelf(self, id string) error {
 	if id == "" || id == self {
-		return "", &NeighbourError{ID: id, Err: ErrNeighbourIsSelf}
+		return &NeighbourError{ID: id, Err: ErrNeighbourIsSelf}
+	}
+	return nil
+}
+
+func neighbour(ctx context.Context, q Queryer, c Collection, self, id string) (string, error) {
+	if err := refuseSelf(self, id); err != nil {
+		return "", err
 	}
 	var key string
 	var inCollection, outside bool
@@ -447,18 +455,12 @@ func boardNeighbours(ctx context.Context, q Queryer, self string, place Place) (
 	if place.After == nil && place.Before == nil {
 		return "", "", nil
 	}
-	refuseSelf := func(id *string) error {
-		if id != nil && (*id == "" || *id == self) {
-			return &NeighbourError{ID: *id, Err: ErrNeighbourIsSelf}
-		}
-		return nil
-	}
-	if err := refuseSelf(place.After); err != nil {
-		return "", "", err
-	}
 	var afterID, beforeID string
 	if place.After != nil {
 		afterID = *place.After
+		if err := refuseSelf(self, afterID); err != nil {
+			return "", "", err
+		}
 	}
 	if place.Before != nil {
 		beforeID = *place.Before
@@ -471,11 +473,13 @@ func boardNeighbours(ctx context.Context, q Queryer, self string, place Place) (
 	if place.After != nil && !afterFound {
 		return "", "", &NeighbourError{ID: afterID, Err: ErrNoNeighbour}
 	}
-	if err := refuseSelf(place.Before); err != nil {
-		return "", "", err
-	}
-	if place.Before != nil && !beforeFound {
-		return "", "", &NeighbourError{ID: beforeID, Err: ErrNoNeighbour}
+	if place.Before != nil {
+		if err := refuseSelf(self, beforeID); err != nil {
+			return "", "", err
+		}
+		if !beforeFound {
+			return "", "", &NeighbourError{ID: beforeID, Err: ErrNoNeighbour}
+		}
 	}
 	if place.After != nil && place.Before != nil && !ordered {
 		return "", "", ErrNotOrdered
@@ -594,8 +598,10 @@ func AllocateMove(ctx context.Context, q Queryer, held Held, self string, place 
 	if c.value != planned.value || !slices.Equal(c.Run, planned.Run) {
 		return Move{}, ErrPlacementChanged
 	}
-	if err := held.covers(c.Run); err != nil {
-		return Move{}, err
+	for _, issue := range c.Run {
+		if err := held.holds(issue.Project, issue.Key); err != nil {
+			return Move{}, err
+		}
 	}
 	var lower, upper string
 	switch c.gap {
@@ -627,12 +633,10 @@ func AllocateMove(ctx context.Context, q Queryer, held Held, self string, place 
 	return Move{Rank: rank.Between(lower, upper)}, nil
 }
 
-// covers refuses a run issue of a project whose rank lock held does not hold.
-func (held Held) covers(run []RunIssue) error {
-	for _, issue := range run {
-		if !slices.Contains(held.projects, issue.Project) {
-			return fmt.Errorf("rank allocation holds no rank lock of project %s, whose issue %s the move would rewrite", issue.Project, issue.Key)
-		}
+// holds refuses the run issue key of project when held does not hold project's rank lock.
+func (held Held) holds(project, key string) error {
+	if !slices.Contains(held.projects, project) {
+		return fmt.Errorf("rank allocation holds no rank lock of project %s, whose issue %s the move would rewrite", project, key)
 	}
 	return nil
 }
@@ -649,8 +653,8 @@ func WriteRun(ctx context.Context, tx pgx.Tx, held Held, run []Rewrite) error {
 	keys, ranks := make([]string, len(run)), make([]string, len(run))
 	for i, rewrite := range run {
 		keys[i], ranks[i] = rewrite.Key, rewrite.Rank
-		if !slices.Contains(held.projects, rewrite.Project) {
-			return fmt.Errorf("rank allocation holds no rank lock of project %s, whose issue %s the move would rewrite", rewrite.Project, rewrite.Key)
+		if err := held.holds(rewrite.Project, rewrite.Key); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, boardRunWrite, keys, ranks); err != nil {

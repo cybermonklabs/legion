@@ -562,26 +562,42 @@ const (
 // issueListOrder is the listing's order, over the issue aliased `i`: the lifecycle status, the
 // rank, the creation time, then the key. The paged text orders the filtered keys by it and the
 // statement orders its answer by it again, since a join keeps no order of its own.
-var issueListOrder = issueStatusCase + `, i.rank asc, i.created_at asc, i.key asc`
+var issueListOrder = issueStatusCase + ", " + issueRankOrder
 
 const (
 	issueRankOrder     = `i.rank asc, i.created_at asc, i.key asc`
 	issueRankOrderDesc = `i.rank desc, i.created_at desc, i.key desc`
 )
 
+// rankScope is the project scope of a rank listing, which picks its text: no project predicate or
+// argument for every project, a scalar equality for one project, including on v2, so a generic
+// plan can seek issues_project_rank_order, and v2's array filter for several projects.
+type rankScope int
+
+const (
+	rankScopeAll rankScope = iota
+	rankScopeOneProject
+	rankScopeProjects
+)
+
+// noProjectPredicate is the project predicate of a rank listing of every project.
+const noProjectPredicate = "true"
+
 // Ordered texts are built once, as the default texts are, for each source a listing of the
-// present reads (listingSource) and, on /api/v1, for a read at a cut. A project-free rank read
-// has no project predicate or argument; one project binds a scalar equality, including on v2, so
-// a generic plan can seek issues_project_rank_order. Several projects retain v2's array filter.
+// present reads (listingSource) and, on /api/v1, for a read at a cut, in each rankScope.
 var (
 	rankIssueLists = [2]issueOrderedListingTexts{
-		newIssueOrderedListingTexts(false, "true", issueRankOrder, true),
-		newIssueOrderedListingTexts(false, "i.project_key = $1", issueRankOrder, true),
+		rankScopeAll:        newIssueOrderedListingTexts(false, noProjectPredicate, issueRankOrder, true),
+		rankScopeOneProject: newIssueOrderedListingTexts(false, "i.project_key = $1", issueRankOrder, true),
 	}
 	rankIssueListsV2 = func() [2][3]issueOrderedListingTexts {
 		var texts [2][3]issueOrderedListingTexts
 		for direction, order := range []string{issueRankOrder, issueRankOrderDesc} {
-			for scope, project := range []string{"true", "i.project_key = $1", "i.project_key = any($1::text[])"} {
+			for scope, project := range [3]string{
+				rankScopeAll:        noProjectPredicate,
+				rankScopeOneProject: "i.project_key = $1",
+				rankScopeProjects:   "i.project_key = any($1::text[])",
+			} {
 				texts[direction][scope] = newIssueOrderedListingTexts(true, project, order, true)
 			}
 		}
@@ -607,7 +623,7 @@ func newIssueOrderedListingTexts(v2 bool, project, order string, indexed bool) i
 	// Removing the project argument leaves $2 as the first placeholder in the shared filters
 	// and joins. Renumber the finished text once so PostgreSQL has no untyped, unused $1.
 	var withoutProject *strings.Replacer
-	if project == "true" {
+	if project == noProjectPredicate {
 		pairs := make([]string, 0, 2*(parameters+2))
 		for parameter := parameters + 3; parameter > 1; parameter-- {
 			pairs = append(pairs, fmt.Sprintf("$%d", parameter), fmt.Sprintf("$%d", parameter-1))
@@ -1462,9 +1478,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	var listQuery string
 	switch {
 	case order == "rank":
-		scope := 1
+		scope := rankScopeOneProject
 		if project == "" {
-			scope = 0
+			scope = rankScopeAll
 			arguments = arguments[1:]
 		}
 		listQuery = rankIssueLists[scope].query(pinned, inSQL, source)

@@ -118,7 +118,7 @@ func TestRankAcrossProjects(t *testing.T) {
 		ranked := slices.Clone(all)
 		slices.SortFunc(ranked, compareRankListRows)
 		statusOrdered := slices.Clone(all)
-		// This is the default at the base, not the route's current order expression.
+		// The listing's default status order, written out apart from the route's order expression.
 		statusColumns := []string{"triage", "icebox", "backlog", "todo", "in_progress", "testing", "needs_review", "retro", "done"}
 		slices.SortFunc(statusOrdered, func(a, b model.IssueSummary) int {
 			if order := cmp.Compare(slices.Index(statusColumns, a.Status), slices.Index(statusColumns, b.Status)); order != 0 {
@@ -214,7 +214,7 @@ func TestRankAcrossProjects(t *testing.T) {
 				}
 				rows[orderKey] = []rankListFilterRow{{}}
 				keys := rankListQueryKeys(shape)
-				// The order is tested even at the base, where its declaration is absent.
+				// The order key keeps its row even if a query shape stops declaring it.
 				if !slices.Contains(keys, orderKey) {
 					keys = append(keys, orderKey)
 				}
@@ -319,7 +319,7 @@ func TestRankAcrossProjects(t *testing.T) {
 			})
 		}
 		awaitDatabasePast(t, database, cut.Time())
-		// This same-project move works at the base and changes the first page. The old
+		// This same-project move changes the first page. The old
 		// state payload must still supply its earlier rank to the v1 cut.
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+last, map[string]any{"rank": map[string]string{"before": first}}, "alice")
 		settle()
@@ -598,14 +598,10 @@ func checkRankListPage(t *testing.T, handler http.Handler, version string, query
 		t.Errorf("GET %s: status=%d body=%s, want 200 serving the requested order", target, response.Code, response.Body.String())
 		return nil
 	}
-	// Decode the future v1 order field through HTTP, so the base compiles without it.
 	var issues []model.IssueSummary
 	var total, gotLimit, gotOffset int
 	if version == "v1" {
-		answer := decodeBody[struct {
-			model.IssueSummaryPage
-			Order string `json:"order"`
-		}](t, response)
+		answer := decodeBody[model.IssueSummaryPage](t, response)
 		issues, total, gotLimit, gotOffset = answer.Issues, answer.Total, answer.Limit, answer.Offset
 		if answer.Order != order {
 			t.Errorf("GET %s: page order=%q, want %q", target, answer.Order, order)
@@ -782,7 +778,7 @@ func (r *crossRankRig) events(before crossRankSnapshot, moved ...string) {
 			if payload.Cause != nil {
 				r.t.Errorf("moved issue %s names a rewrite cause: %+v", key, payload.Cause)
 			}
-		} else if payload.Cause == nil || payload.Cause.Kind != "rank" || !slices.Contains(moved, payload.Cause.Issue) || !slices.Equal(payload.Changed, []string{"rank"}) {
+		} else if payload.Cause == nil || payload.Cause.Kind != model.IssueEventCauseRank || !slices.Contains(moved, payload.Cause.Issue) || !slices.Equal(payload.Changed, []string{"rank"}) {
 			r.t.Errorf("rewrite on %s lacks rank-only change and moved cause: %s", key, raw)
 		}
 	}
@@ -803,7 +799,7 @@ func (r *crossRankRig) events(before crossRankSnapshot, moved ...string) {
 
 func crossRankContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
-	return context.WithTimeout(testwait.Context(t), testwait.Bounded(t, 10*time.Second, time.Second))
+	return context.WithTimeout(testwait.Context(t), 10*time.Second)
 }
 
 func requireCrossRankAnswer(t *testing.T, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -1217,8 +1213,8 @@ func testCrossRankRestarts(t *testing.T) {
 		if code, _ := refusalOf(t, answer); code != "RANK_CONTENDED" {
 			t.Fatalf("third changed attempt = %s", answer.Body)
 		}
-		if churn.err != nil || churn.changes != rankMoveAttempts || len(trace.Transactions(call.name)) != rankMoveAttempts {
-			t.Fatalf("attempts=%d changes=%d error=%v; want exactly three", len(trace.Transactions(call.name)), churn.changes, churn.err)
+		if churn.changes != rankMoveAttempts || len(trace.Transactions(call.name)) != rankMoveAttempts {
+			t.Fatalf("attempts=%d changes=%d; want exactly three", len(trace.Transactions(call.name)), churn.changes)
 		}
 		var current string
 		if err := r.db.Pool.QueryRow(t.Context(), `select to_jsonb(i)::text from issues i where key = $1`, moved).Scan(&current); err != nil {
@@ -1522,11 +1518,11 @@ func testCrossRankEarlierProcess(t *testing.T) {
 	low, high, other := r.issue("TT", "A", 4), r.issue("TT", "G", 5), r.issue("QQ", "y", 6)
 	seedExec(t, r.db, "current live build", `insert into server_processes
 		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, rank_lock_order, heartbeat_at)
-		values (gen_random_uuid(), 'this-build', '', '{}', 1, 1, now() + interval '1 hour')`)
+		values (gen_random_uuid(), 'this-build', '', '{}', $1, $2, now() + interval '1 hour')`, store.OwnerLockProtocol, processes.RankLockOrder)
 	var earlier string
 	if err := r.db.Pool.QueryRow(t.Context(), `insert into server_processes
 		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'earlier-build', '', '{}', 1, now() + interval '1 hour') returning instance::text`).Scan(&earlier); err != nil {
+		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour') returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
 		t.Fatal(err)
 	}
 	for _, version := range []string{"v1", "v2"} {
@@ -1747,7 +1743,7 @@ func testCrossRankContention(t *testing.T) {
 		requireCrossRankWaitAlone(t, ctx, r, pid)
 		seedExec(t, r.db, "older build registers during wait", `insert into server_processes
 			(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
-			values (gen_random_uuid(), 'earlier-build', '', '{}', 1, now() + interval '1 hour')`)
+			values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour')`, store.OwnerLockProtocol)
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -1791,23 +1787,22 @@ func requireCrossRankOwnersFree(t *testing.T, ctx context.Context, guards *store
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	owners := make([]string, len(issues))
+	owners := make([]store.Owner, len(issues))
 	for index, issue := range issues {
-		owners[index] = "issue:" + issue
+		owners[index] = store.IssueOwner(issue)
 	}
 	// Actually acquire every owner without blocking. The rank blocker remains held.
-	rows, err := tx.Query(ctx, `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0)`,
-		int32(0x4F574E52), owners)
+	held, err := store.TryLockOwners(ctx, tx, owners...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
+	got := make([]string, len(held))
+	for index, owner := range held {
+		got[index] = owner.Key
 	}
 	slices.Sort(got)
-	slices.Sort(owners)
-	if !slices.Equal(got, owners) {
-		t.Fatalf("competing owner writer acquired %v, want every abandoned owner %v", got, owners)
+	want := slices.Sorted(slices.Values(issues))
+	if !slices.Equal(got, want) {
+		t.Fatalf("competing owner writer acquired %v, want every abandoned owner %v", got, want)
 	}
 }

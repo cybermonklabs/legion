@@ -81,9 +81,6 @@ export function dispatchToolSchema<E extends SchemaNode<E>>(
 const ISSUE_REFERENCE =
   "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.";
 
-const BOARD_NEIGHBOUR_REFUSAL =
-  "The server refuses a key that does not exist or that you may not see, this issue itself, an empty value, and a pair the board does not hold in that order. An equal-rank move may be refused with 409 RANK_CONTENDED; nothing was applied and you may retry.";
-
 const OWNER_REFERENCE =
   "Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.";
 
@@ -1405,7 +1402,10 @@ export const dispatchToolSpecs = [
       "file the issue or hand it over. before and after move the issue in the board order " +
       "across projects: a neighbour may be an issue of any project the caller may see. before " +
       "puts it above that issue, after below, and both together land it between them. " +
-      `${BOARD_NEIGHBOUR_REFUSAL} A project's board order is one agent's to keep; in a Legion ` +
+      "The server refuses a key that does not exist or that you may not see, this issue itself, " +
+      "an empty value, and a pair the board does not hold in that order. An equal-rank move may " +
+      "be refused with 409 RANK_CONTENDED; nothing was applied and you may retry. A project's " +
+      "board order is one agent's to keep; in a Legion " +
       "deployment that is the controller. Never reassign an issue a person holds to get a " +
       "faster answer: who holds it is their call. At least one " +
       `field besides issue is required. ${ISSUE_REFERENCE}`,
@@ -1536,13 +1536,13 @@ export const dispatchToolSpecs = [
       before: z
         .string()
         .describe(
-          `Move the issue above this issue in the board order across projects: an issue key of any project the caller may see. With after, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
+          "Move the issue above this issue in the board order across projects: an issue key of any project the caller may see. With after, the issue lands between the two."
         )
         .optional(),
       after: z
         .string()
         .describe(
-          `Move the issue below this issue in the board order across projects: an issue key of any project the caller may see. With before, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
+          "Move the issue below this issue in the board order across projects: an issue key of any project the caller may see. With before, the issue lands between the two."
         )
         .optional(),
     }),
@@ -3116,7 +3116,7 @@ export const dispatchToolSpecs = [
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
       "List issues for a roadmap or backlog pass. Omit project to list issues across every project " +
-      "in the one board order: rank bytes, then creation time, then key. With project, keep that " +
+      "in board order: rank bytes, then creation time, then key. With project, keep that " +
       "project's status-first order. Each issue carries " +
       "its status, priority, parent, labels, open-ask count, progress (its spec's task-list items and " +
       "its direct children, each done of total, as `tasks 3/7 · children 2/5`, each only when it has " +
@@ -3150,9 +3150,9 @@ export const dispatchToolSpecs = [
       project: z
         .string()
         .describe(
-          "Optional project key. Omit it to list issues across every project in the one board " +
-            "order (rank bytes, then creation time, then key), paged with limit and offset " +
-            `(default ${DEFAULT_ISSUE_PAGE_LIMIT}, max ${MAX_ISSUE_PAGE_LIMIT}). --all requires --project.`
+          "Optional project key. Omit it to list issues across every project in board order " +
+            "(rank bytes, then creation time, then key), paged with limit and offset " +
+            `(default ${DEFAULT_ISSUE_PAGE_LIMIT}, max ${MAX_ISSUE_PAGE_LIMIT}).`
         )
         .optional(),
       status: z.enum(ISSUE_STATUSES).describe("Optional lifecycle status filter.").optional(),

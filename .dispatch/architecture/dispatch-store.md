@@ -37,7 +37,7 @@ A patch or create that names a repository locks no project row for it (its reads
 Board moves read all projects in one order: `issues.rank` in its column's `C` collation, then `created_at`, then `key`.
 The allocator and `prioritystore.List` both read `rankorder.PriorityRankKey`, which gives the rank in `priority_nodes.attributes` the same byte order.
 A deleted priority cannot be a named neighbour, but its existing key still counts in the gap.
-Creates still read their own project's last rank; `AllocateNewIssue` reads the gap below a same-board parent's subtree in one statement and can batch independent create reads with it.
+Creates read their own project's last rank; `AllocateNewIssue` reads the gap below a same-board parent's subtree in one statement and can batch independent create reads with it.
 For a parent in another project, `newIssueRank` allocates at the end of the new issue's board.
 
 The rank lock is the last new advisory lock of each rank write.
@@ -62,7 +62,7 @@ This build registers `server_processes.rank_lock_order = 1`; while `processes.Ea
 That check uses `processes.LiveWindow`, so a lapsed heartbeat does not prolong the rollout refusal until pruning.
 `EarlierRankLockOrder` is the early rollout refusal, not the lock-safety guarantee: an older process can register after the probe or keep serving with a lapsed heartbeat.
 Equal-rank rewrites never wait for rank keys while holding issue-owner locks.
-Ordinary moves and creates keep their existing blocking locks, including the older/newer deadlock risk documented by the base.
+Ordinary moves and creates keep their existing blocking locks, including the older/newer deadlock risk of a roll (`cmd/dispatch/README.md`, "Two builds at once").
 A priority create takes the list's rank lock in `prioritystore.RankAt` before its insert.
 A priority PATCH (`patchPriorityFrom`) takes the same lock before `prioritystore.ReadForWrite` or `SetAttributes` can lock or write the row, and passes the held lock to `prioritystore.Move`.
 `TestEachRankWriteTakesTheRankLockInTheOneOrder` (`api/rank_lock_order_test.go`) checks the SQL order.

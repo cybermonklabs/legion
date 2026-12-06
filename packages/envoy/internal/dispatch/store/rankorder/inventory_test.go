@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -55,7 +56,7 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 				case *ast.SelectorExpr, *ast.Ident:
 					if src.dir != allocatorDir && src.dir != rankLockDir {
 						switch qualifiedFunction(node.(ast.Expr), lockQualifier) {
-						case "LockIssueRank", "LockIssueRanks", "TryLockIssueRanks", "LockPriorityRank":
+						case "LockIssueRank", "TryLockIssueRanks", "LockPriorityRank":
 							t.Errorf("%s:%d: references a rank lock constructor outside the allocator", where, positions.Position(node.Pos()).Line)
 						}
 					}
@@ -129,12 +130,25 @@ type rankSourceFile struct {
 
 type rankSourcePackage struct{ dir, name string }
 
-func rankInventorySources(t *testing.T) (*token.FileSet, []rankSourceFile, map[rankSourcePackage]map[string]*stringConstant, map[string]*stringConstant) {
-	t.Helper()
-	const moduleRoot = "../../../.."
-	positions := token.NewFileSet()
-	var files []rankSourceFile
-	packages := map[rankSourcePackage]map[string]*stringConstant{}
+// moduleRoot is the module's root directory, relative to this package's.
+const moduleRoot = "../../../.."
+
+// rankSources is every non-test Go source of the module, parsed with the string constants each
+// package and each unambiguous package name declares.
+type rankSources struct {
+	positions *token.FileSet
+	files     []rankSourceFile
+	packages  map[rankSourcePackage]map[string]*stringConstant
+	qualified map[string]*stringConstant
+}
+
+// parseRankSources parses the module's non-test Go sources once for both inventories.
+var parseRankSources = sync.OnceValues(func() (rankSources, error) {
+	sources := rankSources{
+		positions: token.NewFileSet(),
+		packages:  map[rankSourcePackage]map[string]*stringConstant{},
+		qualified: map[string]*stringConstant{},
+	}
 	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -146,37 +160,45 @@ func rankInventorySources(t *testing.T) (*token.FileSet, []rankSourceFile, map[r
 		if err != nil {
 			return err
 		}
-		file, err := parser.ParseFile(positions, path, nil, 0)
+		file, err := parser.ParseFile(sources.positions, path, nil, 0)
 		if err != nil {
 			return err
 		}
 		dir := filepath.ToSlash(filepath.Dir(relative))
-		files = append(files, rankSourceFile{filepath.ToSlash(relative), dir, file})
+		sources.files = append(sources.files, rankSourceFile{filepath.ToSlash(relative), dir, file})
 		key := rankSourcePackage{dir, file.Name.Name}
-		if packages[key] == nil {
-			packages[key] = map[string]*stringConstant{}
+		if sources.packages[key] == nil {
+			sources.packages[key] = map[string]*stringConstant{}
 		}
-		collectStringConstants(packages[key], file)
+		collectStringConstants(sources.packages[key], file)
 		return nil
 	}); err != nil {
-		t.Fatalf("parse non-test Go sources: %v", err)
+		return rankSources{}, err
 	}
 	// Resolve exported constants only when the package name is unambiguous.
-	qualified := map[string]*stringConstant{}
-	for pkg, constants := range packages {
+	for pkg, constants := range sources.packages {
 		for name, value := range constants {
 			if !ast.IsExported(name) {
 				continue
 			}
 			key := pkg.name + "." + name
-			if _, exists := qualified[key]; exists {
-				qualified[key] = nil
+			if _, exists := sources.qualified[key]; exists {
+				sources.qualified[key] = nil
 			} else {
-				qualified[key] = value
+				sources.qualified[key] = value
 			}
 		}
 	}
-	return positions, files, packages, qualified
+	return sources, nil
+})
+
+func rankInventorySources(t *testing.T) (*token.FileSet, []rankSourceFile, map[rankSourcePackage]map[string]*stringConstant, map[string]*stringConstant) {
+	t.Helper()
+	sources, err := parseRankSources()
+	if err != nil {
+		t.Fatalf("parse non-test Go sources: %v", err)
+	}
+	return sources.positions, sources.files, sources.packages, sources.qualified
 }
 
 // The scan retains unknown expressions as separators: issueStatusCase is computed by a
@@ -333,7 +355,7 @@ func boardOrders(t *testing.T, positions *token.FileSet, files []rankSourceFile,
 			for _, part := range parts {
 				if offset < len(part.text) {
 					position := positions.Position(part.pos)
-					path, _ := filepath.Rel("../../../..", position.Filename)
+					path, _ := filepath.Rel(moduleRoot, position.Filename)
 					return filepath.ToSlash(path), position.Line + strings.Count(part.text[:offset], "\n")
 				}
 				offset -= len(part.text)
@@ -415,16 +437,17 @@ func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
 		}
 	}
 
-	// Negative controls: a copy of the listing's file, with a tie cut from one declaration,
-	// fails the scan at that declaration; the copy as written passes it.
+	// Negative controls: a copy of the listing's file, with a tie cut from the declaration from,
+	// fails the scan at declaration; the copy as written passes it. issueListOrder splices
+	// issueRankOrder and holds no tie of its own, so its tie is cut from issueRankOrder.
 	for _, control := range []struct {
-		declaration, cut string
-		valid            bool
+		declaration, from, cut string
+		valid                  bool
 	}{
-		{"issueRankOrder", "", true},
-		{"issueRankOrder", ", i.key asc", false},
-		{"issueRankOrderDesc", ", i.created_at desc", false},
-		{"issueListOrder", ", i.key asc", false},
+		{"issueRankOrder", "issueRankOrder", "", true},
+		{"issueRankOrder", "issueRankOrder", ", i.key asc", false},
+		{"issueRankOrderDesc", "issueRankOrderDesc", ", i.created_at desc", false},
+		{"issueListOrder", "issueRankOrder", ", i.key asc", false},
 	} {
 		name := control.declaration + " as written"
 		if control.cut != "" {
@@ -432,11 +455,11 @@ func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			positions := token.NewFileSet()
-			file, err := parser.ParseFile(positions, "../../../../"+listing, nil, 0)
+			file, err := parser.ParseFile(positions, filepath.Join(moduleRoot, listing), nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			cutFromDeclaration(t, file, control.declaration, control.cut)
+			cutFromDeclaration(t, file, control.from, control.cut)
 			src := rankSourceFile{listing, "internal/dispatch/api", file}
 			constants := map[string]*stringConstant{}
 			collectStringConstants(constants, file)

@@ -681,13 +681,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	if filters.Sort.Field == "rank" {
-		scope, direction := min(len(projects), 2), 0
+		scope, direction := rankScope(min(len(projects), int(rankScopeProjects))), 0
 		if filters.Sort.Descending {
 			direction = 1
 		}
-		if scope == 0 {
+		switch scope {
+		case rankScopeAll:
 			arguments = arguments[1:]
-		} else if scope == 1 {
+		case rankScopeOneProject:
 			arguments[0] = projects[0]
 		}
 		listQuery = rankIssueListsV2[direction][scope].query(filters.Pinned, inSQL, source)

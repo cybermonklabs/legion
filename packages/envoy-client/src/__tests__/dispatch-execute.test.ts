@@ -3360,20 +3360,14 @@ describe("executeDispatchTool", () => {
       expect(result.text.split("\n")[0]).toBe(header);
     });
 
-    test("JSON carries the served project or derives it from the whole key prefix", async () => {
+    test("JSON derives each row's project from its key", async () => {
       const result = await run(
         { json: true },
-        {
-          issues: [rows[0], { ...rows[1], project: "SERVED" }],
-          total: 2,
-          limit: 50,
-          offset: 0,
-          order: "rank",
-        }
+        { issues: rows, total: 2, limit: 50, offset: 0, order: "rank" }
       );
       expect(JSON.parse(result.text).issues).toMatchObject([
         { key: "ACME-1", project: "ACME" },
-        { key: "CORE-2", project: "SERVED" },
+        { key: "CORE-2", project: "CORE" },
       ]);
     });
 

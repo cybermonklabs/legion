@@ -55,6 +55,12 @@ func (t Take) Embed(sql string, args ...any) Take {
 // corresponding queued query through Batch.Track.
 func (t Take) SQL() (string, []any) { return t.statement.SQL, t.args }
 
+// triesEachKey reports whether t is a try that answers a row per key: an owner try names each
+// key it was granted, and a rank try names each key with its grant.
+func (t *Take) triesEachKey() bool {
+	return t.statement.Mode == Tried && (t.owners || t.row == &IssueRank)
+}
+
 // HasAdvisoryBuiltin reports whether normalized SQL mentions a PostgreSQL advisory
 // lock or unlock builtin. A statement classifier strips comments and string literals first.
 func HasAdvisoryBuiltin(sql string) bool {
@@ -138,10 +144,9 @@ func TryLockIssueRanks(projects []string) Take {
 	if keys == nil {
 		keys = []string{}
 	}
-	return Take{
-		row: &IssueRank, statement: Statement{Tried, Transaction, issueRanksSQL},
-		keys: keys, args: []any{keys},
-	}
+	t := take(&IssueRank, Tried, Transaction, "", keys)
+	t.keys = keys
+	return t
 }
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
@@ -339,7 +344,7 @@ func (r *watchedRows) Next() bool {
 		r.a.untraced()
 		return false
 	}
-	if r.a.traced && r.a.take.statement.Mode == Tried && (r.a.take.owners || r.a.take.row == &IssueRank) {
+	if r.a.traced && r.a.take.triesEachKey() {
 		a := r.a
 		if a.take.row == &IssueRank {
 			var granted bool
@@ -348,13 +353,13 @@ func (r *watchedRows) Next() bool {
 			}
 		}
 		key := string(r.Rows.RawValues()[0])
-		if a.ownerGrant == "" {
-			a.ownerGrant = key
+		if a.keyGrant == "" {
+			a.keyGrant = key
 		} else {
-			if a.ownerGrants == nil {
-				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
+			if a.keyGrants == nil {
+				a.keyGrants = map[string]struct{}{a.keyGrant: {}}
 			}
-			a.ownerGrants[key] = struct{}{}
+			a.keyGrants[key] = struct{}{}
 		}
 	}
 	return true

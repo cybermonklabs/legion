@@ -506,12 +506,17 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 
 		// A PATCH takes the owner locks together, in one order: the issue, its current parent if
-		// the PATCH appends to it, the proposed parent, the rank neighbours and the descendants
-		// that inherit a different priority (lockPatchOwners, lockPatchOwnersAndParent).
+		// the PATCH appends to it, the proposed parent, the rank neighbours, each issue of the equal
+		// run (rankRead.placement.Run) and the descendants that inherit a different priority
+		// (lockPatchOwners, lockPatchOwnersAndParent).
 		named := append(make([]string, 0, 3+len(inheriting)+len(rankRead.placement.Run)), rankRead.named...)
 		for _, rewritten := range rankRead.placement.Run {
 			named = append(named, rewritten.Key)
 		}
+		// The previous release's create still locks the new issue's owner at commit.
+		// Do not lock a key that has no row: it could make that create wait on a PATCH
+		// while the PATCH waits on other owners. Remember the result until validation,
+		// even if the issue comes into existence by then.
 		var missingParent bool
 		if input.Rank != nil && parent != nil {
 			var parentExists bool
@@ -835,9 +840,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 		}
 		// Every owner this transaction appends to must be in one LockOwners call before the
-		// first append: the issue itself, the status-change parent, both ends of a reparent, and each
+		// first append: the issue itself, the status-change parent, both ends of a reparent, each
 		// issue under it that takes its priority from it, which the write appends to where it moves what
-		// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
+		// the issue passes down, and each issue of the equal run (rankRead.placement.Run), whose rank
+		// the move rewrites. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
 		// owner locks, so LockOwners returns at once.
 		owners := []model.Event{issueOwner(key).event("", actor, nil)}
 		ownerKeys := map[string]bool{key: true}

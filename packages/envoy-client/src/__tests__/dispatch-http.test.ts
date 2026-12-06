@@ -148,12 +148,11 @@ describe("DispatchClient", () => {
         fetchImpl
       );
 
-      const page = await client.listIssuePage({ order }, { limit: 50, offset: 0 });
+      const page = await client.listIssuePage({}, { limit: 50, offset: 0, order });
       expect(requests.map((request) => new URL(request.url).search)).toEqual([
         `?limit=50&offset=0&order=${order}`,
       ]);
       expect(page).toEqual(served);
-      expect(page.order).toBe(order);
     }
   );
 

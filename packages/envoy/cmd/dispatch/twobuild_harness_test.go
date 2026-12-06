@@ -103,24 +103,25 @@ func openPreviousBuild(t *testing.T) previousBuild {
 // firstRolloutRelease, before any server starts.
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
-	buildArguments := "--commit " + firstRolloutRelease
-	build := openBuild(t, firstRolloutBuildVariable, buildArguments)
-	if build.commit != firstRolloutRelease {
-		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (firstRolloutRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			firstRolloutBuildVariable, build.dir, build.commit, firstRolloutRelease, buildArguments)
-	}
-	return build
+	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
 }
 
 // openRankFirstBuild also fails the test when the build's COMMIT is another commit than
 // rankFirstRelease, before any server starts.
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
-	buildArguments := "--commit " + rankFirstRelease
-	build := openBuild(t, rankFirstBuildVariable, buildArguments)
-	if build.commit != rankFirstRelease {
-		t.Fatalf("%s=%s is a build of commit %s, but the rank-first build is commit %s (rankFirstRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			rankFirstBuildVariable, build.dir, build.commit, rankFirstRelease, buildArguments)
+	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+}
+
+// openPinnedBuild reads the build variable names (openBuild) and fails the test when its COMMIT is
+// another commit than release, naming the build what and the constant pin that holds release.
+func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
+	t.Helper()
+	buildArguments := "--commit " + release
+	build := openBuild(t, variable, buildArguments)
+	if build.commit != release {
+		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
+			variable, build.dir, build.commit, what, release, pin, buildArguments)
 	}
 	return build
 }

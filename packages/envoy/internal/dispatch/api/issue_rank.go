@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
@@ -21,6 +22,15 @@ type rankInput struct {
 }
 
 const rankMoveAttempts = 3
+
+// issuePatchRankText is what the PATCH of an issue says of rank on /api/v1 and /api/v2 alike.
+const issuePatchRankText = "rank names before, after, or both: visible issues of any project in board order (rank bytes, " +
+	"created_at, key). A missing or hidden neighbour is 400 RANK_INPUT, rank neighbor does not exist; " +
+	"self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites " +
+	"only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet " +
+	"issue.updated on each rewritten issue with this move as its cause. A move whose placement changes " +
+	"at each of three attempts, or a move next to equal ranks while an earlier release still serves, is " +
+	"retryable 409 RANK_CONTENDED with nothing applied. "
 
 func rankContended() error {
 	return errorf(apicode.RankContended, "the board rank placement is contended or an earlier release still serves, so nothing was applied: read the issue and retry")
@@ -63,13 +73,11 @@ func readBoardPlacement(ctx context.Context, tx pgx.Tx, key string, input rankIn
 	}
 	missingAfter := input.After != nil && *input.After != "" && !visible(afterProject)
 	missingBefore := input.Before != nil && *input.Before != "" && !visible(beforeProject)
-	for _, side := range []struct {
-		key     *string
-		missing bool
-	}{{input.After, missingAfter}, {input.Before, missingBefore}} {
-		if side.key != nil && *side.key != "" && !side.missing {
-			read.named = append(read.named, *side.key)
-		}
+	if input.After != nil && *input.After != "" && !missingAfter {
+		read.named = append(read.named, *input.After)
+	}
+	if input.Before != nil && *input.Before != "" && !missingBefore {
+		read.named = append(read.named, *input.Before)
 	}
 	if missingAfter {
 		read.refusal = refuseBoardRank(rankorder.ErrNoNeighbour)
@@ -122,14 +130,24 @@ func (s *server) queueRankRunEvents(ctx context.Context, tx pgx.Tx, ledger *docs
 	if err != nil {
 		return nil, err
 	}
+	// One batch reads the ancestors of every rewritten issue that has a parent, as issueAncestors
+	// would one at a time; a root's ancestors are [] with no query.
+	ancestors := make([][]string, len(run))
+	var batch store.WriteBatch
+	for i, rewritten := range run {
+		ancestors[i] = []string{}
+		if issues[rewritten.Key].Parent != nil {
+			refs.QueueIssueAncestors(&batch, rewritten.Key, &ancestors[i])
+		}
+	}
+	if err := batch.Send(ctx, tx); err != nil {
+		return nil, err
+	}
 	queued := make([]*model.Event, 0, len(run))
 	cause := &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 	changed := []string{"rank"}
-	for _, rewritten := range run {
-		payload, err := newIssueEventPayload(ctx, tx, issues[rewritten.Key], model.ReferenceChanges{}, changed)
-		if err != nil {
-			return nil, err
-		}
+	for i, rewritten := range run {
+		payload := issueEventPayload(issues[rewritten.Key], model.ReferenceChanges{}, changed, ancestors[i])
 		payload.Cause = cause
 		event, err := s.queueEvent(ledger, issueOwner(rewritten.Key).event("issue.updated", actor, payload))
 		if err != nil {

@@ -45,8 +45,8 @@ type attempt struct {
 	traced      bool
 	done        bool
 	granted     bool
-	ownerGrant  string
-	ownerGrants map[string]struct{}
+	keyGrant    string
+	keyGrants   map[string]struct{}
 }
 
 func newAttempt(t Take) *attempt {
@@ -67,7 +67,7 @@ func (a *attempt) untraced() {
 }
 
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
-	if (!a.traced && a.metrics != nil) || (a.traced && a.take.statement.Mode == Tried && (a.take.owners || a.take.row == &IssueRank)) {
+	if (!a.traced && a.metrics != nil) || (a.traced && a.take.triesEachKey()) {
 		return &watchedRows{Rows: rows, a: a}
 	}
 	return rows
@@ -160,13 +160,13 @@ func (a *attempt) hasGrant(key string) bool {
 	if a.take.statement.Mode != Tried {
 		return true
 	}
-	if !a.take.owners && a.take.row != &IssueRank {
+	if !a.take.triesEachKey() {
 		return a.granted
 	}
-	if a.ownerGrants == nil {
-		return a.ownerGrant == key
+	if a.keyGrants == nil {
+		return a.keyGrant == key
 	}
-	_, ok := a.ownerGrants[key]
+	_, ok := a.keyGrants[key]
 	return ok
 }
 

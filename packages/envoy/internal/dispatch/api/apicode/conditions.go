@@ -437,13 +437,13 @@ var (
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid = Condition{"rank invalid"}
-	// RankLockContended is the early older-live-process rollout refusal or three changed
+	// RankPlacementContended is the early older-live-process rollout refusal or three changed
 	// placements, with nothing applied. Rank-lock contention alone rolls back, waits in a
 	// separate transaction with no owner or dependency locks, releases it, and retries.
-	RankLockContended     = Condition{"rank lock contended"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.

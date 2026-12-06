@@ -2357,7 +2357,7 @@ A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
 PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the
 arguments and asks Dispatch nothing.
-`dispatch issues` without `--project` lists issues across every project in the one board order:
+`dispatch issues` without `--project` lists issues across every project in board order:
 rank bytes, then creation time, then key.
 It sends `order=rank` and reads one page with `--limit` (default 50, max 250) and `--offset`
 (default 0).

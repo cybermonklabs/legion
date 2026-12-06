@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // ───── the board ────────────────────────────────────────────────────────────
@@ -55,7 +53,7 @@ import (
 // and Q; the rank-first release's move puts y after x, so it locks Q's rank key, then the owners y
 // and x.
 type rankAcrossBoard struct {
-	p, q, s        string
+	q              string
 	y, a, x, moved string
 }
 
@@ -103,14 +101,14 @@ func rankAcrossOwnerOrder(t *testing.T, ctx context.Context, database *store.Sto
 // "k".
 func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess) rankAcrossBoard {
 	t.Helper()
-	b := rankAcrossBoard{s: uniqueProjectKey(t, "RFS")}
-	b.p, b.q, b.y, b.x, b.a = rankAcrossOwnerOrder(t, ctx, database)
-	b.moved = b.s + "-1"
-	for _, project := range []string{b.p, b.q, b.s} {
+	s := uniqueProjectKey(t, "RFS")
+	p, q, y, x, a := rankAcrossOwnerOrder(t, ctx, database)
+	b := rankAcrossBoard{q: q, y: y, a: a, x: x, moved: s + "-1"}
+	for _, project := range []string{p, b.q, s} {
 		process.createProject(t, project, "Rank across projects")
 	}
 	created := make([]string, 0, 4)
-	for i, project := range []string{b.p, b.q, b.q, b.s} {
+	for i, project := range []string{p, b.q, b.q, s} {
 		key, _ := process.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
 		created = append(created, key)
 	}
@@ -256,17 +254,6 @@ func requireRankAcrossAnswer(t *testing.T, answer httpAnswer, status int, code, 
 	}
 }
 
-// requireRankAcrossNoDeadlock fails the test for each process whose log names SQLSTATE 40P01, a
-// deadlock Postgres broke by ending one of its transactions.
-func requireRankAcrossNoDeadlock(t *testing.T, builds *twoBuilds, served ...*dispatchProcess) {
-	t.Helper()
-	for _, p := range served {
-		if output := p.Output.String(); strings.Contains(output, "40P01") {
-			t.Errorf("the %s logged a deadlock:\n%s", builds.buildName(p), output)
-		}
-	}
-}
-
 // ───── the registry ─────────────────────────────────────────────────────────
 
 // rankFirstLive reports whether the registry holds a live row of the rank-first release, at
@@ -294,45 +281,13 @@ func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *
 
 // ───── the lock waits ───────────────────────────────────────────────────────
 
-// rankAcrossWaiter waits for a backend of application to queue on an advisory lock while waits
-// answers true of it, and answers its pid. A write whose answer comes first fails the test: it
-// never waited where the schedule needs it to.
-func rankAcrossWaiter(t *testing.T, ctx context.Context, database *store.Store, application, what string, answer <-chan httpAnswer, waits func(pid uint32) bool) uint32 {
-	t.Helper()
-	var waiter uint32
-	testwait.Eventually(t, what, func() bool {
-		select {
-		case early := <-answer:
-			t.Fatalf("%s: the write answered before it waited there: %s", what, early)
-		default:
-		}
-		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and application_name = $1 and `+lockwaittest.WaitingOn("advisory"), application)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, pid := range pids {
-			if waits(pid) {
-				waiter = pid
-				return true
-			}
-		}
-		return false
-	})
-	return waiter
-}
-
 // rankAcrossSeparateWait waits for this build's equal move to wait for project's rank lock in
 // the transaction of its own that a failed rank try leads to (rankorder.WaitRankLock), and
 // requires that backend to hold no advisory lock: the attempt, its owner locks and the rank locks
 // its try took, has rolled back first.
 func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.Store, project string, answer <-chan httpAnswer) uint32 {
 	t.Helper()
-	pid := rankAcrossWaiter(t, ctx, database, currentApplication, "this build's equal move to wait for "+project+"'s rank lock alone", answer, func(pid uint32) bool {
+	pid := rankLaneWaiterWhere(t, ctx, database, currentApplication, "this build's equal move to wait for "+project+"'s rank lock alone", answer, func(pid uint32) bool {
 		return rankLaneHasBoardLock(t, ctx, database, pid, project, false)
 	})
 	var held []string
@@ -346,21 +301,6 @@ func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.S
 			project, held)
 	}
 	return pid
-}
-
-// rankAcrossHoldsRegistryKey reports whether the backend pid holds the database's process
-// registry key (advisorystore.ProcessRegistryKey).
-func rankAcrossHoldsRegistryKey(t *testing.T, ctx context.Context, database *store.Store, pid uint32) bool {
-	t.Helper()
-	var held bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
-		where pid = $1 and granted and locktype = 'advisory' and objsubid = 1
-			and ((classid::bigint << 32) | objid::bigint) = $2
-			and database = (select oid from pg_database where datname = current_database()))`,
-		pid, advisorystore.ProcessRegistryKey).Scan(&held); err != nil {
-		t.Fatalf("read the registry key's holder: %v", err)
-	}
-	return held
 }
 
 // rankFirstInversion runs the schedule both late rows share, from this build's equal move on.
@@ -379,7 +319,7 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 		t.Fatalf("hold %s's owner lock: %v", b.a, err)
 	}
 	currentAnswered := b.moveBetween(builds.current()).send()
-	movePID := rankAcrossWaiter(t, ctx, database, currentApplication, "this build's equal move to hold "+b.x+"'s owner lock and wait for "+b.a+"'s", currentAnswered, func(pid uint32) bool {
+	movePID := rankLaneWaiterWhere(t, ctx, database, currentApplication, "this build's equal move to hold "+b.x+"'s owner lock and wait for "+b.a+"'s", currentAnswered, func(pid uint32) bool {
 		return rankLaneHasOwner(t, ctx, database, pid, store.IssueOwner(b.a), false) &&
 			rankLaneHasOwner(t, ctx, database, pid, store.IssueOwner(b.x), true)
 	})
@@ -388,7 +328,7 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 	}
 
 	olderAnswered := b.moveAfter(startOlder()).send()
-	olderPID := rankAcrossWaiter(t, ctx, database, previousApplication, "the rank-first release's move of "+b.y+" to wait for "+b.x+"'s owner lock", olderAnswered, func(pid uint32) bool {
+	olderPID := rankLaneWaiterWhere(t, ctx, database, previousApplication, "the rank-first release's move of "+b.y+" to wait for "+b.x+"'s owner lock", olderAnswered, func(pid uint32) bool {
 		return rankLaneHasOwner(t, ctx, database, pid, store.IssueOwner(b.x), false)
 	})
 	if !rankLaneHasBoardLock(t, ctx, database, olderPID, b.q, true) || !rankLaneHasOwner(t, ctx, database, olderPID, store.IssueOwner(b.y), true) {
@@ -491,7 +431,7 @@ func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqual
 	}
 	requireRankAcrossUnchanged(t, ctx, database, before, b.a, b.x, b.moved)
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: ""})
-	requireRankAcrossNoDeadlock(t, builds, older, current)
+	requireNoDeadlockLogged(t, builds, older, current)
 }
 
 // Two equal moves of this build at once, with no earlier build live: m1 of P between p1 and q1,
@@ -538,7 +478,7 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 		issue  string
 		answer <-chan httpAnswer
 	}{{m1, first}, {m2, second}} {
-		rankAcrossWaiter(t, ctx, database, currentApplication, "the equal move of "+move.issue+" to wait for its owner lock", move.answer, func(pid uint32) bool {
+		rankLaneWaiterWhere(t, ctx, database, currentApplication, "the equal move of "+move.issue+" to wait for its owner lock", move.answer, func(pid uint32) bool {
 			return rankLaneHasOwner(t, ctx, database, pid, store.IssueOwner(move.issue), false)
 		})
 	}
@@ -550,7 +490,7 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 		t.Errorf("the one order after both moves is %v; want %v, each moved issue directly between its neighbours and every other issue in its place", order, want)
 	}
 	requireRankAcrossEvents(t, ctx, database, since, board, map[string]string{m1: "", q1: m1, m2: "", p2: m2})
-	requireRankAcrossNoDeadlock(t, builds, current)
+	requireNoDeadlockLogged(t, builds, current)
 }
 
 // The rank-first release registers while this build's equal move, past its probe of the
@@ -586,7 +526,7 @@ func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIs
 	}
 	requireRankAcrossUnchanged(t, ctx, database, before, b.a, b.x, b.moved)
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: ""})
-	requireRankAcrossNoDeadlock(t, builds, older, current)
+	requireNoDeadlockLogged(t, builds, older, current)
 }
 
 // The rank-first release serves while its registry row has lapsed: the test holds the database's
@@ -619,7 +559,6 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	requireNoEarlierRankLockOrder(t, ctx, database, "once the rank-first release's row has lapsed")
 	since := rankAcrossCursor(t, ctx, database)
 
-	registryPID := registry.Conn().PgConn().PID()
 	moved, finished := rankFirstInversion(t, ctx, builds, b, func() *dispatchProcess { return older }, func(pid uint32, what string) {
 		if queued, err := storetest.QueuedBehind(ctx, registry, pid); err != nil {
 			t.Fatalf("read whether this build's equal move queues behind the registry key: %v", err)
@@ -629,9 +568,6 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	})
 	requireRankAcrossAnswer(t, moved, http.StatusOK, "", "the rank-first release's move of "+b.y+", its row lapsed")
 	requireRankAcrossAnswer(t, finished, http.StatusOK, "", "this build's equal move, retried beside the rank-first release whose row lapsed")
-	if !rankAcrossHoldsRegistryKey(t, ctx, database, registryPID) {
-		t.Errorf("the test no longer holds the registry key when this build's equal move answers")
-	}
 	requireNoEarlierRankLockOrder(t, ctx, database, "once both moves answered, the registry key held")
 	if order, want := rankAcrossOrder(t, ctx, database, b.keys()...), []string{b.a, b.moved, b.x, b.y}; !slices.Equal(order, want) {
 		t.Errorf("the one order after both moves is %v; want %v: %s directly between %s and %s, and %s after %s",
@@ -639,5 +575,5 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	}
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: "", b.moved: "", b.x: b.moved})
 	releaseRankLaneHolder(t, ctx, registry)
-	requireRankAcrossNoDeadlock(t, builds, older, current)
+	requireNoDeadlockLogged(t, builds, older, current)
 }

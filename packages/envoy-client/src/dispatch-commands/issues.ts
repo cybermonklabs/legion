@@ -12,7 +12,7 @@ import type {
   IssueSummaryPage,
   SearchResultKind,
 } from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import { DEFAULT_ISSUE_PAGE_LIMIT, issueProject, issueStatusOptionsOf } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
@@ -674,10 +674,7 @@ function listedMember<K extends string>(
 function issueListingRow(row: IssueSummary, atCut: boolean) {
   return {
     key: row.key,
-    project:
-      "project" in row && typeof row.project === "string"
-        ? row.project
-        : row.key.slice(0, row.key.indexOf("-")),
+    project: issueProject(row.key),
     title: row.title,
     status: row.status,
     priority: row.priority,
@@ -784,10 +781,11 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           offset: 0,
         }))
       : await client.listIssuePage(
-          { ...filters, ...(project === undefined ? { order: "rank" as const } : {}) },
+          filters,
           {
             limit: optionalNumber(args, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT,
             offset: optionalNumber(args, "offset") ?? 0,
+            ...(project === undefined ? { order: "rank" as const } : {}),
           },
           cut
         );
@@ -814,11 +812,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   );
   const isPartial = offset !== 0 || issues.length !== total;
   const showing =
-    !isPartial && project !== undefined
-      ? ""
-      : issues.length === 0
-        ? `showing 0-0 of ${total}`
-        : pageSummaryText(offset, issues.length, total);
+    issues.length === 0 ? `showing 0-0 of ${total}` : pageSummaryText(offset, issues.length, total);
   const scope = project === undefined ? "across projects" : `in ${project}`;
   return {
     text:
