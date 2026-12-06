@@ -1165,7 +1165,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 {ROUTES.flatMap((route) => {
                   const Page = ROUTE_COMPONENTS[route.id];
                   return route.paths.map((path) => (
-                    <Route element={<Page />} key={path} path={path} />
+                    <Route element={<Page route={route} />} key={path} path={path} />
                   ));
                 })}
               </Routes>

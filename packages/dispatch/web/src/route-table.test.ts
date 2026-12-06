@@ -22,8 +22,8 @@ import {
   ANSWERS_PATH,
   PERSON_PATH,
 } from "./features/refs/page-routes";
-import { RepliesRedirect } from "./replies-redirect";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
+import { RouteRedirect } from "./route-redirect";
 import { ROUTE_COMPONENTS, ROUTE_LOADERS } from "./route-table";
 
 // The route table of the web app as data (route-data.ts) and the component the router draws for
@@ -31,11 +31,11 @@ import { ROUTE_COMPONENTS, ROUTE_LOADERS } from "./route-table";
 // than parsing app.tsx, so these rows hold every entry to what the router really draws: one id
 // and one path each, a component for every id, the module and export each component loads, its
 // form (lazy or eager), the literal paths against the constants app.tsx named for them, and the
-// redirect. They read no source file: each binding is checked by loading the module the entry
+// redirects. They read no source file: each binding is checked by loading the module the entry
 // names. Each failing row names the entry.
 
-/** Every entry of ROUTES read through the shape each satisfies, so a field only one entry has
- *  (`redirectTo`) reads as optional and the count is a number rather than the tuple's length. */
+/** Every entry of ROUTES read through the shape each satisfies, so fields such as
+ *  `redirectTo` read as optional and the count is a number rather than the tuple's length. */
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 
 /** `$$typeof`, the tag React gives a component object (lazy, memo, forwardRef), and undefined
@@ -166,11 +166,12 @@ test("T7: the module of each entry exports its `component`, and an eager entry d
   }
 });
 
-test("T8: no two entries share a module and a component: one entry for each page", () => {
-  const pages = entries.map((entry) => `${entry.module} ${entry.component}`);
+test("T8: no two page entries share a module and a component: one entry for each page", () => {
+  const pages = entries.filter((entry) => entry.redirectTo === undefined);
+  const components = pages.map((entry) => `${entry.module} ${entry.component}`);
   expect(
-    entries
-      .filter((_, index) => pages.indexOf(pages[index]) !== index)
+    pages
+      .filter((_, index) => components.indexOf(components[index]) !== index)
       .map((entry) => `${entry.id}: ${entry.module} ${entry.component}`)
   ).toEqual([]);
 });
@@ -190,13 +191,59 @@ test("T9: the literal paths equal the constants of features/refs/page-routes.ts 
   });
 });
 
-test("T10: the replies entry is the only redirect, and it redirects to the Inbox's Reply rows", () => {
-  const redirects = entries.filter((entry) => entry.redirectTo !== undefined);
-  expect(redirects.map((entry) => entry.id)).toEqual(["replies"]);
-  expect(redirects.map((entry) => `${entry.id} ${entry.redirectTo}`)).toEqual([
-    `replies ${buildInboxPath({ filters: { type: ["reply"] } })}`,
-  ]);
+const redirects = entries.filter((entry) => entry.redirectTo !== undefined);
+const redirectFixture = [
+  {
+    id: "fixture-replies",
+    paths: ["/fixture/replies"],
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: buildInboxPath({ filters: { type: ["reply"] } }),
+  },
+  {
+    id: "fixture-done",
+    paths: ["/fixture/done"],
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: buildInboxPath({ show: "done" }),
+  },
+] as const satisfies readonly RouteEntry[];
+
+const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
+  replies: buildInboxPath({ filters: { type: ["reply"] } }),
+  "fixture-replies": buildInboxPath({ filters: { type: ["reply"] } }),
+  "fixture-done": buildInboxPath({ show: "done" }),
+};
+
+const redirectGroups = [
+  {
+    name: "declared",
+    routes: redirects.map((entry) => ({ entry, Page: ROUTE_COMPONENTS[entry.id] })),
+  },
+  {
+    name: "two-redirect fixture",
+    routes: redirectFixture.map((entry) => ({ entry, Page: RouteRedirect })),
+  },
+];
+
+test("T10: ROUTES declares redirects to check against their base targets", () => {
+  expect(redirects.length, "UNKNOWN: ROUTES declares no redirect").toBeGreaterThan(0);
 });
+
+for (const group of redirectGroups) {
+  for (const { entry, Page } of group.routes) {
+    test(`T10: ${group.name} ${entry.id} names the shared redirect and its expected target`, () => {
+      expect(entry.module).toBe("route-redirect.tsx");
+      expect(entry.component).toBe("RouteRedirect");
+      expect<unknown>(Page).toBe(RouteRedirect);
+      const expectedTarget = expectedRedirectTargets[entry.id];
+      expect(expectedTarget, `${entry.id}: no expected base target is declared`).toBeDefined();
+      expect(entry.redirectTo).toBe(expectedTarget);
+    });
+  }
+}
 
 /** Where the router stands and how it came there, drawn for the row to read, with the router's
  *  `navigate` held so the row goes Back as the browser does, with no control of the page. */
@@ -211,35 +258,52 @@ function Address({ steering }: { steering: { navigate?: NavigateFunction } }): R
   ];
 }
 
-test("T11: the redirect replaces /replies: it lands on /?type=reply, and Back goes to the entry before", () => {
-  const steering: { navigate?: NavigateFunction } = {};
-  const view = render(
-    createElement(
-      MemoryRouter,
-      { initialEntries: ["/elsewhere", "/replies"], initialIndex: 1 },
-      createElement(
-        Routes,
-        null,
-        createElement(Route, { element: createElement(RepliesRedirect), path: "/replies" }),
-        createElement(Route, { element: createElement(Address, { steering }), path: "*" })
-      )
-    )
-  );
-  try {
-    const address = () => [
-      view.getByTestId("pathname").textContent,
-      view.getByTestId("search").textContent,
-      view.getByTestId("navigation-type").textContent,
-    ];
-    expect(address()).toEqual(["/", "?type=reply", "REPLACE"]);
-    act(() => {
-      steering.navigate?.(-1);
-    });
-    expect(address()).toEqual(["/elsewhere", "", "POP"]);
-  } finally {
-    view.unmount();
+for (const group of redirectGroups) {
+  for (const { entry } of group.routes) {
+    for (const path of entry.paths) {
+      test(`T11: ${group.name} ${entry.id} at ${path} replaces with its own target, and Back returns to /elsewhere`, () => {
+        const expectedTarget = expectedRedirectTargets[entry.id];
+        if (expectedTarget === undefined) {
+          throw new Error(`${entry.id}: no expected base target is declared`);
+        }
+        const steering: { navigate?: NavigateFunction } = {};
+        const view = render(
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/elsewhere", path], initialIndex: 1 },
+            createElement(
+              Routes,
+              null,
+              group.routes.flatMap(({ entry: drawnEntry, Page }) =>
+                drawnEntry.paths.map((drawnPath) =>
+                  createElement(Route, {
+                    element: createElement(Page, { route: drawnEntry }),
+                    key: drawnPath,
+                    path: drawnPath,
+                  })
+                )
+              ),
+              createElement(Route, { element: createElement(Address, { steering }), path: "*" })
+            )
+          )
+        );
+        try {
+          const address = () => [
+            `${view.getByTestId("pathname").textContent}${view.getByTestId("search").textContent}`,
+            view.getByTestId("navigation-type").textContent,
+          ];
+          expect(address()).toEqual([expectedTarget, "REPLACE"]);
+          act(() => {
+            steering.navigate?.(-1);
+          });
+          expect(address()).toEqual(["/elsewhere", "POP"]);
+        } finally {
+          act(() => view.unmount());
+        }
+      });
+    }
   }
-});
+}
 
 test("T12: every entry's module is a path below web/src with its extension, and the file exists", () => {
   const belowWebSrc = /^(?:[\w-]+\/)*[\w.-]+\.tsx?$/;

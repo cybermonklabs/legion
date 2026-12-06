@@ -13,11 +13,14 @@ import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { InboxPage } from "./inbox-page";
-import { RepliesRedirect } from "./replies-redirect";
-import type { ROUTES, RouteId } from "./route-data";
+import type { ROUTES, RouteEntry, RouteId } from "./route-data";
+import { RouteRedirect } from "./route-redirect";
 
 /** The id of each entry of ROUTES whose page loads in a chunk of its own. */
 type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
+
+/** Every route receives its own entry; ordinary pages ignore the extra prop. */
+type RouteComponent = ComponentType<{ route: RouteEntry }>;
 
 /**
  * Each lazy entry's loader: the dynamic import of its `module`, resolving to its export
@@ -46,25 +49,25 @@ export const ROUTE_LOADERS = {
   delivery: () => import("./features/delivery/DeliveryPage").then((module) => module.DeliveryPage),
   pipeline: () => import("./features/delivery/PipelinePage").then((module) => module.PipelinePage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
-} satisfies Record<LazyRouteId, () => Promise<ComponentType>>;
+} satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
 /** Each lazy entry's component, made from its loader: the one place a lazy component is made.
  *  ROUTE_LOADERS holds exactly the lazy ids, so the map makes one for each of them. */
 const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
-  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, ComponentType] => [
+  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, RouteComponent] => [
     id,
     lazy(() => ROUTE_LOADERS[id]().then((component) => ({ default: component }))),
   ])
-) as { [K in LazyRouteId]: ComponentType };
+) as { [K in LazyRouteId]: RouteComponent };
 
 /**
  * The component the router draws for each entry of ROUTES; tsc refuses an id with no component.
  * Each path of one entry draws this one component, so a change between two of its paths keeps
  * the page mounted.
  */
-export const ROUTE_COMPONENTS: Record<RouteId, ComponentType> = {
+export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   inbox: InboxPage,
-  replies: RepliesRedirect,
+  replies: RouteRedirect,
   "agent-live": LiveViewRoute,
   "machine-login": MachineLoginRoute,
   "not-found": NotFoundPage,

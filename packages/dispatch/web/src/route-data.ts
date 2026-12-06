@@ -1,6 +1,6 @@
 /**
  * The router's route table as data: one entry for each page that app.tsx draws, with every path
- * that draws it, and one entry for the `/replies` redirect. app.tsx maps over `ROUTES` to draw its
+ * that draws it, and one entry for each redirect. app.tsx maps over `ROUTES` to draw its
  * routes, and route-table.tsx holds the component the router draws for each entry. Scripts, e2e
  * modules and the build's checks read the routes here without loading React, React Router or a
  * page, so this module imports nothing and each path is a literal. Five of the paths are also
@@ -15,7 +15,7 @@
  * higher, and no other path starts with `/credentials`.
  */
 
-/** One route of the router: a page, or the one redirect. A field a later change adds is optional. */
+/** One route of the router: a page, or a redirect. A field a later change adds is optional. */
 export interface RouteEntry {
   /** The route's name, which the component record and the readers of the routes key by. */
   readonly id: string;
@@ -27,7 +27,7 @@ export interface RouteEntry {
   readonly component: string;
   /** `lazy` for a page in a chunk of its own, `eager` for one in the entry chunk. */
   readonly load: "lazy" | "eager";
-  /** The path a redirect replaces its own with; only the redirect has it. */
+  /** The path a redirect replaces its own with; only redirects have it. */
   readonly redirectTo?: string;
 }
 
@@ -49,8 +49,8 @@ export const ROUTES = [
   {
     id: "replies",
     paths: ["/replies"],
-    module: "replies-redirect.tsx",
-    component: "RepliesRedirect",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
     load: "eager",
     redirectTo: "/?type=reply",
   },
