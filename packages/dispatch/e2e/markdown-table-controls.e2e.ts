@@ -1951,6 +1951,91 @@ test("takes no edits: the table menu's add and delete items are disabled while s
   expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
 });
 
+/** Each item of the open table menu as a sighted person meets it: its look (colour, opacity,
+ *  cursor) and whether its refusal's reason shows, on its `title` or on a line of the menu that
+ *  shows. */
+async function menuItemsSeen(menu: Locator, reason: string) {
+  return menu.getByRole("menuitem").evaluateAll(
+    (items, why) =>
+      items.map((item) => {
+        const style = getComputedStyle(item);
+        const shown = [...(item.parentElement?.children ?? [])].some(
+          (line) => line.textContent?.trim() === why && line.checkVisibility()
+        );
+        return {
+          label: item.textContent?.trim() ?? "",
+          look: `${style.color} ${style.opacity} ${style.cursor}`,
+          reasonShown: shown || item.getAttribute("title") === why,
+        };
+      }),
+    reason
+  );
+}
+
+/** Whether the open menu and its control stand at the frame of `table`: the top of each lies
+ *  between the frame's top and its bottom, as the menu of a table that takes edits does. */
+function menuAtFrame(table: Locator) {
+  return frameOf(table).evaluate((frame) => {
+    const { top, bottom } = frame.getBoundingClientRect();
+    const inside = (element: Element | null) => {
+      const at = element?.getBoundingClientRect().top;
+      return at !== undefined && at >= top && at <= bottom;
+    };
+    const { ownerDocument: doc } = frame;
+    return {
+      control: inside(doc.querySelector('button[aria-label="Edit table"]')),
+      menu: inside(doc.querySelector('[role="menu"][aria-label="Edit table"]')),
+    };
+  });
+}
+
+// SLOW(>=2s): a spec table's menu opened by its keys at rest and while sorted, its items' look,
+// their reason and the menu's place read each time.
+test("takes no edits: a sorted table's menu opens at its table and draws its add and delete items refused, with the reason a sighted person sees", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(DESKTOP);
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const frame = frameOf(table);
+  const menu = page.getByRole("menu", { exact: true, name: "Edit table" });
+  const mod = await modKey(page);
+  const openMenu = async () => {
+    await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+    await page.keyboard.press(`${mod}+/`);
+    await expect(menu.getByRole("menuitem")).toHaveText([...TABLE_MENU_ITEMS]);
+  };
+
+  // At rest: the menu stands at its table, each item in the look of an item that takes a pick.
+  await openMenu();
+  await expect.poll(() => menuAtFrame(table)).toEqual({ control: true, menu: true });
+  // The last item is never the active one, whose highlight is the keyboard's.
+  const takes = (await menuItemsSeen(menu, FROZEN_MENU_REASON)).at(-1)?.look;
+  await page.keyboard.press("Escape");
+
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  await documentEditor(page).focus();
+  await openMenu();
+  await expect.soft
+    .poll(() => menuAtFrame(table), {
+      message: "sorted: the menu and its control stand at the table, not at the window's top",
+    })
+    .toEqual({ control: true, menu: true });
+  const refused = await menuItemsSeen(menu, FROZEN_MENU_REASON);
+  expect
+    .soft(
+      refused.filter((item) => !item.reasonShown).map((item) => item.label),
+      "sorted: the items whose reason a sighted person cannot see"
+    )
+    .toEqual([]);
+  expect
+    .soft(refused.at(-1)?.look, "sorted: a refused item looks like an item that takes a pick")
+    .not.toBe(takes);
+});
+
 /** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,
  *  8, 9, 17, 18, 19, 27 and 28, of which row 8's Center reads "cobalt solo": 7 rows, among them
  *  row 28's worded reference and row 18's empty Mixed cell. */
