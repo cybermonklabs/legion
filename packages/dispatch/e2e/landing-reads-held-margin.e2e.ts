@@ -4,15 +4,14 @@
  * document page does only once the landing has answered and the page has drawn. It requires the
  * page to draw in at most two waves of reads.
  *
- * Why the row exists. R9 of dispatch://INFRA-6276 binds every chunk the page draws with: a
+ * Why the row exists. The bound of two waves binds every chunk the page draws with: a
  * late chunk delays a wave and adds none. The margin's cards read what they show as they mount:
  * an open ask's card its thread (`GET /api/v1/asks/{id}`), and each card the names of what its
  * words cite. Nothing else on this page reads the ask's thread, so while the cards' reads waited
  * for the margin's code to draw the cards, a margin chunk that came after the page's own reads had
- * answered put them in a third wave
- * (dispatch://INFRA-6276/comment/3cd17bf8-98db-45b7-832e-507fd4471200, item 3). The shell now
- * starts the reads the cards make in the margin's place until its code arrives
- * (`web/src/features/margin/MarginCardReads.tsx`), so they go out beside the page's own reads.
+ * answered put them in a third wave. The shell now starts the reads the cards make in the margin's
+ * place until its code arrives (`web/src/features/margin/MarginCardReads.tsx`), so they go out
+ * beside the page's own reads.
  * The names are no read of the cards at all: the landing carries the summary of each issue the
  * page's texts cite (`page.document.cited`,
  * `packages/envoy/internal/dispatch/api/landing_names.go`), and the page's one name lookup takes
@@ -32,8 +31,7 @@
  * comment are each drawn in the margin with the name of the issue they cite, beside the
  * document's first block, and the Referenced by row's links to both spokes are drawn with their
  * filenames. The row prints the ask card's thread read with its start after the landing's answer
- * - the gap the race control of check `3376056c` records - and the cited issue's summary as
- * carried by the landing.
+ * and the cited issue's summary as carried by the landing.
  *
  * @stack real it holds the margin's chunk and measures the reads and waves of a cold landing
  * against the real server, whose answers decide when each read can start, which a recording

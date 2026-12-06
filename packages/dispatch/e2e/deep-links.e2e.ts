@@ -866,8 +866,7 @@ test("a resolving reference above a linked card does not end the hold", async ({
     });
     // A cold load's landing carries the target's summary (`page.issue.cited`), so each reference
     // would be resolved from its first draw. The row gives the page its landing without it, so it
-    // reads the summary on the route held above and the claim still holds
-    // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+    // reads the summary on the route held above and the claim still holds.
     await issueLandingWithout(page, "cited");
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 

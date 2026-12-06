@@ -61,8 +61,7 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 /** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
- *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
- *  today's page that reaches it (dispatch://INFRA-5702 R14). */
+ *  reader opens the tab: this is the one import of today's page that reaches it. */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
 export function IssuePage(): ReactNode {

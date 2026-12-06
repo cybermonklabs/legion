@@ -13,8 +13,8 @@ import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-r
  * (`app.tsx`'s `Suspense` around its routes), as the shell draws the margin's card reads in the
  * margin's place (`MarginCardReads`). A page's reads would otherwise go out only once its code
  * has arrived and run, a wave after the reads beside them wherever that code comes after the
- * landing's answer, as on a slow link (R9 of dispatch://INFRA-6276); started here, a late chunk
- * delays the page and adds no wave of reads ("render as you fetch").
+ * landing's answer, as on a slow link; started here, a late chunk delays the page and adds no wave
+ * of reads ("render as you fetch").
  *
  * Each page's reads are the ones its own components make as they mount, read by the components'
  * own rules from what the cache holds, under the keys and through the hooks they read them by,

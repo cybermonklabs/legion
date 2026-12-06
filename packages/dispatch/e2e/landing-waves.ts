@@ -12,7 +12,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 import { documentEditor } from "./editor";
 import { LANDING_PATH } from "./landing";
 
-/** The bound R9 of dispatch://INFRA-6276 sets on every landing: at most this many waves. */
+/** The bound every landing is held to: at most this many waves. */
 export const WAVE_BOUND = 2;
 
 /** One read of the page, timed in milliseconds from the moment its row's window opened. */

@@ -305,7 +305,7 @@ export function landingsOf(world: World): Landing[] {
     {
       // The outline reader's issue again, with Dashboard's chunk held `DASHBOARD_HOLD_MS` after
       // the page asks for it, so that it arrives after the landing has answered, as it does on a
-      // slow link. R9 of dispatch://INFRA-6276/spec holds the bound of two waves there too: where
+      // slow link. The bound of two waves holds there too: where
       // a chunk the page draws with arrives after the landing's answer, a read that needs no other
       // read's answer still goes out in the same draw as the reads beside it, so the late chunk
       // delays a wave and adds none. The new page's slots draw around Dashboard, and a page that

@@ -29,13 +29,13 @@ import { useMarginLayout } from "./useMarginLayout";
 
 /**
  * The reads the margin's cards make as they mount, started while the margin's own code is still
- * on its way, so a late margin chunk delays its cards and adds no wave of reads (R9 of
- * dispatch://INFRA-6276). Each card reads what it shows as it mounts - an open ask's thread, the
- * names of what each card's words cite - and those reads would otherwise wait for the chunk that
- * draws the card, after the page's own reads have answered. The shell draws this in the margin's
- * place until that chunk arrives (`MarginColumn`), from what the landing put in the cache, and
- * each read goes out under the key the card reads it by, through the hook the card reads it with,
- * so the card finds each answered or still out and sends none of its own.
+ * on its way, so a late margin chunk delays its cards and adds no wave of reads. Each card reads
+ * what it shows as it mounts - an open ask's thread, the names of what each card's words cite - and
+ * those reads would otherwise wait for the chunk that draws the card, after the page's own reads
+ * have answered. The shell draws this in the margin's place until that chunk arrives
+ * (`MarginColumn`), from what the landing put in the cache, and each read goes out under the key
+ * the card reads it by, through the hook the card reads it with, so the card finds each answered or
+ * still out and sends none of its own.
  *
  * It reads for exactly the cards the margin draws as it mounts, by the margin's own rules
  * (`margin-lists.ts`): the sheet the cards stand in (`useMarginLayout`'s `sheetShown`, and no

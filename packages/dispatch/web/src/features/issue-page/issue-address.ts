@@ -262,9 +262,8 @@ export function drawsDashboard(route: IssueRoute, search: string, hash: string):
 /** Whether the page at `address` draws the end of the outline, which reads the issue once the
  *  reader has seen it (`IssueReadMark`): where the address names Conversation and opens no
  *  document, the one place the conversation's outline ends, since a view, Dashboard among them,
- *  draws no outline (dispatch://INFRA-5702/spec#b-r-new-page). The foot draws it by this rule
- *  (`slots/foot.tsx`), and what reads the page ahead of its code (`OutlinePageReads`) reads the
- *  mark's head by it. */
+ *  draws no outline. The foot draws it by this rule (`slots/foot.tsx`), and what reads the page
+ *  ahead of its code (`OutlinePageReads`) reads the mark's head by it. */
 export function drawsReadMark(address: Pick<IssueAddress, "document" | "preset">): boolean {
   return address.preset === "conversation" && address.document === undefined;
 }

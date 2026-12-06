@@ -1293,8 +1293,7 @@ test("today's Decisions tab and Spec margin read every statement's first line in
       // A cold load's landing carries the names of the addresses the page names
       // (`page.issue.reference_targets`), the statements' among them, so it would send no batch.
       // The row gives the page its landing without them, so it reads the statements' lines on
-      // their own route and the claim still holds
-      // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+      // their own route and the claim still holds.
       await issueLandingWithout(page, "reference_targets");
       await page.goto(`/issues/${data.key}/${where}`);
       // A card draws a statement by its first line once the batch has answered for it, and by

@@ -221,10 +221,7 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
  * issue downloads no editor. The margin's chunk goes to an issue page, beside the page's own,
  * and a page or a margin whose module has arrived renders without suspending (`heldLazy`). A
- * project's document page asks for the margin's chunk once it draws, since started here the
- * chunk did not put that page's content on screen sooner in every run: in the race control of
- * check `3376056c`, 20 runs with it and 20 without, the two document pages that draw margin
- * cards drew their content as late in some runs with it as in some without it. The board draws
+ * project's document page asks for the margin's chunk once it draws. The board draws
  * no document and no margin; the Inbox draws no margin, and whether its column draws a document
  * is known only once the landing names the row it opens, so neither takes these, and an address
  * that is no page of a cold landing starts nothing. A chunk that fails here is left to the

@@ -181,8 +181,7 @@ test("an issue reference draws the words written until its summary answers, then
 
   // A cold load's landing carries the summary of each issue the comment cites (`page.issue.cited`),
   // so the page would send none to hold. The row gives the page its landing without them, so it
-  // reads each on the route held above and the claim still holds
-  // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+  // reads each on the route held above and the claim still holds.
   await issueLandingWithout(page, "cited");
   await page.goto(`/issues/${host.key}/conversation`);
   const body = (await expandedComment(page, comment.id)).locator(RENDERED_BODY).first();

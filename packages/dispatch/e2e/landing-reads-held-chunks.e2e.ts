@@ -3,14 +3,14 @@
  * (`e2e/landing-reads.e2e.ts`, `PAGES` of `e2e/landing-reads-seed.ts`) sends every read of its
  * first two waves before any lazy chunk has arrived.
  *
- * Why this row exists. R9 of dispatch://INFRA-6276 holds every page to two waves of reads, and a
- * read that waits on a lazy chunk breaks that wherever the chunk arrives after the landing has
- * answered, as it does on a slow link: the read goes out only once the chunk's code runs, a wave
- * after the reads beside it. The rows that hold one chunk each - the Markdown engine's
- * (`e2e/landing-reads-held-engine.e2e.ts`), the margin's (`e2e/landing-reads-held-margin.e2e.ts`)
- * and Dashboard's (a landing of the landing row) - catch a read that waits on that one chunk.
+ * Why this row exists. Every page is held to two waves of reads, and a read that waits on a lazy
+ * chunk breaks that wherever the chunk arrives after the landing has answered, as it does on a slow
+ * link: the read goes out only once the chunk's code runs, a wave after the reads beside it. The
+ * rows that hold one chunk each - the Markdown engine's (`e2e/landing-reads-held-engine.e2e.ts`),
+ * the margin's (`e2e/landing-reads-held-margin.e2e.ts`) and Dashboard's (a landing of the landing
+ * row) - catch a read that waits on that one chunk.
  * This row holds every lazy chunk of every landing at once, so a read that waits on any of them is
- * named, whichever chunk it is. It is the structural check `3376056c` of dispatch://INFRA-6276.
+ * named, whichever chunk it is.
  *
  * What it does. Each landing is loaded twice, each time in a browser context of its own
  * (`openLanding`), with the reader's state the landing sets up and without the chunk the landing
@@ -31,10 +31,10 @@
  * reads in it, and a comment of the page that names a script in prose names none.
  *
  * What it holds. For each landing: each read of the free load's first two waves that the held
- * load did not send, a read that waits on a chunk, which R9 refuses; and each read the held load
- * sent that the free load never sent, which is waste. It fails where either list is not empty for
- * any landing, and first where it drove other landings than `PAGES` names. What a READ and a WAVE
- * are is what `e2e/landing-reads.e2e.ts` says they are (`e2e/landing-waves.ts`).
+ * load did not send, a read that waits on a chunk; and each read the held load sent that the free
+ * load never sent, which is waste. It fails where either list is not empty for any landing, and
+ * first where it drove other landings than `PAGES` names. What a READ and a WAVE are is what
+ * `e2e/landing-reads.e2e.ts` says they are (`e2e/landing-waves.ts`).
  *
  * @stack real it loads each cold landing free and with its lazy chunks held against the real
  * server, whose answers decide when each read can start, which a recording cannot answer for
@@ -175,10 +175,7 @@ interface HeldWrites {
  * and the page with it, until the context is gone: Playwright continues a write a route stalls
  * once that route is taken down (`unrouteAll`; `Route.removeHandler` in playwright-core 1.64.1),
  * and continues on its own a write that pauses after its page's frames have gone, which no route
- * sees (`CRNetworkManager._onRequest`, for a request of no frame it knows). When each load closed
- * its page and took its routes down before its context, a thread's dwell mark made as one load
- * ended reached the server a dwell after that load's `GET /api/v1/me/replies` answered and five
- * milliseconds before its page's live socket closed, named by no load's held writes. So `close`
+ * sees (`CRNetworkManager._onRequest`, for a request of no frame it knows). So `close`
  * marks the hold ended, refuses each stalled write and every write made after it at once, and
  * waits until the route has refused every write the context issued (each `request` event
  * `isWrite` names), with no page closed and no route taken down. It then moves the page to

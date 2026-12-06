@@ -2287,7 +2287,7 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       // A cold load's landing carries the summary of the issue the cited document is on
       // (`page.issue.cited`), which would name the link from its first draw. The row gives the page
       // its landing without it, so it reads that summary on the route held above, late, and the
-      // claim still holds (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+      // claim still holds.
       await issueLandingWithout(page, "cited");
       await gotoIssue(page, `/issues/${seeded.key}/activity`);
       await expect(marginShell(page), "/activity did not open Details").toBeVisible();

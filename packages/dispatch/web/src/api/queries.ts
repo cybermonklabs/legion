@@ -515,12 +515,12 @@ function takesEarlyAdmission(
 
 /**
  * Starts the live editor's admission read of `artifactId`'s text (`admissionTextRead`) before the
- * editor's own code has arrived, so a late chunk delays the editor and adds no wave of reads (R9
- * of dispatch://INFRA-6276). It is that admission's own read, made fresh after the landing has
- * answered, never the text the landing carried: the editor's admission takes it, in flight or
- * answered, in place of a read of its own. Called by what draws a page's reads while its code is
- * on its way (`features/shell/PageReads.tsx`), for exactly the document the page admits as it
- * mounts. A read already started that the admission may still take is not started again.
+ * editor's own code has arrived, so a late chunk delays the editor and adds no wave of reads. It is
+ * that admission's own read, made fresh after the landing has answered, never the text the landing
+ * carried: the editor's admission takes it, in flight or answered, in place of a read of its own.
+ * Called by what draws a page's reads while its code is on its way
+ * (`features/shell/PageReads.tsx`), for exactly the document the page admits as it mounts. A read
+ * already started that the admission may still take is not started again.
  */
 export function startAdmissionRead(client: QueryClient, artifactId: string): void {
   const started = earlyAdmissions.get(artifactId);
@@ -759,11 +759,10 @@ function heldReferenceTargets(
  *  It is the page's one name lookup: an address whose answer the cache already holds - its own
  *  names read, or the summary a landing seeded for it (`heldReferenceTargets`) - is answered from
  *  there, and only the rest are asked for, so a page whose landing carried every name it draws
- *  sends no names read at all (dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96,
- *  condition 2). The cache is read after the code that started the read has run to its end: an
- *  event's refresh (`refreshQueries`) marks and starts each read it reaches in turn, in one
- *  synchronous loop, and the `await Promise.resolve()` at the query's start puts its read of the
- *  cache past that loop, so an answer the same event reaches after this read has started is
+ *  sends no names read at all. The cache is read after the code that started the read has run to
+ *  its end: an event's refresh (`refreshQueries`) marks and starts each read it reaches in turn, in
+ *  one synchronous loop, and the `await Promise.resolve()` at the query's start puts its read of
+ *  the cache past that loop, so an answer the same event reaches after this read has started is
  *  marked already and never taken as held.
  *
  *  A set past either bound of one request is read in batches (`referenceTargetBatches`), every

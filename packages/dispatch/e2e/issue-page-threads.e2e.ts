@@ -664,8 +664,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     const reads = watchApiRequests(page);
     // A cold load's landing carries the reads of Dashboard's newest unread ask and comment threads
     // (`page.issue.thread_reads`), so Waiting on me would find them read. The row gives the page
-    // its landing without them, so it reads each on its thread's route and the claim still holds
-    // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+    // its landing without them, so it reads each on its thread's route and the claim still holds.
     await issueLandingWithout(page, "thread_reads");
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");

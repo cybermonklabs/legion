@@ -438,10 +438,7 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 
 /** GETs under `/api/` the citing page sends loaded cold, a poll's own tick left out
  *  (`tagTimedPolls`), whatever the message cites: its landing (`GET /api/v1/landing`) and its
- *  issue's first event past the reader's read mark and its newest. Of the 19 reads the page and
- *  its shell sent at `main`'s `ea1a15a6` besides the 50 summaries, the landing carries all but
- *  those two events, and it carries the 50 summaries too (`page.issue.cited`). Measured at
- *  `55c4807a`. */
+ *  issue's first event past the reader's read mark and its newest. */
 const COLD_LOAD_GETS = 3;
 
 /** GETs under `/api/` the citing page sends when the reader reaches it in the app from the
@@ -451,7 +448,7 @@ const COLD_LOAD_GETS = 3;
  *  without, its comments, messages, handoffs and subscribers, and its first event past the
  *  reader's read mark and its newest. The shell's reads, the reader's state and the project's
  *  architecture sources are the project's issues' own, which their landing carried, and are not
- *  read again. Measured at `55c4807a`. */
+ *  read again. */
 const IN_APP_LOAD_GETS = 59;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the

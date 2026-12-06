@@ -168,10 +168,9 @@ test("an empty set is not read", async () => {
   }
 });
 
-// The read is the page's one name lookup (dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96,
-// condition 2): what a landing seeded for an address - that address's own `cites` read, or the
-// summary of the issue or the document it names - is taken in place of asking for it, and only the
-// rest are batched. A set the landing carried whole sends no request.
+// The read is the page's one name lookup: what a landing seeded for an address - that address's own
+// `cites` read, or the summary of the issue or the document it names - is taken in place of asking
+// for it, and only the rest are batched. A set the landing carried whole sends no request.
 const TASK = "dispatch://CORE-1/artifact/plan-md#b-t1";
 const CITED_BY_TASK = "dispatch://CORE-1/spec";
 const COMMENT = "dispatch://CORE-1/comment/c-1";
