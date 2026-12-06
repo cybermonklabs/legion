@@ -106,7 +106,7 @@ func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 		"shared":       {pool.Config().MaxConns, want.Shared},
 		"rooms":        {rooms.Config().MaxConns, want.Rooms},
 		"room appends": {appends.Config().MaxConns, want.RoomAppends},
-		"leases":       {callers.pool.Config().MaxConns, want.Leases},
+		"leases":       {callers.pool.pool.Config().MaxConns, want.Leases},
 		"outbox":       {outbox.Config().MaxConns, want.Outbox},
 		"compaction":   {compaction.Config().MaxConns, want.Compaction},
 		"text trees":   {textTrees.Config().MaxConns, want.TextTrees},
