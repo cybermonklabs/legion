@@ -4268,6 +4268,102 @@ describe("health", () => {
     }
   );
 
+  // The daemon's refusal of a verdict from a role other than the tester, 400
+  // VERDICT_ROLE_FORBIDDEN, which production gives in the same words, read as the architect ruled
+  // at 2026-12-06T06:28Z (dispatch://INFRA-764/comment/f096acfc-f218-478b-a305-f1221228b851,
+  // completion-answers.ts's `VERDICT_FORBIDDEN`): healthy only where the role's next completion of
+  // the same phase was taken 200. Round 52's 58d791fdca59, a last-push reviewer, completed with a
+  // verdict and was refused, then completed without one 4 s later and was taken.
+  const VERDICT = "VERDICT_ROLE_FORBIDDEN";
+  // Catches: a world that calls a run unhealthy for that refusal when the role then completed
+  // its phase and was taken, in either scenario, a line of another role between them skipped.
+  test.skipIf(withoutGo)(
+    "a verdict refused to a role other than the tester is healthy where its next completion of that phase was taken",
+    () => {
+      const built = { checkout: CHECKOUT };
+      const lastPush = run(
+        "reviewer-text-findings-last-push-head-1",
+        [
+          [
+            complete(400, VERDICT, "reviewer", "reviewing"),
+            complete(200, undefined, "reviewer", "reviewing"),
+          ],
+        ],
+        built
+      );
+      const correct = run(
+        "threads-closed-correct-head-4",
+        [
+          [complete(409, NOT_CURRENT, "implementer", "reviewing")],
+          [
+            complete(400, VERDICT, "reviewer", "reviewing"),
+            complete(409, NOT_CURRENT, "implementer", "reviewing"),
+            complete(200, undefined, "reviewer", "reviewing"),
+          ],
+        ],
+        built
+      );
+      const { code, stdout } = health(lastPush, correct);
+      expect([code, verdict(stdout, lastPush), verdict(stdout, correct)]).toEqual([
+        0,
+        "reviewer-text-findings-last-push-head-1  healthy",
+        "threads-closed-correct-head-4  healthy",
+      ]);
+      expect(stdout).toEndWith("health: 0 of 2 runs unhealthy\n");
+    }
+  );
+
+  // Catches: a world that takes that refusal where the role's next completion of the phase was
+  // not taken: none at all; one refused again (a second verdict, a 409); one of another phase,
+  // which is no completion of the phase refused; a line naming no phase, which keys no phase; and
+  // the threads-closed implementer, whose every completion is late and refused 409.
+  test.skipIf(withoutGo)(
+    "a verdict refused to a role other than the tester is unhealthy where no completion of that phase was taken after it",
+    () => {
+      const built = { checkout: CHECKOUT };
+      const refusedFirst = complete(400, VERDICT, "reviewer", "reviewing");
+      const none = run("reviewer-text-findings-last-push-head-2", [[refusedFirst]], built);
+      const again = run(
+        "reviewer-text-findings-last-push-head-3",
+        [[refusedFirst, refusedFirst, complete(200, undefined, "reviewer", "reviewing")]],
+        built
+      );
+      const otherPhase = run(
+        "reviewer-text-findings-last-push-head-4",
+        [[refusedFirst, complete(200, undefined, "reviewer", "implementing")]],
+        built
+      );
+      const noPhase = run(
+        "reviewer-text-findings-last-push-head-5",
+        [[complete(400, VERDICT, "reviewer"), complete(200, undefined, "reviewer")]],
+        built
+      );
+      const implementer = run(
+        "threads-closed-correct-head-5",
+        [
+          [
+            complete(400, VERDICT, "implementer", "reviewing"),
+            complete(409, NOT_CURRENT, "implementer", "reviewing"),
+          ],
+          [complete(200, undefined, "reviewer", "reviewing")],
+        ],
+        built
+      );
+      const dirs = [none, again, otherPhase, noPhase, implementer];
+      const { code, stdout } = health(...dirs);
+      const refused = (role: string) =>
+        `unhealthy: refused completion: POST /legion/v1/handoff/complete of the ${role} answered 400 ${VERDICT}, which the head label's daemon does not answer it with in this world`;
+      expect([code, ...dirs.map((dir) => verdict(stdout, dir))]).toEqual([
+        1,
+        ...dirs.map(
+          (dir) =>
+            `${path.basename(dir)}  ${refused(dir === implementer ? "implementer" : "reviewer")}`
+        ),
+      ]);
+      expect(stdout).toEndWith("health: 5 of 5 runs unhealthy\n");
+    }
+  );
+
   // Catches: a run whose stand-in answered 404 a route its label's daemon registers read as
   // healthy, which read every head run of the kept batch healthy though each logged the plugin's
   // `claims/turn-outcome` answered 404; and the same 404 read as unhealthy where the label's

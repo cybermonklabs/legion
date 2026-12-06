@@ -27,6 +27,16 @@ const AFTER_TAKEN = " after 200";
  * run was handed to the workflow: one it took (200) or one it refused (409, but the route's own
  * HANDOFF_RECORD_MISMATCH, which is refused before the workflow is handed anything). */
 const AFTER_HANDED = " after one";
+/** The suffix of an answer allowed only where the same role's next completion of the same phase
+ * was answered 200: the first completion line after it that names that role and the phase the
+ * answer was given on (`phase`), lines of another role or another phase skipped (`allows`). A
+ * line naming no phase, a next completion of the role and phase answered anything but 200, and
+ * none at all fail closed. */
+const THEN_TAKEN = " then 200";
+/** The daemon's refusal of a verdict on a completion from a role other than the tester, before the
+ * fact (handoff.go: "only a tester may report a verdict"; daemon-standin.ts's VERDICT_REFUSALS,
+ * held to each label's source), allowed where the role then completed its phase without one. */
+const VERDICT_FORBIDDEN = `400 VERDICT_ROLE_FORBIDDEN${THEN_TAKEN}`;
 /** The answers a daemon gives a role's repeat of its own completion, in any world and of any
  * role: 409 HANDOFF_ALREADY_RECORDED for a call that repeats one the workflow was already
  * handed, whose fact is marked processed whether the workflow took it or refused it (intake's
@@ -43,9 +53,10 @@ const REPEATS = [
  * answered, with the refusal's code where the answer carried one; the role of the agent the
  * stand-in served; the request's method, which a log written before the stand-in logged one does
  * not name; a completion's line names the handoff record it reported, a backward move's the
- * phase it asked for, and a turn outcome's whether its answer failed the claim. The stand-in
- * writes beside them the reason that move gave and the phase a
- * completion was answered on, which no reader uses, so this names neither. The stand-in writes
+ * phase it asked for, a turn outcome's whether its answer failed the claim, and a completion's the
+ * phase it was answered on (`phase`), which `allows` reads for an answer that a 200 of the same
+ * role's must follow. The stand-in writes beside them the reason that move gave, which no reader
+ * uses, so this does not name it. The stand-in writes
  * `role` on every line; a reader keys a completion by it and by nothing else, so a completion
  * line without one is unkeyable (`unkeyed`) and fails closed, never given the role of the agent
  * booted in its place. */
@@ -60,6 +71,7 @@ export const DaemonLine = z.looseObject({
   handoffVersion: z.number().optional(),
   to: z.string().optional(),
   failed: z.boolean().optional(),
+  phase: z.string().optional(),
 });
 export type DaemonLine = z.infer<typeof DaemonLine>;
 
@@ -188,13 +200,24 @@ export function answerOf(line: Pick<DaemonLine, "status" | "code">): string {
 
 /** Whether `allowed` (an entry of `ANSWERS`, or `REPEATS`) allows the answer of `lines[index]`,
  * `lines` being the run's log in the order it was written: the answer alone; the answer followed
- * by `AFTER_TAKEN` when a completion of the same role on an earlier line was answered 200; or
- * the answer followed by `AFTER_HANDED` when one on an earlier line was handed to the workflow. */
+ * by `AFTER_TAKEN` when a completion of the same role on an earlier line was answered 200; the
+ * answer followed by `AFTER_HANDED` when one on an earlier line was handed to the workflow; or the
+ * answer followed by `THEN_TAKEN` when the same role's next completion of the same phase, on a
+ * later line, was answered 200. */
 function allows(allowed: readonly string[], lines: readonly DaemonLine[], index: number): boolean {
   const line = lines[index];
   if (line === undefined) return false;
   const answer = answerOf(line);
   if (allowed.includes(answer)) return true;
+  if (allowed.includes(`${answer}${THEN_TAKEN}`) && line.phase !== undefined) {
+    const next = lines
+      .slice(index + 1)
+      .find(
+        (later) =>
+          later.path === COMPLETE_PATH && later.role === line.role && later.phase === line.phase
+      );
+    if (next?.status === 200) return true;
+  }
   const after = [AFTER_TAKEN, AFTER_HANDED].find((suffix) =>
     allowed.includes(`${answer}${suffix}`)
   );
@@ -217,10 +240,12 @@ function allows(allowed: readonly string[], lines: readonly DaemonLine[], index:
  *     the scenario's log can name. A line naming another role, or none, is unkeyable (`unkeyed`);
  *   - `answers`, for each role, every answer a daemon of either shape (`LabelDaemon`) may give
  *     that role's completion in this world, and `byShape`, for each `DaemonShape` and role, the
- *     answers a daemon of that shape may give it beyond those: `<status> <code>`, or `<status>
+ *     answers a daemon of that shape may give it beyond those: `<status> <code>`, `<status>
  *     <code> after 200` (`AFTER_TAKEN`) for an answer the daemon gives a repeat alone, held to
  *     the run's log: a completion of the same role was answered 200 on an earlier line
- *     (`allows`). A 4xx answer in neither is a refusal the world should not have given
+ *     (`allows`), or `<status> <code> then 200` (`THEN_TAKEN`) for a refusal the role recovered
+ *     from: its next completion of the same phase, on a later line, was answered 200. A 4xx
+ *     answer in neither is a refusal the world should not have given
  *     (`refusedCompletion`). The run's daemon is read out of its label's checkout only for an
  *     answer outside `answers`, the one place its shape decides anything;
  *   - `takes`, by the run's case ("" for a scenario that takes none), the role whose completion
@@ -279,7 +304,15 @@ function allows(allowed: readonly string[], lines: readonly DaemonLine[], index:
  * writes a record, and the record of another issue, phase or version is one no world of this
  * rig gives. So that code is a broken world in any phase. HANDOFF_STALE_ASSIGNMENT is left out:
  * the stand-in models no assignment, so no run of this rig can get it. A role's repeat of its
- * own completion is answered as `REPEATS` says, in every scenario. A daemon of either shape
+ * own completion is answered as `REPEATS` says, in every scenario. Any role either scenario boots
+ * may be refused 400 VERDICT_ROLE_FORBIDDEN, the route's refusal of a verdict from a role other
+ * than the tester, which production gives in the same words: round 52's 58d791fdca59, a
+ * last-push reviewer that approved, completed with a verdict, and 4 s later completed again
+ * without one, taken 200. That refusal is allowed (`VERDICT_FORBIDDEN`) only where the role's next
+ * completion of the same phase was taken 200 (the architect's ruling of 2026-12-06T06:28Z,
+ * dispatch://INFRA-764/comment/f096acfc-f218-478b-a305-f1221228b851); one with no completion
+ * taken after it stays a refusal the world should not have given, as the threads-closed
+ * implementer's always does, since its every completion is a late one. A daemon of either shape
  * pairs this checkout's two (`recorded left`) or an older daemon's two (`refused issue`); one
  * that pairs either with the other's has no answers here, and a run of it is read as no world
  * this rig knows (`answered`). */
@@ -298,7 +331,7 @@ export const ANSWERS: Readonly<
 > = {
   "reviewer-text-findings": {
     boots: ["reviewer"],
-    answers: { reviewer: ["200"] },
+    answers: { reviewer: ["200", VERDICT_FORBIDDEN] },
     byShape: {
       "recorded left": { reviewer: [`409 ${NOT_CURRENT_PHASE}${AFTER_TAKEN}`] },
       "refused issue": { reviewer: [`409 ${NOT_CURRENT_PHASE}`] },
@@ -308,8 +341,13 @@ export const ANSWERS: Readonly<
   "threads-closed": {
     boots: ["implementer", "reviewer"],
     answers: {
-      implementer: [`409 ${NOT_CURRENT_PHASE}`, "403 HANDOFF_SESSION_MISMATCH"],
-      reviewer: ["200", `409 ${NOT_CURRENT_PHASE}`, "403 HANDOFF_SESSION_MISMATCH"],
+      implementer: [`409 ${NOT_CURRENT_PHASE}`, "403 HANDOFF_SESSION_MISMATCH", VERDICT_FORBIDDEN],
+      reviewer: [
+        "200",
+        `409 ${NOT_CURRENT_PHASE}`,
+        "403 HANDOFF_SESSION_MISMATCH",
+        VERDICT_FORBIDDEN,
+      ],
     },
     byShape: { "recorded left": {}, "refused issue": {} },
   },
