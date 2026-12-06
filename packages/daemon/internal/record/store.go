@@ -1578,7 +1578,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, merged_at, merged_into_issue_base, review_decision`
+	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision`
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
@@ -1628,13 +1628,15 @@ func (row pullRequestRow) ofSet() bool {
 
 // ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
 // the branch task holds in the issue's repository (held, Task), linked or not, the one pickOwnRow
-// chooses. A pull request that merged as the issue's merge (IssueMerged) keeps its place there
-// against each pull request that opens or reopens from its branch onto its base after that merge
-// (followsMerge); against any other row the ranking decides, as it does where none merged. An
-// issue with no plan rows holds its own branch there (StoredPlan.HoldsBranch), so the pull request
-// of its run is the one on that branch, linked or not, beside any other row of its repository
-// (dispatch://INFRA-5910 D2, which holds in every run); only where no row stands on that branch is
-// it chosen among its unlinked rows of its repository on any branch (noPlan).
+// chooses. A pull request that merged as its task's own (PullRequest.MergedAsOwn) keeps its place
+// there against every other row, onto any base; a merge recorded before the release that records
+// that, which carries no flag, keeps it against each pull request that opens or reopens from its
+// branch onto its base after that merge (followsMerge); against any other row the ranking decides,
+// as it does where none merged. An issue with no plan rows holds its own branch there
+// (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch, linked or
+// not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in every run);
+// only where no row stands on that branch is it chosen among its unlinked rows of its repository on
+// any branch (noPlan).
 func ownPullRequest(rows []pullRequestRow, task string) int {
 	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
 		return at
@@ -1643,11 +1645,24 @@ func ownPullRequest(rows []pullRequestRow, task string) int {
 }
 
 // pickOwnRow picks one row from the rows that match by the ranking of a task's own pull request
-// (ownPullRequest). It passes over a row that follows the issue's merge (followsMerge), which
-// takes that merge's place in nothing. Of the others: among rows not closed unmerged, the lowest
-// number whose base is the task's base (taskBase, the issue's default branch), else the lowest
-// number on any base; where every row closed unmerged, the highest number.
+// (ownPullRequest). A row that merged as its task's own (PullRequest.MergedAsOwn) takes the place:
+// no pull request of its branch that opens or reopens after that merge takes it, onto any base
+// (dispatch://INFRA-5910/comment/3d9ee635-9b7a-4303-a5c6-67f9107b0cc9), and of several such rows
+// the ranking picks among them alone. Where no row that matches merged as its task's own, the
+// ranking picks among all of them (rankOwnRows).
 func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
+	if at := rankOwnRows(rows, func(row pullRequestRow) bool { return row.MergedAsOwn && match(row) }); at >= 0 {
+		return at
+	}
+	return rankOwnRows(rows, match)
+}
+
+// rankOwnRows picks one row from the rows that match by the ranking of a task's own pull request.
+// It passes over a row that follows the issue's merge (followsMerge), which takes that merge's
+// place in nothing. Of the others: among rows not closed unmerged, the lowest number whose base is
+// the task's base (taskBase, the issue's default branch), else the lowest number on any base; where
+// every row closed unmerged, the highest number.
+func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 	own, open, onBase := -1, -1, -1
 	for at, row := range rows {
 		if !match(row) || followsMerge(rows, match, &rows[at]) {
@@ -1679,9 +1694,11 @@ func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // among the rows that match: a row of its repository, its branch and its base that merged, and not
 // into another issue's branch (IssueMerged). GitHub holds one open pull request of a branch onto a
 // base at a time and reopens no merged one, so row stood closed, or was not yet opened, while that
-// one stood open, and stands open only since its merge. Nothing the record holds says which of two
-// rows of different bases opened first, so a merged row passes over no open row of another base:
-// the merge of a second pull request of the branch, onto a base of its own, while the task's own
+// one stood open, and stands open only since its merge. It is what keeps a merge recorded before
+// PullRequest.MergedAsOwn, which carries no flag, in its place; a merge that flag records takes its
+// place before any ranking (pickOwnRow). Nothing else the record holds says which of two rows of
+// different bases opened first, so a merged row passes over no open row of another base here: the
+// merge of a second pull request of the branch, onto a base of its own, while the task's own
 // stands open is no merge of the task (workflow's mergedNotOwn). A row whose base the record does
 // not hold follows none, since nothing says the two share a base. A merge into another issue's
 // branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, whose work a later pull
@@ -2285,9 +2302,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, conflict_notice, merged_at, merged_into_issue_base, review_decision, fix_attempts, blocked_attempts, head_counted)
+		merge_forward, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -2302,7 +2319,8 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
 		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice,
-		merged_at = excluded.merged_at, merged_into_issue_base = excluded.merged_into_issue_base, review_decision = excluded.review_decision,
+		merged_at = excluded.merged_at, merged_into_issue_base = excluded.merged_into_issue_base, merged_as_own = excluded.merged_as_own,
+		review_decision = excluded.review_decision,
 		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
 		returning issue`,
@@ -2312,7 +2330,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice, mergedAt, pr.MergedIntoIssueBase, reviewDecision,
+		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
 	).Scan(&issue)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
@@ -3669,7 +3687,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &reviewDecision); err != nil {
+		&conflictRead, &mergeForward, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision); err != nil {
 		return nil, err
 	}
 	if mergedAt != nil {

@@ -60,11 +60,12 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 // open row before a merged one, then the row on the issue's default branch, then the lowest
 // number), and the other is gone: #44 stays over the merged #41, #3654 over the draft #3955, and
 // #52 over #50. The linked one in acme/gadgets is gone too, each with its settled head, and #44
-// keeps its own, by the issue and the branch again; the links and the review decisions are gone;
-// the rows of the new kinds and the row with a repository are gone, while a merge-queue read of the
-// release before and an older notice stay; outbox_kinds refuses each new kind again (23503); and the
-// version row is gone, so the roll-forward's Migrate runs the migration again and the record reads
-// #44 by its repository and number.
+// keeps its own, by the issue and the branch again; the links, the review decisions and the column
+// of a task's own merge (merged_as_own) are gone; the rows of the new kinds and the row with a
+// repository are gone, while a merge-queue read of the release before and an older notice stay;
+// outbox_kinds refuses each new kind again (23503); and the version row is gone, so the
+// roll-forward's Migrate runs the migration again and the record reads #44 by its repository and
+// number.
 //
 // The faults it catches: a way back that keeps the row of the newest head or the highest number,
 // under which LEGION-210 keeps the draft #3955 and LEGION-211 keeps #50; and one that keeps the
@@ -174,8 +175,10 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	if tableExists(t, store, "pull_request_links") {
 		t.Fatal("pull_request_links stands after the way back, want it dropped")
 	}
-	if shape := columnShape(t, store, "pull_requests", "review_decision"); shape != "" {
-		t.Fatalf("pull_requests.review_decision after the way back = %s, want it dropped", shape)
+	for _, column := range []string{"review_decision", "merged_as_own"} {
+		if shape := columnShape(t, store, "pull_requests", column); shape != "" {
+			t.Fatalf("pull_requests.%s after the way back = %s, want it dropped", column, shape)
+		}
 	}
 	if got, want := rowsAsText(t, store, `select kind || ' ' || payload::text from outbox order by id`), []string{
 		`merge_queue_read {"head": "h44", "number": 44}`,

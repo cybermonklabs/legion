@@ -2210,6 +2210,16 @@ type PullRequest struct {
 	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
+	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
+	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
+	// written merged) and did not merge into another issue's branch (IssueMerged), so for the task
+	// that merges it is the issue's merge. Like MergedIntoIssueBase it is decided when the merge is
+	// recorded, not from the rows recorded later: such a row stays its task's own pull request,
+	// whatever base a pull request of its branch that opens or reopens after it targets
+	// (pickOwnRow). It is false on every other row: one not merged, the merge of another pull
+	// request of the branch while the task's own stood open, and a merge recorded before the
+	// release that records it.
+	MergedAsOwn bool
 }
 
 // ChangedAfter says whether GitHub changed pr after other, the order an issue's pull requests are

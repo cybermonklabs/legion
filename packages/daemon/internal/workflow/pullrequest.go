@@ -707,6 +707,16 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if own {
 		pr.Linked = false
 	}
+	// The merge of the task's own pull request, and not into another issue's branch, is the task's
+	// own merge, and its row records so (record.PullRequest.MergedAsOwn). own is read here, over the
+	// row written merged above, and never again: a pull request of the branch that opens or reopens
+	// after this merge, onto any base, takes its place in nothing (record's pickOwnRow).
+	if own && !pr.MergedIntoIssueBase {
+		pr.MergedAsOwn = true
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if pr.MergedIntoIssueBase {
 		var path stackedCheckPath
 		if issue.Phase != phase.Done && !pr.Linked {

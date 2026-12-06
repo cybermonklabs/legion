@@ -1,11 +1,12 @@
 -- 20261204192929_pull_requests_by_repository_and_number.up.sql — each pull request of an issue
 -- keyed by its repository and its number (dispatch://INFRA-5910): pull_requests and what each pull
 -- request remembers of its settled heads keyed by (repo, number), the review decision of each pull
--- request, the issue's links to pull requests (pull_request_links), and the two outbox kinds that
--- read GitHub for an issue's set: the read of a linked pull request (pull_request_link_read), and
--- the read of the branches of the issue's tasks that comes before the close of its last open pull
--- request that holds its close is told (pull_request_branch_read). The repository of the merge an
--- issue's newest next change follows (issues.next_change_follows_repo), of the same release, is
+-- request, whether each merge was its task's own, the issue's links to pull requests
+-- (pull_request_links), and the two outbox kinds that read GitHub for an issue's set: the read of a
+-- linked pull request (pull_request_link_read), and the read of the branches of the issue's tasks
+-- that comes before the close of its last open pull request that holds its close is told
+-- (pull_request_branch_read). The repository of the merge an issue's newest next change follows
+-- (issues.next_change_follows_repo), of the same release, is
 -- 20261206031656_next_change_follows_repo's.
 --
 -- 20261202072700 keyed pull_requests by the issue and the branch, so two pull requests on one
@@ -48,6 +49,14 @@
 -- request, at its head, in the shape of the reviewer's decision (record.ReviewDecision), null while
 -- none decided: a round with several open pull requests judges each of them. A new generation
 -- clears it (record's clearGeneration).
+--
+-- pull_requests.merged_as_own is whether the merge of a merged pull request was its task's own
+-- merge: the pull request was its task's own when its merge was recorded, and did not merge into
+-- another issue's branch (record.PullRequest.MergedAsOwn, which workflow's Engine.merged writes).
+-- It is decided when the merge is recorded, as merged_into_issue_base is, so such a row stays its
+-- task's own pull request whatever base a later pull request of its branch targets (record's
+-- pickOwnRow). Every row this migration finds takes false, as a merge recorded before it, which
+-- the record ranks by the rows of its branch alone (record's followsMerge).
 --
 -- pull_request_links is the daemon's copy of the links of each issue that Dispatch holds and that
 -- name a pull request (https://github.com/<owner>/<name>/pull/<number>), one row for each link,
@@ -92,12 +101,13 @@
 -- by the repository and the number, with the foreign key 20261202072700 wrote; drops
 -- pull_requests_issue and keys pull_requests by (issue, branch) again with 0004's unique
 -- pull_requests_repo_branch, 20261102095707's index of the repository and the number and
--- 20261029120300's index of the open rows; drops review_decision; and deletes its version row,
--- which is owed to the roll-forward, so that it runs this file again.
+-- 20261029120300's index of the open rows; drops review_decision and merged_as_own; and deletes
+-- its version row, which is owed to the roll-forward, so that it runs this file again.
 -- What the way back costs is the row of each linked pull request and of each other pull request on
--- a task's branch, and what each remembered of its settled heads, each review decision and each
--- link: the earlier release reads none of them, and the roll-forward's daemon reads each linked
--- pull request again from the issue's links.
+-- a task's branch, and what each remembered of its settled heads, each review decision, each
+-- record that a merge was its task's own and each link: the earlier release reads none of them,
+-- the roll-forward's daemon reads each linked pull request again from the issue's links, and it
+-- ranks each merge whose record went as a merge recorded before this release.
 --
 -- begin;
 -- delete from outbox where kind in ('pull_request_link_read', 'pull_request_branch_read');
@@ -129,7 +139,7 @@
 -- drop index pull_requests_open_on_base;
 -- alter table pull_requests drop constraint pull_requests_pkey;
 -- alter table pull_requests add constraint pull_requests_pkey primary key (issue, branch);
--- alter table pull_requests drop column review_decision;
+-- alter table pull_requests drop column review_decision, drop column merged_as_own;
 -- create unique index pull_requests_repo_branch on pull_requests (repo, branch);
 -- create index pull_requests_lower_repo_number on pull_requests (lower(repo), number);
 -- create index pull_requests_open_on_base on pull_requests (repo, base) where state = 'open';
@@ -162,6 +172,7 @@ drop index pull_requests_open_on_base;
 create index pull_requests_open_on_base on pull_requests (lower(repo), base) where state = 'open';
 create index pull_requests_issue on pull_requests (issue);
 alter table pull_requests add column review_decision jsonb;
+alter table pull_requests add column merged_as_own boolean not null default false;
 
 alter table pull_request_settled_heads add constraint pull_request_settled_heads_pull_request_fkey
   foreign key (repo, number) references pull_requests (repo, number) on delete cascade on update cascade;
