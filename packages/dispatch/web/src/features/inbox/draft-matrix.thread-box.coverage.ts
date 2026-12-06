@@ -426,7 +426,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "InboxBody | - | form | if (stop !== null && lost && paneSelection.id !== noted.question)",
+    "InboxBody | - | form | if (stop !== null && lost && paneSelection.id !== noted.question && pressMadeIn(noted.pane))",
     { reason: REASONS[13] }
   ),
   ...answers(
@@ -439,7 +439,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane())', {
+  ...answers('InboxBody | - | form | if (mode === "columns" && !shownQuestionClosed())', {
     reason: REASONS[13],
   }),
   // A step from inside the column reads whether the server has closed the question it shows

@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -20,6 +20,7 @@ import {
   pressOn,
   requestRefusalKey,
   setFormRefusal,
+  settlePress,
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
@@ -217,6 +218,7 @@ export function ApprovalRequestReview({
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
+  const approveButton = useRef<HTMLButtonElement>(null);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
@@ -230,6 +232,7 @@ export function ApprovalRequestReview({
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
+        settlePress(press.at);
         // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
         for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
           void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
@@ -239,6 +242,7 @@ export function ApprovalRequestReview({
     onSettled: () => submitGuard.release(),
     onSuccess: (_answered, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+      settlePress(press.at);
       onAnswered(press.ask.id);
       invalidateRequestReviewReads(queryClient, press.ask, artifact);
     },
@@ -274,12 +278,14 @@ export function ApprovalRequestReview({
           // the page.
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
+          ref={approveButton}
           {...heldPress(approve.isPending, () =>
             submitGuard.guard(() => {
               setFormRefusal(formRefusalKey, undefined);
+              const button = approveButton.current;
               approve.mutate({
                 ask,
-                at: pressOn(refusalSurface, versions),
+                at: pressOn(refusalSurface, versions, (node) => button?.contains(node) === true),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
             })

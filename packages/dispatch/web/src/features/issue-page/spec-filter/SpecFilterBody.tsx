@@ -50,6 +50,7 @@ import {
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { focusIsLoose } from "../../shell/roving";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -92,7 +93,6 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
-  focusIsLoose,
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,

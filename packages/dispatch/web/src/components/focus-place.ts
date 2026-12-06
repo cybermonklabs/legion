@@ -429,8 +429,8 @@ const MARK = 'input[type="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),
- *  and the selection bar arms the hand-off for one (`SelectionBar`). */
-export function isRowMark(element: Element): boolean {
+ *  and the selection bar arms the hand-off for one (`armAtRowMarks`). */
+function isRowMark(element: Element): boolean {
   return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
 }
 
@@ -1261,6 +1261,25 @@ export function armHandOff(
   armed = armPress(control, root, rows);
 }
 
+/** Arms the hand-off (`armHandOff`) at each press on a row's mark (`isRowMark`) that `accepts`
+ *  takes, until the function it answers is called. It listens for `click` and `change` on the
+ *  document, in its capture phase, since the rows are the page's and stand outside the component
+ *  that arms for them, so it arms before the row's own handler marks or unmarks the row. It arms
+ *  at no root. The selection bar arms so while it is drawn (`SelectionBar`), and so does the
+ *  Inbox for its phone's hand-off between its bars (`Inbox`). */
+export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
+  const armOnMark = (event: Event) => {
+    const { target } = event;
+    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+  };
+  document.addEventListener("click", armOnMark, true);
+  document.addEventListener("change", armOnMark, true);
+  return () => {
+    document.removeEventListener("click", armOnMark, true);
+    document.removeEventListener("change", armOnMark, true);
+  };
+}
+
 /** The React handler a component that hands its focus off puts on its root, the one that carries
  *  its `useFocusPlace` handler, as `onClickCapture`, `onChangeCapture` and `onKeyDownCapture`
  *  (`ARM_ON_PRESS`): it arms the hand-off for the element a press landed on (`armHandOff`), at
@@ -1696,8 +1715,7 @@ function pressPlaces(element: Element): Element[] {
  * in a list portalled out of the selection bar is a press in the bar. A loss the reader caused
  * keeps the hand-off that pulls the focus to the control now at the lost one's place; one they did
  * not - a live update taking a row away, a refetch emptying a bar - and every loss with nothing
- * armed leaves the focus on the body, and scrolls nothing, except in the pending-writes indicator,
- * whose own hand-off answers those too (below). A component hand-off that can move the
+ * armed leaves the focus on the body, and scrolls nothing. A component hand-off that can move the
  * focus to another row reads this one rule unless it answers its own press without it, as these
  * do, for example: the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
  * `focusAfterPin`), which runs only in the commit after that pin, from its own record of it, and
@@ -1705,18 +1723,14 @@ function pressPlaces(element: Element): Element[] {
  * row's place (`controlsLikeRow`); and the issue page's Unpin (`IssuePins`), which hands the
  * focus to the next pin's link, else the one before, else the section's heading, in the press
  * itself, before its row goes. The pending-writes indicator
- * (`features/writes/PendingWritesIndicator.tsx`'s `usePanelFocusReturn`) reads this rule, and
- * keeps a hand-off of its own for a loss the reader did not cause, one that answers no press: a
- * late write that lands or is refused while its Stop trying holds the focus takes that control off
- * the page, and the browser leaves the focus on the body, where a keyboard reader loses their
- * place. For such a loss it moves the focus, with no scroll, to the first button in the lost
- * control's row that takes it, as the Retry a refused write's row offers, else the panel's first
- * button, which can be another write's Stop trying, else the element the focus came from, else
- * the page's main region (`app.tsx`'s `main-content`). For a loss the reader's press caused it
- * goes the same way, but passes over a button, or the element the focus came from, that the
- * reader cannot see now (`inSightNow`), and moves nothing once they had scrolled the lost control
- * out of their sight (`outOfSight`). A hand-off to the lost control's own row, as AskCard's is,
- * is no move to another row.
+ * (`features/writes/PendingWritesIndicator.tsx`'s `usePanelFocusReturn`) reads this rule: a loss
+ * the reader's press caused moves the focus, with no scroll, to the first button of the lost
+ * control's row the reader can see now (`inSightNow`), else the panel's first such button, else
+ * the element the focus came from where they can see it, else the page's main region (`app.tsx`'s
+ * `main-content`), and moves nothing once they had scrolled the lost control out of their sight
+ * (`outOfSight`). A loss they did not cause, such as a late write that lands or is refused while
+ * its Stop trying holds the focus, moves nothing. A hand-off to the lost control's own row, as
+ * AskCard's is, is no move to another row.
  */
 export function causedByReader(element: Element): boolean {
   return armed !== null && pressPlaces(element).some((place) => pressMadeIn(place));

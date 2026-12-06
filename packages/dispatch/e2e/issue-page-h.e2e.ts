@@ -36,7 +36,7 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   filterRow,
@@ -59,6 +59,7 @@ import {
   LEGION_PROJECT,
   legionBlock,
   legionLine,
+  liveUpdateTakesTheParentLink,
   marginSection,
   marginSectionDisclosure,
   marginSlot,
@@ -81,6 +82,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { safariPress } from "./safari-press";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -1857,6 +1859,146 @@ test.describe("the shared controls of Details keep the focus while their write l
       await issue.releaseReads();
       await expectFocusKept(page, row, issue, "once the new read is drawn");
     });
+  });
+});
+
+// The blocked-by editor's Save and Cancel are held while its save is out, never disabled, so the
+// save keeps the focus in the editor until it lands, and the editor hands that focus back to the
+// row's control as it closes (the two rows above). A focus on the page's body as it lands says
+// only that a control went, not who took it. Here the reader moves to ONE's parent's link while
+// the save is out, and the parent is then cleared in Dispatch: the page reads ONE again through
+// its live feed, the link goes, and the focus falls to the body, where the save landing leaves
+// it, scrolling nothing. An editor that took any focus on the body as it closed for the save's
+// own would move it to the row's Edit. The body is read again two frames later, so a late move
+// fails the row too. `@webkit` for Safari's press, which the `webkit` project lists, as the row
+// below: the editor takes the focus that press walks to for the press's own, and this row shows,
+// in WebKit too, that it takes none a live update left on the body.
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of ONE, and a save held open
+// across a write made in Dispatch, which the page reads through its live feed.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { one, parent, three, two } = seeded.keys;
+    await gotoIssue(page, `/issues/${one}/conversation`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    await row.getByRole("button", { name: blockedByControlName(one, 1) }).focus();
+    await page.keyboard.press("Enter");
+    const box = row.getByLabel(`Issues ${one} waits on`, { exact: true });
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(three);
+    await page.keyboard.press("End");
+    await page.keyboard.type(` ${two}`);
+    const issue = await holdIssue(page, one, true);
+    // The box's Enter sends the list, and the focus stays in the box as the save goes out.
+    await page.keyboard.press("Enter");
+    await issue.writeOut;
+
+    // While the save is out the reader moves to the parent's link, and the parent is cleared.
+    await liveUpdateTakesTheParentLink(page, one, parent);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    issue.releaseWrite();
+    await issue.landed;
+    // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
+    await expect(box, "the save landed and its editor is still open").toHaveCount(0);
+    await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the save landed");
+  });
+});
+
+/** Where Safari's press of `button` puts the focus (`safariPress`): on the closest element above
+ *  the button with a `tabindex`, named `Details` where that is `details` and by its tag where it
+ *  is another, and on the page's `body` where no element above the button has one. */
+async function safariPressFocus(button: Locator, details: Locator): Promise<string> {
+  const detailsBox = await details.elementHandle();
+  return button.evaluate((element, box) => {
+    const walked = element.parentElement?.closest("[tabindex]") ?? null;
+    if (walked === null) return "body";
+    return walked === box ? "Details" : walked.tagName.toLowerCase();
+  }, detailsBox);
+}
+
+// Safari focuses no button a pointer press lands on: the press takes the focus out of the
+// editor's box to the first element above the button that takes a mouse focus, and to the page's
+// body where there is none. At 1440 px Details stands in the margin beside the page's main
+// element, and nothing above the editor takes one, so the press leaves the focus on the body; on
+// a phone Details is a sheet (`role="dialog"`, `tabindex="-1"`), so the press puts the focus on
+// the sheet. Either way the focus is outside the editor as it closes under a press of Cancel, or
+// of Save whose save then lands. Either press is still the reader's own act, and the editor hands
+// the focus back to the row's control as it closes, as it does for a keyboard press, in every
+// engine. Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari
+// makes it (`safariPress`), and before each press of Cancel or Save the row asserts where the
+// press puts the focus at that width, which `safariPress` checks the focus was on as its click
+// began. `@webkit` for Safari's press, which the `webkit` project lists: the press is the row's
+// own, so the row fails in every engine where the editor hands on only a focus inside it, and at
+// 390 px where it hands on only one inside it or on the body.
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, and at each of two widths a load of TWO
+// and two pressed rounds of the editor, one of them a save written and read back.
+test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Safari makes it, hands the focus back to the row's control at 1440 px and at 390 px @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { one, three, two } = seeded.keys;
+    // Each width's Save adds one issue to the list TWO waits on: THREE at 1440 px, where TWO
+    // waits on none yet, and then ONE after it. Safari's press leaves the focus on the page's
+    // body at 1440 px and puts it on Details' sheet at 390 px (`safariPressFocus`).
+    const rounds = [
+      { added: three, typed: three, waitsOn: 0, walksTo: "body", width: 1440 },
+      { added: one, typed: ` ${one}`, waitsOn: 1, walksTo: "Details", width: 390 },
+    ];
+    for (const { added, typed, waitsOn, walksTo, width } of rounds) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${two}/conversation`);
+      // Below 768 px this opens Details as the phone's sheet.
+      await openDetails(page);
+      const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+      const box = row.getByLabel(`Issues ${two} waits on`, { exact: true });
+      const control = row.getByRole("button", { name: blockedByControlName(two, waitsOn) });
+
+      // Cancel, pressed with the pointer.
+      await safariPress(control);
+      await expect(box).toBeFocused();
+      const cancel = row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel });
+      expect(
+        await safariPressFocus(cancel, marginShell(page)),
+        `at ${width} px Safari's press of Cancel puts the focus elsewhere than the row reads it`
+      ).toBe(walksTo);
+      await safariPress(cancel);
+      await expect(
+        box,
+        `at ${width} px Cancel was pressed and the editor is still open`
+      ).toHaveCount(0);
+      await expect(
+        control,
+        `at ${width} px a pointer press of Cancel closed the editor and the focus did not go back to the row's control`
+      ).toBeFocused();
+
+      // Save, pressed with the pointer, whose save lands: TWO then waits on one issue more, and
+      // the row's control is named for that many.
+      await safariPress(control);
+      await expect(box).toBeFocused();
+      await page.keyboard.press("End");
+      await page.keyboard.type(typed);
+      const save = row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by });
+      expect(
+        await safariPressFocus(save, marginShell(page)),
+        `at ${width} px Safari's press of Save puts the focus elsewhere than the row reads it`
+      ).toBe(walksTo);
+      await safariPress(save);
+      await expect(box, `at ${width} px the save landed and its editor is still open`).toHaveCount(
+        0
+      );
+      await expect(row.getByRole("link", { exact: true, name: added })).toBeVisible();
+      await expect(
+        row.getByRole("button", { name: blockedByControlName(two, waitsOn + 1) }),
+        `at ${width} px a pointer press of Save closed the editor as its save landed and the focus did not go back to the row's control`
+      ).toBeFocused();
+    }
   });
 });
 

@@ -818,6 +818,26 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, which the engine dispatches to the element under the pointer by its own
 rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
 one drag row, which drags a row of the priorities table by its grip and reads the order back.
+Safari's pointer press, which this engine's Linux build does not make (`e2e/safari-press.ts`),
+so the rows make it themselves: `document-way-back`'s row of the title form's Cancel and Save and
+`issue-page-h`'s of the blocked-by editor's, each form closing under the press, the blocked-by
+row at 1440 px, where the walk leaves the focus on the body, and at 390 px, where it focuses
+Details' sheet; `issue`'s row of Save route, the route editor closing under Save, whose walk
+focuses the page's main element, which holds the header's Details; `issue-page-p`'s row of Copy
+issue key whose clipboard refuses, whose fallback box takes the focus from the element the walk
+focused; `keyboard-agents`' row of the composer's Send, whose walk focuses the row, and its row
+of Send pressed while the composer's send is out, which the held fieldset refuses and whose walk
+to the row the send's watch keeps for the press's own; `issue-page-m`'s row of Show more pressed
+while the page an earlier press of it reads is out, whose walk to the history's box that press's
+hold keeps; and `answers`' row of Change answer, whose walk focuses the page's main element,
+which holds the change card, and whose form takes that focus as the ask's thread lands. A
+hand-on that takes the walk's focus for the press's own must still leave where it is a focus
+that a live update dropped on the body, so the row of a hand-on that lands after a live update
+took away the control the reader moved to runs here too: `document-way-back`'s correction,
+`issue-page-h`'s blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy
+whose clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
+the send out and before it, `issue-page-m`'s Show more, whose page lands after the update, and
+`answers`' change form, whose thread lands after the update.
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.

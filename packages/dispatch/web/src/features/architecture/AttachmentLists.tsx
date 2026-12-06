@@ -11,6 +11,7 @@ import type {
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -28,6 +29,7 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
+import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
@@ -113,7 +115,10 @@ export function AttachmentLists({
 
 /** Keeps a row in its list while its write is in flight (`ListSection` owns the set). */
 interface InFlightRegistry<Row> {
-  finish: (key: string) => void;
+  /** Lets the row leave once its write settles, landing the focus at its index when `owed`. */
+  finish: (key: string, owed: boolean) => void;
+  /** Whether `node` is inside the drawn row of the issue `key`. */
+  inRow: (key: string, node: Node) => boolean;
   start: (row: Row) => void;
 }
 
@@ -139,24 +144,36 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   // A row whose write is in flight has already left `rows` (the optimistic tree write moved
   // it); it stays rendered here at its original index, marked saving, until the PATCH resolves.
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
-  // The write unmounted the row's controls, so focus fell to the body: once the write settles,
-  // it lands on the row's link (a failure keeps the row) or the row now at its index (success).
+  // The write draws the row's saving note in place of its controls, so the reader's own press
+  // drops the focus to the body, or leaves it on an element that holds the list, where Safari's
+  // pointer press of a control puts it (`focusIsLoose`): once the write settles, the focus lands
+  // on the row's link (a failure keeps the row) or on the row now at its index (success), but
+  // only while the reader has not moved the focus since the write's start (`useListWrite`'s
+  // `useLeavingWatch`). The row draws no control while its write is out, so a focus that comes
+  // into anything outside the row, or a press there, means the reader moved on, and the write
+  // lands the focus nowhere.
   const pendingFocus = useRef<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const registry: InFlightRegistry<Row> = {
-    finish: (key) =>
+    finish: (key, owed) => {
       setInFlight((current) => {
         const { [key]: finished, ...rest } = current;
-        if (finished !== undefined) {
+        if (finished !== undefined && owed) {
           pendingFocus.current = finished.at;
         }
         return rest;
-      }),
-    start: (row) =>
+      });
+    },
+    inRow: (key, node) =>
+      listRef.current
+        ?.querySelector(`[data-attachment-key="${CSS.escape(key)}"]`)
+        ?.contains(node) === true,
+    start: (row) => {
       setInFlight((current) => ({
         ...current,
         [row.key]: { at: rows.findIndex((candidate) => candidate.key === row.key), row },
-      })),
+      }));
+    },
   };
   const visible = [...rows];
   for (const { at, row } of Object.values(inFlight).sort((left, right) => left.at - right.at)) {
@@ -170,7 +187,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
       return;
     }
     pendingFocus.current = null;
-    if (document.activeElement !== document.body && document.activeElement !== null) {
+    if (!focusIsLoose(listRef.current)) {
       return;
     }
     const items = listRef.current?.children;
@@ -196,6 +213,8 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
           {visible.map((row) => (
             <li
               className={`rounded-lg border px-3 py-2 ${borderDefault}`}
+              // The row's own mark of its issue, by which its write's watch finds it.
+              data-attachment-key={row.key}
               data-testid={`attachment-${row.key}`}
               key={row.key}
             >
@@ -215,12 +234,16 @@ function useListWrite<Row extends ArchitectureTreeIssueRef>(
   registry: InFlightRegistry<Row>
 ): IssueComponentsWrite {
   const write = useIssueComponents({ ...issue, project });
+  // The row stays drawn under its key until `registry.finish` lets it leave, so the watch of its
+  // write lives as long as the write; `ListSection` says what ends it.
+  const leaving = useLeavingWatch();
   return {
     ...write,
     submit: async (input) => {
+      leaving.start(true, (node) => registry.inRow(issue.key, node));
       registry.start(issue);
       const accepted = await write.submit(input);
-      registry.finish(issue.key);
+      registry.finish(issue.key, leaving.take() !== undefined);
       return accepted;
     },
   };

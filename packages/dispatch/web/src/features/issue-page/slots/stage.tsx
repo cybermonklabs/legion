@@ -2,13 +2,13 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { focusOnDocument } from "../../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
+import { TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";

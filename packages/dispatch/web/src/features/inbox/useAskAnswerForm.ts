@@ -40,6 +40,7 @@ import {
   requestRefusalKey,
   requestVersions,
   setFormRefusal,
+  settlePress,
   takeFormRefusalFocus,
   takeFormRefusalReason,
   useFormRefusal,
@@ -61,6 +62,7 @@ import {
 import { invalidateOwnerReads } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { handOffPlace } from "./useAnswerFormFocus";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -404,6 +406,10 @@ export function useAskAnswerForm({
     // no open row there to take out.
     removesRow: (press) => !changesAnswer(press),
     onError: (error, press) => {
+      // The two refusals below, which the same answer meets again however often it is sent, keep
+      // no form refusal, so each ends the watch of the press (`settlePress`), which nothing reads
+      // after it. A failure a retry may pass keeps the watch, since the retry sends this press
+      // again.
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         if (drawnFor(press)) {
           setAskChanged(true);
@@ -411,6 +417,7 @@ export function useAskAnswerForm({
           setOtherSelected(false);
         }
         void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        settlePress(press.at);
       }
       if (
         error instanceof ApiError &&
@@ -421,6 +428,7 @@ export function useAskAnswerForm({
         // Each refusal meets the same change again, so the form it was sent from closes and the
         // card shows the thread's current answer, not one this card recorded earlier.
         void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        settlePress(press.at);
         if (drawnFor(press)) {
           replacing.current = undefined;
           setJustAnswered(null);
@@ -443,6 +451,7 @@ export function useAskAnswerForm({
     },
     onSuccess: (updatedAsk, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+      settlePress(press.at);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
         replacing.current = undefined;
@@ -609,9 +618,18 @@ export function useAskAnswerForm({
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
+      // The surface pressed is the form the focus is in at the press, with the place its own
+      // hand-off puts the focus (`handOffPlace`). A press made with the focus on no control, as a
+      // pointer press in WebKit is, which focuses no button, is of no form the focus is in, and
+      // any move of the focus after it is the reader's.
+      const form = document.activeElement?.closest("form") ?? null;
       mutation.mutate({
         ask,
-        at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
+        at: pressOn(
+          refusalSurface,
+          formRefusalVersionsOf(displayedAsk),
+          (node) => form !== null && (form.contains(node) || node === handOffPlace(form))
+        ),
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
       });

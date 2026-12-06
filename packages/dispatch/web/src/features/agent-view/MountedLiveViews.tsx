@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import {
   focusVisibleRing,
   secondaryButtonCompact,
@@ -301,7 +302,7 @@ export function MountedLiveViews({
       }
     }
   });
-  useWorkspaceFocusFallback(root, sheetTriggerRef, shown, (lastPane, { surface, row }) => {
+  useWorkspaceFocusFallback(root, sheetTriggerRef, workspace, (lastPane, { surface, row }) => {
     const fromCompact = surface === "sheet" || surface === "header";
     const fromDesktopRow = !fromCompact && row !== null && sheetTriggerRef !== undefined;
     // CSS can hide the source before React has switched layouts and mounted a target.
@@ -433,8 +434,11 @@ export function MountedLiveViews({
 
   return (
     <DndContext collisionDetection={paneCollision} onDragEnd={onDragEnd} sensors={sensors}>
+      {/* The capture handlers only arm the reader's press or key inside the workspace
+          (`armOnPress`), which the focus fallback above reads as the reader's own act. */}
       <div
         className={shown ? "flex min-h-0 min-w-0 flex-1" : "contents"}
+        {...ARM_ON_PRESS}
         ref={root}
         style={shown ? { gap: PANE_GAP } : undefined}
       >

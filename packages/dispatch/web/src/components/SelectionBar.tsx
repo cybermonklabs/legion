@@ -21,13 +21,13 @@ import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../them
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
+  armAtRowMarks,
   armHandOff,
   armOnPress,
   causedByReader,
   focusedOutOfSight,
   focusNoScroll,
   focusOwnStop,
-  isRowMark,
   LONE_MODIFIERS,
   landNearest,
   outOfSight,
@@ -1334,20 +1334,9 @@ function DrawnBar({
   const armAtRoot = (event: SyntheticEvent) => armOnPress(event, rows);
   // A press on a row's mark arms the hand-off while the bar is drawn (`armHandOff`), as a press
   // on the bar's own actions does at its root: unticking the last marked row by its mark takes
-  // the bar away, and that going is the reader's (`pressOnRowMark`). Heard on the document, in
-  // its capture phase, since the rows are the page's and stand outside the bar.
-  useEffect(() => {
-    const armOnMark = (event: Event) => {
-      const { target } = event;
-      if (target instanceof Element && isRowMark(target)) armHandOff(target);
-    };
-    document.addEventListener("click", armOnMark, true);
-    document.addEventListener("change", armOnMark, true);
-    return () => {
-      document.removeEventListener("click", armOnMark, true);
-      document.removeEventListener("change", armOnMark, true);
-    };
-  }, []);
+  // the bar away, and that going is the reader's (`pressOnRowMark`). Heard on the document
+  // (`armAtRowMarks`), since the rows are the page's and stand outside the bar.
+  useEffect(() => armAtRowMarks(() => true), []);
   // After every render that leaves the bar drawn. A press can take the focused control out of a
   // bar that stays - **Select all** - and the removal drops the focus onto the body with no
   // unmount for the cleanup above to read it in, so it is read here: the control gone from the

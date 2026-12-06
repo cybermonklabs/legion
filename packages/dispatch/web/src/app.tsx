@@ -18,6 +18,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import { armHandOff } from "./components/focus-place";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -879,7 +880,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
-      run: () => setSidebarHidden(!sidebarHidden),
+      run: () => {
+        const focused = document.activeElement;
+        const region = workspace.area.current?.parentElement;
+        // This shortcut can disable the focused workspace control without changing the viewport.
+        if (workspace.shown && focused !== null && region?.contains(focused)) {
+          armHandOff(focused, region);
+        }
+        setSidebarHidden(!sidebarHidden);
+      },
       // Below `xl` the sidebar is a sheet with its own Menu control, and the preference is inert;
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
