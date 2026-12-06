@@ -234,6 +234,11 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 
 	var once sync.Once
 	attempts := 0
+	// The hook runs inside MarkVerified on drive's goroutine, where a call of t that ends the test
+	// would leave drive waiting until the binary's deadline, so it records each failure here for
+	// the test to read once drive returns.
+	var dropped bool
+	var rewritten error
 	writer.store.casHook = func(string) {
 		attempts++
 		once.Do(func() {
@@ -244,11 +249,10 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
 			wait, held := waiting(z)
 			if !held {
-				t.Fatal("the claim refresh dropped the verify wait")
+				dropped = true
+				return
 			}
-			if _, err := s.requestVerify(t.Context(), verifyHead, wait.generation); err != nil {
-				t.Fatalf("rewrite the request under the same claim: %v", err)
-			}
+			_, rewritten = s.requestVerify(t.Context(), verifyHead, wait.generation)
 		})
 	}
 	stream := streamOf(t, writer)
@@ -256,6 +260,12 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	drive(t, writerClock, steps, start, func() {
 		_, marked = writer.MarkVerified(context.Background(), verifyHead, read, stream)
 	})
+	if dropped {
+		t.Fatal("the claim refresh dropped the verify wait")
+	}
+	if rewritten != nil {
+		t.Fatalf("rewrite the request under the same claim: %v", rewritten)
+	}
 	if marked != nil {
 		t.Fatalf("mark verified: %v", marked)
 	}

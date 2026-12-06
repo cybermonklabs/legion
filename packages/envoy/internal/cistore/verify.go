@@ -49,10 +49,15 @@ import (
 // earlier answer reaches. Two listeners asking for one head share a read: an answer at a newer
 // request's revision is past every older one.
 //
-// A wait ends four ways, and until one comes the loop holds its claim: at each verifyTimeout it
-// refreshes the claim and logs a WARN, and at each verifyTimeoutsPerError of them, ten minutes, an
-// ERROR naming the head and how long it has waited. An answer that authorizes publishes. An
-// observation that changes the record takes the claim away, and the record's next claim asks
+// A wait ends in one of the ways below, and until one comes the loop holds its claim: at each
+// verifyTimeout it refreshes the claim and logs a WARN, and at each verifyTimeoutsPerError of them,
+// ten minutes, an ERROR naming the head and how long it has waited. An answer that authorizes
+// publishes. An observation that changes the record takes the claim away, and the record's next
+// claim asks again. A record that overflowed under the claim never settles, since the overflow
+// moves no snapshot: the wait is dropped and the claim let go (ReleaseClaim). A wait whose record
+// is gone from the cache, expired or deleted, is dropped and publishes nothing. A wait whose claim
+// has run out its life, or is within claimMargin of it (claimLive), as after a failed refresh, is
+// dropped whether or not a replica has reclaimed the claim yet, and the record's next claim asks
 // again. A request the bucket no longer holds, which no answer reached, is one Dispatch deleted
 // when it gave its read up: the loop gives the episode up (giveUp), logs one ERROR naming the head,
 // lets the claim go and marks the record (VerifyStopped, VerifyStops, VerifyRetryAt). No listener
