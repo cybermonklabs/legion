@@ -256,12 +256,11 @@ jobs:
       # Run setup outside the pool, while the earlier harnesses use its slots.
       # The zsh row of outside-edge-refusals-input.test.ts needs zsh, which this job's ubuntu-24.04
       # (x86-64) runner does not have. .github/actions/install-zsh pins arm64 packages, so this job
-      # installs zsh with apt, as .github/actions/install-tmux installs tmux: only where the
-      # runner's zsh cannot report its version, and with a second version check that fails the
-      # step when the install did not work. The step took 18, 18, 18 and 14 s in this job's runs
-      # 47317057003, 47334100254, 47410547412 and 47572338669 (jobs 144997790564, 145055836244,
-      # 145334578050 and 145842733003). 2 minutes is more than six times the longest, so a stalled
-      # mirror ends this step there and not at the job's 33 minutes.
+      # installs zsh with apt, as .github/actions/install-tmux installs tmux. The step took 18, 18,
+      # 18 and 14 s in this job's runs 47317057003, 47334100254, 47410547412 and 47572338669 (jobs
+      # 144997790564, 145055836244, 145334578050 and 145842733003). 2 minutes is more than six
+      # times the longest, so a stalled mirror ends this step there and not at the job's 33
+      # minutes.
       - name: Install zsh for the zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
         timeout-minutes: 2 # 120 s > 6 × 18 s = 108 s.
         run: |

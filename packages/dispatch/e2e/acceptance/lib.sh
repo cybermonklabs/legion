@@ -564,8 +564,6 @@ probe_lines() {
   printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
   terms=("textPayload:\"user_agent=$agent_prefix/$probe_id/\"" "timestamp>=\"$probe_at\"" "$log_until")
   read_probe_log "${terms[@]}"
-  # Give access logs time to arrive: check every `log_pause_s` (30 s) for up to `log_pauses`
-  # pauses (600 s).
   until probe_complete || ((pauses >= log_pauses)); do
     sleep "$log_pause_s"
     pauses=$((pauses + 1))
