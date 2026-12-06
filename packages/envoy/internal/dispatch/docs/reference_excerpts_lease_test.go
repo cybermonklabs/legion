@@ -33,10 +33,11 @@ func countExcerptLeaseLines(logged, message, lease string) int {
 // RunReferenceExcerptReconciliation itself and each on a pool of its own (storetest.SecondProcess,
 // as a second process has): one takes the reference-excerpts lease and runs its pass, and the
 // other finds it held and does not run the same pass beside it. The first pass is held inside its
-// own first statement by a lock this test takes on refs, which is the moment the lease is about -
-// both processes' loops woken at once. The second keeps trying, and once the first pass is done
-// it runs a pass of its own: the first may have read before whatever woke the second, so a woken
-// loop never gives its pass up to another process's.
+// own first statement (MarkStaleExcerpts' read of reference_excerpt_freshness) by an access
+// exclusive lock this test takes on reference_excerpt_freshness, which is the moment the lease is
+// about - both processes' loops woken at once. The second keeps trying, and once the first pass is
+// done it runs a pass of its own: the first may have read before whatever woke the second, so a
+// woken loop never gives its pass up to another process's.
 func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -53,11 +54,11 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 
 	gate, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("open the transaction holding refs: %v", err)
+		t.Fatalf("open the transaction holding reference_excerpt_freshness: %v", err)
 	}
 	defer func() { _ = gate.Rollback(context.Background()) }()
-	if _, err := gate.Exec(ctx, `lock table refs in exclusive mode`); err != nil {
-		t.Fatalf("hold refs: %v", err)
+	if _, err := gate.Exec(ctx, `lock table reference_excerpt_freshness in access exclusive mode`); err != nil {
+		t.Fatalf("hold reference_excerpt_freshness: %v", err)
 	}
 
 	runExcerpts(t, func(ctx context.Context) { first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil) })
@@ -72,7 +73,7 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 	}
 
 	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release refs: %v", err)
+		t.Fatalf("release reference_excerpt_freshness: %v", err)
 	}
 	waitFor(t, 30*time.Second, "both runners to run a pass of their own", func() bool {
 		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", referenceExcerptLease) == 2
