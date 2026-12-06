@@ -40,7 +40,8 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
 			"20261130115613_dashboard_builds_last_live", "20261202073945_owner_lock_gate_retired",
-			// priority_members_lock is installed below without its triggers.
+			// priority_members_lock and priority_members_lock_shared are installed below without
+			// their triggers.
 		} {
 			p, err := os.ReadFile("../migrations/" + name + ".up.sql")
 			must(t, err)
@@ -48,17 +49,21 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 				t.Fatalf("apply %s: %v", name, err)
 			}
 		}
-		// The priority_members lock is a function of a migration whose triggers need the whole
-		// schema, so only the function, in the migration's own text, is installed here.
-		const name = "20261203101732_priority_members"
-		p, err := os.ReadFile("../migrations/" + name + ".up.sql")
-		must(t, err)
-		function := regexp.MustCompile(`(?s)create or replace function priority_members_lock\(\).*?end \$\$;`).Find(p)
-		if function == nil {
-			t.Fatalf("%s defines no priority_members_lock", name)
-		}
-		if _, err := pool.Exec(t.Context(), string(function)); err != nil {
-			t.Fatalf("install %s's priority_members_lock: %v", name, err)
+		// The priority_members lock's two functions belong to migrations whose triggers need the
+		// whole schema, so only the functions, in each migration's own text, are installed here.
+		for _, f := range []struct{ migration, function string }{
+			{"20261203101732_priority_members", "priority_members_lock"},
+			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
+		} {
+			p, err := os.ReadFile("../migrations/" + f.migration + ".up.sql")
+			must(t, err)
+			function := regexp.MustCompile(`(?s)create or replace function ` + f.function + `\(\).*?end \$\$;`).Find(p)
+			if function == nil {
+				t.Fatalf("%s defines no %s", f.migration, f.function)
+			}
+			if _, err := pool.Exec(t.Context(), string(function)); err != nil {
+				t.Fatalf("install %s's %s: %v", f.migration, f.function, err)
+			}
 		}
 	}
 	return pool
@@ -320,7 +325,13 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
 	case row == &PriorityMembers:
-		_, err = q.Exec(ctx, `select public.priority_members_lock()`)
+		// The functions the triggers and the fills call, not the Go take's text: shared takes
+		// priority_members_lock_shared in a transaction no twin marked.
+		function := `select public.priority_members_lock()`
+		if statement.Mode == Shared {
+			function = `select public.priority_members_lock_shared()`
+		}
+		_, err = q.Exec(ctx, function)
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

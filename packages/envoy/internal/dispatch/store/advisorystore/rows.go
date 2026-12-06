@@ -181,8 +181,12 @@ const (
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 	// priorityMembersSQL calls the function that spells the lock's key, priority_members_lock
-	// (migration 20261203101732), as every writer of priority_members and issue_resolved takes it.
+	// (migration 20261203101732), as every recompute and fill batch takes it, exclusive.
 	priorityMembersSQL = `select public.priority_members_lock()`
+	// priorityMembersSharedSQL calls priority_members_lock_shared (migration 20261206010100), which
+	// takes the same key shared, as the triggers of 20261206010101 and events_session_title take it,
+	// in a transaction that no immediate twin trigger marked to take it exclusive.
+	priorityMembersSharedSQL = `select public.priority_members_lock_shared()`
 )
 
 const (
@@ -395,11 +399,11 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
 	PriorityMembers = Row{
-		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of either boot fill (store.FillPriorityMembers, store.FillIssueResolved) takes it before it reads a source row.",
-		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
-		KeyCapturedAt: "3dbd603c",
-		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
+		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Every write of priority_members and issue_resolved. Each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the three boot fills (store.FillPriorityMembers, store.FillPriorityMembersFields, store.FillIssueResolved) takes it exclusive before it reads a source row. The three deferred triggers on issues of migration 20261206010101 (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete), which update or delete one issue's rows, take it shared through priority_members_trigger_lock and priority_members_lock_shared, and events_session_title takes it the same way before it upserts the session's row of session_titles; priority_members_lock_shared takes it exclusive in a transaction an immediate twin trigger marked (dispatch.priority_members_exclusive, migration 20261206010000).",
+		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100). The three triggers of migration 20261206010101 take it shared because each writes only the rows of the one issue whose issues row the write that fired it holds, so appends that commit at once do not wait for each other on it, only for a recompute or a fill batch; events_session_title takes it as they do, so that no transaction holds a session's title row while it waits for the lock. A transaction whose later trigger takes it exclusive is marked by an immediate twin and takes it exclusive from its first take, so no shared hold is raised to exclusive, which two such transactions would deadlock on (cmd/dispatch/README.md, \"Database migrations\").",
+		KeyCapturedAt: "dd5508d2",
+		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}, {Shared, Transaction, priorityMembersSharedSQL}},
 	}
 )
 
@@ -416,8 +420,9 @@ var Rows = []*Row{
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
-	"delivery_change_log":    {&DeliveryChangeLog},
-	"delivery_changes_drain": {&DeliveryChangeLog},
-	"owner_lock":             {&OwnerIssue, &OwnerArtifact, &OwnerProject},
-	"priority_members_lock":  {&PriorityMembers},
+	"delivery_change_log":          {&DeliveryChangeLog},
+	"delivery_changes_drain":       {&DeliveryChangeLog},
+	"owner_lock":                   {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":        {&PriorityMembers},
+	"priority_members_lock_shared": {&PriorityMembers},
 }

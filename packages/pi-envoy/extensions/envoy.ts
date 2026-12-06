@@ -97,7 +97,11 @@ import {
   resultsEnd,
   writeSessionTitle,
 } from "@legion/envoy-client/dispatch-session-state";
-import { askgateSetting, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
+import {
+  askgateSetting,
+  askNudgeSetting,
+  readEnvoyConfig,
+} from "@legion/envoy-client/envoy-config";
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
   heartbeatRetryDelayMs,
@@ -986,6 +990,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // on: the file object the session resolved, not a path rebuilt from it.
   let askgateFile: Extract<SessionConfigFile, { error: null }> | null = null;
   const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
+  // Only the session's file can disable the run-end self-check, never a checkout's settings.
+  const askNudge =
+    configFile === null ? { enabled: true, error: null } : await askNudgeSetting(configFile.path);
+  const askNudgeEnvironment = process.env.ENVOY_ASK_NUDGE?.trim() ?? "";
+  const askNudgeEnabled = askNudge.enabled && askNudgeEnvironment !== "off";
+  const askNudgeState = askNudgeEnabled
+    ? "the run-end self-check stays on"
+    : askNudgeEnvironment === "off"
+      ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
+      : "askNudge.enabled=false turns the run-end self-check off";
+  const askNudgeEnvironmentError =
+    askNudgeEnvironment === "" || askNudgeEnvironment === "on" || askNudgeEnvironment === "off"
+      ? null
+      : `ENVOY_ASK_NUDGE=${JSON.stringify(askNudgeEnvironment)} is not read; accepted values are off, on, or empty`;
   const ownDispatch = async (file: string): Promise<boolean> => {
     const own = await readEnvoyConfig(file, process.env, { cwd: process.cwd() });
     return (
@@ -6070,6 +6088,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     restoreLocalSessionState(context, true);
     lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
+    if (askNudge.error !== null) {
+      notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
+    }
+    if (askNudgeEnvironmentError !== null) {
+      notify(context, `envoy: ${askNudgeEnvironmentError}; ${askNudgeState}`, "warning");
+    }
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     await askgateLoad;
     for (const notice of askgateNotices) notify(context, `envoy: ${notice}`, "warning");
@@ -6605,6 +6629,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<void> {
     const id = context?.sessionManager.getSessionId() ?? "";
     if (
+      !askNudgeEnabled ||
       context === undefined ||
       id === "" ||
       (expectedSession !== undefined && id !== expectedSession) ||

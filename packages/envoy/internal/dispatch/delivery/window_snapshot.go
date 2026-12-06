@@ -82,7 +82,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = []string{mergewindow.UnreadState}
 		return pr
 	}
-	pr.FactsHead, pr.Queued, pr.FailedChecks, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.FailedChecks, f.ChecksHead, f.Unread
+	pr.FactsHead, pr.Queued, pr.QueueHead, pr.FailedChecks, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.QueueHead, f.FailedChecks, f.ChecksHead, f.Unread
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

@@ -2948,24 +2948,37 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    // The first run of a restored session stops before calling the model. The plugin has
-    // not seen the restored refusal before, so only the stop pass says the run has no reply.
-    test("a stop pass with no reply reports a clean outcome despite a restored refusal", async () => {
+    // The first run of a restored session stops before calling the model, as Oh My Pi's router
+    // stops a run that no route may serve. The plugin has not seen the restored refusal before, so
+    // only the stop pass says the run has no reply. The run sent no provider request, so it
+    // reports refused in the plugin's own words, with none of the restored refusal's code or
+    // status (`src/turn-outcome.ts`). The next run's request (`before_provider_request`) makes its
+    // end, with no reply either, clean.
+    test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
       const worker = await bootStalling({});
       const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+      const noReply = { ...settlingOn(""), last_assistant_message: undefined };
       await worker.starts();
-      await hook(worker.handlers, "session_stop")(
-        { ...settlingOn(""), last_assistant_message: undefined },
-        worker.context
-      );
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
       await worker.ends({ messages: [reply] });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(turnOutcomes(worker)[0]).toMatchObject({
+        sequence: 1,
+        outcome: "refused",
+        message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+        unprompted: true,
+      });
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("httpStatus");
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("code");
 
+      await worker.starts();
+      await hook(worker.handlers, "before_provider_request")({ payload: {} }, worker.context);
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
+      await worker.ends({ messages: [reply] });
       const outcomes = turnOutcomes(worker);
-      expect(outcomes).toHaveLength(1);
-      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean", unprompted: true });
-      expect(outcomes[0]).not.toHaveProperty("message");
-      expect(outcomes[0]).not.toHaveProperty("httpStatus");
-      expect(outcomes[0]).not.toHaveProperty("code");
+      expect(outcomes).toHaveLength(2);
+      expect(outcomes[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
+      expect(outcomes[1]).not.toHaveProperty("message");
     });
 
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —

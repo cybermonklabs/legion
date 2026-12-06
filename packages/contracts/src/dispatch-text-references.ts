@@ -316,6 +316,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
     refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
   },
+  {
+    body: "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+    refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
+  },
   // A link's or a picture's address ends at the link's own `)`, the first that no `(` in the
   // address opened, as CommonMark reads it: a word typed straight after the link is the link's
   // next word, as every renderer draws it, and never more of its address. So a mention followed

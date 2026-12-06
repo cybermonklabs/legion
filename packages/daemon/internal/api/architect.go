@@ -1683,7 +1683,8 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the
-// issue, moving it into retro, writes retro in Dispatch before the daemon records it
+// issue, moving it into retro, or into merging on the line of the retro beside the merge, writes
+// retro, the status of both, in Dispatch before the daemon records it
 // (acceptStatus): so the acceptance this sign-off makes is in Dispatch before the daemon records
 // it, another project's daemon refuses a registration on the issue (register_gate's
 // BASIS_ACCEPTED) from that moment, and Dispatch refuses the write while a child of another
@@ -2236,7 +2237,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 // once the act's fact did not take, and applies that write to the record as the daemon's own
 // (recordOwnStatusWrite): the record then stands at the write back's sequence, so the event of the
 // act's own write, which is older, changes nothing when the consumer delivers it, where it would
-// otherwise take the issue to retro, or out of the workflow at done. It answers a sentence the
+// otherwise take the issue on to the status retro, which the retro and merging both show, or out of
+// the workflow at done. It answers a sentence the
 // refusal carries where the write back could not be made or recorded, and "" otherwise.
 //
 // It writes back over the act's own write alone, and over nothing that came after it:
@@ -2244,7 +2246,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 //   - Nothing, where the record no longer holds the issue in the workflow (record.InWorkflow): the
 //     issue was closed since, by that event or by someone, and the done Dispatch shows is right.
 //   - Nothing, where the record holds the issue accepted (record.Accepted): another acceptance of
-//     the issue recorded since took it to retro, whose status Dispatch shows already. Any other
+//     the issue recorded since took it to retro, or to merging on the line of the retro beside the
+//     merge, whose status, retro, Dispatch shows already. Any other
 //     phase the record moved the issue to holds no acceptance, so the act's write is written
 //     back: the start of a root a close was judged at admitted on, which the event of the close's
 //     own done leaves in the workflow (workflow's closeRootWriteAhead), among them. A move that

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# common.sh: what run-step.sh, run-series.sh and stack.sh share (README.md). They source it. Not
-# executable.
+# common.sh: what run-step.sh, run-series.sh, stack.sh and the polls run's scripts share
+# (README.md). They source it. Not executable.
 #
 # die MESSAGE prints MESSAGE, prefixed with the script's name, and exits 1. When
 # LOADTEST_DIE_FILE names a file, die also writes that line there, in place of what the file held:
@@ -16,6 +16,11 @@
 # LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest, created), both as physical paths, and
 # exports them as LOADTEST_SRC and LOADTEST_ROOT. It sets DISPATCH_SRC, the checkout envoy-dispatch
 # is built from, to LOADTEST_DISPATCH_SRC (default SRC).
+#
+# sql_dispatch PSQL_ARGS... runs psql with PSQL_ARGS on database dispatch of ROOT's stack, at
+# ROOT/stack.json's .ports.postgres, with no ~/.psqlrc and none of this shell's environment, as
+# polls-check.sh and polls-limits.sh read it. Its psql is the stack's own (pgserver's, under
+# ROOT/pg), else /usr/bin/psql.
 #
 # stack_ports ROOT: the stack's ports for ROOT, "KEY PORT" a line. The defaults follow the root's
 # physical path (port_block, default_port): a root always gets the same block of 10 ports, and two
@@ -133,6 +138,21 @@ resolve_paths() {
   ROOT=$(cd -- "$ROOT" && pwd -P)
   export LOADTEST_SRC=$SRC LOADTEST_ROOT=$ROOT
   DISPATCH_SRC=${LOADTEST_DISPATCH_SRC:-$SRC}
+}
+
+# sql_dispatch PSQL_ARGS...: psql on database dispatch of ROOT's stack (the header says how).
+sql_dispatch() {
+  local bin=$ROOT/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin psql port
+  if [ -x "$bin/psql" ]; then
+    psql=$bin/psql
+  elif [ -x /usr/bin/psql ]; then
+    psql=/usr/bin/psql
+  else
+    die "no psql: neither $bin/psql nor /usr/bin/psql exists"
+  fi
+  port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "$ROOT/stack.json names no .ports.postgres"
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
+    "$psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
 }
 
 # ---- the stack's ports ---------------------------------------------------------------------------

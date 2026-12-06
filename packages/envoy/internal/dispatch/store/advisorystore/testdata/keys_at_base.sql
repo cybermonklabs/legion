@@ -348,11 +348,20 @@ execute fixture_post_budget(1297568340, :'installation') \g /dev/null
 \echo '# captured at 7481eb71 (internal/dispatch/mergewindow/evaluator_state.go:76)'
 select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=' || :'installation', * from fixture_advisory_locks;
 rollback;
--- 3dbd603c internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:76-79, the
--- body of priority_members_lock, which store/priority_members_fill.go and the recompute call
+-- dd5508d2 internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:76-79, the
+-- body of priority_members_lock, which store/cursor_fill.go, the recomputes and
+-- priority_members_lock_shared in a transaction a twin marked call (3dbd603c first defined it)
 begin;
 select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0) \g /dev/null
-\echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
+\echo '# captured at dd5508d2 (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
 select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- dd5508d2 internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:67-74,
+-- the body of priority_members_lock_shared in a transaction no twin marked, which the triggers of
+-- 20261206010101 and events_session_title call
+begin;
+select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-priority-members'), 0) \g /dev/null
+\echo '# captured at dd5508d2 (internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:72)'
+select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 \endif

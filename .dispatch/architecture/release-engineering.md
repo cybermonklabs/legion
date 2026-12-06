@@ -17,3 +17,5 @@ From the first `legion-envoy` release that carries pull request #4274 Dispatch s
 The `dispatch-two-builds` job runs the Go suite and `cross-build.multiprocess` against the previous release.
 The job builds the pinned `legion-envoy-v30.20.2` only for the Go rows that check owner-lock protocol 0.
 Those rows check refusal at publication and registration and refusal to migrate while a protocol-0 process is live (`cmd/dispatch/twobuild_owner_lock_test.go`).
+
+The `lint` job (`.github/workflows/ci-job-lint.yaml`) runs a blocking boundary step, "Dispatch reaches Envoy through public packages", whenever its `go_notices` filter matches: it installs golangci-lint at the version `GolangciVersion` pins in `tools/quality/internal/tools/golangci.go`, the quality report's pin, and runs it with `packages/envoy/.golangci-boundaries.yml` over Dispatch's server, so a new import of an Envoy internal package or a new use of the bus client's raw NATS handles there fails the pull request and the merge group.

@@ -237,8 +237,8 @@ func LockRepoRename() Take { return take(&RepoRename, Exclusive, Transaction, ""
 
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
-// LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
-// before it reads a source row, through the function that spells its key.
+// LockPriorityMembers takes, exclusive, the lock every recompute and fill batch of priority_members
+// and issue_resolved takes before it reads a source row, through the function that spells its key.
 func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }
 
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {

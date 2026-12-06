@@ -222,13 +222,15 @@ var readsWithoutAViewer = map[string]string{
 	"OwedItemBlocks": serverWork,
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
-	"PlanBlocks":          serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
-	"PlanItemIfOwed":      serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanReplace":         serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"QueueAskPartIDs":     nodeDetail,
-	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
+	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanItemIfOwed":     serverWork + " - a write's read phase plans the index an item it writes beside is owed",
+	"PlanReplace":        serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"QueueAskPartIDs":    nodeDetail,
+	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
+	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
+		"of the map for its reader put there",
 	"RecordExcerpts":      serverWork,
 	"RemovedBlockNode":    nodeDetail,
 	"ResolveBlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
@@ -550,9 +552,21 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	// QuestionMap reads a document's own map; the copies it leaves pending are read by
+	// QuestionMapCopies, here over one copy of an ask, the statement it sends for one.
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
-			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
+			return err
+		})
+	})
+	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
+		record("QuestionMapCopies", "QuestionMapCopies of a map holding one copy", func() error {
+			_, err := QuestionMapCopies(ctx, recorder, who, QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			})
 			return err
 		})
 	})

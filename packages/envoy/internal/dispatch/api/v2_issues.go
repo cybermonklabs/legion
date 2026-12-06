@@ -366,19 +366,21 @@ type collaboratorV2 struct {
 	Kind string `json:"kind" enum:"user,session"`
 	// Login is a person's canonical login.
 	Login string `json:"login,omitempty"`
-	// SessionID is a session's id, and Title the title the registry or its own writes give it.
+	// SessionID is a session's id, and Title the newest title the session stamped on what it wrote.
 	SessionID string   `json:"session_id,omitempty"`
 	Title     *string  `json:"title,omitempty"`
 	Reasons   []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
 	// LastAt is the newest event that made them a collaborator; null for an assignee who did
-	// nothing else on the issue, and for a registry entry with no such event.
+	// nothing else on the issue, and for a session that holds or held a role of the issue and
+	// wrote no such event on it.
 	LastAt *string `json:"last_at"`
-	// Legion is a session's Legion agent registry entry for the issue.
+	// Legion is the role of the issue a session holds or held, as the issue's role holders record
+	// it (collaboratorLegion).
 	Legion *collaboratorLegion `json:"legion,omitempty"`
 }
 
 // issueCollaboratorsV2 is GET /api/v2/issues/{key}/collaborators's answer: one envelope of people
-// and sessions, the issue and the state of the listener's Legion agent registry beside it.
+// and sessions, the issue and legion_registry beside it (issueCollaborators.LegionRegistry).
 type issueCollaboratorsV2 struct {
 	page[collaboratorV2]
 	IssueKey       string `json:"issue_key"`

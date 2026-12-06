@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -40,7 +41,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		SessionID: target, LegionProject: "infra", Issue: "INFRA-204", Role: "implementer",
 		Harness: "omp", StartedAt: "2026-10-26T03:00:00Z",
 	}
-	entry.RoleToken, entry.Title = legionagents.RoleToken("infra", entry.Issue, entry.Role), "Legion implementer · INFRA-204"
+	entry.RoleToken, entry.Title = legionclaim.RoleToken("infra", entry.Issue, entry.Role), "Legion implementer · INFRA-204"
 	if _, err := agents.Put(ctx, entry); err != nil {
 		t.Fatalf("record the stopped implementer %s: %v", target, err)
 	}
