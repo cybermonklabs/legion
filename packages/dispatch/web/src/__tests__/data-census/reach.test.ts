@@ -118,6 +118,32 @@ describe("data census reachability and file boundaries", () => {
     ]);
   });
 
+  test("a Playwright spec named .spec.ts under e2e/ is a test, read by fetch-to-dispatch only", () => {
+    // e2e/acceptance/send-row.spec.ts and command-report-once.spec.ts (main's #7080) are
+    // Playwright tests that a person runs by path; neither is a production file of e2e/.
+    expect(isTestOrFixturePath("e2e/acceptance/send-row.spec.ts")).toBe(true);
+    expect(isTestOrFixturePath("e2e/acceptance/command-report-once.spec.tsx")).toBe(true);
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `export const ok = 1;`,
+        "e2e/acceptance/send-row.spec.ts": `
+          export const posted = JSON.parse("{}") as { id: string };
+          export const messages = \`/api/v1/agents/\${"s"}/messages\`;
+          export const run = () => fetch("/api/v1/from-acceptance-spec");
+        `,
+      },
+    });
+
+    expect(tree.unknownReasons).toEqual([]);
+    expect(tree.productionFiles.map((f) => f.rel)).toEqual(["web/src/main.tsx"]);
+    const wire = runCensus(tree, "wire");
+    expect(wire.counts["assertion-of-any-or-unknown"]).toBe(0);
+    expect(wire.counts["api-path-literal"]).toBe(0);
+    expect(wire.hits["fetch-to-dispatch"].map((h) => h.file)).toEqual([
+      "e2e/acceptance/send-row.spec.ts",
+    ]);
+  });
+
   test("an import the program cannot resolve makes the census UNKNOWN", () => {
     const tree = createVirtualTree({
       files: {
