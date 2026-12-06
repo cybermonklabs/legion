@@ -516,8 +516,11 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 // claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
 // persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
 // stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
-// state dates a slot holder's `stopped` by (record.Store.HolderClaims). A zero at leaves the row as
-// claimAs wrote it, at the wall clock.
+// state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
+// left in a start that has not reached its agent's ready, the moment its start began (the claim
+// store's starting_since, stamped the same way), which the state dates such a claim's `working` by
+// where nothing else of its start holds a time. A zero at leaves the row as claimAs wrote it, at
+// the wall clock.
 func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	c = s.claimAs(c)
@@ -525,7 +528,8 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 		return c
 	}
 	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
-		stopped_at = case when stopped_at is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
+		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
 		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}
 	return c

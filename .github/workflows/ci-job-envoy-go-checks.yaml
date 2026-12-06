@@ -484,7 +484,7 @@ jobs:
       # since the fuzz runs in the harness pool and writes its events as it ends. The fuzz runs
       # the binary only when the bound changed a document's reading, so no file is no lost record:
       # a run of the binary that fails, or whose events it cannot write, fails the fuzz's check.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the untraced test events
         if: always() && steps.parity-fuzz.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -496,7 +496,7 @@ jobs:
       # events where go-test.sh keeps every job's, so this keeps the job's record of which tests
       # ran, including on failure. It stands after the wait: the harness runs in the pool and
       # writes its events as it ends.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

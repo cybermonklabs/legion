@@ -404,7 +404,7 @@ jobs:
       # filters cannot be named here - a condition that reads the list of matched filters is that
       # one shape whole (rule 23 of .github/scripts/check-ci-filters.sh) - so this asks the steps
       # themselves whether either ran.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always() && (steps.quality-tools.outcome != 'skipped' || steps.apalache-server.outcome != 'skipped')
         uses: ./.github/actions/go-test-events-upload

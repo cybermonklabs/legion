@@ -169,7 +169,7 @@ jobs:
       # The mutants' test runs keep their test2json events apart, in untraced-test-events: each
       # runs in a copy of the tree that go-test.sh's tracer does not see, and the upload below
       # holds the go test events to what the tracer saw. Kept including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the untraced test events
         if: always() && steps.mutants.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -178,7 +178,7 @@ jobs:
           path: ${{ runner.temp }}/untraced-test-events/
           if-no-files-found: error
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
