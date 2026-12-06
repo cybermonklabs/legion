@@ -25,7 +25,7 @@ Follow them there. This reference does not repeat them.
   `cause: no_return` is a step that failed where no earlier step of the type implementation can take the work back: `step` names its place in the task, and `role` its role, so read the failed step's report.
   `cause: owner` is another architect of your tree that stopped it with `stop_task`: the notice carries `stoppedBy`, the claim of that architect, and no step failed.
   `cause: lost_role` is a step whose role the deployment no longer defines: `step` names its place in the task, and `role` that role.
-  Where `waiting` is present, it names the tasks of the plan that need the stopped task and wait for it; each other task goes on.
+  Whatever the cause, `waiting` names the tasks of the plan that need the stopped task and wait for it, and is absent when none do; each other task goes on.
   A stop you make yourself sends you no notice: the 200 answer of `stop_task` is the record.
   Then give a later version that changes the task, or end the work: for a child under your own issue, your own status write in Dispatch, by the rules for ending a child in your role prompt; `dispatch ask` on the root for a root.
   When the stopped task is your own issue's, as a child's architect, send the end of that work to the architect above you with `envoy_publish`: the daemon sets back your status write on your own issue.
