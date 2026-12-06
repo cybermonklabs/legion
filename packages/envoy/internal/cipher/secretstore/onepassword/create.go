@@ -67,8 +67,10 @@ func (c *create) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) 
 // calls runs under a secretstore.CallDeadline of its own, taken from ctx, as the read back is:
 // a Create that 1Password answered with no definite refusal, a timeout among them, may have made
 // the item, so the create reads the title once more and finishes with its own item when it finds
-// it; that read can make no second item, and where it cannot settle what the vault holds the
-// error stands and Unsettled names the command that checks.
+// it; that read can make no second item. Where it does not find it, or cannot read, what the vault
+// holds is not settled - a create 1Password has not finished may still land after the read, as on
+// Secret Manager (gcp's settleLostCreate) - so the error stands and Unsettled names the command
+// that checks.
 func (c *create) Store(ctx context.Context, value string) error {
 	active, archived, err := c.w.titledNow(ctx, c.id)
 	if err != nil {
@@ -105,7 +107,7 @@ func (c *create) Store(ctx context.Context, value string) error {
 			return c.finish(ctx, item, value)
 		}
 	}
-	return made
+	return c.unsettled(made)
 }
 
 // unsettled is made, the failure of a Create whose outcome the read after it could not settle,
