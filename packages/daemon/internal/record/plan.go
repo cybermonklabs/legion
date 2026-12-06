@@ -381,10 +381,14 @@ func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned b
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, and the steps of each task by its id, ordered by place. Steps is never nil.
+// RetroBesideMerge is the line the generation's run walks, as its row of run_retros records it
+// (RunRetro.RetroBesideMerge), and false for a run with no such row: such a run, and one whose row
+// holds false, as migration 20261201090000 wrote on every row it found, walks Line.
 type StoredPlan struct {
-	Version PlanVersion
-	Tasks   []PlanTask
-	Steps   map[string][]PlanStep
+	Version          PlanVersion
+	Tasks            []PlanTask
+	Steps            map[string][]PlanStep
+	RetroBesideMerge bool
 }
 
 // Task is the plan's one task, the task its run is on whatever that task's state: this release's
@@ -566,20 +570,30 @@ func (t *PlanTask) Block() plan.Task {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge where the task merges (merges: it is its plan's task that merges, MergingTask).
+// the merge where the task merges (merges: it is its plan's task that merges, MergingTask). A run
+// whose row of run_retros holds retro_beside_merge false, or that has no such row, walks it to its
+// end. The line of the retro beside the merge, the steps then the merge alone, is the workflow's
+// (Walk.walkLine), its one reader: no reader here reads it otherwise, since PlaceOn answers the
+// retro and the merge before it reads the line, and PhaseAt reads only LineSteps, which answers the
+// same steps on every line of one task's steps.
 func Line(steps []PlanStep, merges bool) []phase.Phase {
 	return plan.Line(NamedSteps(steps), merges)
 }
 
-// LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge
-// that end the line of a task that merges, and all of it for the line of a task that does not,
-// which ends at its last step. It is the one reading of that shape, for PhaseAt and the workflow's
-// walk (Walk.steps).
+// LineSteps is the part of line (Line) each step runs: all of it but the merge that ends the line
+// of a task that merges, and the retro just before it where the line holds one; and all of it for
+// the line of a task that does not merge, which ends at its last step. So every line of one task's
+// steps answers the same steps. It is the one reading of that shape, for PhaseAt and the
+// workflow's walk (Walk.steps).
 func LineSteps(line []phase.Phase) []phase.Phase {
-	if n := len(line); n >= 2 && line[n-2] == phase.Retro && line[n-1] == phase.Merging {
-		return line[:n-2]
+	end := len(line)
+	if end > 0 && line[end-1] == phase.Merging {
+		end--
 	}
-	return line
+	if end > 0 && line[end-1] == phase.Retro {
+		end--
+	}
+	return line[:end]
 }
 
 // PhaseAt is the one mapping of where a task stands to a phase: the phase an issue whose one task
@@ -798,18 +812,23 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	return tag.RowsAffected() > 0, nil
 }
 
-// Plan is the plan of issue at generation, or nil where that generation has no plan rows.
+// Plan is the plan of issue at generation, or nil where that generation has no plan rows. The line
+// the run walks (StoredPlan.RetroBesideMerge) is read in the read of the version, from the run's
+// row of run_retros.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
-	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+` from issue_plans
-		where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)))
+	var besideMerge bool
+	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+`,
+		coalesce((select run_retros.retro_beside_merge from run_retros
+			where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)
+		from issue_plans where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)), &besideMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}}
+	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}, RetroBesideMerge: besideMerge}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		where plan_tasks.issue = $1 and plan_tasks.generation = $2 order by plan_tasks.task`, issue, int64(generation))
 	if err != nil {
@@ -839,9 +858,10 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 }
 
 // PlansOf is the plan of each of issues at the issue's own generation (the issues row's), by issue,
-// as Plan answers it — its highest version, every task and every step, and no task for a version
-// whose plan holds none — in one statement whatever the number of issues, for a caller that must
-// read the plans of many issues and may make no read for each (admit's phaseWorkers and
+// as Plan answers it — its highest version, every task and every step, no task for a version whose
+// plan holds none, and the line the run walks (StoredPlan.RetroBesideMerge), read from the run's
+// row of run_retros as Plan reads it — in one statement whatever the number of issues, for a caller
+// that must read the plans of many issues and may make no read for each (admit's phaseWorkers and
 // readSlotHolders). An issue with no plan rows at its generation has no entry. No issues reads
 // nothing: the query is not made. An error names how many issues the read was of and the first of
 // them.
@@ -856,9 +876,14 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 	}
 	// One row for each task of each issue's highest version at its generation, with the steps of
 	// the task (planStepArrays), and one row of no task for a version that holds none, which the
-	// last column, no_task, marks, so the versions, the tasks and the steps are one statement.
+	// last column, no_task, marks, so the versions, the tasks and the steps are one statement. The
+	// version's row carries the line its run walks, its run's retro_beside_merge (false for a run
+	// with no row of run_retros), as the last column of v.
 	rows, err := tx.Query(ctx, `select v.*, `+planTaskColumns+`, steps.*, plan_tasks.task is null as no_task
-		from (select distinct on (issue) `+planVersionColumns+` from issue_plans
+		from (select distinct on (issue) `+planVersionColumns+`,
+			coalesce((select run_retros.retro_beside_merge from run_retros
+				where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false) as retro_beside_merge
+			from issue_plans
 			where issue = any($1) and (issue, generation) in (select key, generation from issues where key = any($1))
 			order by issue, version desc) v
 		left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
@@ -889,6 +914,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		var version planVersionScan
+		var besideMerge bool
 		var task planTaskScan
 		var steps planStepsScan
 		tasks := task.targets()
@@ -896,13 +922,13 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 			tasks = make([]any, len(tasks))
 		}
 		// The marker, read above, is scanned into nothing here.
-		if err := rows.Scan(slices.Concat(version.targets(), tasks, steps.targets(), []any{nil})...); err != nil {
+		if err := rows.Scan(slices.Concat(version.targets(), []any{&besideMerge}, tasks, steps.targets(), []any{nil})...); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		read := version.version()
 		stored := plans[read.Issue]
 		if stored == nil {
-			stored = &StoredPlan{Version: read, Steps: map[string][]PlanStep{}}
+			stored = &StoredPlan{Version: read, Steps: map[string][]PlanStep{}, RetroBesideMerge: besideMerge}
 			plans[read.Issue] = stored
 		}
 		if noTask {
@@ -1492,10 +1518,11 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-// scanPlanVersion reads one issue_plans row of planVersionColumns.
-func scanPlanVersion(row scanner) (PlanVersion, error) {
+// scanPlanVersion reads one issue_plans row of planVersionColumns, then into extra each column the
+// query selects after them.
+func scanPlanVersion(row scanner, extra ...any) (PlanVersion, error) {
 	var scan planVersionScan
-	if err := row.Scan(scan.targets()...); err != nil {
+	if err := row.Scan(append(scan.targets(), extra...)...); err != nil {
 		return PlanVersion{}, err
 	}
 	return scan.version(), nil

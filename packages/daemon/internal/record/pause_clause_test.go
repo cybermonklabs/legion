@@ -57,6 +57,10 @@ var pauseQueue = []pauseQueued{
 			From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}},
 	{name: "an update ask to a keyed agent", issue: "LEGION-315", held: true, claim: "legion-legion-legion-315-implementer",
 		payload: UpdateAsk{Role: claim.RoleTester, Claim: "legion-legion-legion-315-implementer", Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}},
+	// The cap's prompt to the agent of the implementer's step, which the planner's claim works:
+	// the held row names the claim the prompt is published to, not the implementer's token.
+	{name: "the review round cap's prompt", issue: "LEGION-316", held: true, claim: "legion-legion-legion-316-planner",
+		payload: CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-316-planner", Body: "Agree on one list."}},
 	{name: "the controller's notice", issue: "LEGION", payload: ControllerNotice{Kind: TickNotice}},
 	{name: "a suspend", issue: "LEGION-311",
 		payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},

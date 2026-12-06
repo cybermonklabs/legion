@@ -13,6 +13,7 @@ import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  pendingPictureSpec,
   pictureReference,
   referenceHref,
   shortForm,
@@ -82,6 +83,7 @@ export type WatchPicture = (
  * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
  * path, a `dispatch://` string the reference grammar refuses - is drawn by the schema's own
  * `toDOM`, as today.
+ * A pending source draws its caption in a placeholder instead of loading an image.
  */
 export function pictureView(
   node: ProseMirrorNode,
@@ -89,6 +91,15 @@ export function pictureView(
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
+  const pending = pendingPictureSpec(node.attrs);
+  if (pending !== undefined) {
+    const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
+    dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
+    dom.style.borderRadius = "0.25rem";
+    dom.style.padding = "0 0.25rem";
+    return { dom };
+  }
+
   const picture = pictureReference(node.attrs);
   if (picture === undefined) {
     const toDOM = node.type.spec.toDOM;

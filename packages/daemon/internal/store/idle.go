@@ -21,7 +21,8 @@ import (
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), the ask an update round puts to a role of the
+// back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
+// task (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
@@ -36,11 +37,11 @@ import (
 // disagree about which row speaks to a role. Every kind of the role-message lane belongs here: one
 // left out lets the daemon release the issue's pod out from under the row that was just written
 // for one of its roles, and that role never reads it. An update ask holds the pod only while its
-// row is pending, which is one attempt where the publish goes through or finds no holder. A hook
-// prompt's or a phase-ended message's row waits up to an hour for a session to hold its role (the
-// daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait
-// only while its claim is one this pod answers (idleWaitingRow).
-var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
+// row is pending, which is one attempt where the publish goes through or finds no holder. A kept
+// role message's row waits for a session to hold its role until its hour ends (the daemon's
+// keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
+// its claim is one this pod answers (idleWaitingRow).
+var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
@@ -72,20 +73,18 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
-// A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
-// claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), else the role's own
-// claim (record.ClaimOrOwn) — the issue does not have, or whose claim failed, was
-// retired or was suspended for any cause but an idle release (heldMessageForNoClaimThisPodAnswers).
+// A kept role message, a row the daemon publishes with keep and no source session, whose claim
+// the issue does not have, or whose claim failed, was retired or was suspended for any cause but an
+// idle release (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for).
 // Such a claim comes back only by a start or a resume, the operator's or the controller's, and
 // either brings a pod of its own, so a release under the row loses it nothing: the row waits on and
-// ends undelivered once its hour has passed,
-// a hook prompt with a message on the issue and a phase-ended message with a log line (the daemon's
+// ends undelivered once its hour has passed, as its executor ends it (the daemon's
 // keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in
 // this pod or coming to it, and so does a claim an idle release suspended, since the row's own
 // first attempt wakes it (the daemon's wakeForDelivery). The row's attempts go on either way,
 // about one a minute on its backoff, and the Envoy listener answers each `404` with a WARN request
-// line, a refusal exception and a role wake report. A pod held for such a row would stand idle
-// for all that time.
+// line, a refusal exception and a role wake report. A pod held for such a row would stand idle for
+// all that time.
 //
 // All three reads take this one rule, so the rule that holds a pod and the rules that cancel its
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
@@ -106,22 +105,27 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
-// `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
-// starting, or was suspended by an idle release, of the one claim the row is for, which the
-// daemon's executor delivers it to (record.ClaimOrOwn): the claim the row names
-// (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer names wherever it is not the
-// role's own token, else the role's own claim, whose token names the role's own agent
-// (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on
-// now. A claim takes the role of each step its agent runs, so a claim on the row's role need not be
-// the claim the row reaches: a row whose role's own claim has failed holds no pod, though a keyed
-// agent's claim on that role runs. The claims it reads are the issue's own
+// `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
+// suspended by an idle release, of the one claim the row is for, which the daemon's executor
+// delivers it to: the claim the row names (`outbox.payload->>'claim'`), else the role's own claim
+// (record.ClaimOrOwn), whose token names the role's own agent (claim.NewToken,
+// `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on now. The review
+// round cap's prompt always names its claim (record.CapPrompt.Claim, the daemon's capPrompt): the
+// worker on its agent's step when the cap was reached, which can be another role's claim, as the
+// planner's can work the implementer's step. A later change of the role's phases row does not move
+// it — a new generation clears the row's step_task and keeps its claim — and the pause's read of
+// the row names the same claim (record's pauseHeldClaim). A hook prompt and a phase-ended message
+// name their claim (record.HookPrompt.Claim, record.PhaseEnded.Claim) wherever it is not the role's
+// own token. A claim takes the role of each step its agent runs, so a claim on the row's role need
+// not be the claim the row reaches: a row whose role's own claim has failed holds no pod, though a
+// keyed agent's claim on that role runs. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
 // the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
 // Another project's operator spawn can make a claim of the issue under that project's token,
 // which this pod does not answer, so such a claim holds no pod. The idle rule leaves such a row out
 // (idleWaitingRow).
-const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
+const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
