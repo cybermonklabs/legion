@@ -176,6 +176,46 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   return new RegExp(`^${literal(issue)}/artifacts/[^/]+/versions/\\d+$`).test(sent.pathname);
 }
 
+/** The new page's R8 reads: DashboardTab and useWaitingItems share the brief issue and the
+ *  view's counts-sized results, asks and coverage. Drawn threads keep their own whole reads,
+ *  and drawn citations use the batched names read. Pictures use the issue's artifact list,
+ *  so neither a summary nor the whole results, coverage or issue is read. */
+export function namedByNewPageR8(seed: DashboardSeed, method: string, sent: URL): boolean {
+  if (method !== "GET") return false;
+  const issue = `/api/v1/issues/${seed.key}`;
+  const query = [...sent.searchParams]
+    .map(([name, value]) => `${name}=${value}`)
+    .sort()
+    .join("&");
+  switch (sent.pathname) {
+    case issue:
+      return query === "artifacts=brief";
+    case `${issue}/handoffs`:
+    case `${issue}/legion`:
+    case `${issue}/decisions`:
+      return query === "";
+    case `${issue}/results`:
+      return query === "check_words=none&results=standing";
+    case `${issue}/coverage`:
+      return query === "words=none";
+    case `${issue}/asks`:
+      return query === "state=open" || query === "state=all&words=none";
+    case "/api/v1/me/replies":
+      return query === `issue=${seed.key}&state=unread`;
+    case `${issue}/comments`:
+      return query === `artifact=${seed.decisionsDocumentId}`;
+    case "/api/v1/reference-targets":
+      return true;
+  }
+  const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
+  const own = /^\/api\/v1\/(?:asks|comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
+  if (own !== null) return query === "" && threads.includes(own[1] ?? "");
+  return (
+    query === "" &&
+    new RegExp(`^${literal(issue)}/artifacts/[^/]+/versions/\\d+$`).test(sent.pathname)
+  );
+}
+
 /** A read's method and route, by which a page's read is matched to the shell's. */
 function routeOf(sent: ApiRequest): string {
   return `${sent.method} ${sent.route}`;

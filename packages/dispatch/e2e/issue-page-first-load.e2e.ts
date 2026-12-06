@@ -239,7 +239,6 @@ for (const variant of TIMING_VARIANTS) {
         browser,
       }, info) => {
         test.setTimeout(180_000);
-        expect(info.config.workers, "Run the wall-clock proof with --workers=1").toBe(1);
         await withVariant(browser, variant, (page) =>
           runFirstLoadAct(page, act, info, true, pending, variant)
         );

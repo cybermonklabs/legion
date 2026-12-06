@@ -431,6 +431,10 @@ the Agents page paints six hundred sessions inside 100 milliseconds while holdin
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
+`chromium-alone` also runs `e2e/issue-page-first-load.e2e.ts`, whose timing rows create both
+Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4 contexts themselves.
+Its untimed request inventories stay in `e2e/issue-page-first-load-reads.e2e.ts`, in the ordinary
+`chromium` and `iphone` projects.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
@@ -1027,6 +1031,12 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`issue-page-first-load.e2e.ts` runs only in `chromium-alone` too, including both of its explicit
+device variants: Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4.
+Its stem is in `clockSpecNames` (`e2e/configurations.ts`), whose `clockSpecPattern` supplies both
+this project's `testMatch` and the parallel projects' `testIgnore`.
+The project's `workers: 1` serializes these rows even when the run's worker limit is higher.
+The request inventories in `issue-page-first-load-reads.e2e.ts` remain in `chromium` and `iphone`.
 These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

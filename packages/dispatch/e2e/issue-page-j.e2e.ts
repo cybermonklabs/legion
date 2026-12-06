@@ -2478,10 +2478,14 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
-    );
-    const countRead = (url: URL): boolean => countPaths.has(url.pathname);
+    const countPaths = new Set([
+      `/api/v1/issues/${seeded.key}/coverage`,
+      `/api/v1/issues/${seeded.key}/coverage?words=none`,
+      `/api/v1/issues/${seeded.key}/decisions`,
+      `/api/v1/issues/${seeded.key}/results?results=standing`,
+      `/api/v1/issues/${seeded.key}/results?check_words=none&results=standing`,
+    ]);
+    const countRead = (url: URL): boolean => countPaths.has(`${url.pathname}${url.search}`);
     /** Holds every read the counts come from, from now until the call it hands back. */
     const holdCounts = async (): Promise<() => void> => {
       const held = Promise.withResolvers<void>();

@@ -377,8 +377,8 @@ async function sendFromBox(
   return { id: await createdId(response), sent };
 }
 
-/** The GETs of `requests` that read one thread of `ids` through its own route, as Dashboard's
- *  thread item reads it (`threadQuery`): an ask, a comment thread or an issue message. */
+/** The GETs of `requests` that read one thread of `ids`: Dashboard's own routes (`threadQuery`)
+ *  and Threads' whole-thread routes (`wholeThreadRead`). */
 function threadReads(
   requests: readonly ApiRequest[],
   key: string,
@@ -389,7 +389,7 @@ function threadReads(
     .map((sent) => new URL(sent.path, "http://dispatch").pathname)
     .filter((path) => {
       const id =
-        /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1] ??
+        /^\/api\/v1\/(?:asks|comments|messages)\/([^/]+)$/.exec(path)?.[1] ??
         new RegExp(`^/api/v1/issues/${literal(key)}/messages/([^/]+)$`).exec(path)?.[1];
       return id !== undefined && ids.has(id);
     });
@@ -2094,6 +2094,7 @@ const SIX_READS = {
     url.pathname === `/api/v1/issues/${key}/asks` &&
     url.searchParams.get("order") === "activity" &&
     url.searchParams.get("thread") === "1" &&
+    url.searchParams.get("replies") === "heads" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
@@ -2101,17 +2102,20 @@ const SIX_READS = {
     url.pathname === `/api/v1/issues/${key}/comments` &&
     url.searchParams.get("order") === "activity" &&
     url.searchParams.get("person") === "in" &&
+    url.searchParams.get("replies") === "heads" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   events: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/events` &&
     url.searchParams.get("order") === "desc" &&
-    url.searchParams.get("limit") === "200",
+    url.searchParams.get("limit") === "200" &&
+    url.searchParams.get("fields") === "marks",
   messages: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/messages` &&
     url.searchParams.get("order") === "activity" &&
     url.searchParams.get("person") === "in" &&
+    url.searchParams.get("replies") === "heads" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
@@ -2198,24 +2202,34 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       `a cold load of /threads sent more than ${COLD_LOAD_AT_MOST} requests under /api/: ${JSON.stringify(reads.byRoute())}`
     ).toBeLessThanOrEqual(COLD_LOAD_AT_MOST);
 
-    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone.
-    // Each window opens once the page has gone quiet, so the reads a mark that landed sets off -
-    // its own refresh of the unread threads and its event's - fall before the next press.
+    // Each opened row reads its thread whole. The first also sends the read mark's read;
+    // both send its PUT. Each window opens once the page has gone quiet, so the reads a mark
+    // that landed sets off fall before the next press.
     for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
       await expectLoadSettled(reads);
       reads.reset();
       const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
+      const wholePath = at === 0 ? `/api/v1/messages/${thread}` : `/api/v1/comments/${thread}`;
+      const whole = answerTo(cold, "GET", wholePath);
       await threadRow(cold, thread).getByRole("link").click();
-      await marked;
+      await Promise.all([marked, whole]);
       const window = [...reads.requests];
       expect(
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
       ).toEqual([`/api/v1/me/threads/${thread}/read`]);
       expect(
-        window.filter((sent) => sent.method === "GET").map(readKey),
-        `opening row ${at + 1} sends other reads than the read mark's`
-      ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
+        window
+          .filter((sent) => sent.method === "GET")
+          .map(readKey)
+          .sort(),
+        `opening row ${at + 1} sends other reads than its whole thread and the read mark's`
+      ).toEqual(
+        [
+          `GET ${wholePath}`,
+          ...(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []),
+        ].sort()
+      );
       await cold.goBack();
       await expect(openedRecord(cold)).toHaveCount(0);
     }
@@ -2368,6 +2382,15 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
         ).toHaveAttribute("data-thread-record", load.id);
       }
       await expectLoadSettled(reads);
+      for (const name of ["asks", "comments", "events", "messages"] as const) {
+        expect(
+          reads.requests.filter(
+            (sent) =>
+              sent.method === "GET" && SIX_READS[name](new URL(sent.path, "http://dispatch"), key)
+          ).length,
+          `a cold load of ${load.what} sends other than one narrowed ${name} read`
+        ).toBe(1);
+      }
       const paths = reads.requests
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
