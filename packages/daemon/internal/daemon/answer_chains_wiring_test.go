@@ -93,8 +93,10 @@ func writeChainWiringFile(t *testing.T, dir, name, body string) string {
 	return file
 }
 
-// printedChains is an independent read by the pinned Oh My Pi, under the launch's whole list.
-func (r *chainWiring) printedChains(t *testing.T, overlays []string) map[string][]string {
+// printedChains is an independent read by the pinned Oh My Pi, under the launch's whole list,
+// parsed in the key order Oh My Pi printed. It fails the test where that read holds no chain under
+// one of keys, each a key the fixture must exercise.
+func (r *chainWiring) printedChains(t *testing.T, overlays []string, keys ...string) answer.FallbackChains {
 	t.Helper()
 	home := t.TempDir()
 	testbin.OMPHome(t, r.omp, home)
@@ -106,12 +108,26 @@ func (r *chainWiring) printedChains(t *testing.T, overlays []string) map[string]
 		t.Fatalf("Oh My Pi config get under PI_CONFIG_FILES=%q: %v\n%s", strings.Join(overlays, ":"), err, out)
 	}
 	var printed struct {
-		Value map[string][]string `json:"value"`
+		Value json.RawMessage `json:"value"`
 	}
 	if err := json.Unmarshal(out, &printed); err != nil {
 		t.Fatalf("Oh My Pi printed %q: %v", out, err)
 	}
-	return printed.Value
+	chains, err := answer.ParseFallbackChains(printed.Value)
+	if err != nil {
+		t.Fatalf("Oh My Pi printed chains %s: %v", printed.Value, err)
+	}
+	// The keyed copy only checks the fixture; the chains a test compares keep Oh My Pi's order.
+	var keyed map[string][]string
+	if err := json.Unmarshal(printed.Value, &keyed); err != nil {
+		t.Fatalf("Oh My Pi printed chains %s: %v", printed.Value, err)
+	}
+	for _, key := range keys {
+		if len(keyed[key]) == 0 {
+			t.Fatalf("Oh My Pi's chains %s have no %s chain; the fixture must exercise that key", printed.Value, key)
+		}
+	}
+	return chains
 }
 
 func captureChainRequest(seen chan<- answer.Request) func(context.Context, answer.Request) (answer.Reply, error) {
@@ -172,12 +188,7 @@ func TestAStoppedAgentsAnswerCarriesTheChainsOhMyPiReadsFromItsWholeOverlayList(
 				overlays = []string{operator, own}
 				keys = append(keys, "slow")
 			}
-			want := r.printedChains(t, overlays)
-			for _, key := range keys {
-				if len(want[key]) == 0 {
-					t.Fatalf("Oh My Pi's chains %v have no %s chain; the fixture must exercise that key", want, key)
-				}
-			}
+			want := r.printedChains(t, overlays, keys...)
 			seen := make(chan answer.Request, 1)
 			loop := r.loop(t, captureChainRequest(seen))
 			receiveAnswerQuestion(t, loop, r.c, "whole-list")
@@ -198,8 +209,8 @@ func TestAnUnreadableAskingRoleOverlayLeavesTheAnswerWithoutChainsAndLogsItsFile
 	seen := make(chan answer.Request, 1)
 	loop := r.loop(t, captureChainRequest(seen))
 	receiveAnswerQuestion(t, loop, r.c, "unreadable")
-	if got := testwait.Receive(t, "the request without a partial chain", seen); got.FallbackChains != nil {
-		t.Fatalf("engine request carries %v, want nil: one overlay cannot be read", got.FallbackChains)
+	if got := testwait.Receive(t, "the request without a partial chain", seen); !reflect.DeepEqual(got.FallbackChains, answer.FallbackChains{}) {
+		t.Fatalf("engine request carries %v, want the zero value, no chain: one overlay cannot be read", got.FallbackChains)
 	}
 	lines := loggedMessages(t, r.log.String(), "answer chains: the daemon cannot read an overlay of the asking role, so its question carries no fallback chains")
 	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["role"] != string(r.c.Role) || lines[0]["file"] != missing || lines[0]["error"] == nil {
@@ -256,125 +267,158 @@ func TestEachQuestionReadsTheAskingRolesChainsAgain(t *testing.T) {
 	}
 }
 
+// TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply answers the stopped
+// tester through the engine and the pinned Oh My Pi, and the stand-in of the session's model
+// refuses the answer's first call. Each case's overlay gives the session's model a chain to a
+// stand-in Anthropic model, and that stand-in's reply names the model the call asked for, so the
+// posted reply shows which model answered. The tied cases give the session's model two keys with
+// different chains: the plain selector and the same selector with a leading space, which Oh My
+// Pi trims, so both keys match at the same priority and their order alone decides the chain
+// (answer's TestFallbackChainKeyOrderDecidesTiedModelSelection). The plain key sorts after the
+// spaced one, so a daemon that sorts the keys, or otherwise loses Oh My Pi's order, answers
+// "plain key before spaced key" on the wrong model.
 func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *testing.T) {
 	t.Parallel()
-	r := newChainWiring(t)
-	var firstCalls, secondCalls atomic.Int32
-	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" {
-			t.Errorf("unexpected first endpoint request %s %s", req.Method, req.URL.Path)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		firstCalls.Add(1)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"gpt-5.2\",\"output\":[]}}\n\n"+
-			"event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"failed\",\"model\":\"gpt-5.2\",\"output\":[],\"error\":{\"code\":\"invalid_request_error\",\"message\":\"The first model refuses this request.\"},\"usage\":{\"input_tokens\":1,\"output_tokens\":0,\"total_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
-	}))
-	t.Cleanup(first.Close)
-	const text = "The second model answered the stopped tester."
-	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if strings.HasSuffix(req.URL.Path, "/count_tokens") {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"input_tokens":1}`)
-			return
-		}
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages" {
-			t.Errorf("unexpected second endpoint request %s %s", req.Method, req.URL.Path)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		secondCalls.Add(1)
-		var body struct {
-			Model string `json:"model"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Model != "claude-sonnet-5-5" {
-			t.Errorf("second model request = %+v, %v, want claude-sonnet-5-5", body, err)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		event := func(name, data string) { _, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data) }
-		event("message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}`)
-		event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"reply_1","name":"reply","input":{}}}`)
-		input, _ := json.Marshal(map[string]string{"kind": "answered", "text": text})
-		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input))
-		event("content_block_stop", `{"type":"content_block_stop","index":0}`)
-		event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":1}}`)
-		event("message_stop", `{"type":"message_stop"}`)
-	}))
-	t.Cleanup(second.Close)
-	key := writeChainWiringFile(t, r.dir, "model.key", "stand-in-key\n")
-	routes := writeChainWiringFile(t, r.dir, "models.yml", "providers:\n"+
-		"  openai:\n    api: openai-responses\n    apiKey: stand-in-key\n    baseUrl: "+first.URL+"/v1\n    models:\n      - {id: gpt-5.2, name: First, reasoning: false, maxTokens: 4000}\n"+
-		"  anthropic:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: "+second.URL+"\n    models:\n      - {id: claude-sonnet-5-5, name: Second, reasoning: false, maxTokens: 4000}\n")
-	r.cfg.Answers = &config.Answers{
-		RoutesFile: routes,
-		Providers: map[config.AnswerProvider]config.AnswerEndpoint{
-			"openai":    {BaseURL: first.URL + "/v1", Credential: config.AnswerCredential{File: key}},
-			"anthropic": {BaseURL: second.URL, Credential: config.AnswerCredential{File: key}},
-		},
-		Prices: map[string]config.AnswerPrice{
-			"openai/gpt-5.2":              {Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3},
-			"anthropic/claude-sonnet-5-5": {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
-		},
-		Bounds: config.AnswerBounds{Answer: 2 * time.Minute, ModelCalls: 2, OutputTokens: 4000, GHCall: time.Second, GHCalls: 1, GHOutputChars: 1000},
-	}
-	own := writeChainWiringFile(t, r.dir, "tester.yml", "retry:\n  fallbackChains:\n    openai/gpt-5.2: [anthropic/claude-sonnet-5-5]\n")
-	r.cfg.RoleConfigFiles[r.c.Role] = []string{own}
-	// A files-store conversation of the stopped agent, in this test's own directory, on the
-	// first model with a concrete thinking level so no classifier makes another model call.
-	session := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"timestamp":"2026-12-06T00:00:00.000Z","cwd":%q}`+"\n", r.c.Session, r.dir) +
-		`{"id":"e0000001","parentId":null,"timestamp":"2026-12-06T00:00:00.000Z","type":"model_change","model":"openai/gpt-5.2"}` + "\n" +
-		`{"id":"e0000002","parentId":"e0000001","timestamp":"2026-12-06T00:00:00.000Z","type":"thinking_level_change","thinkingLevel":"off"}` + "\n" +
-		`{"id":"e0000003","parentId":"e0000002","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"user","content":[{"type":"text","text":"Remember the test."}],"timestamp":1}}` + "\n" +
-		`{"id":"e0000004","parentId":"e0000003","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Remembered."}],"api":"openai-responses","provider":"openai","model":"gpt-5.2","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}` + "\n"
-	writeChainWiringFile(t, r.dir, filepath.Base(r.file), session)
-	testbin.OMPHome(t, r.omp, filepath.Join(r.dir, "home"))
-	host, err := answer.ReadHostOMP(t.Context(), r.cfg.OmpInvocation, func(name string) string { value, _ := envValue(r.environ, name); return value }, procgroup.NoReaper)
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := answer.New(answer.Config{OMP: host, Dir: r.dir, Answers: *r.cfg.Answers, Environ: r.environ, Start: r.w.answers.start, Log: r.w.log})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(engine.Close)
-	posted := make(chan string, 1)
-	client := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			t.Errorf("read the posted answer: %v", err)
-		}
-		posted <- string(body)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{"id":"second-model-reply"}`)
-	}))
-	t.Cleanup(client.Close)
-	loop := r.loop(t, engine.Answer, func(cfg *answerloop.Config) {
-		cfg.Dispatch = dispatch.New(client.URL, dispatch.BearerTransport("test", nil))
-	})
-	receiveAnswerQuestion(t, loop, r.c, "refused-first-model")
-	testwait.Eventually(t, "the second model's answer posted", func() bool {
-		id := answerloop.QuestionID(r.c.Project, "dispatch:refused-first-model", string(r.c.Token))
-		q, found, err := r.st.Question(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if found && q.State == store.QuestionPassedOn {
-			t.Fatalf("the answer was passed on instead of answered: %+v\n%s", q, r.log.String())
-		}
-		if !found || q.State != store.QuestionPosted {
-			return false
-		}
-		if q.ReplyText != text {
-			t.Fatalf("posted answer = %q, want the second model's %q", q.ReplyText, text)
-		}
-		return true
-	})
-	if body := testwait.Receive(t, "the second model's reply posted to Dispatch", posted); !strings.Contains(body, text) {
-		t.Fatalf("Dispatch post = %s, want the second model's %q", body, text)
-	}
-	if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
-		t.Fatalf("model calls: first %d, second %d; want one refusal and one reply", firstCalls.Load(), secondCalls.Load())
+	const plain = `"openai/gpt-5.2": ["anthropic/claude-haiku-5-5"]`
+	const spaced = `" openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]`
+	const answered = " answered the stopped tester."
+	for _, tc := range []struct{ name, chains, model string }{
+		{name: "an ordinary chain", chains: `{"openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]}`, model: "claude-sonnet-5-5"},
+		{name: "plain key before spaced key", chains: "{" + plain + ", " + spaced + "}", model: "claude-haiku-5-5"},
+		{name: "spaced key before plain key", chains: "{" + spaced + ", " + plain + "}", model: "claude-sonnet-5-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newChainWiring(t)
+			var firstCalls, secondCalls atomic.Int32
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" {
+					t.Errorf("unexpected first endpoint request %s %s", req.Method, req.URL.Path)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				firstCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"gpt-5.2\",\"output\":[]}}\n\n"+
+					"event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"failed\",\"model\":\"gpt-5.2\",\"output\":[],\"error\":{\"code\":\"invalid_request_error\",\"message\":\"The first model refuses this request.\"},\"usage\":{\"input_tokens\":1,\"output_tokens\":0,\"total_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
+			}))
+			t.Cleanup(first.Close)
+			second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if strings.HasSuffix(req.URL.Path, "/count_tokens") {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"input_tokens":1}`)
+					return
+				}
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/messages" {
+					t.Errorf("unexpected second endpoint request %s %s", req.Method, req.URL.Path)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				secondCalls.Add(1)
+				var body struct {
+					Model string `json:"model"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Model != tc.model {
+					t.Errorf("fallback model request = %+v, %v, want %s for the chains %s", body, err, tc.model, tc.chains)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				event := func(name, data string) { _, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data) }
+				event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}`, body.Model))
+				event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"reply_1","name":"reply","input":{}}}`)
+				input, _ := json.Marshal(map[string]string{"kind": "answered", "text": body.Model + answered})
+				event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input))
+				event("content_block_stop", `{"type":"content_block_stop","index":0}`)
+				event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":1}}`)
+				event("message_stop", `{"type":"message_stop"}`)
+			}))
+			t.Cleanup(second.Close)
+			key := writeChainWiringFile(t, r.dir, "model.key", "stand-in-key\n")
+			routes := writeChainWiringFile(t, r.dir, "models.yml", "providers:\n"+
+				"  openai:\n    api: openai-responses\n    apiKey: stand-in-key\n    baseUrl: "+first.URL+"/v1\n    models:\n      - {id: gpt-5.2, name: First, reasoning: false, maxTokens: 4000}\n"+
+				"  anthropic:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: "+second.URL+"\n    models:\n"+
+				"      - {id: claude-sonnet-5-5, name: Second, reasoning: false, maxTokens: 4000}\n"+
+				"      - {id: claude-haiku-5-5, name: Other second, reasoning: false, maxTokens: 4000}\n")
+			r.cfg.Answers = &config.Answers{
+				RoutesFile: routes,
+				Providers: map[config.AnswerProvider]config.AnswerEndpoint{
+					"openai":    {BaseURL: first.URL + "/v1", Credential: config.AnswerCredential{File: key}},
+					"anthropic": {BaseURL: second.URL, Credential: config.AnswerCredential{File: key}},
+				},
+				Prices: map[string]config.AnswerPrice{
+					"openai/gpt-5.2":              {Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3},
+					"anthropic/claude-sonnet-5-5": {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
+					"anthropic/claude-haiku-5-5":  {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
+				},
+				Bounds: config.AnswerBounds{Answer: 2 * time.Minute, ModelCalls: 2, OutputTokens: 4000, GHCall: time.Second, GHCalls: 1, GHOutputChars: 1000},
+			}
+			// The chains are JSON, which YAML reads as a flow mapping in the same key order.
+			own := writeChainWiringFile(t, r.dir, "tester.yml", "retry:\n  fallbackChains: "+tc.chains+"\n")
+			r.cfg.RoleConfigFiles[r.c.Role] = []string{own}
+			want, err := answer.ParseFallbackChains([]byte(tc.chains))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if printed := r.printedChains(t, []string{own}); !reflect.DeepEqual(printed, want) {
+				t.Fatalf("Oh My Pi read the overlay's chains %s as %v; the case needs each of its keys, in its order", tc.chains, printed)
+			}
+			// A files-store conversation of the stopped agent, in this test's own directory, on the
+			// first model with a concrete thinking level so no classifier makes another model call.
+			session := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"timestamp":"2026-12-06T00:00:00.000Z","cwd":%q}`+"\n", r.c.Session, r.dir) +
+				`{"id":"e0000001","parentId":null,"timestamp":"2026-12-06T00:00:00.000Z","type":"model_change","model":"openai/gpt-5.2"}` + "\n" +
+				`{"id":"e0000002","parentId":"e0000001","timestamp":"2026-12-06T00:00:00.000Z","type":"thinking_level_change","thinkingLevel":"off"}` + "\n" +
+				`{"id":"e0000003","parentId":"e0000002","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"user","content":[{"type":"text","text":"Remember the test."}],"timestamp":1}}` + "\n" +
+				`{"id":"e0000004","parentId":"e0000003","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Remembered."}],"api":"openai-responses","provider":"openai","model":"gpt-5.2","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}` + "\n"
+			writeChainWiringFile(t, r.dir, filepath.Base(r.file), session)
+			testbin.OMPHome(t, r.omp, filepath.Join(r.dir, "home"))
+			host, err := answer.ReadHostOMP(t.Context(), r.cfg.OmpInvocation, func(name string) string { value, _ := envValue(r.environ, name); return value }, procgroup.NoReaper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine, err := answer.New(answer.Config{OMP: host, Dir: r.dir, Answers: *r.cfg.Answers, Environ: r.environ, Start: r.w.answers.start, Log: r.w.log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(engine.Close)
+			posted := make(chan string, 1)
+			client := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					t.Errorf("read the posted answer: %v", err)
+				}
+				posted <- string(body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"id":"second-model-reply"}`)
+			}))
+			t.Cleanup(client.Close)
+			loop := r.loop(t, engine.Answer, func(cfg *answerloop.Config) {
+				cfg.Dispatch = dispatch.New(client.URL, dispatch.BearerTransport("test", nil))
+			})
+			receiveAnswerQuestion(t, loop, r.c, "refused-first-model")
+			text := tc.model + answered
+			testwait.Eventually(t, "the fallback model's answer posted", func() bool {
+				id := answerloop.QuestionID(r.c.Project, "dispatch:refused-first-model", string(r.c.Token))
+				q, found, err := r.st.Question(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if found && q.State == store.QuestionPassedOn {
+					t.Fatalf("the answer was passed on instead of answered: %+v\n%s", q, r.log.String())
+				}
+				if !found || q.State != store.QuestionPosted {
+					return false
+				}
+				if q.ReplyText != text {
+					t.Fatalf("posted answer = %q, want %s's %q for the chains %s", q.ReplyText, tc.model, text, tc.chains)
+				}
+				return true
+			})
+			if body := testwait.Receive(t, "the fallback model's reply posted to Dispatch", posted); !strings.Contains(body, text) {
+				t.Fatalf("Dispatch post = %s, want %s's %q", body, tc.model, text)
+			}
+			if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
+				t.Fatalf("model calls: first %d, fallback %d; want one refusal and one reply from %s", firstCalls.Load(), secondCalls.Load(), tc.model)
+			}
+		})
 	}
 }

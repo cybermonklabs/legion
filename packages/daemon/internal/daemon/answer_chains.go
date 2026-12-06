@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 
 	"github.com/jackc/pgx/v5"
@@ -57,7 +56,10 @@ func answerChainsHome(engineDir string) string {
 }
 
 // answerWithChains reads the asking agent's whole overlay list afresh for each question, through
-// the answer's starter, before handing the request to the engine.
+// the answer's starter, and hands the engine the chains Oh My Pi printed for it, parsed by
+// answer.ParseFallbackChains in Oh My Pi's key order: where two keys match the failing model
+// equally, Oh My Pi follows the first one's chain, so the answer moves to the model the asking
+// agent itself would move to.
 func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, dir string, environ []string, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) func(context.Context, answer.Request) (answer.Reply, error) {
 	getenv := func(name string) string {
 		value, _ := envValue(environ, name)
@@ -70,7 +72,7 @@ func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, d
 		Log:  w.log,
 	}
 	return func(ctx context.Context, req answer.Request) (answer.Reply, error) {
-		req.FallbackChains = nil
+		req.FallbackChains = answer.FallbackChains{}
 		var issue *record.Issue
 		err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -84,8 +86,8 @@ func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, d
 			w.log.Warn("answer chains: the asking agent has no issue record, so its question carries no fallback chains",
 				"role", req.Agent.Role, "issue", req.Agent.Issue)
 		} else if value := resolver.Chains(ctx, issue.Tree, req.Agent.Issue, req.Agent.Role); value != nil {
-			var chains map[string][]string
-			if err := json.Unmarshal(value, &chains); err != nil {
+			chains, err := answer.ParseFallbackChains(value)
+			if err != nil {
 				w.log.Warn("answer chains: the asking role's fallback chains could not be decoded, so its question carries none",
 					"role", req.Agent.Role, "issue", req.Agent.Issue, "error", err)
 			} else {
