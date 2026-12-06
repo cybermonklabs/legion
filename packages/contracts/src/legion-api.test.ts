@@ -2226,7 +2226,8 @@ test("the cause set is the daemon's, word for word", () => {
 // keys that decision added beside `failure` and `heldFrom`. The schema must name each, since a
 // key it does not name is stripped from the body and the seat never sees it: the state golden
 // carries all seven, and this reads them before the parse and after it. The task's own text is
-// in none of them — `pendingTask` is five facts, and the operator routes serve the text whole —
+// in none of them — `pendingTask` is the facts a reader decides on, the background hold of its
+// send among them since the background-hold entry, and the operator routes serve the text whole —
 // so a `task` key under it would be a leak this catches.
 test("a claim and an issue carry the fields the record decides they serve", () => {
   type claimView = {
@@ -2250,6 +2251,17 @@ test("a claim and an issue carry the fields the record decides they serve", () =
       "state fixture lacks the implementers of LEGION-208, LEGION-210 and LEGION-211"
     );
   }
+  // The background hold the state golden's LEGION-208 implementer's task carries: its architect's
+  // reported running work holds the task's send (the background-hold entry).
+  const held = {
+    phase: "implementing",
+    queuedAt: "2126-09-22T09:16:58Z",
+    backgroundHold: {
+      role: "architect",
+      kinds: ["async-job", "subagent"],
+      since: "2126-09-22T09:17:05Z",
+    },
+  };
   expect({
     servingGeneration: working.servingGeneration,
     providerErrorRun: working.providerErrorRun,
@@ -2259,7 +2271,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     servingGeneration: 3,
     providerErrorRun: 2,
     updateReasons: "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
-    pendingTask: { phase: "implementing", queuedAt: "2126-09-22T09:16:58Z" },
+    pendingTask: held,
   });
   // The sends that never reached a turn ride the task a released claim still holds.
   expect(released.pendingTask).toEqual({
@@ -2276,7 +2288,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   // All seven survive the parse: the answer side strips what it does not name.
   const parsed = LegionStateResponse.parse(state);
   const parsedWorking = parsed.issues["LEGION-208"]?.workers?.implementer?.claim;
-  expect({
+  expect<unknown>({
     servingGeneration: parsedWorking?.servingGeneration,
     providerErrorRun: parsedWorking?.providerErrorRun,
     updateReasons: parsedWorking?.updateReasons,
@@ -2285,14 +2297,18 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     servingGeneration: 3,
     providerErrorRun: 2,
     updateReasons: "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
-    pendingTask: { phase: "implementing", queuedAt: "2126-09-22T09:16:58Z" },
+    pendingTask: held,
   });
   expect(parsed.issues["LEGION-210"]?.workers?.implementer?.claim?.pendingCause).toBe("died");
   expect(parsed.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
   expect(parsed.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
-  // The pending task is the five facts and the text is not one of them, here or anywhere in the
-  // body: the operator routes are the only surface that serves it.
-  expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual(["phase", "queuedAt"]);
+  // The pending task is the facts a reader decides on and the text is not one of them, here or
+  // anywhere in the body: the operator routes are the only surface that serves it.
+  expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual([
+    "backgroundHold",
+    "phase",
+    "queuedAt",
+  ]);
   expect(JSON.stringify(parsed)).not.toContain('"task"');
 
   // A cause outside the seven words, a linger that is no instant and an empty key in the chain
@@ -2315,6 +2331,76 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   root.ancestry = undefined;
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
+});
+
+// The background-hold entry (`fixtures/daemon-api/contracts/20261206151806_background-hold.json`):
+// a claim's pending task that reported running background work holds, another claim's or its own,
+// names the hold — the holder's role, never its token, the kinds its report named and the time of
+// the report that opened the hold — and the state and the issue record both keep it through the
+// parse, since `read_state` and `read_record` hand on what they parse. The state golden's
+// LEGION-208 implementer holds such a task, which its architect's subagent and async job hold,
+// and the record golden is LEGION-208. The agent surfaces carry no episode, holder generation or
+// notice mark; the operator's view of a held task names the episode beside the three facts. A task
+// without the key, which a caller below the entry is served, parses with every other field of it,
+// and a kind outside the three the daemon keeps is refused rather than read.
+test("a held task names its background hold", () => {
+  type heldIssue = {
+    workers: Record<string, { claim: { pendingTask?: Record<string, unknown> } }>;
+  };
+  const hold = {
+    role: "architect",
+    kinds: ["async-job", "subagent"],
+    since: "2126-09-22T09:17:05Z",
+  };
+  const stateBody = fixture("state.json") as { issues: Record<string, heldIssue> };
+  const recordBody = fixture("issue-record.json") as heldIssue;
+  for (const [name, issue] of [
+    ["state.json", stateBody.issues["LEGION-208"]],
+    ["issue-record.json", recordBody],
+  ] as const) {
+    expect(
+      issue?.workers.implementer?.claim.pendingTask?.backgroundHold,
+      `${name} serves LEGION-208's implementer's task with its hold, and no other key of it`
+    ).toEqual(hold);
+  }
+  const state = LegionStateResponse.parse(stateBody);
+  expect<unknown>(
+    state.issues["LEGION-208"]?.workers?.implementer?.claim?.pendingTask?.backgroundHold
+  ).toEqual(hold);
+  const record = LegionIssueRecordResponse.parse(recordBody);
+  expect<unknown>(record.workers?.implementer?.claim?.pendingTask?.backgroundHold).toEqual(hold);
+
+  const operator = LegionOperatorClaimResponse.parse(fixture("operator-claim.json"));
+  expect(operator.pending?.backgroundHold).toEqual({
+    role: "tester",
+    kinds: ["async-job", "subagent"],
+    since: "2026-09-22T09:31:01Z",
+    episode: "Q7MZ4K2VXH3ALP6TNB5RWYCJDE",
+  });
+
+  const older = fixture("issue-record.json") as heldIssue;
+  const olderTask = older.workers.implementer?.claim.pendingTask;
+  if (olderTask === undefined) {
+    throw new Error("the record golden's LEGION-208 implementer holds no task");
+  }
+  delete olderTask.backgroundHold;
+  expect(LegionIssueRecordResponse.parse(older).workers?.implementer?.claim?.pendingTask).toEqual({
+    phase: "implementing",
+    queuedAt: "2126-09-22T09:16:58Z",
+  });
+
+  const widened = fixture("state.json") as { issues: Record<string, heldIssue> };
+  const widenedHold = widened.issues["LEGION-208"]?.workers.implementer?.claim.pendingTask
+    ?.backgroundHold as { kinds: string[] } | undefined;
+  if (widenedHold === undefined) {
+    throw new Error("the state golden's LEGION-208 implementer's task carries no hold");
+  }
+  widenedHold.kinds = ["async-job", "cron"];
+  const refused = LegionStateResponse.safeParse(widened);
+  expect(refused.success).toBeFalse();
+  expect(refused.error?.issues[0]?.path.join(".")).toBe(
+    "issues.LEGION-208.workers.implementer.claim.pendingTask.backgroundHold.kinds.1"
+  );
 });
 
 // Contract 87: a claim whose launch the runtime refused because the shared public leak check
@@ -3843,7 +3929,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -3856,8 +3942,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); and the slots-reading entry's, which takes off
-  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
+  // reads them (`belowDeploymentRoles`); the slots-reading entry's, which takes off
+  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`; and the
+  // background-hold entry's, entry 20261206151806's, which takes `backgroundHold` off each claim
+  // view's `pendingTask` and leaves every other field of the task (`withoutBackgroundHold`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3899,11 +3987,17 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       delete issue.gatedSteps;
     }
   }
-  const withoutCauseTimes = (view: unknown): unknown => {
+  // A claim view as a caller at 199 is served it: without the two cause times of contract 256,
+  // and with its pending task, if it holds one, without the background-hold entry's `backgroundHold`.
+  const narrowedView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
     }
     const { lastDeathAt: _deathAt, lastStartFailureAt: _startFailureAt, ...kept } = view;
+    if (isJsonObject(kept.pendingTask)) {
+      const { backgroundHold: _hold, ...task } = kept.pendingTask;
+      kept.pendingTask = task;
+    }
     return kept;
   };
   const narrowedIssues = Object.fromEntries(
@@ -3938,14 +4032,14 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         );
       }
       if (kept.architect !== undefined) {
-        narrowed.architect = withoutCauseTimes(kept.architect);
+        narrowed.architect = narrowedView(kept.architect);
       }
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
             isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: withoutCauseTimes(worker.claim) }
+              ? { ...worker, claim: narrowedView(worker.claim) }
               : worker,
           ])
         );

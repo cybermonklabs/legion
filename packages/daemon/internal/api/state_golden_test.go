@@ -755,6 +755,13 @@ func operatorClaim() OperatorClaim {
 			SendFailures:      2,
 			LastSendFailureAt: &lastSendFailure,
 			LastSendError:     "prompt the agent: context deadline exceeded",
+			// The reported running work of the issue's tester that holds the task's next send, the
+			// three facts a claim view shows and the episode the tester's notice is queued under.
+			BackgroundHold: &DeliveryBackgroundHoldView{
+				BackgroundHoldView: BackgroundHoldView{Role: claim.Agent(claim.RoleTester), Kinds: []string{"async-job", "subagent"},
+					Since: time.Date(2026, 9, 22, 9, 31, 1, 0, time.UTC)},
+				Episode: "Q7MZ4K2VXH3ALP6TNB5RWYCJDE",
+			},
 		},
 		SuspensionHeld: true,
 		// A plugin round an earlier daemon opened over this claim, whose process speaks a plugin

@@ -279,11 +279,29 @@ const legionClaimFailureView = z.object({
     .optional(),
 });
 
+/** The kinds of a session's own background work the daemon keeps of an activity report
+ * (`claim.KnownBackgroundWorkKind`), which a held task's background hold names. */
+const LEGION_BACKGROUND_WORK_KINDS = ["async-job", "claude-background-task", "subagent"] as const;
+
+/** `api.BackgroundHoldView` — the running background work a claim of the issue reported, the held
+ * claim's own work among them, which holds a pending task's send until that work finishes or stops
+ * and the holder's turn ends: `role`, the holder's role (the name its claim token ends in; an agent
+ * surface never names the token), `kinds`, the known kinds its report named, and `since`, the time
+ * of the report that opened the hold. The daemon leaves `role` and `kinds` off where it holds
+ * none, and each member is optional to the reader. A caller below the background-hold contract
+ * entry is served the task without the key (the daemon's `withoutBackgroundHold`). */
+const legionBackgroundHoldView = z.object({
+  role: stepRole.optional(),
+  kinds: z.array(z.enum(LEGION_BACKGROUND_WORK_KINDS)).optional(),
+  since: timestamp.optional(),
+});
+
 /** `api.PendingTaskView` — the task a claim holds, as an agent surface shows it: the key's own
  * presence says one is held, `phase` is the issue phase it was queued for (absent for a task of
- * no phase, an operator's own or an architect's), `queuedAt` when it was queued, and
- * `sendFailures` with `lastSendError` the sends that never reached a turn, absent for a task no
- * send has failed for.
+ * no phase, an operator's own or an architect's), `queuedAt` when it was queued, `sendFailures`
+ * with `lastSendError` the sends that never reached a turn, absent for a task no send has failed
+ * for, and `backgroundHold` the reported running background work that holds its send, absent for
+ * a task no such work holds.
  *
  * The task's own text is never here, and this is the difference from `legionDeliveryView`, which
  * the operator routes answer with: what a reader of the state decides on is that a worker holds
@@ -293,6 +311,7 @@ const legionPendingTaskView = z.object({
   queuedAt: timestamp.optional(),
   sendFailures: z.number().int().positive().optional(),
   lastSendError: nonEmptyString.optional(),
+  backgroundHold: legionBackgroundHoldView.optional(),
 });
 
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
@@ -2511,6 +2530,14 @@ const legionDeliveryView = z.object({
   sendFailures: z.number().int().nonnegative().optional(),
   lastSendFailureAt: timestamp.optional(),
   lastSendError: nonEmptyString.optional(),
+  /** The reported running background work that holds this task's send, absent for a task no such
+   * work holds (`api.DeliveryBackgroundHoldView`): the facts a claim view's
+   * `pendingTask.backgroundHold` shows, and `episode`, the identity of this episode of the hold,
+   * under which the holder's notice is queued once. The daemon writes `since` and `episode` on
+   * every hold it serves. */
+  backgroundHold: legionBackgroundHoldView
+    .extend({ since: timestamp, episode: nonEmptyString })
+    .optional(),
 });
 
 /** Who a suspension is held for (`supervise.SuspendedBy`). `unknown` is a suspension recorded

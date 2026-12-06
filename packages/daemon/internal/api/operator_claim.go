@@ -156,7 +156,8 @@ func BudgetsViewOf(b supervise.Budgets) BudgetsView {
 // DeliveryView is the claim's pending task (`supervise.Delivery`): DeliveredAt is the latest
 // acknowledgement of this task's prompt, cleared when that prompt is refused, and ConfirmedAt the
 // turn a send started; each absent until it happens. SendFailures, LastSendFailureAt and
-// LastSendError stand beside them as the record of the sends that did not get that far.
+// LastSendError stand beside them as the record of the sends that did not get that far, and
+// BackgroundHold as the reported running background work that holds the next send.
 type DeliveryView struct {
 	ID string `json:"id"`
 	// Task is the task's text, with every occurrence of a look's id withheld (withheldTask): the
@@ -187,6 +188,32 @@ type DeliveryView struct {
 	SendFailures      int        `json:"sendFailures,omitempty"`
 	LastSendFailureAt *time.Time `json:"lastSendFailureAt,omitempty"`
 	LastSendError     string     `json:"lastSendError,omitempty"`
+	// BackgroundHold is the reported running background work of a claim of the issue that holds
+	// this task's send, one episode of it (`supervise.Delivery.BackgroundHold`), and absent for a
+	// task no such work holds: the facts the claim view shows (BackgroundHoldView) and the
+	// episode the holder's notice is queued under.
+	BackgroundHold *DeliveryBackgroundHoldView `json:"backgroundHold,omitempty"`
+}
+
+// DeliveryBackgroundHoldView is a pending task's background hold as the operator routes serve
+// it: the holder's role, the kinds its report named and the time of the report that opened the
+// hold, as the claim view shows them (BackgroundHoldView), and Episode, the identity of this
+// episode of the hold, under which the holder's notice is queued once
+// (`supervise.BackgroundHold.Episode`). An operator reading two answers tells a hold that stood
+// between them from one that ended and came again by it, which the report time alone does not
+// say: a refresh of the same work keeps both.
+type DeliveryBackgroundHoldView struct {
+	BackgroundHoldView
+	Episode string `json:"episode"`
+}
+
+// DeliveryBackgroundHoldViewOf is h as the operator routes serve it, and nil for a task no
+// reported running work holds.
+func DeliveryBackgroundHoldViewOf(h *supervise.BackgroundHold) *DeliveryBackgroundHoldView {
+	if h == nil {
+		return nil
+	}
+	return &DeliveryBackgroundHoldView{BackgroundHoldView: *BackgroundHoldViewOf(h), Episode: h.Episode}
 }
 
 // OperatorClaims is the list route's answer, in token order, with what the daemon's last
@@ -303,6 +330,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 			ID: p.ID, Task: withheldTask(*p), Phase: p.Phase, QueuedAt: p.QueuedAt,
 			DeliveredAt: instant(p.DeliveredAt), ConfirmedAt: instant(p.ConfirmedAt), Interrupted: p.Interrupted,
 			SendFailures: p.SendFailures, LastSendFailureAt: instant(p.LastSendFailureAt), LastSendError: p.LastSendError,
+			BackgroundHold: DeliveryBackgroundHoldViewOf(p.BackgroundHold),
 		}
 	}
 	return view

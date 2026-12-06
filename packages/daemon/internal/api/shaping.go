@@ -662,6 +662,12 @@ type stateNarrowing struct {
 // before any band's half of an issue, none of which takes a worker off an issue, so they are the
 // claims the body would have carried.
 //
+// backgroundHoldContract's band takes `backgroundHold` from inside each claim view's
+// `pendingTask`, which recordFieldsContract's band takes off whole. A caller below both is served
+// no hold whichever runs first. Run after recordFieldsContract's band, as this table runs them,
+// it finds no task and writes no line, so a caller below recordFieldsContract is told of the
+// pending task and not of its hold (narrowingsExpected holds that line back).
+//
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
 // ask (valueStrip). They are the rows of valueStrips, applied, recorded and described from there

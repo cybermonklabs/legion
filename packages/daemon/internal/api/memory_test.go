@@ -655,6 +655,13 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				if tc.contract < podHoldContract {
 					delete(issue, "podHold")
 				}
+				// The one key the background-hold entry added, which rides only on a claim view's
+				// pending task that reported running work holds (withoutBackgroundHold): every row a
+				// pod's claims place is below that entry, so only the rows served this daemon's own
+				// body keep it.
+				if tc.contract < entryNumber(backgroundHoldContract) {
+					stripBackgroundHolds(issue)
+				}
 				if !tc.priority {
 					stripPriority(issue)
 				}

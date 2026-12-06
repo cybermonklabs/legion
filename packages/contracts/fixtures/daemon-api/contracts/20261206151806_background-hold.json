@@ -1,0 +1,98 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.pendingTask.backgroundHold",
+        "architect.pendingTask.backgroundHold.kinds",
+        "architect.pendingTask.backgroundHold.kinds.*",
+        "architect.pendingTask.backgroundHold.role",
+        "architect.pendingTask.backgroundHold.since",
+        "workers.*.claim.pendingTask.backgroundHold",
+        "workers.*.claim.pendingTask.backgroundHold.kinds",
+        "workers.*.claim.pendingTask.backgroundHold.kinds.*",
+        "workers.*.claim.pendingTask.backgroundHold.role",
+        "workers.*.claim.pendingTask.backgroundHold.since"
+      ],
+      "addValues": {
+        "architect.pendingTask.backgroundHold.kinds.*": [
+          "async-job",
+          "claude-background-task",
+          "subagent"
+        ],
+        "workers.*.claim.pendingTask.backgroundHold.kinds.*": [
+          "async-job",
+          "claude-background-task",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.pendingTask.backgroundHold",
+        "issues.*.architect.pendingTask.backgroundHold.kinds",
+        "issues.*.architect.pendingTask.backgroundHold.kinds.*",
+        "issues.*.architect.pendingTask.backgroundHold.role",
+        "issues.*.architect.pendingTask.backgroundHold.since",
+        "issues.*.workers.*.claim.pendingTask.backgroundHold",
+        "issues.*.workers.*.claim.pendingTask.backgroundHold.kinds",
+        "issues.*.workers.*.claim.pendingTask.backgroundHold.kinds.*",
+        "issues.*.workers.*.claim.pendingTask.backgroundHold.role",
+        "issues.*.workers.*.claim.pendingTask.backgroundHold.since"
+      ],
+      "addValues": {
+        "issues.*.architect.pendingTask.backgroundHold.kinds.*": [
+          "async-job",
+          "claude-background-task",
+          "subagent"
+        ],
+        "issues.*.workers.*.claim.pendingTask.backgroundHold.kinds.*": [
+          "async-job",
+          "claude-background-task",
+          "subagent"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.pendingTask.backgroundHold.kinds.*",
+      "values": [
+        "async-job",
+        "claude-background-task",
+        "subagent"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.pendingTask.backgroundHold.kinds.*",
+      "values": [
+        "async-job",
+        "claude-background-task",
+        "subagent"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.pendingTask.backgroundHold.kinds.*",
+      "values": [
+        "async-job",
+        "claude-background-task",
+        "subagent"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.pendingTask.backgroundHold.kinds.*",
+      "values": [
+        "async-job",
+        "claude-background-task",
+        "subagent"
+      ]
+    }
+  ]
+}

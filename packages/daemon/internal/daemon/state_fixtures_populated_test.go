@@ -555,12 +555,16 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30)),
 			UpdateHead: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"},
 		// Two of its turns ended in a provider error in a row; it holds the task of its entry and is
-		// in a call with a start and no end, the shape a stalled turn leaves behind.
+		// in a call with a start and no end, the shape a stalled turn leaves behind. The
+		// architect's reported running subagent and async job hold that task's send, one episode of
+		// a hold whose notice to the architect is queued (supervise.Delivery.BackgroundHold).
 		{Token: implementer208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 3,
 			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator, PluginContract: api.ServingFloor,
 			ServingGeneration: 3, GivenEntry: 4, UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,
 			ProviderErrorRun: 2, Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.running208, 10), Task: populatedTask, Phase: phase.Implementing,
-				QueuedAt: at(22, 9, 16, 58), Generation: 3, Entry: 4},
+				QueuedAt: at(22, 9, 16, 58), Generation: 3, Entry: 4,
+				BackgroundHold: &supervise.BackgroundHold{Holder: architect208, HolderGeneration: 3, Kinds: []string{"async-job", "subagent"},
+					Since: at(22, 9, 17, 5), Episode: "M3QZ7K2VXH4ALP6TNB5RWYCJDE", NoticeQueued: true}},
 			Step: supervise.StepRecord{
 				At: at(22, 9, 17, 12), TurnStartedAt: at(22, 9, 16, 30), Tool: "bash", CallID: "toolu_impl_11",
 				ArgsBytes: 128, ArgsHash: "9b2e45c0d1f8a673", StartedAt: at(22, 9, 17, 12),

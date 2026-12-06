@@ -274,6 +274,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			Generation: 3, Entry: 8, Phase: phase.Implementing, QueuedAt: queuedAt,
 			SendFailures: 2, LastSendFailureAt: projectedAt.Add(-5 * time.Minute),
 			LastSendError: "post to the worker stream: connection refused",
+			// The tester's reported running work holds the task: the view names the holder by its
+			// role and never by its token, generation, episode or notice mark.
+			BackgroundHold: &supervise.BackgroundHold{Holder: "legion-legion-legion-500-tester", HolderGeneration: 2,
+				Kinds: []string{"async-job", "subagent"}, Since: projectedAt.Add(-4 * time.Minute),
+				Episode: "episode-500", NoticeQueued: true},
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
@@ -385,14 +390,20 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"lastDeathAt":        current.LastDeathAt,
 			"lastStartFailure":   current.LastStartFailure,
 			"lastStartFailureAt": current.LastStartFailureAt,
-			// The pending task reduced to the five facts a reader decides on, and never its
-			// text: that one is held, which the key's presence says, its phase, when it was
-			// queued, how many sends failed and the last send error.
+			// The pending task reduced to the facts a reader decides on, and never its text: that
+			// one is held, which the key's presence says, its phase, when it was queued, how many
+			// sends failed, the last send error, and the background hold that keeps it from being
+			// sent, with the holder's role, the kinds its report named and since when.
 			"pendingTask": map[string]any{
 				"phase":         current.Pending.Phase,
 				"queuedAt":      current.Pending.QueuedAt,
 				"sendFailures":  current.Pending.SendFailures,
 				"lastSendError": current.Pending.LastSendError,
+				"backgroundHold": map[string]any{
+					"role":  claim.RoleTester,
+					"kinds": current.Pending.BackgroundHold.Kinds,
+					"since": current.Pending.BackgroundHold.Since,
+				},
 			},
 			"step": map[string]any{
 				"at": current.Step.At, "turnStartedAt": current.Step.TurnStartedAt,
@@ -415,9 +426,13 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)
 		}
-		// The task's text is the operator route's alone, so no claim view carries it.
-		if strings.Contains(canonical(t, document), current.Pending.Task) {
-			t.Errorf("the claim view carries the task's text: %s", canonical(t, document))
+		// The task's text is the operator route's alone, so no claim view carries it, and the
+		// holder is named by its role alone, so no claim view carries its token or the episode the
+		// holder's notice is queued under.
+		for _, withheld := range []string{current.Pending.Task, string(current.Pending.BackgroundHold.Holder), current.Pending.BackgroundHold.Episode} {
+			if strings.Contains(canonical(t, document), withheld) {
+				t.Errorf("the claim view carries %q: %s", withheld, canonical(t, document))
+			}
 		}
 	})
 

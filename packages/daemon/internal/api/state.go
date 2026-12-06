@@ -1478,21 +1478,24 @@ func FailureViewOf(c supervise.Claim) *ClaimFailureView {
 }
 
 // PendingTaskView is the task a claim holds as a claim view shows it (supervise.Delivery),
-// reduced to the five facts a reader of an agent surface decides on: that one is held, which the
+// reduced to the facts a reader of an agent surface decides on: that one is held, which the
 // key's own presence says; Phase, the issue phase it was queued for, empty for a task of no
-// phase (an operator's own, an architect's); QueuedAt, when it was queued; and SendFailures with
+// phase (an operator's own, an architect's); QueuedAt, when it was queued; SendFailures with
 // LastSendError, how many sends of it came back without reaching a turn and the error the last
-// of them failed with, each absent for a task no send has failed for.
+// of them failed with, each absent for a task no send has failed for; and BackgroundHold, the
+// reported running background work that holds its send (BackgroundHoldView), absent for a task
+// no such work holds.
 //
 // The task's own text is never here. The operator routes serve it whole (DeliveryView), and what
 // an agent decides on is that a worker holds a task and has held it since a moment it can read,
 // not the prose another seat was sent: a sibling's task text on this surface would be a second
 // copy of the workflow's own words, served to every reader of the state.
 type PendingTaskView struct {
-	Phase         phase.Phase `json:"phase,omitempty"`
-	QueuedAt      time.Time   `json:"queuedAt"`
-	SendFailures  int         `json:"sendFailures,omitempty"`
-	LastSendError string      `json:"lastSendError,omitempty"`
+	Phase          phase.Phase         `json:"phase,omitempty"`
+	QueuedAt       time.Time           `json:"queuedAt"`
+	SendFailures   int                 `json:"sendFailures,omitempty"`
+	LastSendError  string              `json:"lastSendError,omitempty"`
+	BackgroundHold *BackgroundHoldView `json:"backgroundHold,omitempty"`
 }
 
 // PendingTaskViewOf is d as a claim view shows it, and nil for a claim holding no task, so no
@@ -1502,11 +1505,43 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 		return nil
 	}
 	return &PendingTaskView{
-		Phase:         d.Phase,
-		QueuedAt:      d.QueuedAt,
-		SendFailures:  d.SendFailures,
-		LastSendError: d.LastSendError,
+		Phase:          d.Phase,
+		QueuedAt:       d.QueuedAt,
+		SendFailures:   d.SendFailures,
+		LastSendError:  d.LastSendError,
+		BackgroundHold: BackgroundHoldViewOf(d.BackgroundHold),
 	}
+}
+
+// BackgroundHoldView is the background hold of a pending task as an agent surface shows it
+// (supervise.Delivery.BackgroundHold): the running background work a claim of the issue
+// reported, the held claim's own work among them, which keeps the task from being sent until
+// that work finishes or stops and the holder's turn ends. Role is the holder's role, the name its
+// token ends in (claim.Token.Cut): an agent surface names a claim by its role under the issue and
+// never by its token (recordfields.go, Token). Kinds is the sorted set of the known kinds the
+// holder's report named, absent where it named none, and Since is the time of the report that
+// opened the hold, so a reader sees how long the task has waited on it.
+//
+// The holder's launch generation, the episode's identity and whether the holder's notice is
+// queued are the daemon's bookkeeping of that notice, never here: the operator routes serve the
+// episode (DeliveryBackgroundHoldView). The short wait for a turn's missing activity report holds
+// a task with no record of a hold, so it shows none here either.
+type BackgroundHoldView struct {
+	Role  claim.Agent `json:"role,omitempty"`
+	Kinds []string    `json:"kinds,omitempty"`
+	Since time.Time   `json:"since"`
+}
+
+// BackgroundHoldViewOf is h as an agent surface shows it, and nil for a task no reported running
+// work holds, so no such task carries the key. A holder whose token names no agent of an issue
+// (claim.Token.Cut) is shown with no role rather than with its token. Kinds is the hold's own
+// slice, which nothing edits in place (supervise.Delivery.BackgroundHold).
+func BackgroundHoldViewOf(h *supervise.BackgroundHold) *BackgroundHoldView {
+	if h == nil {
+		return nil
+	}
+	_, role, _ := h.Holder.Cut()
+	return &BackgroundHoldView{Role: role, Kinds: h.Kinds, Since: h.Since}
 }
 
 // ClaimViewOf is c as every agent surface shows it: the one place a claim record becomes the

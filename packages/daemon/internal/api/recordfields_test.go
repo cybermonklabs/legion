@@ -20,11 +20,11 @@ import (
 // keys are the agent surfaces' (recordfields.go), and two fields reach the operator whole where
 // an agent surface reduces them: `Budgets` stands under `budgets` on every claim and inside
 // `failure.attempts` on a failed one, where a claim view carries the four counts inside the
-// failure record alone, and `Pending` stands whole under `pending`, its text included, which a
-// claim view reduces to `pendingTask` and never carries the text of.
+// failure record alone, and `Pending` stands whole under `pending`, its text and its background
+// hold included, which a claim view reduces to `pendingTask` and never carries the text of.
 var operatorServedUnder = map[string][]string{
 	"Budgets": {"budgets", "failure.attempts"},
-	"Pending": {"pending"},
+	"Pending": {"pending", "pending.backgroundHold"},
 }
 
 // operatorWithheld is every field of the agents column the operator route does not carry, which
@@ -122,6 +122,8 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			Generation: 3, Entry: 8, Phase: phase.Implementing, QueuedAt: queuedAt,
 			SendFailures: 2, LastSendFailureAt: at.Add(-5 * time.Minute),
 			LastSendError: "post to the worker stream: connection refused",
+			BackgroundHold: &supervise.BackgroundHold{Holder: "legion-legion-legion-500-tester", HolderGeneration: 2,
+				Kinds: []string{"async-job", "subagent"}, Since: at.Add(-4 * time.Minute), Episode: "episode-500", NoticeQueued: true},
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
