@@ -26,8 +26,8 @@ jobs:
           set -euo pipefail
           test "$(id -u)" -eq 0
           echo "architecture: $(dpkg --print-architecture)"
-          git rev-parse HEAD
-          git rev-parse HEAD:.github/scripts/install-noble-packages.sh
+          printf 'workflow commit: %s\n' "$GITHUB_SHA"
+          sha256sum .github/scripts/install-noble-packages.sh
           if command -v zsh || command -v tmux; then exit 1; fi
           mkdir -p "$RUNNER_TEMP/native-probes"
           cat > "$RUNNER_TEMP/native-probes/dpkg" <<'SH'
