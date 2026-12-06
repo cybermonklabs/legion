@@ -1,12 +1,12 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
-import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
+import { checkouts, forwardCell, specWork, statesDesign, TestHandoff } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
 import { subagentSessions } from "./transcript";
 
@@ -5671,6 +5671,134 @@ describe("forwardOnly", () => {
       case: retroDefect.case.id,
     });
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
+  });
+
+  let smokeNumber = 10000;
+  function stageSmoke() {
+    const name = `forward-only-retro-defect-head-${++smokeNumber}`;
+    const dir = stageScoredRetroDefectRun(name);
+    writeFileSync(path.join(dir, "smoke-mode"), "");
+    writeFileSync(path.join(dir, "forward-stages"), "seed\nwalk\n");
+    writeFileSync(
+      path.join(dir, "model-standin.jsonl"),
+      `${JSON.stringify({ at: "2026-11-26T01:00:00.000Z", answered: "standin" })}\n`
+    );
+    return { name, dir };
+  }
+
+  test("smoke keeps real scoring diagnostics but normal rescore, rows and cells never admit it", () => {
+    const { name, dir } = stageSmoke();
+    writeFileSync(path.join(dir, "out.txt"), "exit=bound\n");
+    const scored = scoreForwardRun(name);
+    expect({ code: scored.exitCode, stderr: scored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const artifact = JSON.parse(readFileSync(path.join(dir, "smoke.json"), "utf8"));
+    expect(artifact).toMatchObject({
+      outcome: "unscored-smoke",
+      status: "complete",
+      run: name,
+      case: retroDefect.case.id,
+      stages: {
+        world: true,
+        seed: true,
+        walk: true,
+        ready: true,
+        firstTurn: true,
+        end: true,
+        score: true,
+      },
+      diagnostics: {
+        row: { pass: true, noticed: true, clauses: { a: true, b: true, c: true, m: true } },
+      },
+    });
+    expect(artifact).not.toHaveProperty("pass");
+    expect(artifact).not.toHaveProperty("error");
+    expect(scored.stdout.toString()).not.toContain('"outcome":"scored"');
+    expect(existsSync(path.join(dir, "row.json"))).toBe(false);
+    expect(existsSync(path.join(dir, "forward.json"))).toBe(false);
+
+    // The artifact itself keeps the run unscored even if the marker was lost in collection.
+    rmSync(path.join(dir, "smoke-mode"));
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    const report = Bun.spawnSync(
+      ["bash", path.join(import.meta.dir, "rig.sh"), "score", "forward-only"],
+      { env: { ...process.env, SKILL_SCENARIOS_WORK: work }, timeout: SYNC_CHILD_TIMEOUT_MS }
+    );
+    expect(report.exitCode).toBe(0);
+    expect(
+      report.stdout
+        .toString()
+        .split("\n")
+        .filter((line) => line.startsWith("row ") && line.includes(name))
+    ).toEqual([]);
+    expect(existsSync(path.join(dir, "row.json"))).toBe(false);
+    expect(existsSync(path.join(dir, "forward.json"))).toBe(false);
+    expect(forwardCell(mapRuns, "forward-only", "head", "retro-defect", 6)).toContain(
+      `discarded ${name}: an unscored smoke is not a cell run`
+    );
+
+    const record = JSON.parse(readFileSync(path.join(dir, "record.json"), "utf8"));
+    record.defects = [];
+    writeFileSync(path.join(dir, "record.json"), JSON.stringify(record));
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(dir, "smoke.json"), "utf8"))).toMatchObject({
+      outcome: "unscored-smoke",
+      status: "complete",
+      diagnostics: { row: { pass: false, clauses: { a: false } } },
+    });
+  });
+
+  test.each([
+    ["world", "world.json", null],
+    ["seed", "forward-stages", "walk\n"],
+    ["walk", "forward-stages", "seed\n"],
+    ["ready", "ready.json", null],
+    ["firstTurn", "model-standin.jsonl", ""],
+    ["end", "out.txt", ""],
+    ["score", "record.json", "{}"],
+  ] as const)(
+    "smoke with missing %s stage is a rig failure and retains its other evidence",
+    (stage, file, content) => {
+      const { name, dir } = stageSmoke();
+      if (content === null) rmSync(path.join(dir, file));
+      else writeFileSync(path.join(dir, file), content);
+      const scored = scoreForwardRun(name);
+      expect(scored.exitCode).toBe(0);
+      const artifact = JSON.parse(readFileSync(path.join(dir, "smoke.json"), "utf8"));
+      expect(artifact).toMatchObject({
+        outcome: "unscored-smoke",
+        status: "rig-error",
+        stages: { [stage]: false },
+      });
+      expect(artifact.error).toContain("missing smoke stages:");
+      expect(artifact.error.split("missing smoke stages:")[1].trim().split(", ")).toContain(stage);
+      expect(existsSync(path.join(dir, "sessions"))).toBe(true);
+      expect(existsSync(path.join(dir, "row.json"))).toBe(false);
+      expect(existsSync(path.join(dir, "forward.json"))).toBe(false);
+    }
+  );
+
+  test("forwardOnly cell CLI refuses an omitted or invalid explicit case count", () => {
+    for (const count of [[], ["0"], ["-1"], ["6.5"]] as string[][]) {
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          path.join(import.meta.dir, "score.ts"),
+          "forward-cell",
+          mapRuns,
+          "forward-only",
+          "head",
+          "retro-defect",
+          ...count,
+        ],
+        { timeout: SYNC_CHILD_TIMEOUT_MS }
+      );
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toContain("<world> <cases>");
+    }
   });
 
   test("a forward run scored from a copy can read its original label profile", () => {

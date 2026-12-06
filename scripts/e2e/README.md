@@ -4816,14 +4816,21 @@ Run `scored-job.sh` from the repository root in the build pod:
 
 ```text
 bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
+SKILL_SCENARIOS_MODEL=standin bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <one-bundle-dir> --smoke
 SKILL_SCENARIOS_MODEL=standin-report bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]
 ```
 
-`--cases` requires exactly 12 staged version-1 `.json` bundles for the selected world, kept outside the checkout.
-It scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`: 24 scored runs per cell.
-`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` selects that family's 12 runs on a `--cases` Job only.
+`--cases` requires the world's `c` staged version-1 `.json` bundles, kept outside the checkout.
+It scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`: `2c` scored runs per cell.
+`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` selects that family's `c` runs on a `--cases` Job only.
 The two halves can share one store key without colliding.
-Each half's cell counts its own runs and the other half's runs present when it restored, and remains `UNKNOWN` short of 24.
+Each half counts its own runs and the other half's restored runs, and stays `UNKNOWN` short of `2c`.
+
+`scored-job.sh` passes the case-file count `c` to `rig.sh forward-cell`, and a direct caller of `rig.sh forward-cell` or `score.ts forward-cell` gives `c` too.
+[Score a rebuilt forward case set](../../packages/pi-legion/scripts/skill-scenarios/README.md#score-a-rebuilt-forward-case-set) gives the head threshold and the control rows for `c` cases.
+
+`--smoke` runs one held bundle on the plain stand-in through the same setup and label rig, and records no scored run and no cell.
+[One-case unscored smoke](../../packages/pi-legion/scripts/skill-scenarios/README.md#one-case-unscored-smoke) gives its refusals, the stages its `smoke.json` records, and how normal scoring leaves it out.
 
 The path check uses the scripted model instead of scored case bundles and defaults to one run.
 `--path-control intercept` gives its pane the intercepting proxy.

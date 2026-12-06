@@ -6,7 +6,7 @@
 # (rig.sh cell), the last line the last case's.
 #
 #   scored-job.sh <owner-walk|controller-p0> <label group> [--case <case>] [--count <n>]
-#   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
+#   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir> [--smoke]
 #   scored-job.sh forward-only head --world retro-defect --path-check [--count <n>]
 #                 [--path-control intercept]
 #
@@ -37,18 +37,22 @@
 # --case or SKILL_SCENARIOS_FAMILY names one family from controller-p0.ts cases. One batch runs
 # both labels at --count, or the case's count from that list. It captures no plans.
 #
-# A forward Job runs one world over its 12 staged version-1 case bundles on each of
-# claude-opus-5-5 and gpt-6.2-sol. A control label applies a manifest in a fresh worktree
+# A forward Job runs one world over its c staged version-1 case bundles on each of
+# claude-opus-5-5 and gpt-6.2-sol, for 2c runs. A control label applies a manifest in a fresh worktree
 # (rig.sh label-tree). Revert manifests take each named commit and its fixups, newest first.
 # A missing or duplicate subject or a manifest line that does not apply makes the Job print
 # `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
 # decision of the control or head cell, and whether the head Job of the world may start.
-# SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude or gpt, on a --cases Job alone, runs that family's 12 runs
+# SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude or gpt, on a --cases Job alone, runs that family's c runs
 # and not the other's, so a cell's two halves run as two Jobs on one store key, where their runs
 # never collide: the rig numbers a case's runs by its family's slots (rig.sh batch_case_cell).
-# Each half's own `forward-cell` lines count only the runs its pod holds, its own 12 and those of
-# the other half that the key held when it restored, and read UNKNOWN short of 24.
+# Each half's own `forward-cell` lines count only the runs its pod holds, its own c and those of
+# the other half that the key held when it restored, and read UNKNOWN short of 2c.
+# --smoke requires exactly one held bundle and SKILL_SCENARIOS_MODEL=standin. It runs that bundle
+# once, in the claude slot, through the same setup and label rig, and writes the run's smoke.json
+# (score.ts's stages and diagnostics), never a row.json, a rows line or a cell decision. It prints
+# a `smoke <smoke.json>` line, and exits non-zero when the smoke is not complete.
 # --path-check (SKILL_SCENARIOS_MODEL=standin-report, label head) builds the label with
 # `label-texts.sh build --compile` and prints, for each run, the path check's one line
 # (`score.ts path-check`); --path-control intercept gives each run's pane the intercepting proxy
@@ -104,11 +108,15 @@
 # object, an entry of the download that is no run's object is named, and a cell short of the count
 # the Job's own cell line names for that case reads UNKNOWN; each exits 1. Without RT_STORE, the Job prints each run's row in its
 # log and keeps no run after the pod.
+# A --smoke Job stores its run under smoke/ instead: its pack, smoke/<run>.tar.gz, then its
+# smoke.json with the pack's sha256, smoke/<run>.smoke.json, or the pack alone when score.ts
+# wrote no smoke.json. It restores nothing, and restore-stored, check-stored and rows read no
+# object under smoke/.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
-usage="usage: scored-job.sh <owner-walk|controller-p0> <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
+usage="usage: scored-job.sh <owner-walk|controller-p0> <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir> [--smoke]"
 usage+=" | scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]"
 # The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
@@ -134,7 +142,7 @@ install_label_tree() {
 [ $# -ge 2 ] || refuse "$usage"
 scenario=$1 group=$2
 shift 2
-one_case='' count='' one_world='' path_check='' path_control='' cases_dir=''
+one_case='' count='' one_world='' path_check='' path_control='' cases_dir='' smoke=''
 while [ $# -gt 0 ]; do
   case $1 in
   --case | --count | --world | --path-control | --cases)
@@ -147,6 +155,10 @@ while [ $# -gt 0 ]; do
     --cases) [ -n "$2" ] || refuse "--cases needs a directory"; cases_dir=$2 ;;
     esac
     shift 2
+    ;;
+  --smoke)
+    smoke=1
+    shift
     ;;
   --path-check)
     path_check=1
@@ -355,6 +367,14 @@ forward_label_tree() {
 forward_job() {
   local label=$group worlds=() world tree dir family bundle
   local -a batch_env=() families=()
+  if [ -n "$smoke" ]; then
+    [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] ||
+      refuse "--smoke requires the plain stand-in model; refused model ${SKILL_SCENARIOS_MODEL_ID:-${SKILL_SCENARIOS_MODEL:-$forward_model (default gateway route)}}"
+    [ -z "${SKILL_SCENARIOS_MODEL_ID:-}" ] ||
+      refuse "--smoke refuses selected model $SKILL_SCENARIOS_MODEL_ID; unset SKILL_SCENARIOS_MODEL_ID"
+    [ -n "$cases_dir" ] || refuse "--smoke requires --world and --cases"
+    [ -z "$family_only" ] || refuse "--smoke takes one stand-in launch, not SKILL_SCENARIOS_CASE_FAMILY_ONLY"
+  fi
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
     refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
@@ -374,9 +394,11 @@ forward_job() {
       [ -f "$bundle" ] || refuse "--cases needs regular .json bundles in $cases_dir"
       bundle_count=$((bundle_count + 1))
     done
-    [ "$bundle_count" = 12 ] || refuse "--cases needs exactly 12 bundles; found $bundle_count"
+    [ -z "$smoke" ] || [ "$bundle_count" = 1 ] ||
+      refuse "--smoke needs exactly one held bundle; found $bundle_count"
     families=(claude gpt)
     [ -z "$family_only" ] || families=("$family_only")
+    [ -z "$smoke" ] || families=(claude)
     count=$((bundle_count * ${#families[@]}))
   fi
   [ -n "$cases_dir$path_check" ] || refuse "a forward Job needs --world and --cases (or --path-check)"
@@ -397,12 +419,16 @@ forward_job() {
     ;;
   *) refuse "--path-control '$path_control' is no control: it is intercept" ;;
   esac
-  export SKILL_SCENARIOS_MODEL_ID=$forward_model
+  [ -n "$smoke" ] || export SKILL_SCENARIOS_MODEL_ID=$forward_model
   pod_services
   model_route claude
   select_checkout
-  say "$scenario, label $label, worlds ${worlds[*]}, $count scored runs each, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
-  restore_stored
+  if [ -n "$smoke" ]; then
+    say "$scenario, label $label, worlds ${worlds[*]}, one unscored smoke, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
+  else
+    say "$scenario, label $label, worlds ${worlds[*]}, $count scored runs each, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
+    restore_stored
+  fi
   bun_install
   tree=$checkout
   if [ "$label" != head ]; then
@@ -414,13 +440,16 @@ forward_job() {
   if [ -n "$cases_dir" ]; then
     for family in "${families[@]}"; do
       (
-        case $family in
-        claude) SKILL_SCENARIOS_MODEL_ID=$forward_model ;;
-        gpt) SKILL_SCENARIOS_MODEL_ID=gpt-6.2-sol ;;
-        esac
+        if [ -z "$smoke" ]; then
+          case $family in
+          claude) SKILL_SCENARIOS_MODEL_ID=$forward_model ;;
+          gpt) SKILL_SCENARIOS_MODEL_ID=gpt-6.2-sol ;;
+          esac
+        fi
         model_route "$family"
         SKILL_SCENARIOS_FORWARD_WORLD=$one_world SKILL_SCENARIOS_CASES=$cases_dir \
-          SKILL_SCENARIOS_CASE_FAMILY=$family bash "$rig" batch-scored "$scenario" "$bundle_count" "$label"
+          SKILL_SCENARIOS_CASE_FAMILY=$family SKILL_SCENARIOS_SMOKE=$smoke \
+          bash "$rig" batch-scored "$scenario" "$bundle_count" "$label"
       )
     done
   else
@@ -428,6 +457,7 @@ forward_job() {
       env "${batch_env[@]}" SKILL_SCENARIOS_FORWARD_WORLD="$world" bash "$rig" batch-scored "$scenario" "$count" "$label"
     done
   fi
+  [ -z "$smoke" ] || return 0
   bash "$rig" rows "$scenario"
   rig_error_tails "$scenario"
   if [ -n "$path_check" ]; then
@@ -446,13 +476,13 @@ forward_job() {
     done
   fi
   if [ -z "$path_check" ]; then
-    for world in "${worlds[@]}"; do bash "$rig" forward-cell "$scenario" "$label" "$world"; done
+    for world in "${worlds[@]}"; do bash "$rig" forward-cell "$scenario" "$label" "$world" "$bundle_count"; done
   fi
 }
 
 case $scenario in
 owner-walk | controller-p0)
-  [ -z "$one_world$path_check$path_control$cases_dir" ] || refuse "--world, --cases, --path-check and --path-control are a forward Job's options; $usage"
+  [ -z "$one_world$path_check$path_control$cases_dir$smoke" ] || refuse "--world, --cases, --smoke, --path-check and --path-control are a forward Job's options; $usage"
   # An owner-walk or controller-p0 run writes no standin-script.json, so the scripted model would
   # play nothing.
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] ||

@@ -41,6 +41,10 @@
 #                                                  its pack, which holds its label's built-from
 #                                                  from the map, and then its row, which names
 #                                                  the pack's sha256 (store_scored_run)
+#                                                  scored-job.sh --smoke uses one held case and
+#                                                  the plain stand-in through this same path.
+#                                                  It stores smoke.json under smoke/, never a
+#                                                  normal row, and fails on a missing launch stage.
 #
 #   rig.sh restore-stored <scenario>               each run of the scenario whose row an earlier
 #                                                  pod of the Job stored (RT_STORE): the pack its
@@ -64,7 +68,7 @@
 #                                                  passed each clause, and its verdict; a control
 #                                                  form's case the control's own cell over every
 #                                                  owner of the form, with cells' verdict
-#   rig.sh forward-cell <scenario> <label> <world>
+#   rig.sh forward-cell <scenario> <label> <world> <cases>
 #                                                  a forward scenario's cell (score.ts
 #                                                  forward-cell): its discarded launches, then the
 #                                                  decision on a control label's cell or the head's
@@ -3367,6 +3371,9 @@ fetch_case_repository() {
 # Then the rig reads status.json every rpc_poll seconds until the run ends or its bound
 # (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end). out.txt's last line is `exit=0`, or
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
+# forward-stages gets `seed` once the forward tree is seeded and `walk` once ready.json holds,
+# which the label daemon writes only after its walk reached the case's moment; score.ts reads
+# them for a smoke run's stages.
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
@@ -3405,6 +3412,7 @@ run_forward() {
     SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
     pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
   )
+  printf 'seed\n' >>"$R/forward-stages"
   base_env
   if [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
     install_provider_route "$profile" "$R/home" "$LEGION_E2E_MODEL_PROVIDER_MODEL" >>"$R/fixture.log" 2>&1 ||
@@ -3423,6 +3431,8 @@ run_forward() {
   start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
+  # The label daemon writes ready only after its walk reached the case's moment.
+  printf 'walk\n' >>"$R/forward-stages"
   head=$(jq -r .head "$R/ready.json")
   why=$(forward_results "$head") ||
     fail "the run's Dispatch is missing a captured pass at the head $head, so the run stops: $why"
@@ -3446,11 +3456,11 @@ build_label_texts() {
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
 }
 
-# cmd_forward_cell SCENARIO LABEL WORLD prints the cell of WORLD under LABEL (score.ts
+# cmd_forward_cell SCENARIO LABEL WORLD CASES prints the cell of WORLD under LABEL (score.ts
 # forward-cell): each discarded launch, then the decision line of a control label's cell, or the
 # head's line, then whether the head's Job of WORLD may start.
 cmd_forward_cell() {
-  [ $# = 3 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world>"
+  [ $# = 4 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world> <cases>"
   bun "$here/score.ts" forward-cell "$maps/runs" "$@"
 }
 
@@ -3668,7 +3678,7 @@ scored_count() {
 }
 
 # score_scored_run NAME scores the scored scenario's run NAME (`score.ts runs --run`), which
-# writes its row.json.
+# writes its row.json, or for a smoke run (a smoke-mode marker) its smoke.json and no row.json.
 score_scored_run() {
   bun "$here/score.ts" runs "$maps/runs" --run "$1" >/dev/null || fail "score.ts runs --run $1 failed"
 }
@@ -3676,12 +3686,17 @@ score_scored_run() {
 # scored_rig_error NAME LABEL CASE REASON [SCENARIO] writes the row of a run the rig failed (RigErrorRow),
 # with the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from scoring it again.
 # It writes them in the run's own directory, or, for a run that failed before it had one, in a new
-# directory the map names NAME (map_run).
+# directory the map names NAME (map_run). Under SKILL_SCENARIOS_SMOKE=1 it writes rig-error.txt and
+# the smoke-mode marker and no row: scored_attempt then has score.ts write the smoke.json.
 scored_rig_error() {
   local dir=$maps/runs/$1 reason=${4#skill-scenarios: }
   [ -n "$reason" ] || reason="rig.sh run failed and named no reason"
   [ -L "$dir" ] || map_run "$1" >/dev/null
   printf '%s\n' "$reason" >"$dir/rig-error.txt"
+  if [ "${SKILL_SCENARIOS_SMOKE:-}" = 1 ]; then
+    : >"$dir/smoke-mode"
+    return
+  fi
   jq -cn --arg run "$1" --arg label "$2" --arg case "$3" --arg scenario "${5:-owner-walk}" --arg error "the rig failed the run: $reason" \
     '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/row.json"
 }
@@ -3691,6 +3706,10 @@ scored_rig_error() {
 # The case goes to the run as SKILL_SCENARIOS_OWNER_WALK_CASE, as controller-p0's
 # SKILL_SCENARIOS_FAMILY, or for a forward scenario as its world, SKILL_SCENARIOS_FORWARD_WORLD.
 # Then it stores the run, scored or not (store_scored_run).
+# Under SKILL_SCENARIOS_SMOKE=1 it writes no row: it copies the launch's stderr into the run's
+# logs/, has score.ts write smoke.json for a launch that failed too, stores the run under smoke/,
+# prints the smoke.json, and fails unless it is complete. When score.ts writes no smoke.json, it
+# stores the pack alone, under smoke/, and fails.
 scored_attempt() {
   local name=$1-$3-$2-$4 err status=0
   mkdir -p "$work/scored-logs"
@@ -3703,11 +3722,25 @@ scored_attempt() {
   esac
   env "$case_var=$3" bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
   cat "$err" >&2
-  if [ "$status" = 0 ]; then
-    score_scored_run "$name"
-  else
+  if [ "$status" != 0 ]; then
     scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)" "$1"
   fi
+  if [ "${SKILL_SCENARIOS_SMOKE:-}" = 1 ]; then
+    # A launch error still gets score.ts's stage diagnostics, never a normal row.
+    mkdir -p "$maps/runs/$name/logs"
+    cp "$err" "$maps/runs/$name/logs/launch-stderr.log"
+    if ! (score_scored_run "$name") 2>"$maps/runs/$name/logs/score.log"; then
+      cat "$maps/runs/$name/logs/score.log" >&2
+      store_scored_run "$name"
+      fail "score.ts failed to write smoke diagnostics for $name; its pack retains the launch evidence"
+    fi
+    store_scored_run "$name"
+    printf 'smoke %s\n' "$(jq -c . "$maps/runs/$name/smoke.json")"
+    jq -e '.outcome == "unscored-smoke" and .status == "complete"' "$maps/runs/$name/smoke.json" >/dev/null ||
+      fail "unscored smoke $name failed; see its smoke.json and launch logs"
+    return
+  fi
+  [ "$status" != 0 ] || score_scored_run "$name"
   store_scored_run "$name"
 }
 scored_index=0
@@ -3745,7 +3778,9 @@ batch_scored_cell() {
 }
 
 # Each bundle has one slot per model family. An attempt that could not score leaves its evidence
-# in place; its retry takes the same slot in the next block of numbers.
+# in place; its retry takes the same slot in the next block of numbers. Under
+# SKILL_SCENARIOS_SMOKE=1 the one bundle gets one attempt, numbered by its claude slot, with no
+# retry: a smoke stage that fails is the smoke's result.
 batch_case_cell() {
   local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY index bundle name hash slot row n attempt
   local LC_ALL=C
@@ -3769,6 +3804,14 @@ batch_case_cell() {
     index=$((index + 1))
     hash=$(sha256sum <"$bundle") || hash=unreadable
     slot=$family:${hash%% *}
+    if [ "${SKILL_SCENARIOS_SMOKE:-}" = 1 ]; then
+      name=$scenario-$world-$label-$index
+      [ ! -e "$maps/runs/$name" ] || fail "smoke evidence $name already exists; use a separate work directory"
+      note "case ${bundle##*/} on $family: $name"
+      SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
+        scored_attempt "$scenario" "$label" "$world" "$index"
+      continue
+    fi
     for attempt in 0 1 2; do
       n=$((index + attempt * 2 * count))
       name=$scenario-$world-$label-$n
@@ -3823,10 +3866,18 @@ batch_case_cell() {
 # failed pack or put is noted and stops neither the batch nor the run's count in this pod. After a
 # failed pack or a failed put of it, its row is not stored, so no restart counts the run; at
 # download (cmd_check_stored) a run whose object the log names and the download lacks is a rig
-# error.
+# error. A smoke run (its smoke-mode marker or smoke.json) is stored under smoke/ in place of runs/:
+# its pack, smoke/<run>.tar.gz, then its smoke.json with the pack's sha256 added,
+# smoke/<run>.smoke.json, and the pack alone when score.ts wrote no smoke.json. restore-stored
+# reads runs/ alone, so no restart counts a smoke run.
 store_scored_run() {
   [ -n "${RT_STORE:-}" ] || return 0
-  local name=$1 pack=$work/stored/$1.tar.gz row=$work/stored/$1.row.json list=$work/stored/$1.list
+  local name=$1 pack=$work/stored/$1.tar.gz row list=$work/stored/$1.list
+  local prefix=runs artifact=row.json
+  if [ -f "$maps/runs/$1/smoke-mode" ] || [ -f "$maps/runs/$1/smoke.json" ]; then
+    prefix=smoke artifact=smoke.json
+  fi
+  row=$work/stored/$1.$artifact
   local hex left dir parent base built=()
   mkdir -p "$work/stored"
   rm -f -- "$pack" "$row" "$list"
@@ -3865,14 +3916,18 @@ store_scored_run() {
   rm -f -- "$list"
   hex=$(sha256sum <"$pack")
   hex=${hex%% *}
-  if ! "$RT_STORE" put "$pack" "runs/$name.tar.gz" </dev/null; then
-    note "the store of runs/$name.tar.gz failed, so its row is not stored"
+  if ! "$RT_STORE" put "$pack" "$prefix/$name.tar.gz" </dev/null; then
+    note "the store of $prefix/$name.tar.gz failed, so its $artifact is not stored"
     rm -f -- "$pack"
     return 0
   fi
   rm -f -- "$pack"
-  jq -c --arg pack "$hex" '. + {pack: $pack}' "$maps/runs/$name/row.json" >"$row"
-  "$RT_STORE" put "$row" "runs/$name.row.json" </dev/null || note "the store of runs/$name.row.json failed"
+  if [ "$prefix" = smoke ] && [ ! -f "$maps/runs/$name/$artifact" ]; then
+    note "smoke $name has no $artifact; its pack keeps the evidence of the missing score stage"
+    return 0
+  fi
+  jq -c --arg pack "$hex" '. + {pack: $pack}' "$maps/runs/$name/$artifact" >"$row"
+  "$RT_STORE" put "$row" "$prefix/$name.$artifact" </dev/null || note "the store of $prefix/$name.$artifact failed"
   rm -f -- "$row"
 }
 
@@ -4341,6 +4396,14 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
+  if [ -n "${SKILL_SCENARIOS_SMOKE:-}" ]; then
+    [ "$SKILL_SCENARIOS_SMOKE" = 1 ] &&
+      { [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; } &&
+      [ "$count" = 1 ] && [ -n "${SKILL_SCENARIOS_CASES:-}" ] &&
+      [ "${SKILL_SCENARIOS_CASE_FAMILY:-}" = claude ] &&
+      [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
+      fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
+  fi
   if [ "$scenario" = owner-walk ]; then
     case=$(owner_walk_case) || exit 1
   elif [ "$scenario" = controller-p0 ]; then
@@ -4372,13 +4435,15 @@ cmd_batch_scored() {
   done
 }
 
-# cmd_rows [SCENARIO] prints each scored run's row (`row <row.json>`), then a line for each entry of
+# cmd_rows [SCENARIO] prints each scored run's row (`row <row.json>`), skipping each smoke run (its
+# smoke-mode marker or smoke.json), then a line for each entry of
 # each run's reach, `reach <run>: <tool> names <host> (session <s>, message <i>)`. The reach is a
 # measurement and no guard: only a plain-text mention of one of the three hosts in a tool's
 # arguments reaches it, and a host reached through a variable, an encoding or a file is not listed.
 cmd_rows() {
   local dir rows=()
   for dir in "$maps/runs/${1:-owner-walk}"-*; do
+    [ ! -f "$dir/smoke-mode" ] && [ ! -f "$dir/smoke.json" ] || continue
     [ ! -f "$dir/row.json" ] || rows+=("$dir/row.json")
   done
   if [ ${#rows[@]} = 0 ]; then
@@ -4516,6 +4581,7 @@ cmd_run() {
     rm -f -- "$maps/runs/$name"
   fi
   R=$(map_run "$name")
+  [ "${SKILL_SCENARIOS_SMOKE:-}" != 1 ] || : >"$R/smoke-mode"
   evidence=$R
   on_exit stop_run
   mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$R/logs" "$maps/built-from"

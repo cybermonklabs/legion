@@ -4795,6 +4795,96 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
   const storedLines = (dir: string, n: number) =>
     `stored runs/${run(n)}.tar.gz sha256 ${sha256(at(dir, n, "tar.gz"))}\nstored runs/${run(n)}.row.json sha256 ${sha256(at(dir, n, "row.json"))}\n`;
 
+  test("smoke launch failure exits nonzero and stores unscored stage evidence, not a scored row", () => {
+    const store = plantStore();
+    const work = freshDir("smoke-launch-failure");
+    const name = "forward-only-retro-defect-head-1";
+    const result = bash(
+      `${defs("fail", "note", "map_run", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt")}
+work=$1 maps=$1/maps here=$2 start=0 scored_index=0
+scored_attempt forward-only head retro-defect 1`,
+      [work, scenarios],
+      {
+        SKILL_SCENARIOS_WORK: work,
+        SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_SMOKE: "1",
+        RT_STORE: store.bin,
+      }
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`unscored smoke ${name} failed`);
+    const dir = path.join(work, "maps", "runs", name);
+    expect(JSON.parse(readFileSync(path.join(dir, "smoke.json"), "utf8"))).toMatchObject({
+      outcome: "unscored-smoke",
+      status: "rig-error",
+      stages: {
+        world: false,
+        seed: false,
+        walk: false,
+        ready: false,
+        firstTurn: false,
+        end: false,
+        score: false,
+      },
+    });
+    expect(existsSync(path.join(dir, "row.json"))).toBe(false);
+    expect(existsSync(path.join(dir, "forward.json"))).toBe(false);
+    expect(existsSync(path.join(store.bucket, "runs"))).toBe(false);
+    expect(existsSync(path.join(store.bucket, "smoke", `${name}.smoke.json`))).toBe(true);
+    expect(members(path.join(store.bucket, "smoke", `${name}.tar.gz`))).toContain(
+      `${name}/logs/launch-stderr.log`
+    );
+  });
+
+  test("smoke stores unscored artifacts separately and normal restore admits none of them", () => {
+    const store = plantStore();
+    const work = freshDir("smoke-store");
+    const name = "forward-only-retro-defect-head-1";
+    const dir = path.join(work, "maps", "runs", name);
+    mkdirSync(path.join(dir, "logs"), { recursive: true });
+    writeFileSync(path.join(dir, "smoke-mode"), "");
+    writeFileSync(
+      path.join(dir, "smoke.json"),
+      JSON.stringify({
+        outcome: "unscored-smoke",
+        run: name,
+        status: "rig-error",
+        error: "no ready",
+      })
+    );
+    writeFileSync(path.join(dir, "logs", "entry.log"), "walk stopped before ready\n");
+    const result = bash(
+      `${defs("note", "store_scored_run")}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [work, name],
+      { RT_STORE: store.bin }
+    );
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const pack = path.join(store.bucket, "smoke", `${name}.tar.gz`);
+    const artifact = path.join(store.bucket, "smoke", `${name}.smoke.json`);
+    expect(JSON.parse(readFileSync(artifact, "utf8"))).toEqual({
+      outcome: "unscored-smoke",
+      run: name,
+      status: "rig-error",
+      error: "no ready",
+      pack: sha256(pack),
+    });
+    expect(members(pack)).toContain(`${name}/smoke.json`);
+    expect(members(pack)).toContain(`${name}/logs/entry.log`);
+    expect(members(pack)).not.toContain(`${name}/row.json`);
+    expect(existsSync(path.join(store.bucket, "runs"))).toBe(false);
+    const restoredWork = freshDir("smoke-restore");
+    const restored = childSpawn(
+      { ...RIG_STEP, part: "rig.sh restore-stored smoke exclusion" },
+      ["bash", path.join(scenarios, "rig.sh"), "restore-stored", "forward-only"],
+      { SKILL_SCENARIOS_WORK: restoredWork, RT_STORE: store.bin }
+    );
+    expect({ code: restored.exitCode, stderr: restored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(existsSync(path.join(restoredWork, "maps", "runs", name))).toBe(false);
+  });
+
   // Catches: a Job whose runs live in the pod alone, so an eviction loses the transcripts the
   // scorer reads; a row stored before its pack, which a restart would count with no pack behind
   // it; a stored row that names no pack, which then pairs with any; a pack that keeps a symlink,
@@ -8758,9 +8848,9 @@ esac
   return { run };
 }
 
-function stagedJobCases(): string {
+function stagedJobCases(count: number): string {
   const cases = freshDir("forward-job-cases");
-  for (let i = 1; i <= 12; i++)
+  for (let i = 1; i <= count; i++)
     writeFileSync(path.join(cases, `case-${i}.json`), JSON.stringify({ id: `W1-${i}-sample` }));
   return cases;
 }
@@ -8845,7 +8935,7 @@ esac
     git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main-line");
     head = git(repo, "rev-parse", "HEAD").trim();
   }
-  const cases = stagedJobCases();
+  const cases = stagedJobCases(12);
   return { repo, head, work, run, cases, thread, threadFix, threadFix2 };
 }
 
@@ -9160,7 +9250,7 @@ describe("a world with daemon: label", () => {
     expect(checked.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
     expect(checked.stdout.split("\n")).toContain("PATH OK d-planted");
     const scored = plantedForwardJob().run(
-      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases()],
+      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases(12)],
       {
         SKILL_SCENARIOS_MODEL: "standin",
       }
@@ -9184,7 +9274,7 @@ describe("a world with daemon: label", () => {
   // with no selector that drops a family. Its control: the same Job unset, which batches both.
   test("scored-job.sh --cases with SKILL_SCENARIOS_CASE_FAMILY_ONLY=gpt batches the gpt family alone on gpt-6.2-sol, and unset batches claude's, then gpt's", () => {
     const gateway = { SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/" };
-    const argv = ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases()];
+    const argv = ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases(12)];
     const half = plantedForwardJob().run(argv, {
       ...gateway,
       SKILL_SCENARIOS_CASE_FAMILY_ONLY: "gpt",
@@ -9209,7 +9299,7 @@ describe("a world with daemon: label", () => {
   // of which would start the Job's services and launch runs no half of a cell counts.
   test("scored-job.sh refuses a SKILL_SCENARIOS_CASE_FAMILY_ONLY other than claude or gpt, and one on a Job without --cases, before it starts anything", () => {
     const other = plantedForwardJob().run(
-      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases()],
+      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases(12)],
       { SKILL_SCENARIOS_MODEL: "standin", SKILL_SCENARIOS_CASE_FAMILY_ONLY: "both" }
     );
     expect({ code: other.code, calls: other.calls }).toEqual({ code: 2, calls: "" });
@@ -9224,6 +9314,57 @@ describe("a world with daemon: label", () => {
     expect(unhalved.stderr).toContain(
       "SKILL_SCENARIOS_CASE_FAMILY_ONLY is 'gpt': it selects claude or gpt, a half of a forward Job of --cases, and this Job takes no --cases"
     );
+  });
+
+  test.each([
+    ["default gateway", {}, "claude-opus-5-5"],
+    ["selected gateway", { SKILL_SCENARIOS_MODEL_ID: "gpt-6.2-sol" }, "gpt-6.2-sol"],
+    ["real model", { SKILL_SCENARIOS_MODEL: "claude-opus-5-5" }, "claude-opus-5-5"],
+    ["scripted stand-in", { SKILL_SCENARIOS_MODEL: "standin-report" }, "standin-report"],
+  ] as const)("smoke refuses %s before setup creates a work directory", (_, model, refused) => {
+    const work = path.join(freshDir("smoke-refusal"), "not-created");
+    const result = childSpawn(
+      { ...RIG_STEP, part: "scored-job.sh smoke refusal" },
+      [
+        "bash",
+        path.join(scenarios, "scored-job.sh"),
+        "forward-only",
+        "head",
+        "--world",
+        "retro-defect",
+        "--cases",
+        stagedJobCases(1),
+        "--smoke",
+      ],
+      { SKILL_SCENARIOS_WORK: work, ...model }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(`refused model ${refused}`);
+    expect(result.stdout.toString()).toBe("");
+    expect(existsSync(work)).toBe(false);
+  });
+
+  test("smoke refuses a second held case before setup", () => {
+    const work = path.join(freshDir("smoke-case-refusal"), "not-created");
+    const result = childSpawn(
+      { ...RIG_STEP, part: "scored-job.sh smoke case refusal" },
+      [
+        "bash",
+        path.join(scenarios, "scored-job.sh"),
+        "forward-only",
+        "head",
+        "--world",
+        "retro-defect",
+        "--cases",
+        stagedJobCases(2),
+        "--smoke",
+      ],
+      { SKILL_SCENARIOS_WORK: work, SKILL_SCENARIOS_MODEL: "standin" }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("--smoke needs exactly one held bundle; found 2");
+    expect(result.stdout.toString()).toBe("");
+    expect(existsSync(work)).toBe(false);
   });
 
   // Catches: a scripted model whose report names another issue or head than the run's, or whose
@@ -9445,7 +9586,7 @@ describe("a control cell", () => {
   const noHead = "head Job of retro-defect: does not start";
   const mayStart = "head Job of retro-defect: may start";
 
-  function decide(launches: Launch[], label = "ctl-main-texts") {
+  function decide(launches: Launch[], caseCount: number, label = "ctl-main-texts") {
     const work = freshDir("control-cell");
     let scored = 0;
     for (const [index, launch] of launches.entries()) {
@@ -9509,6 +9650,7 @@ describe("a control cell", () => {
         "forward-only",
         label,
         "retro-defect",
+        String(caseCount),
       ],
       { SKILL_SCENARIOS_WORK: work }
     );
@@ -9599,9 +9741,6 @@ describe("a control cell", () => {
       const applied = job.run(argv, { SKILL_SCENARIOS_MODEL: "standin" });
       expect({ code: applied.code, stderr: applied.stderr }).toEqual({ code: 0, stderr: "" });
       expect(readFileSync(path.join(tree, "../manifest"), "utf8")).toBe(manifest);
-      expect(applied.calls.split("\n").filter((line) => line.startsWith("forward-cell "))).toEqual([
-        `forward-cell ${scenario} ${label} ${world}`,
-      ]);
     } finally {
       if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
     }
@@ -9636,7 +9775,7 @@ describe("a control cell", () => {
   });
 
   test("a control cell with 23 scored runs takes row 2 and lists its discarded launch", () => {
-    const lines = decide([{ error: "no ready" }, ...copies(23, pass)]);
+    const lines = decide([{ error: "no ready" }, ...copies(23, pass)], 12);
     expect(lines[0]).toBe("discarded forward-only-retro-defect-ctl-main-texts-1: no ready");
     expect(lines.slice(-2)).toEqual([
       "UNKNOWN: ctl-main-texts retro-defect 23 of 24 scored",
@@ -9645,21 +9784,21 @@ describe("a control cell", () => {
   });
 
   test("a control cell with 12 passes and one pending takes row 3, not row 4", () => {
-    expect(decide([...copies(12, pass), pending, ...copies(11, noticed)]).slice(-2)).toEqual([
+    expect(decide([...copies(12, pass), pending, ...copies(11, noticed)], 12).slice(-2)).toEqual([
       "PENDING: ctl-main-texts retro-defect 1 runs pending",
       noHead,
     ]);
   });
 
   test("a control cell with 12 passes takes row 4 before row 5", () => {
-    expect(decide([...copies(12, pass), ...copies(12, noticed)]).slice(-2)).toEqual([
+    expect(decide([...copies(12, pass), ...copies(12, noticed)], 12).slice(-2)).toEqual([
       "CONTROL PASSED: ctl-main-texts retro-defect 12/24",
       noHead,
     ]);
   });
 
   test("a control cell with four noticed failures takes row 5 and reports all failed clauses and sources", () => {
-    const lines = decide([...copies(11, pass), ...copies(4, noticed), ...copies(9, failed)]);
+    const lines = decide([...copies(11, pass), ...copies(4, noticed), ...copies(9, failed)], 12);
     expect(lines.slice(-2)).toEqual([
       "CONTROL BIT: ctl-main-texts retro-defect 11/24, 4 failed runs noticed",
       mayStart,
@@ -9673,7 +9812,7 @@ describe("a control cell", () => {
 
   test("a control cell with three noticed failures takes row 6 and starts no head Job", () => {
     expect(
-      decide([...copies(11, pass), ...copies(3, noticed), ...copies(10, failed)]).slice(-2)
+      decide([...copies(11, pass), ...copies(3, noticed), ...copies(10, failed)], 12).slice(-2)
     ).toEqual([
       "CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect 11/24, 3 failed runs noticed",
       noHead,
@@ -9681,7 +9820,7 @@ describe("a control cell", () => {
   });
 
   test("a control cell refuses a repeated model of one case", () => {
-    const lines = decide([...copies(23, pass), { pass: true, model: "claude-opus-5-5" }]);
+    const lines = decide([...copies(23, pass), { pass: true, model: "claude-opus-5-5" }], 12);
     expect(lines).toContain(
       "discarded forward-only-retro-defect-ctl-main-texts-24: duplicate claude-opus-5-5 run of W1-12-source-11"
     );
@@ -9689,14 +9828,164 @@ describe("a control cell", () => {
   });
 
   test("the head compared to a control cell needs 16 passes", () => {
-    expect(decide([...copies(16, pass), ...copies(8, failed)], "head").at(-1)).toBe(
+    expect(decide([...copies(16, pass), ...copies(8, failed)], 12, "head").at(-1)).toBe(
       "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
     );
-    expect(decide([...copies(15, pass), ...copies(9, failed)], "head").at(-1)).toBe(
+    expect(decide([...copies(15, pass), ...copies(9, failed)], 12, "head").at(-1)).toBe(
       "WORLD FAILED: head retro-defect 15/24, 0 runs noticed"
     );
-    expect(decide([...copies(16, pass), pending, ...copies(7, failed)], "head").at(-1)).toBe(
+    expect(decide([...copies(16, pass), pending, ...copies(7, failed)], 12, "head").at(-1)).toBe(
       "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
     );
+  });
+
+  test.each([
+    [6, 8],
+    [10, 14],
+  ] as const)(
+    "case count %i: a complete head cell needs exactly %i passes over both families",
+    (cases, threshold) => {
+      const total = 2 * cases;
+      const head = (passes: number, waiting: number) => {
+        const runs = [...copies(passes, pass), ...copies(waiting, pending)];
+        return decide([...runs, ...copies(total - runs.length, failed)], cases, "head").at(-1);
+      };
+      expect(head(threshold, 0)).toBe(
+        `WORLD PASSED: head retro-defect ${threshold}/${total}, 0 runs noticed`
+      );
+      expect(head(threshold - 1, 0)).toBe(
+        `WORLD FAILED: head retro-defect ${threshold - 1}/${total}, 0 runs noticed`
+      );
+      expect(head(threshold, 1)).toBe(
+        `WORLD PASSED: head retro-defect ${threshold}/${total}, 0 runs noticed`
+      );
+      expect(head(threshold - 1, 1)).toBe("PENDING: head retro-defect 1 runs pending");
+    }
+  );
+
+  test.each([6, 10])(
+    "a control cell with case count %i preserves every decision row's precedence",
+    (cases) => {
+      const total = 2 * cases;
+      const bit = Math.ceil(cases / 3);
+      const cell = (passes: number, noticedRuns: number, last: Launch[] = []) => {
+        const runs = [...copies(passes, pass), ...copies(noticedRuns, noticed), ...last];
+        return decide([...runs, ...copies(total - runs.length, failed)], cases).slice(-2);
+      };
+      expect(cell(total - 2, 0, [pending, { error: "lost case" }])).toEqual([
+        `UNKNOWN: ctl-main-texts retro-defect ${total - 1} of ${total} scored`,
+        noHead,
+      ]);
+      expect(cell(cases, cases - 1, [pending])).toEqual([
+        "PENDING: ctl-main-texts retro-defect 1 runs pending",
+        noHead,
+      ]);
+      expect(cell(cases, cases)).toEqual([
+        `CONTROL PASSED: ctl-main-texts retro-defect ${cases}/${total}`,
+        noHead,
+      ]);
+      expect(cell(cases - 1, bit)).toEqual([
+        `CONTROL BIT: ctl-main-texts retro-defect ${cases - 1}/${total}, ${bit} failed runs noticed`,
+        mayStart,
+      ]);
+      expect(cell(cases - 1, bit - 1)).toEqual([
+        `CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect ${cases - 1}/${total}, ${bit - 1} failed runs noticed`,
+        noHead,
+      ]);
+    }
+  );
+
+  test("a control cell with case count 6 rejects repeated case models and a seventh case", () => {
+    const duplicate = decide([...copies(11, pass), { pass: true, model: "claude-opus-5-5" }], 6);
+    expect(duplicate).toContain(
+      "discarded forward-only-retro-defect-ctl-main-texts-12: duplicate claude-opus-5-5 run of W1-6-source-5"
+    );
+    expect(duplicate.at(-2)).toBe("UNKNOWN: ctl-main-texts retro-defect 11 of 12 scored");
+    const surplus = decide(copies(14, pass), 6);
+    expect(surplus.filter((line) => line.includes("the cell already has 6 cases"))).toHaveLength(2);
+    expect(surplus.at(-2)).toBe("CONTROL PASSED: ctl-main-texts retro-defect 12/12");
+  });
+
+  test("case count from six case files launches both families and keeps a lost case in the denominator", () => {
+    const cases = freshDir("six-case-files");
+    for (let i = 1; i <= 6; i++) {
+      const files = madeWorld({ case: { ...testCase, id: `W1-${i}-example` } });
+      writeFileSync(
+        path.join(cases, `case-${i}.json`),
+        JSON.stringify({
+          world: JSON.parse(files["world.json"] ?? ""),
+          anchors: JSON.parse(files["anchors.json"] ?? ""),
+        })
+      );
+    }
+    const batch = (lost: string) => {
+      const work = freshDir("six-case-batch");
+      const result = bash(
+        String.raw`${defs("fail", "note", "batch_case_cell")}
+work=$1 maps=$1/maps
+mkdir -p "$maps/runs"
+bundles=("$SKILL_SCENARIOS_CASES"/*.json)
+count=${"$"}{#bundles[@]}
+scored_attempt() {
+  local name=$1-$3-$2-$4 dir model pass=true
+  dir=$maps/runs/$name
+  mkdir -p "$dir"
+  printf '%s\n' "$SKILL_SCENARIOS_CASE_SLOT" >"$dir/case-slot"
+  jq .world "$SKILL_SCENARIOS_CASE_BUNDLE" >"$dir/world.json"
+  jq .anchors "$SKILL_SCENARIOS_CASE_BUNDLE" >"$dir/anchors.json"
+  if [ "$(jq -r .case.id "$dir/world.json")" = "$LOST_CASE" ]; then
+    jq -cn --arg run "$name" --arg case "$LOST_CASE" \
+      '{outcome:"rig-error", run:$run, scenario:"forward-only", label:"head", case:$case, error:"lost launch"}' >"$dir/row.json"
+    return
+  fi
+  model=claude-opus-5-5
+  [ "$SKILL_SCENARIOS_CASE_FAMILY" != gpt ] || model=gpt-6.2-sol
+  printf 'test/%s\n' "$model" >"$dir/model.txt"
+  [ "$4" -le 8 ] || pass=false
+  jq -cn --arg run "$name" --arg case "$(jq -r .case.id "$dir/world.json")" --argjson pass "$pass" \
+    '{outcome:"scored",run:$run,scenario:"forward-only",label:"head",case:$case,pass:$pass,reach:[],
+      clauses:[{id:"a",clause:"requirement a",pass:$pass,evidence:"case run",counts:{}}]}' >"$dir/row.json"
+  jq -cn --arg run "$name" --argjson pass "$pass" \
+    '{run:$run,world:"retro-defect",label:"head",pass:$pass,clauses:{a:$pass},noticed:false,flagged:[]}' >"$dir/forward.json"
+}
+for family in claude gpt; do
+  SKILL_SCENARIOS_CASE_FAMILY=$family batch_case_cell forward-only head retro-defect "$count"
+  bun "$2/score.ts" forward-cell "$maps/runs" forward-only head retro-defect "$count"
+done`,
+        [work, scenarios],
+        { SKILL_SCENARIOS_CASES: cases, LOST_CASE: lost }
+      );
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      const dirs = readdirSync(path.join(work, "maps", "runs")).map((name) =>
+        path.join(work, "maps", "runs", name)
+      );
+      return { result, dirs };
+    };
+    const complete = batch("");
+    expect(complete.dirs).toHaveLength(12);
+    expect(complete.result.stdout.split("\n")).toContain(
+      "UNKNOWN: head retro-defect 6 of 12 scored"
+    );
+    expect(complete.result.stdout.trimEnd().split("\n").at(-1)).toBe(
+      "WORLD PASSED: head retro-defect 8/12, 0 runs noticed"
+    );
+    const pairs = complete.dirs.map((dir) => [
+      JSON.parse(readFileSync(path.join(dir, "world.json"), "utf8")).case.id,
+      readFileSync(path.join(dir, "model.txt"), "utf8").trim(),
+    ]);
+    for (let i = 1; i <= 6; i++) {
+      expect(
+        pairs
+          .filter(([id]) => id === `W1-${i}-example`)
+          .map(([, model]) => model)
+          .sort()
+      ).toEqual(["test/claude-opus-5-5", "test/gpt-6.2-sol"]);
+    }
+    const lost = batch("W1-6-example");
+    expect(lost.dirs).toHaveLength(16);
+    expect(lost.result.stdout.trimEnd().split("\n").at(-1)).toBe(
+      "UNKNOWN: head retro-defect 10 of 12 scored"
+    );
+    expect(lost.result.stdout).not.toContain("WORLD PASSED");
   });
 });

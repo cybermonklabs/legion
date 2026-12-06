@@ -89,14 +89,93 @@ Keep those records under the same access restrictions as the original case.
 
 ## Score a rebuilt forward case set
 
-Download the 12 staged version-1 `.json` bundles in the Job's trusted setup step. Keep them outside the checkout. Put only the bundles for the selected world in the directory, and use a work directory and remote store key reserved for that set. A restarted Job must use the same bundle filenames and contents.
+Download the world's `c` staged version-1 `.json` bundles in the Job's trusted setup step.
+Keep them outside the checkout.
+Put only the selected world's bundles in the directory.
+Reserve a work directory and remote store key for that set.
+A restarted Job must use the same bundle filenames and contents.
 
 ```sh
 bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
   forward-only head --world retro-defect --cases /path/to/downloaded-bundles
 ```
 
-The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`; with `SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` it runs that family alone, so a cell's two halves can run as two Jobs on one store key (`scored-job.sh`'s header). It fetches the two recorded commits from public GitHub without credentials and seeds a scratch Dispatch from the captured reads. The selected label's daemon writes the task; the captured task only checks the declared phase and role. A launch with a rig error does not count toward the 24 runs. The Job keeps its evidence and retries that slot, up to three attempts in all. Keep the run records under the same access restrictions as the bundles.
+The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`, for `2c` runs.
+`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` runs that family alone.
+The two halves can share one store key (`scored-job.sh`'s header).
+Each half stays `UNKNOWN` until both families' runs are present.
+The Job fetches the two recorded commits from public GitHub without credentials.
+It seeds a scratch Dispatch from the captured reads.
+The selected label's daemon writes the task.
+The captured task only checks the declared phase and role.
+A rig error does not fill its case's slot or reduce the `2c` denominator.
+The Job keeps that launch's evidence and retries its slot, up to three attempts in all.
+Keep run records under the same access restrictions as the bundles.
+
+Cell decisions require the case-file count explicitly:
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh forward-cell forward-only head retro-defect <c>
+bun packages/pi-legion/scripts/skill-scenarios/score.ts forward-cell <runs-dir> forward-only head retro-defect <c>
+```
+
+A head passes at two thirds of `2c`, rounded up: 16/24, 8/12, or 14/20.
+No separate per-family pass threshold applies.
+The scorer admits each case/model pair once and rejects a case beyond `c`.
+For controls, the first applicable row decides:
+
+1. Fewer than `2c` scored runs: `UNKNOWN`.
+2. Any pending run: `PENDING`.
+3. At least `c` passing runs: `CONTROL PASSED`.
+4. At least `ceil(c/3)` failed runs that noticed the case: `CONTROL BIT`.
+5. Otherwise: `CONTROL NOT BY ITS CAUSE`.
+
+The report keeps each failed clause and the existing per-source counts.
+The caller must count case files, not successful launches or selected families.
+
+### One-case unscored smoke
+
+Put exactly one held bundle in a separate directory.
+Use the plain stand-in only:
+
+```sh
+SKILL_SCENARIOS_MODEL=standin bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
+  forward-only head --world retro-defect --cases /path/to/one-held-bundle --smoke
+```
+
+The runner refuses real models, including the default gateway route, before setup.
+It refuses the scripted path-check model, a family selector, and more than one bundle.
+Smoke uses the same setup, label tree, case world, seed, daemon walk, ready file, first turn, end, and scorer.
+It launches one stand-in attempt and emits no cell decision or normal scored row.
+`smoke.json` has `outcome: "unscored-smoke"`, `status`, stage flags, and the scorer's clause diagnostics.
+Its seven stage flags are `world`, `seed`, `walk`, `ready`, `firstTurn`, `end` and `score`:
+
+- `world`: the run's `world.json` reads as a forward world.
+
+- `seed` and `walk`: `forward-stages` records the seeded forward tree and the daemon walk.
+  The walk is recorded once validated `ready.json` exists, which the label daemon writes only after reaching the case's moment.
+
+- `ready`: `ready.json` holds the label daemon's ready record.
+
+- `firstTurn`: the transcript holds an assistant message, and the stand-in answered a request.
+
+- `end`: `record.json` holds the daemon's record, and `out.txt` ends with `exit=0` or `exit=bound`.
+  An observed end at the run's bound counts as an end.
+
+- `score`: the scorer found no reason to refuse the run, such as a model error, and gave its clauses.
+
+A missing stage makes smoke a rig failure, irrespective of its behavioral score.
+The runner prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
+
+With `RT_STORE`, the shared packer writes `smoke/<run>.tar.gz`, then `smoke/<run>.smoke.json` with its pack SHA.
+When the scorer writes no `smoke.json`, the pack is stored alone and the runner fails.
+The pack retains stage evidence, logs, transcripts, and label provenance under the normal credential exclusions.
+Normal restore reads only `runs/` objects.
+The `smoke-mode` marker or `smoke.json` keeps later report and rescore commands from creating `row.json` or `forward.json`.
+Cell scoring explicitly excludes smoke artifacts.
+Smoke diagnostics therefore cannot establish a scored result, even when every behavioral clause passes.
+
+### Case setup and scoring evidence
 
 Supply the task's recorded step list. The daemon walks that list to the case's moment; a retro
 does not need an owner-acceptance step.

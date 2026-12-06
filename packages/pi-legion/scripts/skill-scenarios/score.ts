@@ -48,7 +48,7 @@
 //     exit 1 when there is one.
 //   score.ts path-check <run dir>
 //     The one line of a path check (pathCheck): `PATH OK <defect>`, or its first failure line.
-//   score.ts forward-cell <runs dir> <scenario> <label> <world>
+//   score.ts forward-cell <runs dir> <scenario> <label> <world> <cases>
 //     A forward cell (forwardCell): each discarded launch, then the decision line of a control
 //     label's cell, or the head's line, then whether the head's Job of the world may start.
 import {
@@ -4843,10 +4843,20 @@ export function forwardOnly(runDir: string, world: ForwardWorld): ForwardRow {
   return forwardScore(runDir, world, label, session(runDir)).row;
 }
 
+/** Whether a forward run's directory holds an unscored smoke: rig.sh's smoke-mode marker, or the
+ * smoke.json that scoreForwardRun writes in place of a scored row. */
+function isSmokeRun(dir: string): boolean {
+  return existsSync(path.join(dir, "smoke-mode")) || existsSync(path.join(dir, "smoke.json"));
+}
+
 /** `runs <runs dir> --run <name>` of a forward run, <scenario>-<world>-<label>-<n> (`named`, its
  * run-names.ts fields): its model.txt, its forward.json (ForwardRow) and its row.json (RunRow,
  * whose case is the bundle ID), or its rig error (unscored, a record or ready that is missing or
- * does not parse, a name its world.json does not fit), which takes away forward.json. */
+ * does not parse, a name its world.json does not fit), which takes away forward.json.
+ * A smoke run (isSmokeRun) gets smoke.json alone, on every scoring of it: `unscored-smoke`, the
+ * stages it reached, its rig error or missing stages, and the scorer's row and clauses as
+ * diagnostics. It never gets a row.json or a forward.json, so no report, restore or cell counts
+ * it. */
 function scoreForwardRun(
   runsDir: string,
   name: string,
@@ -4854,10 +4864,23 @@ function scoreForwardRun(
   scenario: ForwardScenario
 ): void {
   const dir = path.join(runsDir, name);
+  const smoke = isSmokeRun(dir);
+  let diagnostics: { row: ForwardRow; clauses: ScoreClause[] } | undefined;
+  const recordedStages = smoke ? lines(path.join(dir, "forward-stages")) : [];
+  const stages = {
+    world: false,
+    seed: recordedStages.includes("seed"),
+    walk: recordedStages.includes("walk"),
+    ready: false,
+    firstTurn: false,
+    end: false,
+    score: false,
+  };
   let common = { run: name, scenario, label: "unknown", case: "unknown" };
   let row: RunRow;
   try {
     const world = readForwardWorld(dir);
+    stages.world = true;
     const { label } = named;
     if (named.case !== world.world || world.scenario !== scenario)
       throw new Error(
@@ -4865,15 +4888,37 @@ function scoreForwardRun(
       );
     common = { ...common, label, case: world.case.id };
     const entries = session(dir);
+    if (smoke) {
+      stages.firstTurn =
+        entries.some((entry) => entry.message?.role === "assistant") &&
+        lines(path.join(dir, "model-standin.jsonl")).some((line) => {
+          const event = JSON.parse(line);
+          return event.answered != null;
+        });
+      for (const [stage, file, schema] of [
+        ["ready", "ready.json", RigDaemonReady],
+        ["end", "record.json", RigDaemonRecord],
+      ] as const) {
+        try {
+          json<unknown>(path.join(dir, file), schema);
+          stages[stage] = true;
+        } catch {
+          stages[stage] = false;
+        }
+      }
+      stages.end &&= /^exit=(0|bound)$/.test(lines(path.join(dir, "out.txt")).at(-1) ?? "");
+    }
     const reason = unscoredReason(runsDir, dir, scenario, label, entries, runCalls(dir));
     if (reason === undefined) {
-      const scored = forwardScore(dir, world, label, entries);
-      writeFileSync(path.join(dir, "forward.json"), `${JSON.stringify(scored.row)}\n`);
+      diagnostics = forwardScore(dir, world, label, entries);
+      stages.score = true;
+      if (!smoke)
+        writeFileSync(path.join(dir, "forward.json"), `${JSON.stringify(diagnostics.row)}\n`);
       row = {
         outcome: "scored",
         ...common,
-        pass: scored.row.pass,
-        clauses: scored.clauses,
+        pass: diagnostics.row.pass,
+        clauses: diagnostics.clauses,
         reach: reachOf(dir, name),
       };
     } else row = { outcome: "rig-error", ...common, error: reason };
@@ -4884,25 +4929,51 @@ function scoreForwardRun(
       error: error instanceof Error ? error.message : String(error),
     };
   }
+  if (smoke) {
+    const missing = Object.entries(stages)
+      .filter(([, reached]) => !reached)
+      .map(([stage]) => stage);
+    const rigError = lines(path.join(dir, "rig-error.txt")).join("\n");
+    const error = [
+      ...(rigError ? [rigError] : []),
+      ...(row.outcome === "rig-error" ? [row.error] : []),
+      ...(missing.length > 0 ? [`missing smoke stages: ${missing.join(", ")}`] : []),
+    ].join("; ");
+    const artifact = {
+      outcome: "unscored-smoke",
+      ...common,
+      status: error ? "rig-error" : "complete",
+      stages,
+      ...(error ? { error } : {}),
+      ...(diagnostics === undefined ? {} : { diagnostics }),
+    };
+    rmSync(path.join(dir, "row.json"), { force: true });
+    rmSync(path.join(dir, "forward.json"), { force: true });
+    writeFileSync(path.join(dir, "smoke.json"), `${JSON.stringify(artifact)}\n`);
+    console.log(JSON.stringify(artifact));
+    return;
+  }
   if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
   writeRunRow(dir, row);
 }
 
-const FORWARD_CELL_CASES = 12;
-const FORWARD_CELL_RUNS = 2 * FORWARD_CELL_CASES;
 const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
   "claude-opus-5-5": true,
   "gpt-6.2-sol": true,
 };
 
-/** A complete cell has both model families for each of 12 distinct cases. The Job handles
- * control reverts before making a launch. */
+/** A complete cell has both model families for each of caseCount distinct cases.
+ * The Job counts its case files and handles control reverts before making a launch. */
 export function forwardCell(
   runsDir: string,
   scenario: ForwardScenario,
   label: string,
-  world: string
+  world: string,
+  caseCount: number
 ): string[] {
+  if (!Number.isSafeInteger(caseCount) || caseCount < 1 || !Number.isSafeInteger(2 * caseCount))
+    throw new Error("the case count must be a positive whole number with an exact doubled total");
+  const total = 2 * caseCount;
   const runs = (existsSync(runsDir) ? readdirSync(runsDir) : [])
     .flatMap((run) => {
       const named = runFields(run);
@@ -4927,6 +4998,7 @@ export function forwardCell(
   for (const run of runs) {
     const dir = path.join(runsDir, run);
     try {
+      if (isSmokeRun(dir)) throw new Error("an unscored smoke is not a cell run");
       const persisted = json(path.join(dir, "row.json"), RunRow);
       if (persisted.outcome === "rig-error") {
         report.push(`discarded ${run}: ${persisted.error}`);
@@ -4958,7 +5030,7 @@ export function forwardCell(
         throw new Error("the scored run does not name exactly one of the cell's models");
       let models = cases.get(rebuilt.case.id);
       if (models === undefined) {
-        if (cases.size >= FORWARD_CELL_CASES) throw new Error("the cell already has 12 cases");
+        if (cases.size >= caseCount) throw new Error(`the cell already has ${caseCount} cases`);
         models = new Set();
         cases.set(rebuilt.case.id, models);
       }
@@ -4994,7 +5066,7 @@ export function forwardCell(
   }
   const decided = (line: string, headMayStart = false) => [
     ...report,
-    ...(sources.size === FORWARD_CELL_CASES
+    ...(sources.size === caseCount
       ? []
       : [...sources].map(
           ([source, result]) =>
@@ -5003,21 +5075,18 @@ export function forwardCell(
     line,
     ...(control ? [`head Job of ${world}: ${headMayStart ? "may start" : "does not start"}`] : []),
   ];
-  if (scored < FORWARD_CELL_RUNS)
-    return decided(`UNKNOWN: ${label} ${world} ${scored} of ${FORWARD_CELL_RUNS} scored`);
-  if (!control && (p >= 16 || waiting === 0))
+  if (scored < total) return decided(`UNKNOWN: ${label} ${world} ${scored} of ${total} scored`);
+  const headPassed = p >= total - Math.floor(total / 3);
+  if (!control && (headPassed || waiting === 0))
     return decided(
-      `WORLD ${p >= 16 ? "PASSED" : "FAILED"}: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}, ${noticed} runs noticed`
+      `WORLD ${headPassed ? "PASSED" : "FAILED"}: ${label} ${world} ${p}/${total}, ${noticed} runs noticed`
     );
   if (waiting > 0) return decided(`PENDING: ${label} ${world} ${waiting} runs pending`);
-  if (p >= 12) return decided(`CONTROL PASSED: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}`);
-  if (n >= 4)
-    return decided(
-      `CONTROL BIT: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}, ${n} failed runs noticed`,
-      true
-    );
+  if (p >= caseCount) return decided(`CONTROL PASSED: ${label} ${world} ${p}/${total}`);
+  if (n >= Math.ceil(caseCount / 3))
+    return decided(`CONTROL BIT: ${label} ${world} ${p}/${total}, ${n} failed runs noticed`, true);
   return decided(
-    `CONTROL NOT BY ITS CAUSE: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}, ${n} failed runs noticed`
+    `CONTROL NOT BY ITS CAUSE: ${label} ${world} ${p}/${total}, ${n} failed runs noticed`
   );
 }
 
@@ -5119,17 +5188,23 @@ if (import.meta.main) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
-  } else if (command === "forward-cell" && rest.length === 4 && forwardScenario !== undefined) {
+  } else if (
+    command === "forward-cell" &&
+    rest.length === 5 &&
+    forwardScenario !== undefined &&
+    /^[1-9][0-9]*$/.test(rest[4] ?? "")
+  ) {
     const [runsDir = "", , label = "", world = ""] = rest;
     try {
-      for (const line of forwardCell(runsDir, forwardScenario, label, world)) console.log(line);
+      for (const line of forwardCell(runsDir, forwardScenario, label, world, Number(rest[4])))
+        console.log(line);
     } catch (error) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
     );
     process.exit(2);
   }
