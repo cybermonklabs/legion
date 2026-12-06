@@ -26,10 +26,10 @@ package legionfacts
 //
 // Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
-// main rewrote after 6fe28d84, and the server registry's read (processes.Live), to which main added
-// the column excerpts_owed_by_document after 6fe28d84 and which a later change rewrote to read that
-// fact with an exists subquery on the table server_process_excerpts_owed_by_document instead, so
-// that the migration that made that table took no lock on server_processes.
+// main rewrote after 6fe28d84, and the server registry's read (processes.Live), which reads the
+// column keyword_spec_vectors beside 6fe28d84's, and whether the process registered a row in the
+// table server_process_excerpts_owed_by_document, with an exists subquery, so that the migration
+// that made that table took no lock on server_processes.
 
 import (
 	"bytes"

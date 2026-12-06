@@ -101,7 +101,7 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 
 // registryRows reports, in one read through q, whether server_processes and
 // server_process_excerpts_owed_by_document each hold a row for id.
-func registryRows(t *testing.T, q rowQuerier, id string) (process, registration bool) {
+func registryRows(t *testing.T, q RowQuerier, id string) (process, registration bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
