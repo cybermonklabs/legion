@@ -179,7 +179,7 @@ type inputs struct {
 	repo   string
 	limits limits
 	// queue is the repository's own queue as the rule runs it, which holds what the record
-	// gives the runs of a group the record holds none of (state.runsOf).
+	// gives the runs of a group the record holds none of (state.readRecordedRuns).
 	queue  *state
 	record *window.Repository
 	models func() (time.Duration, bool)
@@ -247,10 +247,9 @@ type state struct {
 	out []sim.MergeOutcome
 	// ofPull is every recorded run of each pull request's own head, by number, and ofRepo
 	// every recorded run of the repository, read at the first group that falls back to them
-	// and kept for the groups that follow (state.readRecordedRuns).
-	ofPull   map[int][]recordedRun
-	ofRepo   []recordedRun
-	readRuns bool
+	// and kept for the groups that follow (state.readRecordedRuns); ofPull is nil until then.
+	ofPull map[int][]recordedRun
+	ofRepo []recordedRun
 }
 
 // what is one piece of work a queue has under way.
@@ -712,10 +711,9 @@ func (s *state) repoRuns(record *window.Repository) []recordedRun {
 // repository, at the first group that falls back to them: the rule asks for them at every
 // group it builds where the record holds no group of that pull request.
 func (s *state) readRecordedRuns(record *window.Repository) {
-	if s.readRuns {
+	if s.ofPull != nil {
 		return
 	}
-	s.readRuns = true
 	s.ofPull = map[int][]recordedRun{}
 	for _, group := range record.MergeGroups {
 		if group.Start.IsZero() || !group.End.After(group.Start) {

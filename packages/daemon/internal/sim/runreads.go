@@ -1,7 +1,6 @@
 package sim
 
 import (
-	"container/heap"
 	"iter"
 	"math/bits"
 	"slices"
@@ -41,17 +40,42 @@ type readingTurn struct {
 // earliest first.
 type wakeQueue []readingTurn
 
-func (q wakeQueue) Len() int           { return len(q) }
-func (q wakeQueue) Less(i, j int) bool { return q[i].at.Before(q[j].at) }
-func (q wakeQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+// push puts turn on the heap.
+func (q *wakeQueue) push(turn readingTurn) {
+	*q = append(*q, turn)
+	h := *q
+	for at := len(h) - 1; at > 0; {
+		parent := (at - 1) / 2
+		if !h[at].at.Before(h[parent].at) {
+			break
+		}
+		h[at], h[parent] = h[parent], h[at]
+		at = parent
+	}
+}
 
-func (q *wakeQueue) Push(x any) { *q = append(*q, x.(readingTurn)) }
-
-func (q *wakeQueue) Pop() any {
-	old := *q
-	last := old[len(old)-1]
-	*q = old[:len(old)-1]
-	return last
+// pop takes the earliest moment off the heap, which holds one at least.
+func (q *wakeQueue) pop() readingTurn {
+	h := *q
+	first, last := h[0], len(h)-1
+	h[0] = h[last]
+	h = h[:last]
+	for at := 0; ; {
+		child := 2*at + 1
+		if child >= len(h) {
+			break
+		}
+		if right := child + 1; right < len(h) && h[right].at.Before(h[child].at) {
+			child = right
+		}
+		if !h[child].at.Before(h[at].at) {
+			break
+		}
+		h[at], h[child] = h[child], h[at]
+		at = child
+	}
+	*q = h
+	return first
 }
 
 // readReaders sets up what the run's readings rest on, once the work of each issue is read:
@@ -114,8 +138,8 @@ func (r *run) readReaders() {
 	slices.SortFunc(r.downEdges, time.Time.Compare)
 }
 
-// endless is the height of a chain of waiters that comes back on itself, which no chain
-// stateIn walks is shorter than.
+// endless is the height of a chain of waiters that comes back on itself: taller than any chain
+// stateIn walks whole (raw.AncestorLevels).
 const endless = raw.AncestorLevels + 1
 
 // readHeights reads the height of each issue's chain of waiters under every blocked_by link of
@@ -307,7 +331,7 @@ func (r *run) wake(iss *issueRun) {
 // wakeAt puts at on the wakes where it is still to come.
 func (r *run) wakeAt(at time.Time, iss *issueRun) {
 	if at.After(r.now) {
-		heap.Push(&r.wakes, readingTurn{at: at, iss: iss})
+		r.wakes.push(readingTurn{at: at, iss: iss})
 	}
 }
 
@@ -321,7 +345,7 @@ func (r *run) cross() {
 		r.crossed++
 	}
 	for len(r.wakes) > 0 && !r.wakes[0].at.After(r.now) {
-		r.changed(heap.Pop(&r.wakes).(readingTurn).iss.runReaders)
+		r.changed(r.wakes.pop().iss.runReaders)
 	}
 }
 
@@ -349,7 +373,7 @@ func (r *run) changed(readers []*issueRun) {
 		for _, queue := range each.ranked {
 			queue.ranksRead = false
 			// Only a queue whose order a merge rule has read keeps the readings it takes back.
-			if queue.rankOf != nil && queue.rankMarked[each.place>>6]&(1<<(each.place&63)) == 0 {
+			if queue.rankOf != nil && !queue.rankMarked.has(each.place) {
 				queue.rankMarked.add(each.place)
 				queue.rankDirty = append(queue.rankDirty, each)
 			}

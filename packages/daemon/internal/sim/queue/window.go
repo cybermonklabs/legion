@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"container/heap"
 	"maps"
 	"math"
 	"math/bits"
@@ -28,11 +27,8 @@ import (
 // Behind the window stands GitHub's own queue, which takes the same parameters.
 type WindowRule struct {
 	queue *GitHubRule
-	// records is what the window reads of each record it meets, read once for that record:
-	// the rule is asked at every step of every queue, and the record does not change under
-	// it (recordIndex). readings is the window's reading over each record's repository, kept
-	// from one step to the next (reading).
-	records  map[*window.Repository]*recordIndex
+	// readings is the window's reading over each record's repository, kept from one step to
+	// the next (reading), with what it reads of that record (recordIndex).
 	readings map[*window.Repository]*reading
 }
 
@@ -44,14 +40,12 @@ type recordIndex struct {
 	moments  map[int][]time.Time
 }
 
-// index is the reading of the record, read at the first step that asks for it and kept for
-// the steps that follow. It is nil for a queue with no record.
-func (w *WindowRule) index(record *window.Repository) *recordIndex {
+// indexOf is the reading of the record, read once with the reading kept over its repository
+// (readingOf): the rule is asked at every step of every queue, and the record does not change
+// under it. It is nil for a queue with no record.
+func indexOf(record *window.Repository) *recordIndex {
 	if record == nil {
 		return nil
-	}
-	if held := w.records[record]; held != nil {
-		return held
 	}
 	built := &recordIndex{
 		byNumber: make(map[int]*window.PullRequest, len(record.PullRequests)),
@@ -84,10 +78,6 @@ func (w *WindowRule) index(record *window.Repository) *recordIndex {
 		slices.SortFunc(moments, time.Time.Compare)
 		built.moments[pull.Number] = moments
 	}
-	if w.records == nil {
-		w.records = map[*window.Repository]*recordIndex{}
-	}
-	w.records[record] = built
 	return built
 }
 
@@ -101,7 +91,7 @@ func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	if len(q.Waiting) > 0 {
 		q.Waiting, held = w.allows(q, at)
 	} else if kept := w.readings[q.Record]; kept != nil {
-		// A hold stands only while its pull request waits at every step (reading.read).
+		// A hold stands only while its pull request waits at every step (WindowRule.read).
 		clear(kept.held)
 	}
 	step := w.queue.Step(q, at)
@@ -249,15 +239,42 @@ type dueMoment struct {
 // dueMoments is a heap of the moments the pull requests' next facts come, the earliest first.
 type dueMoments []dueMoment
 
-func (d dueMoments) Len() int           { return len(d) }
-func (d dueMoments) Less(i, j int) bool { return d[i].at.Before(d[j].at) }
-func (d dueMoments) Swap(i, j int)      { d[i], d[j] = d[j], d[i] }
-func (d *dueMoments) Push(x any)        { *d = append(*d, x.(dueMoment)) }
-func (d *dueMoments) Pop() any {
-	old := *d
-	last := old[len(old)-1]
-	*d = old[:len(old)-1]
-	return last
+// push puts moment on the heap.
+func (d *dueMoments) push(moment dueMoment) {
+	*d = append(*d, moment)
+	h := *d
+	for at := len(h) - 1; at > 0; {
+		parent := (at - 1) / 2
+		if !h[at].at.Before(h[parent].at) {
+			break
+		}
+		h[at], h[parent] = h[parent], h[at]
+		at = parent
+	}
+}
+
+// pop takes the earliest moment off the heap, which holds one at least.
+func (d *dueMoments) pop() dueMoment {
+	h := *d
+	first, last := h[0], len(h)-1
+	h[0] = h[last]
+	h = h[:last]
+	for at := 0; ; {
+		child := 2*at + 1
+		if child >= len(h) {
+			break
+		}
+		if right := child + 1; right < len(h) && h[right].at.Before(h[child].at) {
+			child = right
+		}
+		if !h[child].at.Before(h[at].at) {
+			break
+		}
+		h[at], h[child] = h[child], h[at]
+		at = child
+	}
+	*d = h
+	return first
 }
 
 // readingOf is the reading kept over record's repository.
@@ -269,7 +286,7 @@ func (w *WindowRule) readingOf(record *window.Repository) *reading {
 		w.readings = map[*window.Repository]*reading{}
 	}
 	r := &reading{
-		index: w.index(record), queued: map[int]bool{}, wasQueued: map[int]bool{}, held: map[int]keptHold{},
+		index: indexOf(record), queued: map[int]bool{}, wasQueued: map[int]bool{}, held: map[int]keptHold{},
 		waits: map[int]bool{}, waitHeads: map[string]bool{},
 	}
 	w.readings[record] = r
@@ -318,7 +335,7 @@ func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
 		r.entered = numbersOf(r.entered[:0], q.Entries)
 	}
 	for len(r.due) > 0 && !r.due[0].at.After(at) {
-		next := heap.Pop(&r.due).(dueMoment)
+		next := r.due.pop()
 		if r.states[next.place].stamp == next.stamp {
 			r.again = append(r.again, next.place)
 		}
@@ -361,15 +378,16 @@ func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
 	// request that moved; every other hold reads as it read, since what it read stands. Where
 	// a number has two places, the step took its readings afresh, or a rank was lent anew,
 	// every hold is read again.
-	if holdsMoved {
-		if reset || !r.unique || lentMoved {
-			clear(r.held)
-		} else {
-			for number, kept := range r.held {
-				if kept.movedBy(r.moved) {
-					delete(r.held, number)
-				}
-			}
+	if !holdsMoved {
+		return r
+	}
+	if reset || !r.unique || lentMoved {
+		clear(r.held)
+		return r
+	}
+	for number, kept := range r.held {
+		if kept.movedBy(r.moved) {
+			delete(r.held, number)
 		}
 	}
 	return r
@@ -460,7 +478,7 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 		case pull.WorkStill || (!pull.WorkStops.IsZero() && moments[next].After(pull.WorkStops)):
 			watched = true
 		default:
-			heap.Push(&r.due, dueMoment{at: at.Add(moments[next].Sub(reached)), place: place, stamp: state.stamp})
+			r.due.push(dueMoment{at: at.Add(moments[next].Sub(reached)), place: place, stamp: state.stamp})
 		}
 	}
 	if watched != r.watched.has(place) {
@@ -689,15 +707,7 @@ func (r *reading) keptOf(number int) *keptAnswers {
 
 // sameNumbers says whether entries are of the pull requests numbers names, in that order.
 func sameNumbers(numbers []int, entries []sim.QueueEntry) bool {
-	if len(numbers) != len(entries) {
-		return false
-	}
-	for i, entry := range entries {
-		if entry.PullRequest != numbers[i] {
-			return false
-		}
-	}
-	return true
+	return slices.EqualFunc(numbers, entries, func(number int, entry sim.QueueEntry) bool { return number == entry.PullRequest })
 }
 
 // numbersOf appends to numbers the number of the pull request of each entry, in order.
@@ -825,7 +835,7 @@ func came(moment, at time.Time) bool {
 // of pulls. The list stands until the next step.
 func (r *reading) nextFact() (time.Time, []int) {
 	for len(r.due) > 0 && r.states[r.due[0].place].stamp != r.due[0].stamp {
-		heap.Pop(&r.due)
+		r.due.pop()
 	}
 	next := time.Time{}
 	if len(r.due) > 0 {

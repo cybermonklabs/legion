@@ -56,7 +56,7 @@ func (r *run) enter() {
 			continue
 		}
 		iss.stage = at
-		flying := slices.ContainsFunc(recordedFlight(iss.in, r.end), func(f window.Span) bool { return f.Holds(r.now) })
+		flying := slices.ContainsFunc(r.flights[iss.key], func(f window.Span) bool { return f.Holds(r.now) })
 		if !flying {
 			r.passStage(iss)
 			continue

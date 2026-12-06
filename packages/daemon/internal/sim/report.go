@@ -157,27 +157,20 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		report.RecordedChoices = rule.recordedChoices()
 	}
 
-	// The window's own conflict model and loops are fitted once for every seed: the fit reads
-	// the window alone, so each seed would fit the same model (newConflicts, WindowLoops).
-	fitted := windowFit{}
-	if opts.Conflicts == nil {
-		fitted.conflicts = FitConflicts(WindowStretches(w))
-	}
-	if len(opts.Loops) == 0 {
-		fitted.loops = WindowLoops(w)
-	}
-	results, err := runEach(w, opts, seeds, scenario, &fitted)
+	// The window's own conflict model and loops are fitted, and its flights read, once for
+	// every seed: each reads the window alone, so each seed would read the same (fitWindow).
+	fitted := fitWindow(w, opts)
+	opts.Scenario, opts.fitted = scenario, &fitted
+	first, runs, err := runEach(w, opts, seeds)
 	if err != nil {
 		return Report{}, err
 	}
+	report.Result = first
 	drawn := map[string]Distribution{}
-	for at, result := range results {
-		if at == 0 {
-			report.Result = result
-		}
-		report.Scorecards = append(report.Scorecards, result.Scorecard)
-		report.ConflictPhases = append(report.ConflictPhases, result.Conflicts.ByPhase())
-		for _, distribution := range result.Distributions {
+	for _, each := range runs {
+		report.Scorecards = append(report.Scorecards, each.scorecard)
+		report.ConflictPhases = append(report.ConflictPhases, each.conflicts)
+		for _, distribution := range each.distributions {
 			summed := drawn[distribution.Name]
 			summed.Name, summed.From = distribution.Name, distribution.From
 			summed.Draws += distribution.Draws
@@ -191,26 +184,50 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	return report, nil
 }
 
-// runEach is the run of each seed, in seed order. The runs are made side by side, as many at
-// once as the machine runs threads: each holds its own state, and they share the window, the
-// rules and the models, which no run writes to, so the results are those of the same runs made
-// one after another. The first error in seed order is the one answered, as a run of the seeds
-// one after another would answer it.
-func runEach(w window.Window, opts Options, seeds []uint64, scenario Scenario, fitted *windowFit) ([]Result, error) {
-	results := make([]Result, len(seeds))
+// seedRun is what a run of every seed keeps of the run of each seed: its scorecard, the
+// conflicts it decided by the phase the issue stood in, and each distribution it drew a length
+// from. The run of the first seed is kept whole beside them (Report.Result).
+type seedRun struct {
+	scorecard     Scorecard
+	conflicts     ConflictCounts
+	distributions []Distribution
+}
+
+// runEach is the whole run of the first seed, and what the output keeps of the run of each
+// seed, in seed order. The runs are made side by side, as many at once as the machine runs
+// threads: each holds its own state, and they share the window, the rules and the models,
+// which no run writes to, so the results are those of the same runs made one after another.
+// Each run is read down to what the output keeps of it as it ends, so the issues and the
+// conflict decisions of no seed but the first outlive its run, however many seeds there are.
+// The first error in seed order is the one answered, as a run of the seeds one after another
+// would answer it.
+func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, error) {
+	var first Result
+	runs := make([]seedRun, len(seeds))
 	errs := make([]error, len(seeds))
 	next := make(chan int)
 	var running sync.WaitGroup
 	for range min(runtime.GOMAXPROCS(0), len(seeds)) {
-		running.Add(1)
-		go func() {
-			defer running.Done()
+		running.Go(func() {
 			for at := range next {
 				each := opts
-				each.Seed, each.Seeds, each.Scenario, each.fitted = seeds[at], nil, scenario, fitted
-				results[at], errs[at] = Run(w, each)
+				each.Seed = seeds[at]
+				r, err := prepare(w, each)
+				if err != nil {
+					errs[at] = err
+					continue
+				}
+				r.loop()
+				if at > 0 {
+					runs[at] = r.seedRun()
+					continue
+				}
+				first = r.result(each)
+				runs[at] = seedRun{
+					scorecard: first.Scorecard, conflicts: first.Conflicts.ByPhase(), distributions: first.Distributions,
+				}
 			}
-		}()
+		})
 	}
 	for at := range seeds {
 		next <- at
@@ -219,10 +236,20 @@ func runEach(w window.Window, opts Options, seeds []uint64, scenario Scenario, f
 	running.Wait()
 	for at := range seeds {
 		if errs[at] != nil {
-			return nil, errs[at]
+			return Result{}, nil, errs[at]
 		}
 	}
-	return results, nil
+	return first, runs, nil
+}
+
+// seedRun is what a run of every seed keeps of this run, each part read as result reads it and
+// in the same order: no list of its issues and no conflict decision outlives it.
+func (r *run) seedRun() seedRun {
+	return seedRun{
+		conflicts:     ConflictReport{Decisions: r.conflicts.decisions}.ByPhase(),
+		distributions: r.distributions(),
+		scorecard:     Measure(r.timeline()),
+	}
 }
 
 // ruleUsed is the rule of kind that name picks, with the parameters the name carried.

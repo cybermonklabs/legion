@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
 // This file writes the forecast of R5 as a document a person reads: plain Markdown, one
@@ -168,9 +169,9 @@ func (l *lines) settings(used sim.QueueSettingsUsed) {
 		queue += " on the branch " + used.Branch
 	}
 	switch used.Source {
-	case "history":
+	case string(raw.SettingsHistory):
 		l.line("%s ran with the settings of a version of its ruleset's history, in force from %s on.", queue, sim.Moment(used.From))
-	case "taken":
+	case string(raw.SettingsTaken):
 		l.line("%s ran with the settings of the branch's rules that the collection read at %s.", queue, sim.Moment(used.ReadAt))
 		l.line("GitHub refused the ruleset's history, so the window takes these settings for the whole window.")
 	default:

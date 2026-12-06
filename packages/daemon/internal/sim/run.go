@@ -47,10 +47,10 @@ type Options struct {
 	// of the record: the models R5's forecast fits on the other windows. A run that is given
 	// none keeps the record's own (R2).
 	Lengths Lengths
-	// fitted is the window's own conflict model and loops where a run of every seed fitted
-	// them once for all of them (RunSeeds), nil for a run that fits its own. They are what a
-	// run given no model of another window's runs under, so the source of each decision and
-	// the loops' own source stay the window's (ModelOfWindow, run.ownLoops).
+	// fitted is what a run of every seed read of the window alone once for all of them
+	// (RunSeeds), nil for a run that reads its own (fitWindow). Its conflict model and loops
+	// are what a run given no model of another window's runs under, so the source of each
+	// decision and the loops' own source stay the window's (ModelOfWindow, run.ownLoops).
 	fitted *windowFit
 }
 
@@ -63,12 +63,38 @@ func (o Options) registry() *Registry {
 	return o.Rules
 }
 
-// windowFit is the window's own conflict model and loops, fitted once for every seed of a run:
-// the model holds its zero value where the caller gave one of its own, and the loops are empty
-// where the caller gave loops of its own.
+// windowFit is what a run reads of its window alone, read once for every seed of a run: the
+// window's own conflict model and loops, the model holding its zero value where the caller gave
+// one of its own and the loops empty where the caller gave loops of its own; each stretch the
+// record shows each issue in flight over, by its key (recordedFlight); and how many issues the
+// record shows in flight from each moment one of those stretches begins or ends (countFlights).
 type windowFit struct {
 	conflicts ConflictModel
 	loops     []ConflictLoop
+	flights   map[string][]window.Span
+	inFlight  []flightAt
+}
+
+// fitWindow is what a run reads of the window alone (windowFit): the window's own conflict
+// model and its conflict loops, which a run that is given neither of another window's runs
+// under, each read only where the caller gave none, and each stretch the record shows each
+// issue in flight over. A run of every seed reads them once for all of its seeds (RunSeeds).
+func fitWindow(w window.Window, opts Options) windowFit {
+	fitted := windowFit{flights: make(map[string][]window.Span, len(w.Issues))}
+	if opts.Conflicts == nil {
+		fitted.conflicts = FitConflicts(WindowStretches(w))
+	}
+	if len(opts.Loops) == 0 {
+		fitted.loops = WindowLoops(w)
+	}
+	end := w.End()
+	for key, in := range w.Issues {
+		if flights := recordedFlight(in, end); len(flights) > 0 {
+			fitted.flights[key] = flights
+		}
+	}
+	fitted.inFlight = countFlights(fitted.flights)
+	return fitted
 }
 
 // Run runs the window w under the rules opts names and answers what became of each of its
@@ -79,28 +105,38 @@ type windowFit struct {
 // nothing it does reads the wall clock, so one window, one set of rules and one seed give one
 // result.
 func Run(w window.Window, opts Options) (Result, error) {
+	r, err := prepare(w, opts)
+	if err != nil {
+		return Result{}, err
+	}
+	r.loop()
+	return r.result(opts), nil
+}
+
+// prepare is the run of the window w under the rules opts names, read and ready to run, or the
+// refusal of a name no rule of its kind has, or of whatever a rule's own reading of its
+// parameters refuses.
+func prepare(w window.Window, opts Options) (*run, error) {
 	registry := opts.registry()
 	scenario, err := ScenarioNamed(string(opts.Scenario))
 	if err != nil {
-		return Result{}, fmt.Errorf("sim: %w", err)
+		return nil, fmt.Errorf("sim: %w", err)
 	}
 	opts.Scenario = scenario
 	admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission)
 	if err != nil {
-		return Result{}, fmt.Errorf("sim: %w", err)
+		return nil, fmt.Errorf("sim: %w", err)
 	}
 	merge, err := Pick[MergeRule](registry, Merge, opts.Merge)
 	if err != nil {
-		return Result{}, fmt.Errorf("sim: %w", err)
+		return nil, fmt.Errorf("sim: %w", err)
 	}
 	priority, err := Pick[PriorityRule](registry, Priority, opts.Priority)
 	if err != nil {
-		return Result{}, fmt.Errorf("sim: %w", err)
+		return nil, fmt.Errorf("sim: %w", err)
 	}
 	// ForRun drops the window's validation section, which no run reads.
-	r := newRun(w.ForRun(), admission, merge, priority, opts)
-	r.loop()
-	return r.result(opts), nil
+	return newRun(w.ForRun(), admission, merge, priority, opts), nil
 }
 
 // event is one timed fact of a run: when it falls, the kind of pass it makes, and what it is of.
@@ -281,10 +317,10 @@ type queueRun struct {
 	rankDirty  []*issueRun
 	rankMarked issueSet
 	moved      []int
-	// keys is the line fields of each issue of ranked as the last reading of the order read
+	// fields is the line fields of each issue of ranked as the last reading of the order read
 	// them, for a rule that compares two issues at a time (run.lineFields).
-	keys []IssueState
-	line []IssueState
+	fields []IssueState
+	line   []IssueState
 	// These buffers hold the readings borrowed by a step of the merge rule (run.ask), and
 	// reading the pull requests of the repository as the rule last read them (pullsread.go).
 	readEntries []QueueEntry
@@ -364,11 +400,13 @@ type run struct {
 	donors   int
 	drawn    int
 	// slowdown is the factor f of R3, flying how many issues the run has in flight at its
-	// moment, and flights how many the record shows in flight from each of its own moments:
-	// what a segment's length is scaled by at its start (slowed).
+	// moment, flights each stretch the record shows each issue in flight over, by its key, and
+	// inFlight how many the record shows in flight from each of its own moments: what a
+	// segment's length is scaled by at its start (slowed).
 	slowdown float64
 	flying   int
-	flights  []flightAt
+	flights  map[string][]window.Span
+	inFlight []flightAt
 	// rule is the run's admission rule as the simulator's own value, and shaped says it is
 	// one: the loop reads the fields of that value that shape work rather than slots, and a
 	// rule of a caller's own, which holds none of them, shapes nothing.
@@ -475,19 +513,19 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		blocking: map[string][]blockLink{},
 		scenario: opts.Scenario,
 		slowdown: slowdownOf(opts),
-		bases:    baseIndexes{w: w},
+		bases:    baseIndexes{repos: w.Repositories},
 		// No pass has read the holders yet.
 		holdersMoved: true,
 	}
-	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
-	// A run of every seed fits the window's own model and reads its loops once for all of
-	// them; a run of one seed reads its own.
+	// A run of every seed reads what it reads of the window alone once for all of them; a run
+	// of one seed reads its own.
 	fitted := opts.fitted
 	if fitted == nil {
 		own := fitWindow(w, opts)
 		fitted = &own
 	}
+	r.flights, r.inFlight = fitted.flights, fitted.inFlight
 	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
 	r.rule, r.shaped = admission.(slotRule)
 	r.recorded = recordedRules(w, opts.registry())
@@ -1562,8 +1600,8 @@ func (r *run) ranks(queue *queueRun) {
 		read = queue.ranked
 	}
 	comparer, compares := r.priority.(lineComparer)
-	if compares && queue.keys == nil {
-		queue.keys = make([]IssueState, len(queue.ranked))
+	if compares && queue.fields == nil {
+		queue.fields = make([]IssueState, len(queue.ranked))
 	}
 	queue.moved = queue.moved[:0]
 	for _, iss := range read {
@@ -1572,8 +1610,8 @@ func (r *run) ranks(queue *queueRun) {
 			// A rule that compares two issues at a time reads only the fields of the line,
 			// and of those only the ones compareLine reads can move the order.
 			fields := r.lineFields(iss)
-			if first || !sameOrderFields(&fields, &queue.keys[at]) {
-				queue.keys[at] = fields
+			if first || !sameOrderFields(&fields, &queue.fields[at]) {
+				queue.fields[at] = fields
 				queue.moved = append(queue.moved, at)
 			}
 			continue
@@ -1598,7 +1636,7 @@ func (r *run) ranks(queue *queueRun) {
 				queue.order[at] = at
 			}
 			slices.SortFunc(queue.order, func(a, b int) int {
-				return cmp.Or(comparer.compareStates(&queue.keys[a], &queue.keys[b]), cmp.Compare(a, b))
+				return cmp.Or(comparer.compareStates(&queue.fields[a], &queue.fields[b]), cmp.Compare(a, b))
 			})
 			queue.rankOf = make([]int, len(queue.ranked))
 			queue.unranked = len(queue.ranked)
@@ -1636,9 +1674,9 @@ func (r *run) reorder(queue *queueRun, comparer lineComparer) {
 		return found
 	})
 	for _, at := range queue.moved {
-		fields := &queue.keys[at]
+		fields := &queue.fields[at]
 		place, _ := slices.BinarySearchFunc(queue.order, at, func(other, _ int) int {
-			return cmp.Or(comparer.compareStates(&queue.keys[other], fields), cmp.Compare(other, at))
+			return cmp.Or(comparer.compareStates(&queue.fields[other], fields), cmp.Compare(other, at))
 		})
 		queue.order = slices.Insert(queue.order, place, at)
 	}

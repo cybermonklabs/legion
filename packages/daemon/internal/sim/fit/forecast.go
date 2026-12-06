@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -292,14 +293,7 @@ func largestOf(rows []Row, opts Options) []Miss {
 	// The held-out window's own models are fitted at the first miss whose cause asks for
 	// them, since that fit runs the window's whole record through (Fit) and most forecasts
 	// name no such miss.
-	var own Models
-	fitted := false
-	ownModels := func() Models {
-		if !fitted {
-			own, fitted = Fit([]Window{opts.Window}, opts.Commit), true
-		}
-		return own
-	}
+	ownModels := sync.OnceValue(func() Models { return Fit([]Window{opts.Window}, opts.Commit) })
 	out := make([]Miss, 0, 5)
 	for _, row := range ranked[:min(5, len(ranked))] {
 		out = append(out, Miss{

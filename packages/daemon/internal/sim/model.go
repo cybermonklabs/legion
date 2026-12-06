@@ -401,32 +401,6 @@ func workClock(iss *issueRun) (from, was, until time.Time) {
 	return stage.pieces[iss.piece-1].recEnd, iss.ended, until
 }
 
-// workRuns is how the issue's simulated work moves on from where workAt puts it: whether it
-// stands still, and the moment of the record it runs on to with the run's clock and no further,
-// the zero time for work that runs on without a bound (QueuePull.WorkStill and WorkStops). Work
-// a wait stopped and a stage that has run nothing stand still until they start again; a piece
-// under way runs on to its own end, and the time between two pieces to the start of the next.
-// An issue the run runs no work of has no moment of its own, so its facts come with the clock.
-func workRuns(iss *issueRun) (still bool, stops time.Time) {
-	if iss == nil || len(iss.stages) == 0 {
-		return false, time.Time{}
-	}
-	stage := iss.current()
-	switch {
-	case stage == nil:
-		return iss.ended.IsZero(), time.Time{}
-	case iss.running:
-		return iss.since.IsZero(), stage.pieces[iss.piece].recEnd
-	case iss.ran > 0, iss.piece == 0:
-		return true, time.Time{}
-	}
-	until := time.Time{}
-	if iss.piece < len(stage.pieces) {
-		until = stage.pieces[iss.piece].recStart
-	}
-	return iss.ended.IsZero(), until
-}
-
 // ranOn is the moment of the record work that stood at from at the run's moment was has run to
 // by the run's moment at: the time between the two moments of the run, taken from from and no
 // later than until, a zero until being no bound. Work of a run that stands at no later moment,

@@ -92,12 +92,15 @@ func (r *run) shapeWork() {
 }
 
 // moveRetro orders each retro of the stage after the work that follows it where after says so,
-// and before the first merging that follows it where it does not. Each retro moves once, and
-// the retros keep their own order among themselves. It then lays the pieces from the first place
-// that changed back to back, from the moment the record gave that place: each piece keeps its
-// own length, and its recorded span, and the facts of the issue's work that fall inside that
-// span, move with it, so that a fact of the work is placed where the work now runs
-// (run.placeMarks).
+// and where it does not, back past the work before it to just after the merging that stands
+// before it, or to the stage's start where none does. Each retro moves once. Where after says
+// so, the retros keep their own order among themselves; where it does not, each retro moved
+// goes in at the same place as the ones moved before it, ahead of them, so the retros moved
+// past the same work stand in the reverse of their order: [merging, X, R1, R2] becomes
+// [merging, R2, R1, X]. It then lays the pieces from the first place that changed back to back,
+// from the moment the record gave that place: each piece keeps its own length, and its recorded
+// span, and the facts of the issue's work that fall inside that span, move with it, so that a
+// fact of the work is placed where the work now runs (run.placeMarks).
 func moveRetro(stage *stage, after bool) {
 	was := slices.Clone(stage.pieces)
 	first := -1

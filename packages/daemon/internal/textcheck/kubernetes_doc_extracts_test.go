@@ -85,9 +85,9 @@ func TestTheKubernetesDocExtractsAreTheGuidesOwnLines(t *testing.T) {
 // extractRegions reads a committed copy into its regions by the one parse the product halves
 // read it by (testdoc.ExtractRegions), which fails the test by name for a copy whose shape
 // cannot be read. One parse for both halves lets no misreading pass: each region it answers is
-// held here to the shipped document's own lines, found by this file's own search of it
-// (kubernetesGuideRun), so a region the parse read wrong is one the document does not carry
-// between its markers. doc is the word the failure names the document by ("guide", "page").
+// held to the shipped document's own lines, found by its caller's search of it, so a region the
+// parse read wrong is one the document does not carry between its markers. doc is the word the
+// failure names the document by ("guide", "page").
 //
 // A copy that holds no region is the one failure the parse leaves to its caller, and it stops
 // the test here by name: the file is still there, the parse matched nothing, and the product

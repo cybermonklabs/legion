@@ -130,6 +130,34 @@ func ahead(t *testing.T, until string, conflict bool) *window.Issue {
 	return iss
 }
 
+// twoMergers is the window of two mergers under a cap of two whose pull requests both enter the
+// merge queue at 11:10: #10 on the head h1, which leaves it merged at 13:00, and #20 on the head
+// second, which leaves it merged at 12:00. The window holds no verdict between the two heads.
+func twoMergers(t *testing.T, second window.PRHead) window.Window {
+	t.Helper()
+	return withPulls(
+		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+		pull(secondPull, "ACME-2", []window.PRHead{second},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+	)
+}
+
+// movedRead is the window of one merger under a cap of one whose recorded read of its merge
+// state, at 11:10 on the head h1 against c1, moves to 12:10, where the base stands at c2: ACME-0
+// holds the slot until 11:00, its stretch ending in a conflict where conflict says so. The
+// merger's pull request holds the heads given.
+func movedRead(t *testing.T, conflict bool, heads ...window.PRHead) window.Window {
+	t.Helper()
+	return withPulls(
+		conflictWindow(t, 1,
+			ahead(t, "11:00", conflict),
+			reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+		pull(firstPull, "ACME-1", heads),
+	)
+}
+
 // showDecision is one conflict decision of a run on one line: the moment the run answered it,
 // the pull request it is of with the base commit it was read against or the pull request its
 // merge would add a conflict to, the answer, how it was decided and, where git's verdicts could
@@ -372,6 +400,40 @@ func TestAPairIsDecidedOnTheHeadTheWorkOfEachReached(t *testing.T) {
 	}
 }
 
+// A pull request whose issue the run runs no work of has no moment of the record of its own
+// work, so its head is the one the record shows at the run's own moment (run.workHead), and a
+// question it asks between two heads stands at that moment, which is the moment that head is
+// read at (R2).
+func TestAPairAPullRequestWithNoWorkAsksStandsAtTheRunsMoment(t *testing.T) {
+	t.Parallel()
+	// The record shows no work of ACME-2, so its pull request #20 enters the queue at its
+	// recorded 11:20 and asks there whether its merge would add a conflict to #10, which
+	// stands in the queue from 11:10.
+	idle := fixtureIssue(t, "ACME-2", "10:00")
+	idle.Repo = conflictRepo
+	w := withPulls(
+		conflictWindow(t, 2, merger(t, "ACME-1"), idle),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
+			window.QueueStay{Entered: at(t, "11:20"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+	)
+	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
+	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
+		{PR1: secondPull, Head1: 1, PR2: firstPull, Head2: 0, Conflict: true, PathCount: 1},
+	}
+	got := runFixture(t, w, Options{
+		Admission: "test-cap+cap=2", Merge: "test-conflict-queue", Priority: "test-arrival", Seed: 1,
+	})
+	requireDecisions(t, got, []string{"11:20:00 #20+#10 conflict git-between-two-heads"})
+	if len(got.Conflicts.Decisions) == 1 {
+		if recorded := got.Conflicts.Decisions[0].Recorded; !recorded.Equal(at(t, "11:20")) {
+			t.Errorf("the pair stands at the recorded %s; want 11:20:00, the run's own moment, at which #20's head is read",
+				clock(recorded))
+		}
+	}
+}
+
 // Two heads that change no path in common are clean with no merge, and that answer is a kind
 // of its own, counted apart from the merges git made between two heads (R2): the collection
 // merges a pair that shares a path alone, so a pair that shares none needs no merge at all.
@@ -381,13 +443,7 @@ func TestTwoHeadsThatChangeNoPathInCommonAreCleanWithNoMerge(t *testing.T) {
 	// window holds no verdict between the two.
 	elsewhere := readHead(t, "h2")
 	elsewhere.PathSet = 1
-	w := withPulls(
-		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
-		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
-		pull(secondPull, "ACME-2", []window.PRHead{elsewhere},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
-	)
+	w := twoMergers(t, elsewhere)
 	got := runFixture(t, w, Options{
 		Admission: "test-cap+cap=2", Merge: "test-conflict-queue", Priority: "test-arrival", Seed: 1,
 	})
@@ -429,12 +485,7 @@ func TestTheModelDecidesAReadGitCannotAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := withPulls(
-				conflictWindow(t, 1,
-					ahead(t, "11:00", row.conflict),
-					reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
-				pull(firstPull, "ACME-1", row.heads),
-			)
+			w := movedRead(t, row.conflict, row.heads...)
 			got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
 			requireDecisions(t, got, row.want)
 			if counts := got.Conflicts.Counts[FromModel]; counts != 1 {
@@ -485,12 +536,7 @@ func TestGitAnswersAReadByTheVerdictAtItsLastTouchingBase(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := withPulls(
-				conflictWindow(t, 1,
-					ahead(t, "11:00", true),
-					reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
-				pull(firstPull, "ACME-1", row.heads),
-			)
+			w := movedRead(t, true, row.heads...)
 			got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
 			requireDecisions(t, got, row.want)
 			if counts := got.Conflicts.Counts[row.source]; counts != 1 {
@@ -546,13 +592,7 @@ func TestTheModelDecidesAReadOfAMergeThatLandedOrOfNoPullRequest(t *testing.T) {
 // pair verdict answers, and the entry the answer holds waits for the other to leave the queue.
 func TestTwoPullRequestsOfOneQueueConflictByTheirHeadsVerdict(t *testing.T) {
 	t.Parallel()
-	w := withPulls(
-		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
-		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
-		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
-	)
+	w := twoMergers(t, readHead(t, "h2"))
 	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
 	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
 		{PR1: secondPull, Head1: 1, PR2: firstPull, Head2: 0, Conflict: true, PathCount: 1},
@@ -687,35 +727,19 @@ func TestTheOutputNamesEachReadGitCouldNotAnswer(t *testing.T) {
 	// lacks under that pull request and that head.
 	readWindow := func(t *testing.T) window.Window {
 		t.Helper()
-		return withPulls(
-			conflictWindow(t, 1,
-				ahead(t, "11:00", true),
-				reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
-			pull(firstPull, "ACME-1", []window.PRHead{{SHA: "h1", At: at(t, "09:30"), PathSet: -1}}),
-		)
+		return movedRead(t, true, window.PRHead{SHA: "h1", At: at(t, "09:30"), PathSet: -1})
 	}
 	// A head git read and merged with no base commit of its chain: the collection that read it
 	// made no merge, and named each one it left for a resume.
 	deferredWindow := func(t *testing.T) window.Window {
 		t.Helper()
-		return withPulls(
-			conflictWindow(t, 1,
-				ahead(t, "11:00", true),
-				reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
-			pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")}),
-		)
+		return movedRead(t, true, readHead(t, "h1"))
 	}
 	// Two pull requests of one queue whose heads the window holds no merge of: the rule asks
 	// whether the merge of the one would add a conflict to the other, and the model answers.
 	pairWindow := func(t *testing.T) window.Window {
 		t.Helper()
-		return withPulls(
-			conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
-			pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-				window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
-			pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
-				window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
-		)
+		return twoMergers(t, readHead(t, "h2"))
 	}
 	for _, row := range []struct {
 		name    string
@@ -807,13 +831,7 @@ func TestTheOutputNamesEachReadGitCouldNotAnswer(t *testing.T) {
 // a reader weighs the model's share of the conflicts by the merges the window really lacks.
 func TestAForecastNamesNoQuestionTheWindowHoldsTheMergeOf(t *testing.T) {
 	t.Parallel()
-	w := withPulls(
-		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
-		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
-		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
-	)
+	w := twoMergers(t, readHead(t, "h2"))
 	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
 	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
 		{PR1: secondPull, Head1: 1, PR2: firstPull, Head2: 0, Conflict: true, PathCount: 1},

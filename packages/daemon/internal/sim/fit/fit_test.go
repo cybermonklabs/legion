@@ -301,7 +301,9 @@ func TestTheChancesOfASendBackHoldNoConflictCause(t *testing.T) {
 	// ACME-3 of the fixture is sent back from merging by a conflict, and ACME-1 from reviewing
 	// by a review that asked for changes.
 	models := Fit([]Window{fixture(t, "one", "2001-03-05", 0)}, "abc1234")
+	seen := map[phase.Phase]bool{}
 	for _, chance := range models.SendBacks {
+		seen[chance.Phase] = true
 		for _, cause := range chance.Causes {
 			if raw.IsConflict(cause.Cause) {
 				t.Errorf("the chances of a send-back in %s hold the cause %q, which the conflict model draws",
@@ -316,6 +318,11 @@ func TestTheChancesOfASendBackHoldNoConflictCause(t *testing.T) {
 		if chance.Phase == phase.Reviewing && !slices.Contains(chance.Causes, CauseCount{Cause: "review_changes", Count: 1}) {
 			t.Errorf("the chances of a send-back in reviewing hold %+v; want one review that asked for changes",
 				chance.Causes)
+		}
+	}
+	for _, in := range []phase.Phase{phase.Merging, phase.Reviewing} {
+		if !seen[in] {
+			t.Errorf("the chances of a send-back hold none in %s, whose send-back the record shows", in)
 		}
 	}
 	if models.Conflicts.Conflicts != 1 {

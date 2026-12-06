@@ -72,22 +72,20 @@ const (
 	reasonNoVerdict  = "no-verdict"
 )
 
-// The words GitHub answers a read of a pull request's merge state with, as the daemon's log
-// line holds them (the record's Mergeability and MergeState).
-const (
-	mergeableMergeable   = "MERGEABLE"
-	mergeableConflicting = "CONFLICTING"
-	mergeStateDirty      = "dirty"
-)
+// mergeStateDirty is the merge state GitHub answers for a head it could not merge, as the
+// daemon's log line holds it (the record's MergeState). The words of the record's Mergeable are
+// the window's own (window.MergeableMergeable, window.MergeableConflicting).
+const mergeStateDirty = "dirty"
 
 // ConflictDecision is one conflict question a run answered: when, what of, the answer, and how
 // it was reached.
 type ConflictDecision struct {
 	// At is the moment the conflict falls at in the run, and Recorded the moment of the
 	// record the work it stands for stood at: the read's own moment for a read of a merge
-	// state, and the moment the asking pull request's work had reached for a question between
-	// two heads, which is the moment each head is read at (R2). A conflict the rule did not
-	// move keeps the recorded moment.
+	// state, and the moment the asking pull request's head is read at for a question between
+	// two heads, which is the moment its work had reached, or the run's own moment where the
+	// run runs none of its work (R2). A conflict the rule did not move keeps the recorded
+	// moment.
 	At       time.Time `json:"at"`
 	Recorded time.Time `json:"recorded,omitzero"`
 	// Issue is the issue whose work the pull request is, Repo its repository.
@@ -578,7 +576,7 @@ func choleskySolve(l []float64, k int, g, z []float64) {
 // reach around it, which another release may have run.
 func WindowStretches(w window.Window) []ConflictStretch {
 	var out []ConflictStretch
-	bases := &baseIndexes{w: w}
+	bases := &baseIndexes{repos: w.Repositories}
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		iss := w.Issues[key]
 		if iss.Project != w.Project {
@@ -731,21 +729,6 @@ type pairKey struct {
 	low, high int
 	lowHead   string
 	highHead  string
-}
-
-// fitWindow is the window's own conflict model and its conflict loops, which a run that is
-// given neither of another window's runs under: the model fitted on the window's own recorded
-// conflicts, and the loops of its own span. Each is read only where the caller gave none, and
-// a run of every seed reads them once for all of its seeds (RunSeeds).
-func fitWindow(w window.Window, opts Options) windowFit {
-	fitted := windowFit{}
-	if opts.Conflicts == nil {
-		fitted.conflicts = FitConflicts(WindowStretches(w))
-	}
-	if len(opts.Loops) == 0 {
-		fitted.loops = WindowLoops(w)
-	}
-	return fitted
 }
 
 // newConflicts is the oracle of a run: it decides by the model given, which a forecast fits on
@@ -963,9 +946,9 @@ func (r *run) conflictWork(iss *issueRun, conflict bool) bool {
 // of neither is no outcome to keep.
 func recordedOutcome(read window.MergeStateRead) (conflict, known bool) {
 	switch {
-	case strings.EqualFold(read.Mergeable, mergeableConflicting), strings.EqualFold(read.MergeState, mergeStateDirty):
+	case strings.EqualFold(read.Mergeable, window.MergeableConflicting), strings.EqualFold(read.MergeState, mergeStateDirty):
 		return true, true
-	case strings.EqualFold(read.Mergeable, mergeableMergeable):
+	case strings.EqualFold(read.Mergeable, window.MergeableMergeable):
 		return false, true
 	}
 	return false, false
@@ -1078,7 +1061,9 @@ func (s *chainScan) upTo(w window.Window, bases *baseIndex, read *window.PRHead,
 //
 // Each head is the one that pull request's own work has reached (run.workHead), so a rule that
 // moves an issue's work moves the head of its pull request with it, and the decision stands at
-// the moment of the record the asking pull request's work has reached (R2).
+// the moment of the record the asking pull request's head is read at (R2): the moment its work
+// has reached, and the run's own moment for a pull request of another project or of an issue
+// the run runs no work of, which has no such moment (run.workMoment).
 //
 // One pair of heads is asked once: a merge rule that asks it again, at this moment or a later
 // one, gets the answer the run already gave.
@@ -1087,7 +1072,8 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	if one == nil || other == nil || pull == to {
 		return false
 	}
-	head, otherHead := r.workHead(*one, at), r.workHead(*other, at)
+	moment := cmp.Or(r.workMoment(*one, at), at)
+	head, otherHead := one.HeadAt(moment), r.workHead(*other, at)
 	key := pairKey{repo: name, low: pull, high: to, lowHead: head, highHead: otherHead}
 	if key.low > key.high {
 		key = pairKey{repo: name, low: to, high: pull, lowHead: otherHead, highHead: head}
@@ -1096,7 +1082,7 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 		return answer
 	}
 	decision := ConflictDecision{
-		At: at, Recorded: r.workMoment(*one, at), Issue: one.Issue, Repo: name,
+		At: at, Recorded: moment, Issue: one.Issue, Repo: name,
 		PullRequest: pull, With: to, Head: head, WithHead: otherHead, Source: FromGitHeads,
 	}
 	// Whether the window holds git's merge of the two heads is a fact of the window, which the
@@ -1108,7 +1094,7 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	if head != "" && otherHead != "" {
 		verdict, held = r.conflicts.verdict(r.w.Repositories[name], key)
 	}
-	noSharedPath := sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead))
+	noSharedPath := !held && sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead))
 	switch {
 	case git && held:
 		decision.Conflict = verdict

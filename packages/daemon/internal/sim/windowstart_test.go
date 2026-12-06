@@ -60,24 +60,10 @@ var startedRun = Options{Admission: "main", Merge: "recorded", Priority: "priori
 // it, the timeline Run measures its scorecard from.
 func runTimeline(t *testing.T, w window.Window, opts Options) Timeline {
 	t.Helper()
-	scenario, err := ScenarioNamed(string(opts.Scenario))
+	r, err := prepare(w, opts)
 	if err != nil {
-		t.Fatalf("ScenarioNamed: %v", err)
+		t.Fatalf("prepare: %v", err)
 	}
-	opts.Scenario = scenario
-	admission, err := Pick[AdmissionRule](Rules, Admission, opts.Admission)
-	if err != nil {
-		t.Fatalf("Pick: %v", err)
-	}
-	merge, err := Pick[MergeRule](Rules, Merge, opts.Merge)
-	if err != nil {
-		t.Fatalf("Pick: %v", err)
-	}
-	priority, err := Pick[PriorityRule](Rules, Priority, opts.Priority)
-	if err != nil {
-		t.Fatalf("Pick: %v", err)
-	}
-	r := newRun(w.ForRun(), admission, merge, priority, opts)
 	r.loop()
 	return r.timeline()
 }

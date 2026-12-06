@@ -44,42 +44,42 @@ type flightAt struct {
 	count int
 }
 
-// recordedFlights is how many issues w shows in flight (recordedFlight) from each moment one of
-// them began a stretch in flight or ended one, in time order: what the slowdown factor reads the
-// record's number in flight at a segment's recorded start from, counted by the one definition
-// the run counts its own by (flight).
-func recordedFlights(w window.Window, end time.Time) []flightAt {
+// countFlights is how many issues the record shows in flight from each moment one of them began
+// a stretch in flight or ended one, in time order, from each issue's stretches in flight
+// (recordedFlight): what the slowdown factor reads the record's number in flight at a segment's
+// recorded start from, counted by the one definition the run counts its own by (flight).
+func countFlights(flights map[string][]window.Span) []flightAt {
 	type step struct {
 		at    time.Time
 		delta int
 	}
 	var steps []step
-	for _, in := range w.Issues {
-		for _, flight := range recordedFlight(in, end) {
+	for _, spans := range flights {
+		for _, flight := range spans {
 			steps = append(steps, step{at: flight.From, delta: 1}, step{at: flight.To, delta: -1})
 		}
 	}
 	slices.SortFunc(steps, func(a, b step) int { return a.at.Compare(b.at) })
-	var flights []flightAt
+	var counts []flightAt
 	count := 0
 	for _, each := range steps {
 		count += each.delta
-		if last := len(flights) - 1; last >= 0 && flights[last].at.Equal(each.at) {
-			flights[last].count = count
+		if last := len(counts) - 1; last >= 0 && counts[last].at.Equal(each.at) {
+			counts[last].count = count
 			continue
 		}
-		flights = append(flights, flightAt{at: each.at, count: count})
+		counts = append(counts, flightAt{at: each.at, count: count})
 	}
-	return flights
+	return counts
 }
 
 // recordedInFlight is how many issues the record shows in flight at at.
 func (r *run) recordedInFlight(at time.Time) int {
-	place := sort.Search(len(r.flights), func(i int) bool { return r.flights[i].at.After(at) })
+	place := sort.Search(len(r.inFlight), func(i int) bool { return r.inFlight[i].at.After(at) })
 	if place == 0 {
 		return 0
 	}
-	return r.flights[place-1].count
+	return r.inFlight[place-1].count
 }
 
 // drawWork gives each issue the record never started the work the run's scenario says (R2,

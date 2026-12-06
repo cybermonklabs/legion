@@ -69,10 +69,10 @@ func TestEmptyingTheVerdictsOfAHeadNoReadNamesChangesNoConflictDecision(t *testi
 // boundedWindow is the window of this test: a day of one slot, with an issue ahead of the one
 // that works a pull request, so that a rule which hands the slot over at another moment moves
 // that work and the reads of its merge state with it. The pull request's repository takes six
-// first-parent commits on its base branch and the pull request takes three heads over the day,
-// with the daemon's recorded reads of its merge state at five moments of its work. Every commit
-// of the chain but the third changes the path the heads change, so a head meets four of them,
-// and each head's verdicts run the whole chain.
+// first-parent commits on its base branch and the pull request takes four heads over the day,
+// one of which no read names, with the daemon's recorded reads of its merge state at nine
+// moments of its work. Every commit of the chain but the third changes the path the heads
+// change, so a head meets four of them, and each head's verdicts run the whole chain.
 func boundedWindow(t *testing.T) window.Window {
 	t.Helper()
 	w := window.Window{

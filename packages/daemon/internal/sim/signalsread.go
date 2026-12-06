@@ -261,7 +261,7 @@ func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (tim
 
 // foldAsks applies to the approvals fold each event of an ask the record dates at or before at,
 // in time order, and sets the project's default assignee in force there: the asks the signal
-// counts are the open ones that wait on that person (signals.ApprovalState.Waiting). A run's
+// counts are the open ones that wait on that person (signals.WaitsOnDefault). A run's
 // moments never go back, so each event is applied once, and the count moves by the one ask
 // each event changes; a new default assignee counts every ask again.
 func (s *signalsRun) foldAsks(at time.Time) {

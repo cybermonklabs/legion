@@ -70,17 +70,24 @@ func orderLine(line []IssueState, banded bool) []IssueState {
 	// Sort positions rather than the pointer-rich states. The sort moves machine words;
 	// applying its permutation moves each state once. A tie of every key falls to the place
 	// in the line given, so the sort's order is the one a stable sort gives, and each issue's
-	// band is read once.
+	// band is read once, where the line is banded.
 	positions := make([]int, len(line))
-	bandOf := make([]int, len(line))
 	for i := range positions {
 		positions[i] = i
-		if banded {
+	}
+	var bandOf []int
+	if banded {
+		bandOf = make([]int, len(line))
+		for i := range line {
 			bandOf[i] = band(line[i].Priority)
 		}
 	}
 	slices.SortFunc(positions, func(i, j int) int {
-		return cmp.Or(compareLine(&line[i], &line[j], bandOf[i], bandOf[j]), cmp.Compare(i, j))
+		aBand, bBand := 0, 0
+		if banded {
+			aBand, bBand = bandOf[i], bandOf[j]
+		}
+		return cmp.Or(compareLine(&line[i], &line[j], aBand, bBand), cmp.Compare(i, j))
 	})
 	for i := range line {
 		if positions[i] == i {

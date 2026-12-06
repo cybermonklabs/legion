@@ -66,19 +66,14 @@ func (f holderFacts) state() (record.HolderState, time.Time) {
 
 // holderFacts is what the run knows of the holder iss at the run's moment: the work it runs, the
 // wait that stands over it, the slot it holds and the end of the work it last ran. The wait is
-// the run's kept reading of it where the issue keeps its readings (run.heldOf).
+// the run's kept reading of it (run.heldOf): an issue holds a slot only for work the run runs of
+// it, so every holder keeps its readings (run.readReaders).
 func (r *run) holderFacts(iss *issueRun) holderFacts {
 	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
 	if iss.running {
 		facts.working = iss.since
 	}
-	var kind string
-	var since time.Time
-	if iss.kept {
-		kind, since = r.heldOf(iss)
-	} else {
-		kind, since = r.waitingOn(iss)
-	}
+	kind, since := r.heldOf(iss)
 	switch kind {
 	case WaitHeld:
 		facts.held = since

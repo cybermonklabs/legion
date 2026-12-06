@@ -516,14 +516,10 @@ func recordedDone(in *window.Issue) time.Time {
 }
 
 // leftDone says whether a leave of the workflow at status reaches done: a leave that puts the
-// issue back at backlog, triage or icebox takes it out of the workflow and is no done (R4's
-// "the issues that reach done").
+// issue back at another status out of the workflow (raw.OutOfWorkflow) — backlog, triage or
+// icebox — takes it out of the workflow and is no done (R4's "the issues that reach done").
 func leftDone(status string) bool {
-	switch status {
-	case "backlog", "triage", "icebox":
-		return false
-	}
-	return true
+	return status == "done" || !raw.OutOfWorkflow(status)
 }
 
 // phases is the phase an issue stood in over time: the phase from each moment on.

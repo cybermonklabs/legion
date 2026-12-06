@@ -1,7 +1,6 @@
 package sim
 
 import (
-	"container/heap"
 	"slices"
 	"sort"
 	"time"
@@ -70,15 +69,42 @@ type placeMoment struct {
 // placeMoments is a heap of moments of pull requests, the earliest first.
 type placeMoments []placeMoment
 
-func (m placeMoments) Len() int           { return len(m) }
-func (m placeMoments) Less(i, j int) bool { return m[i].at.Before(m[j].at) }
-func (m placeMoments) Swap(i, j int)      { m[i], m[j] = m[j], m[i] }
-func (m *placeMoments) Push(x any)        { *m = append(*m, x.(placeMoment)) }
-func (m *placeMoments) Pop() any {
-	old := *m
-	last := old[len(old)-1]
-	*m = old[:len(old)-1]
-	return last
+// push puts moment on the heap.
+func (m *placeMoments) push(moment placeMoment) {
+	*m = append(*m, moment)
+	h := *m
+	for at := len(h) - 1; at > 0; {
+		parent := (at - 1) / 2
+		if !h[at].at.Before(h[parent].at) {
+			break
+		}
+		h[at], h[parent] = h[parent], h[at]
+		at = parent
+	}
+}
+
+// pop takes the earliest moment off the heap, which holds one at least.
+func (m *placeMoments) pop() placeMoment {
+	h := *m
+	first, last := h[0], len(h)-1
+	h[0] = h[last]
+	h = h[:last]
+	for at := 0; ; {
+		child := 2*at + 1
+		if child >= len(h) {
+			break
+		}
+		if right := child + 1; right < len(h) && h[right].at.Before(h[child].at) {
+			child = right
+		}
+		if !h[child].at.Before(h[at].at) {
+			break
+		}
+		h[at], h[child] = h[child], h[at]
+		at = child
+	}
+	*m = h
+	return first
 }
 
 // headSpan is the head the record shows of a pull request at the moments from from up to but
@@ -138,7 +164,7 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 	p.dirty = p.dirty[:0]
 	clear(p.touched)
 	for len(p.headsDue) > 0 && !p.headsDue[0].at.After(r.now) {
-		due := heap.Pop(&p.headsDue).(placeMoment)
+		due := p.headsDue.pop()
 		if due.stamp == p.stamps[due.place] {
 			r.readHead(queue, repo, due.place)
 		}
@@ -191,10 +217,8 @@ func (r *run) readPulls(queue *queueRun, repo *window.Repository) {
 		}
 		p.pulls[place].Merged = queue.merged[pull.Number]
 		r.readPull(queue, repo, place)
-		p.change(place)
 	}
 	slices.SortStableFunc(p.headTimes, func(a, b placeMoment) int { return a.at.Compare(b.at) })
-	p.rankOf = nil
 	p.rerank(queue)
 	for _, place := range p.ordered {
 		p.pulls[place].Predecessors = r.predecessors(p.pulls[place].Issue, queue.ofIssue)
@@ -209,8 +233,8 @@ func (r *run) readPull(queue *queueRun, repo *window.Repository, place int) {
 	iss := p.issues[place]
 	out.WorkAt, out.WorkSince, out.WorkStill, out.WorkStops = time.Time{}, time.Time{}, false, time.Time{}
 	if !p.clockless[place] {
-		out.WorkAt, out.WorkSince, _ = workClock(iss)
-		out.WorkStill, out.WorkStops = workRuns(iss)
+		out.WorkAt, out.WorkSince, out.WorkStops = workClock(iss)
+		out.WorkStill = out.WorkSince.IsZero()
 	}
 	p.stamps[place]++
 	r.readHead(queue, repo, place)
@@ -231,7 +255,7 @@ func (r *run) readHead(queue *queueRun, repo *window.Repository, place int) {
 	if !r.now.After(out.WorkSince) && !out.WorkStops.IsZero() && out.WorkStops.Before(out.WorkAt) {
 		// Work that stood past the moment it runs on to stands at that moment from the next
 		// instant of the clock on (ranOn).
-		heap.Push(&p.headsDue, placeMoment{at: out.WorkSince.Add(1), place: place, stamp: p.stamps[place]})
+		p.headsDue.push(placeMoment{at: out.WorkSince.Add(1), place: place, stamp: p.stamps[place]})
 		return
 	}
 	next := time.Time{}
@@ -243,7 +267,7 @@ func (r *run) readHead(queue *queueRun, repo *window.Repository, place int) {
 	if next.IsZero() || (!out.WorkStops.IsZero() && next.After(out.WorkStops)) {
 		return
 	}
-	heap.Push(&p.headsDue, placeMoment{at: out.WorkSince.Add(next.Sub(out.WorkAt)), place: place, stamp: p.stamps[place]})
+	p.headsDue.push(placeMoment{at: out.WorkSince.Add(next.Sub(out.WorkAt)), place: place, stamp: p.stamps[place]})
 }
 
 // setHead sets the head of the pull request at place, a change where it moved.

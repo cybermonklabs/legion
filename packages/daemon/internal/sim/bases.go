@@ -100,11 +100,11 @@ func (b *baseIndex) ownPlace(pull *window.PullRequest) int {
 	return own
 }
 
-// baseIndexes is the index of each repository of a window, read the first time a question asks
-// for it.
+// baseIndexes is the index of each of a window's repositories (repos), each read the first time
+// a question asks for it.
 type baseIndexes struct {
-	w  window.Window
-	of map[string]*baseIndex
+	repos map[string]*window.Repository
+	of    map[string]*baseIndex
 }
 
 // index is the index of the repository name, nil for one the window does not hold.
@@ -113,7 +113,7 @@ func (b *baseIndexes) index(name string) *baseIndex {
 		return index
 	}
 	var index *baseIndex
-	if repo := b.w.Repositories[name]; repo != nil {
+	if repo := b.repos[name]; repo != nil {
 		index = newBaseIndex(repo)
 	}
 	if b.of == nil {
