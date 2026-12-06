@@ -1,16 +1,17 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
 // previousBuildPin is the file the two-build tests' previous build is pinned by, relative to the
@@ -24,14 +25,17 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	job := flags.String("job", "", "shard, browser or lint: the matrix the entry is in")
 	name := flags.String("entry", "", "the entry's name in the plan")
 	keep := flags.String("keep", "", "the directory each invocation's build events, execution log and test logs go to")
+	results := flags.String("results", "", "the job's packed results artifact directory")
+	cache := flags.String("cache", "", "the job's packed cache artifact directory")
+	diskCache := flags.String("disk-cache", "", "the local disk cache to collect after each invocation")
 	audit := flags.Bool("audit", false, "the daily audit mode: --config=audit after --config=ci")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command each group runs")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *planPath == "" || *name == "" || *keep == "" || !jobs[*job] {
-		fmt.Fprintf(stderr, "bazel-shards run: takes --plan, --job (shard, browser or lint), --entry and --keep, and no argument\n%s", usage)
+	if flags.NArg() != 0 || *planPath == "" || *name == "" || *keep == "" || *results == "" || *cache == "" || !jobs[*job] {
+		fmt.Fprintf(stderr, "bazel-shards run: takes --plan, --job (shard, browser or lint), --entry, --keep, --results and --cache, and no argument\n%s", usage)
 		return 2
 	}
 	p, err := readPlan(fromWorkingDirectory(*planPath))
@@ -59,11 +63,24 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	keepDir := fromWorkingDirectory(*keep)
+	resultsDir, cacheDir := fromWorkingDirectory(*results), fromWorkingDirectory(*cache)
+	diskCacheDir := *diskCache
+	if diskCacheDir != "" {
+		diskCacheDir = fromWorkingDirectory(diskCacheDir)
+	}
 	env := append(os.Environ(), "CI_BASE_SHA="+p.CIBaseSHA)
+	runID, _ := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
+	attempt, _ := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
+	architecture := e.Architecture
+	if architecture == "x86-64" {
+		architecture = "x64"
+	}
 	var failed []string
 	for _, g := range e.Groups {
+		before := len(failed)
+		token := g.Configuration + "-0000"
 		// One command a group, so the command ordinal of each invocation token is 0000.
-		dir, err := filepath.Abs(filepath.Join(keepDir, g.Configuration+"-0000"))
+		dir, err := filepath.Abs(filepath.Join(keepDir, token))
 		if err == nil {
 			// Bazel 8.9.0 creates neither output file's directory.
 			err = os.MkdirAll(dir, 0o755)
@@ -88,9 +105,26 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 			}
 			failed = append(failed, fmt.Sprintf("%s (exit %d)", g.Configuration, exit.ExitCode()))
 		}
-		// After a failure too: the logs of the tests that failed are the ones a reader wants.
-		if err := keepTestLogs(filepath.Join(dir, "bep.json"), filepath.Join(dir, "testlogs")); err != nil {
-			fmt.Fprintf(stderr, "::warning::bazel-shards run: the test logs of %s were not all kept: %v\n", g.Configuration, err)
+		// Collect before the next configuration can replace Bazel's output files. A failed
+		// test still has a complete invocation and must reach the uploader.
+		_, err = bep.Bundle(bep.BundleInput{
+			BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
+			DiskCache: diskCacheDir,
+			Results:   filepath.Join(resultsDir, token),
+			Cache:     filepath.Join(cacheDir, token),
+			Origin: bep.Origin{
+				Repository: os.Getenv("GITHUB_REPOSITORY"), HeadSHA: p.Head, Event: os.Getenv("GITHUB_EVENT_NAME"),
+				RunID: runID, Attempt: attempt, Job: *job + "-" + e.Entry, Invocation: token,
+				Architecture: architecture, Command: g.Command,
+			},
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "::error::bazel-shards run: collect %s: %v\n", g.Configuration, err)
+			if len(failed) == before {
+				failed = append(failed, g.Configuration+" (collection failed)")
+			} else {
+				failed[len(failed)-1] += " (collection failed)"
+			}
 		}
 	}
 	if len(failed) > 0 {
@@ -136,104 +170,7 @@ func groupCommand(g group, audit bool, root, labels, dir string) []string {
 	}
 	return append(args,
 		"--build_event_json_file="+filepath.Join(dir, "bep.json"),
+		"--nobuild_event_json_file_path_conversion",
 		"--execution_log_compact_file="+filepath.Join(dir, "execution-log.binpb.zst"),
 		"--target_pattern_file="+labels)
-}
-
-// keepTestLogs copies, for each test result the build events name, the testlogs directory that
-// holds its test.log (test.xml, the test's undeclared outputs and its other logs beside it) under
-// dest, at the path it has below Bazel's testlogs directory, so the path keeps the configuration.
-// A build-only invocation, or one that ended before it wrote build events, keeps nothing.
-func keepTestLogs(events, dest string) error {
-	raw, err := os.ReadFile(events)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var problems []error
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var event struct {
-			ID struct {
-				TestResult *json.RawMessage `json:"testResult"`
-			} `json:"id"`
-			TestResult struct {
-				TestActionOutput []struct {
-					Name string `json:"name"`
-					URI  string `json:"uri"`
-				} `json:"testActionOutput"`
-			} `json:"testResult"`
-		}
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			problems = append(problems, fmt.Errorf("%s: %v", events, err))
-			continue
-		}
-		if event.ID.TestResult == nil {
-			continue
-		}
-		for _, output := range event.TestResult.TestActionOutput {
-			if output.Name != "test.log" {
-				continue
-			}
-			u, err := url.Parse(output.URI)
-			if err != nil || u.Scheme != "file" {
-				// A log Bazel did not download names no file here.
-				continue
-			}
-			dir := filepath.Dir(u.Path)
-			_, relative, found := strings.Cut(filepath.ToSlash(dir), "/testlogs/")
-			if !found {
-				problems = append(problems, fmt.Errorf("%s is under no testlogs directory", u.Path))
-				continue
-			}
-			if err := copyTree(dir, filepath.Join(dest, filepath.FromSlash(relative))); err != nil {
-				problems = append(problems, err)
-			}
-		}
-	}
-	return errors.Join(problems...)
-}
-
-// copyTree copies the files under src to dst, following symbolic links, as `cp -RL` does.
-func copyTree(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		in, err := os.Open(src)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm()|0o200)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, in); err != nil {
-			out.Close()
-			return err
-		}
-		return out.Close()
-	}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return err
-	}
-	children, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, child := range children {
-		if err := copyTree(filepath.Join(src, child.Name()), filepath.Join(dst, child.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -8,6 +8,14 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   merge_group:
     types: [checks_requested]
+  workflow_call:
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
   workflow_dispatch:
     inputs:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
@@ -54,10 +62,11 @@ env:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   GOPROXY: https://proxy.golang.org
   GOTOOLCHAIN: local
-  # The remote cache's bucket, for setup-bazel, set here once from the secret of that name: a
-  # fork's run gets no secret, so its jobs read no cache and run every target.
+  # Cache identifiers grant nothing without the job's OIDC token and the reader role's trust.
   # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
   LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+  LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+  LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
@@ -81,6 +90,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     outputs:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
@@ -121,6 +131,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
@@ -132,8 +143,9 @@ jobs:
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         run: |
-          bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --shards-x64 6 --shards-arm64 4 \
             --out "$RUNNER_TEMP/shard-plan.json" \
             ${MIGRATION_BASE:+--migration-base "$MIGRATION_BASE"} \
@@ -151,6 +163,33 @@ jobs:
             ${{ runner.temp }}/shard-plan-labels
           if-no-files-found: error
           retention-days: 30
+      - name: Collect the planner invocation
+        if: always()
+        env:
+          CACHE_JOB: changes
+          CACHE_INVOCATION: plan-0000
+        run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - name: Stop the cache reader and collect its request record
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
+      - name: Keep the job's invocation results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-results-changes-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the job's invocation cache
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-cache-changes-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-cache
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
 
   # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
   shard:
@@ -158,9 +197,13 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # A cold entry runs its share of every configuration of its architecture one group after
-    # another; the replay measures what each takes cold and warm (the issue's task replay).
-    timeout-minutes: 90
+    # The reader role's session lasts one hour, so the job ends within that hour.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
     strategy:
       # One entry's failure leaves the others running, so each reports its own targets.
       fail-fast: false
@@ -193,7 +236,7 @@ jobs:
     # bare --test_env flags name them).
     # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     env:
-      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -206,9 +249,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: shard
+          job: shard-${{ matrix.entry.entry }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -241,15 +285,40 @@ jobs:
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: >-
-          bazel run //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" ${AUDIT:+--audit}
-      - name: Keep each invocation's build events, execution log and test logs
+          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
+          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
+      - name: Collect the shard driver invocation
+        if: always()
+        env:
+          CACHE_JOB: shard-${{ matrix.entry.entry }}
+          CACHE_INVOCATION: driver-0000
+        run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - name: Compare the daily test results with the cache
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) && steps.bazel.outputs.remote-cache-read == 'true' }}
+        run: >-
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
+          --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
+          --request-record "$RUNNER_TEMP/bazel-s3-requests"
+      - name: Stop the cache reader and collect its request record
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
+      - name: Keep the job's invocation results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: bazel-kept-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-kept
+          name: bazel-results-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the job's invocation cache
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-cache-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -266,23 +335,28 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The alone entry's four exclusive targets, one after another, at the 18 minutes each ran
-    # under on a runner of its own: the longest of the four entries.
-    timeout-minutes: 75
+    # The reader role's session lasts one hour, so the job ends within that hour.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.browser) }}
     env:
-      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: browser
+          job: browser-${{ matrix.entry.entry }}
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -294,15 +368,40 @@ jobs:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         run: >-
-          bazel run //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" ${AUDIT:+--audit}
-      - name: Keep each invocation's build events, execution log and test logs
+          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
+          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
+      - name: Collect the browser driver invocation
+        if: always()
+        env:
+          CACHE_JOB: browser-${{ matrix.entry.entry }}
+          CACHE_INVOCATION: driver-0000
+        run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - name: Compare the daily test results with the cache
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) && steps.bazel.outputs.remote-cache-read == 'true' }}
+        run: >-
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
+          --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
+          --request-record "$RUNNER_TEMP/bazel-s3-requests"
+      - name: Stop the cache reader and collect its request record
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
+      - name: Keep the job's invocation results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: bazel-kept-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-kept
+          name: bazel-results-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the job's invocation cache
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-cache-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -323,6 +422,11 @@ jobs:
     # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
     # which ends 3 minutes before this limit (its --job-timeout).
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
     strategy:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
@@ -333,9 +437,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: lint
+          job: lint-${{ matrix.entry.entry }}
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -347,9 +452,22 @@ jobs:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         run: >-
-          bazel run //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" ${AUDIT:+--audit}
+          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
+          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
+      - name: Collect the lint driver invocation
+        if: always()
+        env:
+          CACHE_JOB: lint-${{ matrix.entry.entry }}
+          CACHE_INVOCATION: driver-0000
+        run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - name: Compare the daily test results with the cache
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) && steps.bazel.outputs.remote-cache-read == 'true' }}
+        run: >-
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
+          --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
+          --request-record "$RUNNER_TEMP/bazel-s3-requests"
       # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
       # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
       # bazel, so no Runner.Worker is among its parents. Its target passes over that case, and this
@@ -399,12 +517,24 @@ jobs:
           CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
           case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
           CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
-      - name: Keep each invocation's build events, execution log and test logs
+      - name: Stop the cache reader and collect its request record
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
+      - name: Keep the job's invocation results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: bazel-kept-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-kept
+          name: bazel-results-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the job's invocation cache
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-cache-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -423,6 +553,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-browser-report-job
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -430,6 +565,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-report
@@ -439,20 +575,49 @@ jobs:
       - name: Download the x86-64 shards' results
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: bazel-kept-shard-x86-64-*
+          pattern: bazel-results-shard-x86-64-*
           path: ${{ runner.temp }}/results-shard
       - name: Download the browser jobs' results
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: bazel-kept-browser-*
+          pattern: bazel-results-browser-*
           path: ${{ runner.temp }}/results-browser
       # The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the
       # merged report alone, so the job gates nothing the targets do not.
       # why: .github/ci-notes/ci.md#the-browser-report-job
       - name: Merge the browser targets' blob reports and read them
+        env:
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         run: >-
-          bazel run --config=ci //packages/dispatch:e2e_report_merge --
+          bazel run --config=ci ${AUDIT:+--config=audit} //packages/dispatch:e2e_report_merge --
           "$RUNNER_TEMP/browser-report" "$RUNNER_TEMP/results-shard" "$RUNNER_TEMP/results-browser"
+      - name: Collect the report invocation
+        if: always()
+        env:
+          CACHE_JOB: browser-report
+          CACHE_INVOCATION: report-0000
+        run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - name: Stop the cache reader and collect its request record
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
+      - name: Keep the job's invocation results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-results-browser-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the job's invocation cache
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-cache-browser-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-cache
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Upload the merged report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

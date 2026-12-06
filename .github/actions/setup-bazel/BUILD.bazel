@@ -1,14 +1,16 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# Job test (unit test/test): which job reads the remote cache, and how bazel-remote starts and
-# what ~/.bazelrc then holds, with a stand-in bazel-remote that listens on a free port.
+# Reader decision, real process startup, prefix/auth-path controls and recorder cleanup.
 harness_test(
     name = "remote_cache_test",
     src = "remote-cache.test.sh",
     data = [
         "remote-cache.sh",
-        "//.github/scripts:test-lib.sh",
+        "testdata/remote-cache_test.go",
+        "//tools/bazelci/cmd/bazel-s3proxy",
     ],
+    env = {"BAZEL_S3PROXY_BIN": "$(rlocationpath //tools/bazelci/cmd/bazel-s3proxy)"},
+    tools = ["go"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

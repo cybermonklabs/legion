@@ -606,6 +606,7 @@ step_test(
 # the checkout through //bazel/tools:with_tools before it runs Playwright's merge, as a test's
 # run-under command does.
 _REPORT_TOOLS = tool_attributes([
+    "bazel_cache",
     "bun",
     "bun_checkout",
 ])

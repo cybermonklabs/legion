@@ -90,6 +90,13 @@ tool_row_fixture(
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
 
 ci_tool(
+    name = "bazel_remote",
+    archive_type = "file",
+    executables = {"bazel-remote": "bazel-remote"},
+    rows = {"amd64": "bazel-remote", "arm64": "bazel-remote-aarch64"},
+)
+
+ci_tool(
     name = "changie",
     executables = {"changie": "changie"},
     rows = {"amd64": "changie", "arm64": "changie-aarch64"},

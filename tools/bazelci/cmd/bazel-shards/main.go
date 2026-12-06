@@ -9,7 +9,8 @@
 //	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
 //	                  [--migration-base <commit>] [--two-builds-previous <commit or tag>]
 //	                  [--root <checkout>] [--bazel <command>]
-//	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit]
+//	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
+//	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
@@ -122,9 +123,12 @@
 // --run_under replaces .bazelrc's, and for a test command --nozip_undeclared_test_outputs. Each
 // invocation writes its build events and its compact execution log into a directory of its own,
 // <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
-// group's configuration and its one command's ordinal), so no invocation replaces another's, and
-// run copies into that directory's testlogs/ the testlogs directory of each test result the build
-// events name, after a failure too. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
+// group's configuration and its one command's ordinal), so no invocation replaces another's.
+// After each command, including a failure, bep.Bundle collects its native files, report
+// associations and local disk cache into <results>/<token> and <cache>/<token>.
+// A job uploads those two parent directories once each. Its S3 request record belongs only at
+// the results root, not in any invocation. A collection error fails the job but leaves later
+// groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
 // which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. Where
 // two_builds_previous is present, run first writes its commit and sha256, one a line, into
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
@@ -176,7 +180,7 @@ type deps struct {
 }
 
 const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> [--migration-base <commit>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
-	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit] [--root <checkout>] [--bazel <command>]\n" +
+	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {

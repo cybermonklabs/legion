@@ -13,6 +13,7 @@
     {"label": "//.github/scripts:check_private_names_port_test"},
     {"label": "//.github/scripts:ci_bazel_jobs_test"},
     {"label": "//.github/scripts:ci_citations_test"},
+    {"label": "//.github/scripts:dispatch_browser_report_test"},
     {"label": "//.github/scripts:go_release_notices"},
     {"label": "//.github/scripts:shellcheck_check"},
     {"label": "//.github/scripts:testcontainers_links"},

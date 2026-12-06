@@ -1,0 +1,244 @@
+package report_test
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
+)
+
+func run(t *testing.T, dir string, env []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return string(out), 0
+	}
+	if exit, ok := err.(*exec.ExitError); ok {
+		return string(out), exit.ExitCode()
+	}
+	t.Fatal(err)
+	return "", -1
+}
+
+func write(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+type fixture struct{ root, repo, runfiles, cli string }
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	f := fixture{root: t.TempDir(), repo: os.Getenv("REPORT_REPOSITORY"), cli: os.Getenv("PLAYWRIGHT_CLI")}
+	f.runfiles = filepath.Join(f.root, "runfiles")
+	write(t, filepath.Join(f.root, ".bazelrc"), nil)
+	if err := os.MkdirAll(filepath.Join(f.runfiles, "_main", ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.root, ".bazelrc"), filepath.Join(f.runfiles, "_main", ".bazelrc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.repo, ".github", "scripts"), filepath.Join(f.runfiles, "_main", ".github", "scripts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.root, "packages", "dispatch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modules := filepath.Dir(filepath.Dir(filepath.Dir(f.cli)))
+	if err := os.Symlink(modules, filepath.Join(f.root, "packages", "dispatch", "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// blob runs the existing marker fixture, which needs no browser. The output is a real Playwright
+// blob, including a failed first try where retries is one. No test program is generated here.
+func (f fixture) blob(t *testing.T, name string, pass bool, retries int) []byte {
+	t.Helper()
+	dir := filepath.Join(f.root, "packages", "dispatch", "fixtures", name)
+	fixtureDir := filepath.Join(f.repo, "tools", "bazelci", "testdata", "capture-playwright")
+	write(t, filepath.Join(dir, "marker.spec.ts"), read(t, filepath.Join(fixtureDir, "marker.spec.ts")))
+	config := filepath.Join(filepath.Dir(dir), "playwright.config.ts")
+	write(t, config, read(t, filepath.Join(fixtureDir, "playwright.config.ts")))
+	marker := t.TempDir()
+	if pass {
+		write(t, filepath.Join(marker, "marker"), nil)
+	}
+	blob := filepath.Join(t.TempDir(), "report.zip")
+	out, code := run(t, filepath.Dir(dir), []string{"CAPTURE_MARKER_DIR=" + marker, "PLAYWRIGHT_BLOB_OUTPUT_FILE=" + blob},
+		"bun", "--bun", f.cli, "test", filepath.Join(name, "marker.spec.ts"), "--config", config, "--reporter=blob", fmt.Sprintf("--retries=%d", retries), "--output", filepath.Join(t.TempDir(), "outputs"))
+	want := 0
+	if !pass && retries == 0 {
+		want = 1
+	}
+	if code != want {
+		t.Fatalf("Playwright exit %d, want %d:\n%s", code, want, out)
+	}
+	return read(t, blob)
+}
+
+// pack attaches a real blob to a native captured testlogs directory, then runs the production
+// collector. Each invocation's first directory is d000001, but its target association differs.
+func (f fixture) pack(t *testing.T, downloads, job, token, label string, attempt int, blob []byte) string {
+	t.Helper()
+	native := t.TempDir()
+	shape := filepath.Join(f.repo, "tools", "bazelci", "testdata", "bazel", "cold")
+	if err := os.CopyFS(native, os.DirFS(shape)); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := bep.ReadFile(filepath.Join(native, "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := stream.TestResults[0]
+	data := read(t, filepath.Join(native, "bep.json"))
+	var firstLog string
+	for _, result := range stream.TestResults {
+		for _, output := range result.Outputs {
+			if before, after, ok := strings.Cut(output.URI, "/testlogs/"); ok {
+				data = bytes.ReplaceAll(data, []byte(before+"/testlogs/"), []byte("file://"+native+"/testlogs/"))
+				if result.ID == first.ID && output.Name == "test.log" {
+					firstLog = filepath.Join(native, "testlogs", after)
+				}
+			}
+		}
+	}
+	if firstLog == "" {
+		t.Fatal("captured invocation has no first test log")
+	}
+	data = bytes.ReplaceAll(data, []byte(first.ID.Label), []byte(label))
+	// Mark the first result as served. The blob still has to survive collection and merging.
+	var rewritten bytes.Buffer
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		var event map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := event["id"].(map[string]any)
+		resultID, _ := id["testResult"].(map[string]any)
+		if resultID["label"] == label {
+			result := event["testResult"].(map[string]any)
+			info, _ := result["executionInfo"].(map[string]any)
+			if info == nil {
+				info = map[string]any{}
+			}
+			info["cachedRemotely"] = true
+			result["executionInfo"] = info
+		}
+		line, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewritten.Write(line)
+		rewritten.WriteByte('\n')
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(native, "bep.json"), rewritten.Bytes())
+	write(t, filepath.Join(filepath.Dir(firstLog), "test.outputs", "blob-report", "report.zip"), blob)
+	results := filepath.Join(downloads, fmt.Sprintf("bazel-results-%s-%d", job, attempt), token)
+	m, err := bep.Bundle(bep.BundleInput{
+		BEP: filepath.Join(native, "bep.json"), ExecLog: filepath.Join(native, "execution-log.binpb.zst"),
+		Results: results, Cache: filepath.Join(t.TempDir(), token),
+		Origin: bep.Origin{Repository: "example/legion", HeadSHA: strings.Repeat("a", 40), Event: "pull_request", RunID: 7, Attempt: attempt, Job: job, Invocation: token, Architecture: "x64", Command: "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Directories) == 0 || m.Directories[0].Path != "testlogs/d000001" {
+		t.Fatalf("unexpected capture layout: %+v", m.Directories)
+	}
+	if _, err := bep.ReadArtifact(results); err != nil {
+		t.Fatal(err)
+	}
+	return results
+}
+
+func (f fixture) merge(t *testing.T, downloads string) (string, string, int) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "merged")
+	text, code := run(t, f.root, []string{"RUNFILES_DIR=" + f.runfiles, "DISPATCH_BROWSER_REPORT_TOOLS=1", "GITHUB_STEP_SUMMARY=" + filepath.Join(t.TempDir(), "summary")},
+		"bash", filepath.Join(f.repo, ".github", "scripts", "dispatch-browser-report.sh"), out, downloads)
+	return out, text, code
+}
+
+func TestPackedReportsKeepDistinctRowsAndNewestAttempts(t *testing.T) {
+	f := setup(t)
+	downloads := t.TempDir()
+	pass := f.blob(t, "first", true, 0)
+	oldFailure := f.blob(t, "first", false, 0)
+	flaky := f.blob(t, "second", false, 1)
+	f.pack(t, downloads, "browser-first", "first-0000", "//browser:first", 1, oldFailure)
+	f.pack(t, downloads, "browser-first", "first-0000", "//browser:first", 2, pass)
+	f.pack(t, downloads, "browser-second", "second-0000", "//browser:second", 1, flaky)
+	out, text, code := f.merge(t, downloads)
+	if code != 0 {
+		t.Fatalf("merge exit %d:\n%s", code, text)
+	}
+	var report struct {
+		Stats struct{ Expected, Flaky, Unexpected int }
+	}
+	if err := json.Unmarshal(read(t, filepath.Join(out, "report.json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Stats.Expected != 1 || report.Stats.Flaky != 1 || report.Stats.Unexpected != 0 {
+		t.Fatalf("two distinct targets' rows or retry outcome lost: %+v\n%s", report.Stats, text)
+	}
+	if _, err := os.Stat(filepath.Join(out, "report-html", "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	// Equal ZIP basenames from both invocations must not overwrite either report.
+	// Playwright also extracts resources and JSONL files into this directory during the merge.
+	archives, err := filepath.Glob(filepath.Join(out, "blob-report", "*.zip"))
+	if err != nil || len(archives) != 2 {
+		t.Fatalf("kept %d blob archives (%v), want 2", len(archives), err)
+	}
+
+	t.Run("failed row still fails", func(t *testing.T) {
+		failedDownloads := t.TempDir()
+		f.pack(t, failedDownloads, "browser-failed", "failed-0000", "//browser:failed", 1, oldFailure)
+		out, text, code := f.merge(t, failedDownloads)
+		if code != 1 {
+			t.Fatalf("failed row: exit %d:\n%s", code, text)
+		}
+		if err := json.Unmarshal(read(t, filepath.Join(out, "report.json")), &report); err != nil || report.Stats.Unexpected != 1 {
+			t.Fatalf("failed row report: %+v (%v)", report.Stats, err)
+		}
+	})
+	t.Run("invalid association refused", func(t *testing.T) {
+		bad := t.TempDir()
+		invocation := f.pack(t, bad, "browser-bad", "bad-0000", "//browser:bad", 1, pass)
+		manifest := filepath.Join(invocation, "manifest.json")
+		write(t, manifest, bytes.ReplaceAll(read(t, manifest), []byte("//browser:bad"), []byte("//browser:forged")))
+		_, text, code := f.merge(t, bad)
+		if code == 0 {
+			t.Fatalf("invalid report association passed:\n%s", text)
+		}
+	})
+}

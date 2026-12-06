@@ -5,9 +5,9 @@
 #   bazel run //packages/dispatch:e2e_report_merge -- <out> <downloads>...
 #
 # Each <downloads> is a directory actions/download-artifact filled with results artifacts of the
-# run: each artifact in a directory named for it where several matched (bazel-kept-<job>-<entry>-
-# <attempt>, or <job>-kept-<leg>-<attempt>), or the one artifact's own files where one did. Under
-# them, a browser target's kept test logs hold its test.outputs/blob-report/, the blob report its
+# run: each artifact in a directory named for it, with its attempt as the final number.
+# Packed results hold invocation directories with manifests. The nightly also reads legacy logs.
+# Under them, a browser target's kept test logs hold its test.outputs/blob-report/, the blob report its
 # leg wrote (.github/scripts/dispatch-browser-shard-suite.sh's header says what else is there).
 # <out> is where it writes: blob-report/, the newest attempt's blob report of each target;
 # report-html/ and report.json, their merge; and durations.txt, reading four's. A relative path is
@@ -58,6 +58,7 @@ mkdir -p "$out/blob-report"
 declare -A taken=()       # target -> the attempt selected, as a number
 declare -A taken_dir=()   # target -> the blob-report directory of that attempt
 declare -A passed_over=() # target -> the other attempts, in the order they were read
+declare -A validated=()   # invocation -> its manifest/report associations passed the native reader
 listing=$(mktemp)
 trap 'rm -f "$listing"' EXIT
 for downloads in "$@"; do
@@ -68,6 +69,22 @@ for downloads in "$@"; do
     outputs=${blobs%/blob-report}
     target_dir=${outputs%/test.outputs}
     target=${target_dir##*/}
+    invocation=${target_dir%/testlogs/*}
+    if [ -f "$invocation/manifest.json" ]; then
+      if [ -z "${validated[$invocation]:-}" ]; then
+        "$BAZEL_CACHE" ran "$invocation" >/dev/null
+        validated[$invocation]=true
+      fi
+      directory=${target_dir#"$invocation"/}
+      target=$(jq -er --arg directory "$directory" '
+        [.results[] as $result | $result.reports[]
+         | select(.directory == $directory) | $result.result.label] | unique
+        | if length == 1 then .[0] else error("blob report has no unique target association") end
+      ' "$invocation/manifest.json")
+    elif [[ "$target" =~ ^d[0-9]{6}$ ]]; then
+      echo "::error::packed blob report has no invocation manifest" >&2
+      exit 1
+    fi
     top=${blobs#"$downloads"/}
     top=${top%%/*}
     attempt=${top##*[!0-9]}
@@ -94,8 +111,12 @@ if [ "${#taken[@]}" -eq 0 ]; then
     "the cache with no outputs, so there is no report to merge."
   exit 0
 fi
+archive_index=0
 while IFS= read -r target; do
-  cp "${taken_dir[$target]}"/*.zip "$out/blob-report/"
+  for archive in "${taken_dir[$target]}"/*.zip; do
+    archive_index=$((archive_index + 1))
+    cp -- "$archive" "$out/blob-report/$(printf '%06d' "$archive_index").zip"
+  done
   if [ -n "${passed_over[$target]:-}" ]; then
     echo "$target: attempt ${taken[$target]}, passing over attempt(s) ${passed_over[$target]}"
   else

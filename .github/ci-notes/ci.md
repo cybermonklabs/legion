@@ -37,12 +37,16 @@ An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04
 Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
-Each invocation writes its build events and its compact execution log into a directory of its own, with the testlogs directory of each test result it names, and the job uploads them as `bazel-kept-<job>-<entry>-<attempt>`, kept 30 days.
+Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
+The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files and 30-day retention.
+Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
+The results root holds the job's cumulative request record once, as `s3-requests.jsonl`.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
-The limits: a shard's 90 minutes hold a cold entry, which runs its share of every configuration of its architecture one group after another; a browser job's 75 hold the `alone` entry's four exclusive targets at the 18 minutes each held on a runner of its own; lint's 30 hold the 10.3 minutes its Bazel steps took at most on green pull-request runs and the quality report, which ends 3 minutes before the job's limit.
+Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
+Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
 ## What the lint job runs
@@ -87,7 +91,8 @@ Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these serv
 ## The browser-report job
 
 `browser-report` needs `shard` and `browser`, and merges the blob reports of the browser targets that ran.
-A target writes its blob report under its test outputs, which the job's kept test logs carry, so `browser-report` downloads the kept test logs of the entries that run browser targets, `bazel-kept-shard-x86-64-*` and `bazel-kept-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
+A target writes its blob report under its test outputs, which its bundle preserves with its target association.
+`browser-report` downloads `bazel-results-shard-x86-64-*` and `bazel-results-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
 That target takes the newest attempt of each target's blob report, merges them, reads two readings, the flake rate and the row durations, and fails on a failed row (.github/ci-notes/dispatch-browser.md#the-report-of-a-runs-browser-targets); the job uploads the merged report as `browser-report-<attempt>` and installs no tool, since the target holds the pinned Bun and `@bun_deps`' install.
 A target the cache served brings its kept outputs only where its served result does, so a run whose every browser target was served with none has nothing to merge, and the job says so and succeeds.
 A failed row failed its target too, so the job gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
@@ -259,7 +264,7 @@ check-workflow-files.sh rule 16 holds its name and its `if:`
 `.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
 
 A scheduled run uploads each job's build events, execution logs and test logs as
-`bazel-kept-<job>-<entry>-<attempt>` (#the-shard-browser-and-lint-jobs-run-the-plans-entries),
+`bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>` (#the-shard-browser-and-lint-jobs-run-the-plans-entries),
 and its shard plan as `shard-plan`, which say what each job ran.
 
 ## A dispatch that names a previous build
@@ -1894,11 +1899,13 @@ The job only reads it: the upload job after the run copies the job's new entries
 
 Which job reads it:
 
-- A job reads it when it builds or tests (neither `restore-cache` nor `restore-disk-cache` is `'false'`), its run is no fork's (the pull request's head repository is this repository, or the run has no pull request), and its environment holds `LEGION_CACHE_BUCKET`.
+- A job reads it when it builds or tests, its run is not from a fork, and all three reader identifiers are set.
 
-- The caller's workflow sets `LEGION_CACHE_BUCKET` once, in its top-level `env:`, from the repository's secret of that name: it is the one value of the cache a job reads, so a move of it from a secret to a variable is one edit there.
+- The workflow reads `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` from the repository's identifier secrets into its environment.
+  A trusted workflow caller passes only those three secrets explicitly.
 
-- A fork's run gets no secret, and a job whose environment leaves the value empty, a fork's among them, prints one line, `setup-bazel: no remote cache: <why>`, starts nothing, writes no remote line and fails no step: every target it asks for runs.
+- A fork or a missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
+  The job runs every requested target and fails no step for that absence.
 
 - `.github/actions/setup-bazel/remote-cache.sh decide` makes that choice, and `remote-cache.test.sh` beside it holds each case.
 
@@ -1908,14 +1915,32 @@ How it reads it:
 
 - `--storage_mode=uncompressed` keeps each entry as Bazel sent it, and `--num_uploaders=0` makes the job's bazel-remote write nothing to the bucket.
 
-- The sign-in to the bucket and bazel-remote's flags for the bucket's provider go in the place `remote-cache.sh start` marks, and the issue's spec gives the provider's setup.
-  Until they land, bazel-remote serves the job from its own directory alone, empty at the job's start, so every target runs.
+- The pinned `aws-actions/configure-aws-credentials` action assumes the reader role with the job's OIDC token.
+  It takes the region from its identifier secret and requests a 3600-second session.
+  Each reader job grants `id-token: write` and ends within 60 minutes.
 
-- A credentials file that sign-in writes stays out of the workspace: the root package's `glob(["**"])` would hold it under a new name in each run, and every target that holds `//:tree` would miss.
+- setup-bazel builds `bazel-cache` and `bazel-s3proxy` together as Bazel targets once per job, before starting the reader.
+  It discovers their executable paths with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
+  It exposes both executables through `$RUNNER_TEMP/bazel-ci-bin` and uses the built bundle command to collect that build's native invocation as `helpers-0000`.
+  The setup action's `job` input includes the matrix identity so this invocation belongs to the same artifact pair as the job's other invocations.
+  It starts `bazel-s3proxy` before bazel-remote, which sends HTTP through that local proxy with `--s3.disable_ssl`.
+  The proxy forwards each request to S3 over HTTPS and records it through `s3record`, without bucket, role or credential values.
 
-- The step waits up to 30 s for the gRPC port to answer and fails, naming the cause, when it does not: something already answers on the port, bazel-remote exited (its log is printed), or the port did not answer in time.
+- bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`.
+  The three temporary AWS credentials reach it only as `BAZEL_REMOTE_S3_ACCESS_KEY_ID`, `BAZEL_REMOTE_S3_SECRET_ACCESS_KEY` and `BAZEL_REMOTE_S3_SESSION_TOKEN`.
+  A dispatch whose `GITHUB_REF_NAME` starts with `scratch/` uses `--s3.prefix=scratch`.
+  Every other run uses the shared prefix, matching the uploader's namespace rule.
 
-- It then prints `setup-bazel: remote cache bazel-remote <version> at grpc://127.0.0.1:9092 …`, the line a job's log shows the cache by; bazel-remote's own log is `$RUNNER_TEMP/bazel-remote.log`, and its process id is in `$RUNNER_TEMP/bazel-remote.pid`.
+- Startup waits up to 30 seconds for each owned process.
+  A failed start adds no remote configuration and stops both owned processes.
+  Provider logs are not printed or uploaded because bazel-remote includes the bucket in its startup log.
+
+- The action's `request-records` output names `$RUNNER_TEMP/bazel-s3-requests`.
+  The proxy's file there is `s3-requests.jsonl`. The daily comparison writes into that same directory.
+  An `always()` step stops bazel-remote, then drains the proxy, before collecting those records once at the results root.
+  Cleanup checks each PID's process start time and signals no unrelated process.
+  A forced shutdown fails cleanup, but cleanup still attempts both owned processes.
+  `finish` preserves and collects the partial request record before returning that failure.
 
 The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:
 
@@ -1924,7 +1949,7 @@ The lines it adds to `~/.bazelrc`, each `common` so every command that takes it 
 | `--remote_cache=grpc://127.0.0.1:9092` | the job's own bazel-remote |
 | `--remote_upload_local_results=false` | the job writes nothing to the cache; the upload job does |
 | `--remote_download_minimal` | a served action's outputs stay in the cache unless a later action reads them |
-| `--remote_download_regex=.*testlogs/.*` | a served test's reports (`test.log`, `test.xml` and its undeclared outputs) still land under bazel-testlogs, where the job's steps read them |
+| `--remote_download_regex=.*testlogs/.*` | a served test's log, XML report and undeclared outputs still reach bazel-testlogs, where the job reads them |
 | `--remote_timeout=10s` | a read the bucket does not answer ends within it; Bazel 8.9.0's default is 60 s |
 | `--remote_retries=1` | one retry of a read; the default is 5 |
 | `--remote_retry_max_delay=1s` | the wait before that retry |

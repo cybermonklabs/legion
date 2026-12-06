@@ -32,21 +32,18 @@ description: >-
   branch, into that branch's scope, so no pull request or merge group writes what another run
   reads (.github/ci-notes/ci-caches.md#the-bazel-caches gives each key).
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'),
-  it then reads the remote cache, where the job's environment holds LEGION_CACHE_BUCKET, which
-  the caller's workflow sets once in its `env:` from the repository's secret of that name, and
-  the run is no fork's: it starts bazel-remote (the `bazel-remote` row, or
-  `bazel-remote-aarch64`) on 127.0.0.1:9092, and adds to ~/.bazelrc the lines that read it, read
-  only, with R20's outage settings. Otherwise it prints
+  it reads S3 when all three cache identifiers are set and the run is not from a fork.
+  It builds the cache helpers as Bazel targets once per job, then signs in with the job's OIDC token.
+  The recorder starts before bazel-remote, which Bazel reads on 127.0.0.1:9092, read only,
+  with R20's outage settings. Otherwise it prints
   `setup-bazel: no remote cache: <why>` and every target the job asks for runs
   (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads says why each part is what it
-  is). Last, in a job that builds or tests, it puts the Go SDK that Bazel fetched for go.work's
-  go line on PATH and sets GOROOT to it, so each host go is that release.
+  is). Every host go uses the SDK Bazel fetched for go.work's go line, through PATH and GOROOT.
 inputs:
   job:
     description: >-
-      The id of the job of .github/workflows/ci.yaml this step runs in. No step reads it since
-      the job's disk cache stopped being restored from the Actions cache; its callers still pass
-      it.
+      The job token used in its invocation manifests and artifact pair, including its matrix
+      identity (shard-x86-64-1). Defaults to the workflow job id.
     required: false
     default: ""
   bazel-diff:
@@ -73,6 +70,13 @@ inputs:
       callers pass from when it also skipped restoring the job's disk cache.
     required: false
     default: "true"
+outputs:
+  request-records:
+    description: The job's single S3 request-record directory. Stop the reader before collecting its record.
+    value: ${{ steps.request-records.outputs.path }}
+  remote-cache-read:
+    description: Whether this job signed in to read the remote cache.
+    value: ${{ steps.remote-cache.outputs.read }}
 runs:
   using: composite
   steps:
@@ -186,6 +190,7 @@ runs:
           echo "common --repo_contents_cache=/tmp/legion-bazel/repo-contents-cache"
           echo "common --disk_cache=$RUNNER_TEMP/bazel-new"
           echo "build:ci --build_event_json_file=$RUNNER_TEMP/bazel-invocation/bep.json"
+          echo "build:ci --nobuild_event_json_file_path_conversion"
           echo "build:ci --execution_log_compact_file=$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst"
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository caches under /tmp/legion-bazel, disk cache $RUNNER_TEMP/bazel-new, each --config=ci invocation's build events and execution log in $RUNNER_TEMP/bazel-invocation"
@@ -227,10 +232,27 @@ runs:
         key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bun-version', 'bun.lock', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt') }}
         restore-keys: bun-cache-${{ runner.os }}-${{ runner.arch }}-
 
-    # Whether this job reads the remote cache: one that builds or tests, of a run that is no
-    # fork's, whose environment holds the bucket's name (LEGION_CACHE_BUCKET, the one value of the
-    # cache a caller passes). A job that does not prints one line that says why, and every target
-    # it asks for runs.
+    # The Go SDK of go.work's go line, as Bazel fetched it for this tree (MODULE.bazel's go_sdk),
+    # first on PATH and as GOROOT, in place of any Go a step installed, so each target that runs the
+    # host go runs that release and no job installs Go (R8). Its directory is under the output
+    # base, one path on every runner of an architecture. A job whose restore-cache or
+    # restore-disk-cache is 'false' runs no build or test, and so no host go, and does not build
+    # the go command's runner.
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      name: Put the Go SDK Bazel fetched on PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+        if [ ! -x "$goroot/bin/go" ]; then
+          echo "::error::setup-bazel: bazel run @rules_go//go -- env GOROOT printed '$goroot', which holds no bin/go" >&2
+          exit 1
+        fi
+        echo "GOROOT=$goroot" >> "$GITHUB_ENV"
+        echo "$goroot/bin" >> "$GITHUB_PATH"
+        echo "setup-bazel: $("$goroot/bin/go" env GOVERSION) from Bazel's go_sdk at $goroot"
+    # The reader needs all three identifier secrets. A fork or an empty identifier starts no
+    # reader and fails no step for that absence.
     # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - id: remote-cache
       name: Decide whether this job reads the remote cache
@@ -241,9 +263,51 @@ runs:
         REPOSITORY: ${{ github.repository }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
 
-    # bazel-remote for the bucket, read only, and the ~/.bazelrc lines that read it, with R20's
-    # outage settings. The provider's sign-in and bazel-remote's flags for it are remote-cache.sh's
-    # to add, in the place its start verb marks.
+    - id: request-records
+      name: Expose the job's S3 request-record directory
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/bazel-s3-requests"
+        echo "path=$RUNNER_TEMP/bazel-s3-requests" >> "$GITHUB_OUTPUT"
+
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      name: Build and collect the CI cache helpers with Bazel
+      shell: bash
+      env:
+        CACHE_JOB: ${{ inputs.job || github.job }}
+      run: |
+        set -euo pipefail
+        bin="$RUNNER_TEMP/bazel-ci-bin"
+        mkdir -p "$bin"
+        # Discover outputs before the build, so these queries cannot replace its native logs.
+        execroot=$(bazel info execution_root)
+        cache_binary="$execroot/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-cache)"
+        proxy_binary="$execroot/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-s3proxy)"
+        status=0
+        bazel build --config=ci --remote_download_outputs=toplevel \
+          //tools/bazelci/cmd/bazel-cache //tools/bazelci/cmd/bazel-s3proxy || status=$?
+        ln -s -- "$cache_binary" "$bin/bazel-cache"
+        ln -s -- "$proxy_binary" "$bin/bazel-s3proxy"
+        "$bin/bazel-cache" bundle \
+          --bep "$RUNNER_TEMP/bazel-invocation/bep.json" \
+          --exec-log "$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst" \
+          --disk-cache "$RUNNER_TEMP/bazel-new" \
+          --results "$RUNNER_TEMP/bazel-results/helpers-0000" \
+          --cache "$RUNNER_TEMP/bazel-cache/helpers-0000" \
+          --head-sha "$(git rev-parse HEAD)" --job "$CACHE_JOB" --invocation helpers-0000 \
+          --architecture "${RUNNER_ARCH,,}" --command build
+        exit "$status"
+
+    # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
+    - if: steps.remote-cache.outputs.read == 'true'
+      name: Assume the cache reader role with the job's OIDC token
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      with:
+        role-to-assume: ${{ env.LEGION_CACHE_READER_ROLE }}
+        aws-region: ${{ env.LEGION_CACHE_REGION }}
+        role-duration-seconds: 3600
+        mask-aws-account-id: true
+
     - if: steps.remote-cache.outputs.read == 'true'
       name: Start bazel-remote for the bucket
       shell: bash
@@ -269,27 +333,8 @@ runs:
         mkdir -p "${binary%/*}"
         ci_tools_fetch "$bazel_remote_row" "$binary"
         chmod +x "$binary"
-        bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
+        bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)" "$RUNNER_TEMP/bazel-ci-bin/bazel-s3proxy"
 
-    # The Go SDK of go.work's go line, as Bazel fetched it for this tree (MODULE.bazel's go_sdk),
-    # first on PATH and as GOROOT, in place of any Go a step installed, so each target that runs the
-    # host go runs that release and no job installs Go (R8). Its directory is under the output
-    # base, one path on every runner of an architecture. A job whose restore-cache or
-    # restore-disk-cache is 'false' runs no build or test, and so no host go, and does not build
-    # the go command's runner.
-    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
-      name: Put the Go SDK Bazel fetched on PATH
-      shell: bash
-      run: |
-        set -euo pipefail
-        goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
-        if [ ! -x "$goroot/bin/go" ]; then
-          echo "::error::setup-bazel: bazel run @rules_go//go -- env GOROOT printed '$goroot', which holds no bin/go" >&2
-          exit 1
-        fi
-        echo "GOROOT=$goroot" >> "$GITHUB_ENV"
-        echo "$goroot/bin" >> "$GITHUB_PATH"
-        echo "setup-bazel: $("$goroot/bin/go" env GOVERSION) from Bazel's go_sdk at $goroot"
 
     # The tests that run as the first process of their own unprivileged user, mount and PID
     # namespaces (the machine watch's, disk_watch.test.sh, and the daemon launcher's role-namespace

@@ -26,6 +26,8 @@ go_tools gives a go_test that names no `tools` the tools of its module's tests.
 
 # Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
 TOOLS = {
+    "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
+    "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
     "changie": struct(path = ["@changie//:changie"]),

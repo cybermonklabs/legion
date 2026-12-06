@@ -5,6 +5,25 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Captured native invocation and browser-free Playwright fixture for the packed-report harness.
+filegroup(
+    name = "browser_report_fixtures",
+    srcs = glob([
+        "bazelci/testdata/bazel/cold/**",
+        "bazelci/testdata/capture-playwright/**",
+    ]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+filegroup(
+    name = "shard_run_fixtures",
+    srcs = glob([
+        "bazelci/testdata/bazel/cold/**",
+        "bazelci/testdata/bazel/remote-hit/**",
+    ]),
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
