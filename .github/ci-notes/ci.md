@@ -2396,8 +2396,9 @@ each unit's reached targets across its legs:
   `packages/envoy/scripts/database-skips.sh --report` over the combined test2json events;
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
   runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's
-  allocation count, the API's two counts of the work of the walks of the list of terms and its
-  1 MB bound on the read route's judgment, and the documents package's memory bounds, render
+  allocation count, the API's two counts of the work of the walks of the list of terms, its
+  1 MB bound on the read route's judgment and its three tests of the fill of priority_members'
+  fields, and the documents package's memory bounds, render
   storms, upload past the decode cap and settlement past ygo's default queue, and the four
   `pg_stat_statements` priorities tests over its corpus of production's counts on a second
   Postgres started on port 5433);
@@ -2559,7 +2560,12 @@ tests of their code stay in the race build. Those are out of the race build alto
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
 walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
 build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
-service's Postgres, and runs the 1 MB bound. The API's second target in the step
+service's Postgres, and runs the 1 MB bound. On the same Postgres it runs the API's three tests
+of the fill of the fields priority_members stores (`//go:build !race`): the priorities read keeps
+its answer while the fill runs, and answers as the walk over a row of an issue gone before it, on
+the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
+cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
+(priority_members_append_cost_test.go). The API's second target in the step
 (`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's

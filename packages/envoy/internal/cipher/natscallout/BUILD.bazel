@@ -57,6 +57,7 @@ go_test(
         "operator_released_test.go",
         "operator_test.go",
         "operator_unknown_test.go",
+        "ossv_find_test.go",
         "parallel_rule_test.go",
         "publishers_test.go",
         "queue_test.go",

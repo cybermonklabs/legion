@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "transform",
     srcs = [
+        "goextract.go",
+        "goextract_analyze.go",
+        "goextract_rewrite.go",
         "rename.go",
         "split.go",
         "transform.go",
@@ -27,6 +30,7 @@ go_library(
 go_test(
     name = "transform_test",
     srcs = [
+        "goextract_test.go",
         "rename_test.go",
         "second_application_test.go",
         "split_test.go",
@@ -35,6 +39,11 @@ go_test(
         "typescript_test.go",
     ],
     embed = [":transform"],
+    # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
+    # they extract, go test of each tree whose moved external test they carry, and go list -export
+    # of the standard library), which write the build cache that GOCACHE names: outside the
+    # sandbox, which mounts the runner's HOME read-only (.bazelrc).
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",

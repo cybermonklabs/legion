@@ -422,13 +422,6 @@ exports_files(
     ],
 )
 
-# This BUILD file, which //.github/scripts:go_cpu_record_test reads for the targets
-# go_cpu_record.py names here (PROOF_TARGETS).
-exports_files(
-    ["BUILD.bazel"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
