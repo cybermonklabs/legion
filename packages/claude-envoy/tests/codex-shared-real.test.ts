@@ -105,8 +105,6 @@ let client: ReturnType<typeof createEnvoyClient>
 let market = ""
 let sharedMcp = false
 let legacyCli = false
-/** Codex 0.173.0 runs each loaded thread's SessionEnd before the shared app server exits. */
-let sessionEndBeforeExit = false
 const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
 /** Each DELETE of a session that a plugin process sends to the listener. */
@@ -1107,7 +1105,6 @@ async function setup() {
   const version = (await checked([codex, "--version"])).trim()
   sharedMcp = version === "codex-cli 0.172.0" || version === "codex-cli 0.173.0"
   legacyCli = version === "codex-cli 0.164.0"
-  sessionEndBeforeExit = version === "codex-cli 0.173.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
@@ -1778,9 +1775,14 @@ scenario("ephemeral-first", () =>
 
 // `codex app-server daemon stop` ends every thread of the shared app server at once. Each thread
 // must leave both rosters, and every plugin process, standbys included, must exit before teardown.
-// The result says whether any thread was still in the listener's GET /v1/sessions when the app
-// server's exit was read.
-async function stopAndCheck(home: Home, appServer: number, threads: readonly string[]) {
+// `entries` are the server entries read before the stop. The result says whether any thread was
+// still in the listener's GET /v1/sessions when the app server's exit was read.
+async function stopAndCheck(
+  home: Home,
+  appServer: number,
+  threads: readonly string[],
+  entries: readonly ServerEntryRead[],
+) {
   const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
   const named = livePlugins().map((row) => {
     try {
@@ -1818,18 +1820,26 @@ async function stopAndCheck(home: Home, appServer: number, threads: readonly str
       `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
     )
   } finally {
-    // Which plugin process sent each thread's DELETE, and when, relative to the exit.
+    // Which plugin process sent each thread's DELETE, and when, relative to the stop and the exit.
+    // A standby with a live entry among those read before the stop is the waiting standby; any
+    // other standby had not published by then, and is the late standby.
     const deletes = deleteRows()
     for (const id of threads) {
       const sent = deletes.filter((row) => row.session === id)
       if (sent.length === 0) console.log(`${id}: no plugin process sent a DELETE of its session`)
       for (const { pid, standby, at } of sent) {
-        const by = standby ? `standby ${pid} (--codex-standby)` : `plugin server ${pid}`
-        console.log(
-          at < stop.exitedAt
-            ? `${id}: DELETE by ${by}, an ordinary unload, ${elapsed(at, stop.exitedAt)} s before the exit`
-            : `${id}: DELETE by ${standby ? "the late " : ""}${by}, ${elapsed(stop.exitedAt, at)} s after the exit`,
-        )
+        const by = standby
+          ? entries.some((entry) => entry.pid === pid && entry.live && entry.standby)
+            ? `the waiting standby ${pid} (--codex-standby)`
+            : `the late standby ${pid} (--codex-standby)`
+          : `plugin server ${pid}`
+        const when =
+          at < stop.startedAt
+            ? `${elapsed(at, stop.startedAt)} s before the stop`
+            : at < stop.exitedAt
+              ? `an ordinary unload, ${elapsed(at, stop.exitedAt)} s before the exit`
+              : `${elapsed(stop.exitedAt, at)} s after the exit`
+        console.log(`${id}: DELETE by ${by}, ${when}`)
       }
     }
   }
@@ -2086,15 +2096,11 @@ async function togetherThreads(home: Home) {
 }
 
 // A Held run drives the late standby's cleanup only when a row was still listed at the exit, in
-// the listener's GET /v1/sessions (Dispatch's list is a copy that lags it). On 0.164.0 to 0.172.0
-// one with no row listed then reads UNKNOWN; on 0.173.0, whose app server runs each loaded
-// thread's SessionEnd before it exits, the ordinary unload may remove every row.
+// the listener's GET /v1/sessions (Dispatch's list is a copy that lags it). On every version one
+// with no row listed then reads UNKNOWN: a SessionEnd hook starts before the app server exits, so
+// the ordinary unload may remove every row first.
 function heldUnknown(listedAtExit: boolean): Unknown[] {
   if (!held || listedAtExit) return []
-  if (sessionEndBeforeExit) {
-    console.log("Held run passed by the ordinary unload before the exit: no row was listed then")
-    return []
-  }
   return [
     {
       marker: "CODEX_SHARED_HELD_UNKNOWN",
@@ -2106,8 +2112,8 @@ function heldUnknown(listedAtExit: boolean): Unknown[] {
 // After the owner: B starts only after A's first turn has ended and an owner entry is published.
 async function stoppedAfterOwner(home: Home) {
   const { a, aServer, b } = await ownerThenSecondThread(home)
-  serverRecords(home, aServer.parent, [a.id, b.id])
-  const { listedAtExit } = await stopAndCheck(home, aServer.parent, [a.id, b.id])
+  const { entries } = serverRecords(home, aServer.parent, [a.id, b.id])
+  const { listedAtExit } = await stopAndCheck(home, aServer.parent, [a.id, b.id], entries)
   return heldUnknown(listedAtExit)
 }
 
@@ -2119,7 +2125,7 @@ async function stoppedTogether(home: Home) {
   const read = serverRecords(home, appServer, [a.id, b.id])
   const order = togetherConfirmed(read, appServer, threadServers)
   console.log(`Together order ${order.confirmed ? "confirmed" : "not confirmed"}: ${order.reason}`)
-  const { listedAtExit } = await stopAndCheck(home, appServer, [a.id, b.id])
+  const { listedAtExit } = await stopAndCheck(home, appServer, [a.id, b.id], read.entries)
   const unknown: Unknown[] = order.confirmed
     ? []
     : [
