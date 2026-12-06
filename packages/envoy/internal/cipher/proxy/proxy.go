@@ -87,6 +87,19 @@ const watchInterval = 15 * time.Second
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per
 // grant per pod, and the policy version that says whether what a pod holds was read under the
 // policy in force now.
+//
+// The airlock remains a port of cipherd. The methods below are the current
+// in-process grant source, not a remote API. Any future airlock process must
+// satisfy this remote grant-source acceptance contract:
+//
+//   - Values(placeholder, jkt) requests must authenticate with a DPoP proof.
+//   - Rules(revision) must provide revisioned airlock rules.
+//   - Each airlock pod must use Check(placeholders) to check the grants it holds.
+//   - Value generations must replace calls to Server.DropName for cache invalidation.
+//
+// Values, Rules and Check are future operation names, not methods of this
+// interface. No remote grant-source RPC or push invalidation channel is
+// implemented by this interface.
 type GrantSource interface {
 	// AirlockConnection is what one connection's password proves: the live grant behind it and
 	// every name it may carry. Its own two refusals are this port's 407s, and every other
