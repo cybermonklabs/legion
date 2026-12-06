@@ -12,10 +12,10 @@
 // writes rows once, for tests that each need the same rows; OpenFilled clones it.
 //
 // Under Main, the default, each template is made by the first test that asks for it, and that test
-// pays for it: Open's took 3.8 to 8.5 s in CI's envoy-go job. A package whose TestMain is MainEager
-// (or RunEager) has Open's template, and each filled template it names, made in TestMain before any
-// test runs, so no test pays for them; any other template is still made by the first test that
-// asks.
+// pays for it: Open's took 3.8 to 8.5 s in CI's envoy-go job. MainEager (or RunEager) makes Open's
+// template and each filled template it names before any test runs. MainEagerFrom (or RunEagerFrom)
+// also makes the OpenFrom templates it names, so no test pays for them. Any other template is still
+// made by the first test that asks.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -503,8 +503,9 @@ const emptyTemplate = "template1"
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
 // alone: it returns a store on a new database cloned from the template of key, dropped after t
 // ends. The template is made once per key in the test binary (makeTemplate), by the first test
-// that asks, or, for Open's key, by RunEager before the tests: a new empty database whose
-// connection string migrate is given, which migrate migrates and leaves with no connection open.
+// that asks, or by RunEagerFrom before the tests when its From names the same key: a new empty
+// database whose connection string migrate is given, which migrate migrates and leaves with no
+// connection open.
 // That string's connect bound is the seconds left, when the template is made, until the binary's
 // deadline less testwait's margin (testdb.WithConnectEnd with the connect end of the test that
 // asks, or RunEager's), so a template first asked for long after the admin pool opened still fails
@@ -517,6 +518,15 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 			return migrate(databaseURL)
 		})
 	})
+}
+
+// From names an OpenFrom template to make before the tests under MainEagerFrom or RunEagerFrom.
+// Key is the same key its OpenFrom callers pass, in the namespace shared with Filled and Open.
+// Migrate brings an empty database to the schema those callers need and closes every connection
+// before it returns, as OpenFrom's migrate does. The first maker of Key supplies its migration.
+type From struct {
+	Key     string
+	Migrate func(databaseURL string) error
 }
 
 // Filled is a template that holds rows, for the tests of a package that each need the same rows:
@@ -939,6 +949,12 @@ func Run(run func() int) int {
 // filled are the Filled its tests pass to OpenFilled, or none.
 func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
 
+// MainEagerFrom is MainEager with OpenFrom templates too: before the tests it makes Open's
+// template, each of from's, then each of filled's, as RunEagerFrom says.
+func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
+	return RunEagerFrom(m.Run, from, filled...)
+}
+
 // RunEager is Run, but before run it makes Open's template, then each of filled's templates, in
 // order, each once, through the entries Open, OpenFrom and OpenFilled read (makeTemplate), so the
 // tests find them made and none pays for them. Under Main the first test that calls Open pays for
@@ -966,8 +982,16 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // has its connection is bounded here only by cmd/go's kill; the time RunEager takes is the
 // binary's before Run, which testdb.TeardownGrace's margin under that kill counts.
 func RunEager(run func() int, filled ...Filled) int {
+	return RunEagerFrom(run, nil, filled...)
+}
+
+// RunEagerFrom is RunEager with OpenFrom templates too: before run it makes Open's template,
+// each From in from, then each Filled in filled, in order. OpenFrom with the same Key reuses the
+// template without running Migrate again. It uses RunEager's bounds, logging and failure handling;
+// an unset database URL or -test.list makes no template.
+func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 	if raw, ok := eagerServer(); ok {
-		makeEagerly(raw, filled)
+		makeEagerly(raw, from, filled)
 	}
 	return Run(run)
 }
@@ -989,10 +1013,10 @@ func eagerServer() (string, bool) {
 }
 
 // makeEagerly opens the admin pool on raw, as ready would, and makes Open's template, then each of
-// filled's, under TestMain's connect end (testwait.MainGiveUpAt), writing one line to stderr for
-// each. Where the admin pool could not be opened it makes none, and each line says why; ready then
-// fails each test that asks with the same error, as under Main.
-func makeEagerly(raw string, filled []Filled) {
+// from's and filled's, under TestMain's connect end (testwait.MainGiveUpAt), writing one line to
+// stderr for each. Where the admin pool could not be opened it makes none, and each line says why;
+// ready then fails each test that asks with the same error, as under Main.
+func makeEagerly(raw string, from []From, filled []Filled) {
 	end, bounded := testwait.MainGiveUpAt()
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	made := func(key string, build func() (string, error)) {
@@ -1011,6 +1035,13 @@ func makeEagerly(raw string, filled []Filled) {
 		fmt.Fprintf(os.Stderr, "storetest: template %q made in %s\n", key, took)
 	}
 	made(openKey, func() (string, error) { return makeOpen(end, bounded) })
+	for _, each := range from {
+		made(each.Key, func() (string, error) {
+			return makeTemplate(each.Key, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
+				return each.Migrate(databaseURL)
+			})
+		})
+	}
 	for _, each := range filled {
 		made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
 	}

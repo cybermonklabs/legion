@@ -39,6 +39,10 @@ var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
 // 20261204124950_issue_sessions.up.sql through 20261204124954_events_issue_status_marks.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 
+// lastIssueSessionsMigration includes the table, triggers, fill row and both read indexes, but no
+// unrelated later migration.
+const lastIssueSessionsMigration = 20261204124954
+
 // dropNewPartialIndexes drops the two partial indexes added by this change inside a rolled-back
 // transaction so main's frozen statements run as they run on main's schema.
 var dropNewPartialIndexes = []string{
@@ -99,42 +103,64 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 // firstIssueSessionsMigration.
 func versionBeforeIssueSessions(t *testing.T) int {
 	t.Helper()
+	before, err := migrationBeforeIssueSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return before
+}
+
+// migrationBeforeIssueSessions is the lookup used both by TestMain's From and tests that apply
+// these migrations themselves.
+func migrationBeforeIssueSessions() (int, error) {
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
 	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
+		return 0, fmt.Errorf("read the migrations directory: %w", err)
 	}
 	before := 0
 	for _, entry := range entries {
 		digits, _, _ := strings.Cut(entry.Name(), "_")
 		number, err := strconv.Atoi(digits)
 		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
+			return 0, fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		if number < firstIssueSessionsMigration && number > before {
 			before = number
 		}
 	}
 	if before == 0 {
-		t.Fatalf("no migration sorts before %d", firstIssueSessionsMigration)
+		return 0, fmt.Errorf("no migration sorts before %d", firstIssueSessionsMigration)
 	}
-	return before
+	return before, nil
 }
 
-// openBeforeIssueSessions opens a test store migrated through the version before this change's
-// first migration, so a test can write pre-trigger events before issue_sessions exists and then
-// apply the rest with database.Migrate.
+// beforeIssueSessionsFrom is the pre-trigger schema that TestMain makes once. Its clones still
+// run this change's real migrations after writing pre-trigger events.
+func beforeIssueSessionsFrom() storetest.From {
+	return storetest.From{
+		Key: "this tree's runner before issue_sessions (openBeforeIssueSessions)",
+		Migrate: func(databaseURL string) error {
+			before, err := migrationBeforeIssueSessions()
+			if err != nil {
+				return err
+			}
+			ctx := context.Background()
+			database, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the database: %w", err)
+			}
+			defer database.Pool.Close()
+			return database.MigrateThrough(ctx, before)
+		},
+	}
+}
+
+// openBeforeIssueSessions opens a clone of the schema before this change's first migration, so a
+// test can write pre-trigger events before issue_sessions exists and apply the real migrations.
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
-	before := versionBeforeIssueSessions(t)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforeIssueSessions)", before), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
-	})
+	from := beforeIssueSessionsFrom()
+	return storetest.OpenFrom(t, from.Key, from.Migrate)
 }
 
 // rowsQueryer runs a statement with args on a transaction or a pool.
@@ -407,8 +433,8 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	appendPoolEvent(u1, "comment.created", splitActor, `{}`, now.Add(-14*time.Hour))
 
 	// Apply this change's migrations and run the boot fill at IssueSessionsFillRows = 3.
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to head: %v", err)
+	if err := database.MigrateThrough(ctx, lastIssueSessionsMigration); err != nil {
+		t.Fatalf("migrate through issue_sessions and its read indexes: %v", err)
 	}
 	database.IssueSessionsFillRows = 3
 	written, err := database.FillIssueSessions(ctx)
@@ -509,14 +535,32 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	mainAskTurnsSQL := readMainStatement(t, "read_ask_turns.sql")
 	mainStatusMarksSQL := readMainStatement(t, "read_status_marks.sql")
 
+	// No writes remain in the fixture. Read all nine oracle answers in one main-schema
+	// transaction, so dropping and rolling back its two indexes is paid once, not per comparison.
+	type mainAnswers struct {
+		sessionIssues []sessionIssueRow
+		roleEvents    []roleEventRow
+		askTurns      []askTurnRow
+		statusMarks   []statusMarkRow
+	}
+	var narrowAnswers, projectAnswers mainAnswers
+	var boardAnswer []sessionIssueRow
+	runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
+		narrowAnswers.sessionIssues = scanSessionIssues(t, ctx, tx, mainSessionIssuesSQL, narrowSessionIssues.args...)
+		narrowAnswers.roleEvents = scanRoleEvents(t, ctx, tx, mainRoleEventsSQL, narrowRoleEvents.args...)
+		narrowAnswers.askTurns = scanAskTurns(t, ctx, tx, mainAskTurnsSQL, append(slices.Clone(narrowAskTurns.args), askTurnEventTypes)...)
+		narrowAnswers.statusMarks = scanStatusMarks(t, ctx, tx, mainStatusMarksSQL, narrowStatusMarks.args...)
+		projectAnswers.sessionIssues = scanSessionIssues(t, ctx, tx, mainSessionIssuesSQL, projectRoleEvents.args...)
+		projectAnswers.roleEvents = scanRoleEvents(t, ctx, tx, mainRoleEventsSQL, projectRoleEvents.args...)
+		projectAnswers.askTurns = scanAskTurns(t, ctx, tx, mainAskTurnsSQL, append(slices.Clone(projectAskTurns.args), askTurnEventTypes)...)
+		projectAnswers.statusMarks = scanStatusMarks(t, ctx, tx, mainStatusMarksSQL, projectStatusMarks.args...)
+		boardAnswer = scanSessionIssues(t, ctx, tx, mainSessionIssuesSQL, boardSessionIssues.args...)
+	})
+
 	// Compare each new statement with main's frozen statement across all three key sets.
-	compareSessionIssues := func(label string, stmt tracedStatement) []sessionIssueRow {
+	compareSessionIssues := func(label string, stmt tracedStatement, want []sessionIssueRow) []sessionIssueRow {
 		t.Helper()
 		got := scanSessionIssues(t, ctx, database.Pool, stmt.sql, stmt.args...)
-		var want []sessionIssueRow
-		runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
-			want = scanSessionIssues(t, ctx, tx, mainSessionIssuesSQL, stmt.args...)
-		})
 		if len(want) == 0 {
 			t.Fatalf("%s: main returned 0 rows, fixture is empty", label)
 		}
@@ -526,13 +570,9 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("%s: matched %d (issue, session) pairs", label, len(got))
 		return want
 	}
-	compareRoleEvents := func(label string, stmt tracedStatement) []roleEventRow {
+	compareRoleEvents := func(label string, stmt tracedStatement, want []roleEventRow) []roleEventRow {
 		t.Helper()
 		got := scanRoleEvents(t, ctx, database.Pool, stmt.sql, stmt.args...)
-		var want []roleEventRow
-		runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
-			want = scanRoleEvents(t, ctx, tx, mainRoleEventsSQL, stmt.args...)
-		})
 		if len(want) == 0 {
 			t.Fatalf("%s: main returned 0 rows, fixture is empty", label)
 		}
@@ -542,14 +582,9 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("%s: matched %d role-event rows", label, len(got))
 		return want
 	}
-	compareAskTurns := func(label string, stmt tracedStatement) []askTurnRow {
+	compareAskTurns := func(label string, stmt tracedStatement, want []askTurnRow) []askTurnRow {
 		t.Helper()
 		got := scanAskTurns(t, ctx, database.Pool, stmt.sql, stmt.args...)
-		mainArgs := append(slices.Clone(stmt.args), askTurnEventTypes)
-		var want []askTurnRow
-		runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
-			want = scanAskTurns(t, ctx, tx, mainAskTurnsSQL, mainArgs...)
-		})
 		if len(want) == 0 {
 			t.Fatalf("%s: main returned 0 rows, fixture is empty", label)
 		}
@@ -559,13 +594,9 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("%s: matched %d ask-turn rows in order", label, len(got))
 		return want
 	}
-	compareStatusMarks := func(label string, stmt tracedStatement) []statusMarkRow {
+	compareStatusMarks := func(label string, stmt tracedStatement, want []statusMarkRow) []statusMarkRow {
 		t.Helper()
 		got := scanStatusMarks(t, ctx, database.Pool, stmt.sql, stmt.args...)
-		var want []statusMarkRow
-		runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
-			want = scanStatusMarks(t, ctx, tx, mainStatusMarksSQL, stmt.args...)
-		})
 		if len(want) == 0 {
 			t.Fatalf("%s: main returned 0 rows, fixture is empty", label)
 		}
@@ -577,22 +608,22 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	}
 
 	// 1. Narrow pass (ReadIssues: P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
-	wantSessionIssues := compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues)
-	wantRoleEvents := compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents)
-	wantAskTurns := compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns)
-	wantStatusMarks := compareStatusMarks("ReadIssues/readStatusMarks (Q)", narrowStatusMarks)
+	wantSessionIssues := compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues, narrowAnswers.sessionIssues)
+	wantRoleEvents := compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents, narrowAnswers.roleEvents)
+	wantAskTurns := compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns, narrowAnswers.askTurns)
+	wantStatusMarks := compareStatusMarks("ReadIssues/readStatusMarks (Q)", narrowStatusMarks, narrowAnswers.statusMarks)
 
 	// 2. Whole project (ReadProject: every key of the project).
 	compareSessionIssues("ReadProject/readSessionIssues (all project keys)", tracedStatement{
 		sql:  headReadSessionIssuesSQL,
 		args: projectRoleEvents.args,
-	})
-	compareRoleEvents("ReadProject/readRoleEvents", projectRoleEvents)
-	compareAskTurns("ReadProject/readAskTurns", projectAskTurns)
-	compareStatusMarks("ReadProject/readStatusMarks", projectStatusMarks)
+	}, projectAnswers.sessionIssues)
+	compareRoleEvents("ReadProject/readRoleEvents", projectRoleEvents, projectAnswers.roleEvents)
+	compareAskTurns("ReadProject/readAskTurns", projectAskTurns, projectAnswers.askTurns)
+	compareStatusMarks("ReadProject/readStatusMarks", projectStatusMarks, projectAnswers.statusMarks)
 
 	// 3. Board's keys (legion.PhaseWorkOf over the fixture's issues the daemon reports nothing of).
-	compareSessionIssues("PhaseWorkOf/readSessionIssues (board unobserved keys)", boardSessionIssues)
+	compareSessionIssues("PhaseWorkOf/readSessionIssues (board unobserved keys)", boardSessionIssues, boardAnswer)
 
 	// Negative controls: every required perturbation must fail the comparison.
 	requireDiff := func(name, diff string) {
