@@ -172,6 +172,14 @@ const BUSY = "Working…";
  */
 const COLUMNS = 200;
 
+/**
+ * The first wait before a claim the listener answered 503 is made again, in the panes of the rows
+ * that wait out that backoff (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, `roleClaimRetryFirstDelayMs`
+ * in src/controller-session.ts): a tenth of a deployment's 1 s, so four waits take 1.5 s rather
+ * than 15 s. The doubling, its cap and the count of tries stay the product's own.
+ */
+const BUSY_FIRST_DELAY_MS = 100;
+
 // Each case that starts Oh My Pi waits through its startup, which loads both extensions before
 // `/legion-controller-start` runs and took about 27 s of wall time (9 s of CPU) in a slow but
 // normal pod, so it needs more than Bun's 5000 ms default in every mode: `bun run test`'s workers
@@ -593,10 +601,14 @@ async function serveController(
  * holds the startup), the controller's environment (LEGION_CONTROLLER, its capability file, its
  * start message, the daemon, Envoy and its NATS server) and `args` (`CONTROLLER_ARGS` unless a
  * case drops the start word), against the controller's stand-in (`serveController`) with `hooks`.
+ * `launch.roleClaimRetryFirstDelayMs` is the first wait after a 503 to the role claim
+ * (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, 1 s by default), which a case that waits it out
+ * shortens.
  */
 async function startController(
   hooks: StandinHooks = {},
-  args: readonly string[] = CONTROLLER_ARGS
+  args: readonly string[] = CONTROLLER_ARGS,
+  launch: { readonly roleClaimRetryFirstDelayMs?: number } = {}
 ): Promise<ControllerSession> {
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
     await serveController("state.json", hooks);
@@ -632,6 +644,11 @@ async function startController(
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
         ENVOY_CARD_WAKE_RECORD_FILE: cardWakeRecord,
+        ...(launch.roleClaimRetryFirstDelayMs === undefined
+          ? {}
+          : {
+              LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs),
+            }),
       },
       args,
       cols: COLUMNS,
@@ -745,10 +762,17 @@ interface DaemonController {
  * the daemon's state while the daemon holds the controller's claim (state-controller-claim.json,
  * which internal/daemon's composition test writes), with `hooks`. `launch.heartbeatMs` is Envoy's registration heartbeat
  * (ENVOY_HEARTBEAT_MS, 90 s by default), which a case that watches a pass shortens.
+ * `launch.roleClaimRetryFirstDelayMs` is the first wait after a 503 to the role claim or a watched
+ * subscription (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, 1 s by default), which a case that waits
+ * one out shortens.
  */
 async function startDaemonController(
   hooks: StandinHooks,
-  launch: { readonly slackChannels?: readonly string[]; readonly heartbeatMs?: number } = {}
+  launch: {
+    readonly slackChannels?: readonly string[];
+    readonly heartbeatMs?: number;
+    readonly roleClaimRetryFirstDelayMs?: number;
+  } = {}
 ): Promise<DaemonController> {
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
     await serveController("state-controller-claim.json", hooks);
@@ -773,6 +797,11 @@ async function startDaemonController(
         ...(launch.heartbeatMs === undefined
           ? {}
           : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
+        ...(launch.roleClaimRetryFirstDelayMs === undefined
+          ? {}
+          : {
+              LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs),
+            }),
         LEGION_DAEMON_URL: base,
         LEGION_PROJECT: PROJECT,
         LEGION_STATE_DIR: state,
@@ -1697,18 +1726,22 @@ test.skipIf(skip)(
 // before the role claim (`claimWith`), so it is sent either way. The listener answers 503 to each
 // transport attempt of a claim (LISTENER_CALL_ATTEMPTS), so a claim answered 503 costs that many
 // requests. The control is a listener that answers one claim's attempts 503 and then takes the
-// claim: the wait shows, and the role lands.
+// claim: the wait shows, and the role lands. Both panes wait BUSY_FIRST_DELAY_MS first, not 1 s.
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let landed = false;
-    const session = await startController({
-      roleSetBusy: () => true,
-      onRoleClaim: () => {
-        landed = true;
+    const session = await startController(
+      {
+        roleSetBusy: () => true,
+        onRoleClaim: () => {
+          landed = true;
+        },
       },
-    });
+      CONTROLLER_ARGS,
+      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+    );
     await session.shows(
       "a wait of the busy claim on screen",
       "was answered 503 at attempt 1; claiming it again in"
@@ -1729,10 +1762,14 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     let claims = 0;
     const landed = Promise.withResolvers<void>();
-    const session = await startController({
-      roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
-      onRoleClaim: () => landed.resolve(),
-    });
+    const session = await startController(
+      {
+        roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
+        onRoleClaim: () => landed.resolve(),
+      },
+      CONTROLLER_ARGS,
+      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+    );
     await session.shows(
       "a wait of the busy claim on screen",
       "was answered 503 at attempt 1; claiming it again in"
@@ -2654,8 +2691,8 @@ test.skipIf(skip)(
 // edge's answers about the second entry's topics leave the claim as it is: the topic of one event
 // it refuses for the session's projects (403 `repository_not_in_project`), which the session drops
 // and is told of, and the topic of the other it withholds once (503 `repositories_unknown`), which
-// the controller registers again after a wait and the edge then takes. The role, the notice lane
-// and the first entry's topic stay through both.
+// the controller registers again after a wait (BUSY_FIRST_DELAY_MS here, not 1 s) and the edge
+// then takes. The role, the notice lane and the first entry's topic stay through both.
 test.skipIf(skip)(
   "the controller's watched topics reach the session through its consumer, a run of an event its entry does not name does not, and a refused or withheld topic leaves its claim",
   async () => {
@@ -2706,45 +2743,48 @@ test.skipIf(skip)(
     let refused = 0;
     let withheld = 0;
     let sid: string | undefined;
-    const session = await startDaemonController({
-      register: () =>
-        Response.json({
-          ...(fixture as object),
-          watchedWorkflows: [
-            { owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule"] },
-            {
-              owner: "acme",
-              repo: "gadgets",
-              workflow: "deploy.yml",
-              events: ["push", "workflow_dispatch"],
-            },
-          ],
-        }),
-      onRoleClaim: (claimed) => {
-        sid = claimed;
+    const session = await startDaemonController(
+      {
+        register: () =>
+          Response.json({
+            ...(fixture as object),
+            watchedWorkflows: [
+              { owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule"] },
+              {
+                owner: "acme",
+                repo: "gadgets",
+                workflow: "deploy.yml",
+                events: ["push", "workflow_dispatch"],
+              },
+            ],
+          }),
+        onRoleClaim: (claimed) => {
+          sid = claimed;
+        },
+        onRegistration: (_claimed, topics) => {
+          if (topics.includes(refusedTopic)) {
+            refused += 1;
+            return Response.json(projectRefusal([refusedTopic]), { status: 403 });
+          }
+          // Every attempt of the first registration that carries the topic: the client sends a
+          // registration the listener answers 503 once more before it fails.
+          if (topics.includes(withheldTopic) && withheld < LISTENER_CALL_ATTEMPTS) {
+            withheld += 1;
+            return Response.json(
+              {
+                error: "the project's repositories could not be read",
+                reason: "repositories_unknown",
+              },
+              { status: 503 }
+            );
+          }
+          accepted.push([...topics]);
+          return undefined;
+        },
+        onUnsubscribe: (topics) => unregistered.push(...topics),
       },
-      onRegistration: (_claimed, topics) => {
-        if (topics.includes(refusedTopic)) {
-          refused += 1;
-          return Response.json(projectRefusal([refusedTopic]), { status: 403 });
-        }
-        // Every attempt of the first registration that carries the topic: the client sends a
-        // registration the listener answers 503 once more before it fails.
-        if (topics.includes(withheldTopic) && withheld < LISTENER_CALL_ATTEMPTS) {
-          withheld += 1;
-          return Response.json(
-            {
-              error: "the project's repositories could not be read",
-              reason: "repositories_unknown",
-            },
-            { status: 503 }
-          );
-        }
-        accepted.push([...topics]);
-        return undefined;
-      },
-      onUnsubscribe: (topics) => unregistered.push(...topics),
-    });
+      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+    );
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that takes the withheld topic after its wait", () =>
       accepted.some((topics) => topics.includes(withheldTopic)) ? true : undefined

@@ -44,6 +44,10 @@ interface WatchedClaim {
    * it waits, and a claim tells its own session of a wait the map does not name that session for
    * (`subscribeWatchedTopic`). */
   readonly toldWaiting: Map<string, string | undefined>;
+  /** The first wait before a subscription Envoy answered 503 is asked again
+   * (`claimRoleAgainOnBusy`'s `firstDelayMs`): the claim's own, from `roleClaimRetryFirstDelayMs`
+   * in `controller-session.ts`, or undefined for `claimRoleAgainOnBusy`'s own 1 s. */
+  readonly retryFirstDelayMs: number | undefined;
 }
 
 /** What a watched task's attempt throws, before it reaches Envoy, once the claim's context is on
@@ -132,7 +136,8 @@ function tellWatched(pi: PiApi, content: string): void {
  * Subscribes `topic` for as long as the claim's session holds the claim's role, and answers
  * whether the next watched topic is to be subscribed. Envoy's 503 (an edge listener that cannot
  * read the project's repositories answers `repositories_unknown`) is waited out as a role claim's
- * is (`claimRoleAgainOnBusy`: 1 s, doubling to 30 s, a log line per wait). The claim's session is
+ * is (`claimRoleAgainOnBusy`: the claim's `retryFirstDelayMs`, 1 s unless a test sets it, doubling
+ * to 30 s, a log line per wait). The claim's session is
  * told once that the topic waits, naming Envoy's answer, and the session is told once that it
  * landed. What was told is the process's, not the claim's (`toldWaiting`): a later claim says
  * nothing of a wait its own session was told of already, a claim of another session (after a
@@ -155,7 +160,16 @@ function tellWatched(pi: PiApi, content: string): void {
  * pane is on now, and ends, with one debug line where an attempt failed.
  */
 async function subscribeWatchedTopic(
-  { pi, sessionID, liveSession, claimToken, envoyContext, stopHeard, toldWaiting }: WatchedClaim,
+  {
+    pi,
+    sessionID,
+    liveSession,
+    claimToken,
+    envoyContext,
+    stopHeard,
+    toldWaiting,
+    retryFirstDelayMs,
+  }: WatchedClaim,
   { entry, event, topic }: WatchedTopic,
   signal: AbortSignal
 ): Promise<boolean> {
@@ -179,6 +193,7 @@ async function subscribeWatchedTopic(
             `legion: Envoy answered the subscription of ${watched} 503, so this session does not hear those runs yet; the controller subscribes it again after a growing wait, and says so once Envoy takes it. Envoy's answer: ${messageFor(error)}`
           );
         },
+        firstDelayMs: retryFirstDelayMs,
         signal,
       }
     );
