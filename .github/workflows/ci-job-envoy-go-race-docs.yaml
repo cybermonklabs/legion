@@ -131,8 +131,8 @@ jobs:
       # defect that held this package's memory. It goes to the test binary
       # alone, as go test's -exec 'env GODEBUG=checkfinalizers=1': set on the go command itself,
       # GODEBUG makes the go tool run the detector too, and the `checkfinalizers: queue:` lines it
-      # prints to its own standard error are what gotestsum lists under `=== Errors` and
-      # .github/scripts/go-test.sh reads as a reason to refuse a merge group's retry.
+      # prints to its own standard error land under `=== Errors` in gotestsum's summary, the go
+      # tool's lines and not the tests'.
       # This is the only package of the repository that registers a cleanup. The detector is the
       # runtime's own bookkeeping and runs beside the race detector in this one run, so no job runs
       # the package again plain for the detector alone. What this run cannot judge, or judges only

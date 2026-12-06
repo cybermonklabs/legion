@@ -581,16 +581,11 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_test"')
         uses: ./.github/actions/install-bpftrace
 
-      - name: Test the Go test runner, its retry and its trace
+      - name: Test the Go test runner and its trace
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_test"')
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/go-test.test.sh .github/scripts/go-test.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/go-test-trace.test.sh .github/scripts/go-test-trace.test.sh
-
-      # Needing no Go: its cases read the jsonfiles and rerun reports the runner's harness wrote.
-      - name: Test the report of the Go tests that passed only on their retry
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_retries_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-retries.test.sh .github/scripts/ci-ok-retries.test.sh
 
       # After setup-go: its W12 case runs the real go test, go run, go vet and go list through the
       # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.

@@ -72,8 +72,8 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 
 // Main runs the tests, waits for their clone drops, then drops the initial schema. A failed
 // drop makes a passing run fail instead of leaving a database behind silently, and prints a line
-// that starts with `TestMain check failed: `, which keeps a merge group's retry
-// (.github/scripts/go-test.sh) from rerunning a failed test alone.
+// that starts with `TestMain check failed: `, which names in the log the check that failed the
+// package, since go test names no test for such a failure.
 //
 // migrate builds the initial schema. It runs once, lazily at the first Clone, and never when no
 // test clones. It gets a URL of the new database that carries the test DSN's pool bounds, and it

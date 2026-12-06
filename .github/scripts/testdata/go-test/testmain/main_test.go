@@ -9,9 +9,8 @@ import (
 // leftBehind is the state TestLeavesState leaves and nothing clears.
 var leftBehind bool
 
-// TestMain fails the package after its tests pass whenever they left state behind: a check that
-// needs the tests to have run, so a rerun that runs no test (gotestsum's -test.run=^$ for a
-// package that failed with no failed test) passes it.
+// TestMain fails the package after its tests pass whenever they left state behind: the package
+// fails with no test failing, which go-test.sh names from the jsonfile.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if code == 0 && leftBehind {

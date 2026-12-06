@@ -47,8 +47,8 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
 // Before the tests, it removes the directories of builds that this user's ended test processes
 // left behind (removeBuildsOfEndedProcesses). A removal after them that fails fails the run, with a
-// line that starts with `TestMain check failed: `, which keeps a merge group's retry
-// (.github/scripts/go-test.sh) from rerunning a failed test alone.
+// line that starts with `TestMain check failed: `, which names in the log the check that failed
+// the package, since go test names no test for such a failure.
 func Run(run func() int) int {
 	removeBuildsOfEndedProcesses()
 	dir, release, err := makeProcessDir()

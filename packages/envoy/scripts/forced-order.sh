@@ -38,8 +38,7 @@
 #                    on a compile error instead. Repeatable.
 #
 # The forced-order run goes through .github/scripts/go-test.sh, as every Go test step's does: it
-# runs under gotestsum, and in a merge group a failed test runs once more (go-test.sh's header says
-# when).
+# runs under gotestsum.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -48,9 +47,9 @@
 # CI jobs that run this script count in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. gotestsum keeps the events of go test -json, every attempt's,
-# in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, with go-test.sh's
-# rerun report beside it, or in the script's temporary directory, removed on exit.
+# The log shows Go's verbose output. gotestsum keeps the events of go test -json in
+# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in the script's
+# temporary directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

@@ -2,8 +2,8 @@
 # .github/scripts/go-test.sh
 #
 # Runs one `go test` command of a CI job under gotestsum, the way every Go test step of a job
-# ci-ok needs runs its tests, so the log names each test's result, the run's test2json events are
-# kept for the job's artifact, and a merge group runs a failed test once more:
+# ci-ok needs runs its tests, so the log names each test's result and the run's test2json events
+# are kept for the job's artifact:
 #
 #   go-test.sh [--race-memory] go [-C DIR] test [GO TEST ARGUMENT]...
 #
@@ -12,61 +12,23 @@
 # go-test-step-expansion.py) reads it with this script's path and options taken off the front.
 # They run as
 #
-#   gotestsum --format standard-verbose --jsonfile JSONFILE [RETRY] --packages "PACKAGES" -- FLAGS
+#   gotestsum --format standard-verbose --jsonfile JSONFILE --packages "PACKAGES" -- FLAGS
 #
 # from DIR where the command names `go -C DIR`, else from the caller's directory. PACKAGES are the
 # command's package arguments and FLAGS every other argument, in their order, split by go test's
 # own rule: an argument that starts with `-` is a flag, one of the flags GO_VALUE_FLAGS names
 # takes the next argument as its value when written without `=`, `-args` hands every later word
-# to the test binary, and any other argument is a package. gotestsum takes the packages through
-# --packages and nowhere else, since it refuses its retry beside packages written after `--`
-# (cmd/main.go, Validate). FLAGS carry no -v and no -json: gotestsum runs `go test -json`, which
-# runs the test binary with -test.v=test2json, and a -v beside it passes -test.v=true after that
-# and takes test2json's framing away. The standard-verbose format prints each test's `=== RUN`
-# and `--- PASS`, `--- FAIL` or `--- SKIP` line, and gotestsum's summary after them.
+# to the test binary, and any other argument is a package. FLAGS carry no -v and no -json:
+# gotestsum runs `go test -json`, which runs the test binary with -test.v=test2json, and a -v
+# beside it passes -test.v=true after that and takes test2json's framing away. The
+# standard-verbose format prints each test's `=== RUN` and `--- PASS`, `--- FAIL` or `--- SKIP`
+# line, and gotestsum's summary after them.
 #
-# RETRY is `--rerun-fails=1 --rerun-fails-run-root-test --rerun-fails-abort-on-data-race
-# --rerun-fails-report <JSONFILE less .jsonl>.rerun-fails.txt`. It is on when GITHUB_EVENT_NAME is
-# merge_group and off on every other event: a test that fails runs once more, from its root test,
-# and passing then passes the step, which ci-ok names as a test that passed only on its retry
-# (.github/scripts/ci-ok-retries.sh). gotestsum reruns nothing after a data race, a panic (a test
-# that passes its -timeout panics), a build failure, more than 10 failed root tests (its default
-# --rerun-fails-max-failures), a go test exit above 1, or a line on go test's standard error that
-# does not start with `# `, `go: copying`, `go: creating`, `go: downloading`, `go: extracting`,
-# `go: finding`, `HASH`, `testcache:` or `warning:` (cmd/rerunfails.go, hasErrors;
-# testjson/execution.go, readStderr): its summary lists those lines under `=== Errors`.
-# Where the retry is on, the go gotestsum runs is this script, as `go-test.sh --as-go GO` from a
-# directory of its own put first on gotestsum's PATH alone. It execs GO under the caller's PATH,
-# so the process gotestsum interrupts is go itself, and passes go test's output on as it stands,
-# while jq reads a copy and writes such a line for each package that failed and printed no panic,
-# where either:
-#   - its test binary ended with a test begun and not ended: an os.Exit, a log.Fatal or a kill
-#     inside that test. go test prints no result for that test and runs no test after it, and
-#     gotestsum counts it failed, so a rerun of that test alone would pass the step with the
-#     tests after it run in no attempt;
-#   - a test of it failed and it printed a line that starts with `TestMain check failed: `: a
-#     TestMain check that fails after the tests, which a rerun of the failed tests alone would run
-#     without the tests it judged, and pass. A TestMain check of this repository that can fail a
-#     package after m.Run prints that line on the path where it fails, beside its own message, as
-#     packages/envoy/internal/dispatch/docs' report of a service left alive does (docs/testing.md,
-#     "A TestMain check marks its failure"); a line it prints on every run, as docs' count of
-#     services, carries no such mark, so a failed test of a run whose check passed runs once
-#     more. A check that fails without the line is rerun as any failed test is.
-# The line stops the rerun as a panic does, and gotestsum exits 3.
-# GO_TEST_RETRY=off turns the retry off on any event. It is the switch for a run whose expected
-# result is a failure (each run of packages/envoy/scripts/airlock-mutants.sh against a mutant) or
-# whose -run a rerun of the root test would drop (kind's runtime legs), where a job runs such a run
-# under this script. No workflow sets GO_TEST_RETRY: CI runs airlock-mutants.sh only in its
-# harness, over a fixture tree and a stand-in go, and kind's runtime legs are no job of ci.yaml.
-# packages/envoy/scripts/forced-order.test.sh sets it off for every run of forced-order.sh it
-# makes, since its fixtures fail on purpose and each case reads one attempt. Beside that harness
-# and this script's own, which sets the event and GO_TEST_RETRY each case needs, the runs CI makes
-# under this script whose expected result is a failure are those of
-# packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through database-skips.sh: each
-# planted test fails on every attempt or panics on its -timeout, and its stand-in gotestsum writes
-# no jsonfile on any event, so a merge group's rerun changes no verdict.
-# GO_TEST_RETRY=on turns the retry on on any event, for a workflow_dispatch run that proves the
-# retry as a merge group would.
+# gotestsum runs go test once, so a test that fails fails the step on every event, a merge
+# group's as a pull request's. Its summary lists under `=== Errors` a build failure's output and
+# each line on go test's own standard error that does not start with `# `, `go: copying`,
+# `go: creating`, `go: downloading`, `go: extracting`, `go: finding`, `HASH`, `testcache:` or
+# `warning:` (testjson/execution.go, readStderr).
 #
 # --race-memory runs gotestsum under .github/scripts/race_memory.py, which samples the memory of
 # the process tree every 5 s, names the tests running at each sample from the jsonfile as it
@@ -82,18 +44,14 @@
 # postgres-roundtrips.sh, and the rows of go_cpu_record.py, which names each run by its jsonfile's
 # name. Any other run takes EVENTS/<GITHUB_JOB>-<n>.jsonl, n the first number whose file it
 # creates. EVENTS is GO_TEST_EVENTS_DIR, else $RUNNER_TEMP/go-test-events on a runner, else
-# ${TMPDIR:-/tmp}/go-test-events. gotestsum appends every attempt's events to the one jsonfile, and
-# the rerun report goes beside it. Both stay there for the job's step
+# ${TMPDIR:-/tmp}/go-test-events. The jsonfile stays there for the job's step
 # .github/actions/go-test-events-upload, after its last go test step, which uploads the directory
 # as the artifact go-test-events-<check run id> (docs/testing.md, "Which tests a CI job ran").
 #
 # After gotestsum ends it reads the jsonfile (.github/scripts/go-test.jq, no_test_failures) and
-# fails the step on a package that failed in an attempt with no test failing, none left running
-# and no build failure: a TestMain check after its tests pass, or a wrapper's own exit. gotestsum
-# reruns such a package with -test.run=^$, which runs no test, so a check that needs the tests to
-# have run passes there and gotestsum exits 0. Where a test of the package failed as well, this
-# read finds no such attempt: the check's `TestMain check failed: ` line, which --as-go reads
-# (above), is what stops the rerun.
+# fails the step on a package that failed with no test failing, none left running and no build
+# failure: a TestMain check after its tests passed, or a wrapper's own exit. go test names no
+# test for such a failure, so this script names the package.
 #
 # go takes a command-line -exec over GOFLAGS' -exec (goflags_exec). For this repository's
 # go-cpu-exec.py recorder alone, this script keeps both: it appends GOFLAGS' value to the command's
@@ -113,7 +71,7 @@
 # which the job's artifact uploads and .github/actions/go-test-events-upload holds to the filters
 # (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
 # process, so the binary's status, signals, timeouts and timing are as they are untraced, and
-# gotestsum, the retry and the jsonfile read the run as before. Before it starts the tracer, this
+# gotestsum and the jsonfile read the run as before. Before it starts the tracer, this
 # script runs `go-test-trace.sh --preflight`, which fails the step naming sudo, cgroup v2, the pinned
 # bpftrace or BTF where one is missing, so a runner without them runs no test untraced; after
 # gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run
@@ -132,9 +90,9 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 events=${GO_TEST_EVENTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events}
 
-# The tracer this script starts for the run, its scratch and the cgroups under it, and the retry's
-# throwaway go directory, all torn down on exit. Declared before the cleanup trap, under set -u.
-as_go="" tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=""
+# The tracer this script starts for the run, its scratch and the cgroups under it, all torn down
+# on exit. Declared before the trap, under set -u.
+tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=""
 
 # stop_tracer: ends the run's bpftrace, reads its stderr for a lost-event count (which fails the run
 # closed), prints how many lines the stream held, how many events the kernel filter dropped outside
@@ -172,11 +130,7 @@ stop_tracer() {
   [ -z "$tracer_scratch" ] || { rm -rf "$tracer_scratch"; tracer_scratch=""; }
 }
 
-cleanup() {
-  stop_tracer
-  [ -z "$as_go" ] || rm -rf "$as_go"
-}
-trap cleanup EXIT
+trap stop_tracer EXIT
 
 # start_tracer: starts one bpftrace for the run under a parent cgroup of its own, waits for its ready
 # line within 30 s, and exports the parent cgroup, the stream and the two marker paths for the
@@ -274,37 +228,6 @@ goflags_exec() {
   [ "$found" = true ] && printf '%s' "$value"
 }
 
-# go-test.sh --as-go GO ARGUMENT...: the go gotestsum runs where the retry is on (the header says
-# why). jq reads each go test event in turn: a test is begun at its run and ended at its pass, fail
-# or skip, and a package's first output line that starts with `TestMain check failed: ` is kept.
-# At its package's fail, where no output line of the package started with `panic: `, which stops
-# gotestsum's rerun itself, jq names the tests still begun, or else, where a test of it failed, the
-# line kept.
-if [ "${1:-}" = --as-go ]; then
-  [ $# -ge 2 ] || usage "--as-go names no go"
-  go=$2
-  shift 2
-  [ "${1:-}" = test ] || exec "$go" "$@"
-  # shellcheck disable=SC2016 # $e is jq's variable, not the shell's
-  stopped='foreach (inputs | fromjson? | objects | select(.Package != null)) as $e ({};
-      ($e.Output // "") as $line
-      | if ($line | startswith("panic: ")) then .[$e.Package].panicked = true
-        elif ($line | startswith("TestMain check failed: ")) then
-          if .[$e.Package].check == null then .[$e.Package].check = ($line | rtrimstr("\n")) else . end
-        elif $e.Test == null then .
-        elif $e.Action == "run" then .[$e.Package].running[$e.Test] = true
-        elif $e.Action == "fail" then .[$e.Package].failed = true | del(.[$e.Package].running[$e.Test])
-        elif $e.Action == "pass" or $e.Action == "skip" then del(.[$e.Package].running[$e.Test])
-        else . end;
-    select($e.Test == null and $e.Action == "fail") | .[$e.Package] | select(.panicked | not)
-    | if (.running // {} | length) > 0 then
-        "::error::go-test.sh: the test binary of \($e.Package) ended with no result for \(.running | keys | join(", ")), begun and not ended: an os.Exit, a log.Fatal or a kill inside a test ends the binary before the tests after it run, and a rerun of that test alone would not run them either, so no test runs again"
-      elif .failed and .check != null then
-        "::error::go-test.sh: \($e.Package) failed a test and printed \"\(.check)\": a TestMain check failed after the tests, and a rerun of the failed tests alone would run it without the tests it judged, so no test runs again"
-      else empty end)'
-  exec "$go" "$@" > >(tee >(jq -n -R -r --unbuffered "$stopped" >&2))
-fi
-
 race_memory=false
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -368,14 +291,6 @@ if [ -n "$exec_at" ] && inherited=$(goflags_exec); then
   esac
 fi
 
-retry=false
-case "${GO_TEST_RETRY:-}" in
-  "") [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && retry=true ;;
-  on) retry=true ;;
-  off) ;;
-  *) usage "GO_TEST_RETRY is \"$GO_TEST_RETRY\": on, off, or unset for on in a merge group alone" ;;
-esac
-
 trace=false
 case "${GO_TEST_TRACE:-}" in
   "") [ "${GITHUB_ACTIONS:-}" = true ] && trace=true ;;
@@ -430,8 +345,6 @@ else
     jsonfile="$events/$stem-$n.jsonl"
   done
 fi
-rerun_report="${jsonfile%.jsonl}.rerun-fails.txt"
-rm -f "$rerun_report"
 if [ "$trace" = true ]; then
   # The records of the wrapper beside the jsonfile, in the directory the job's artifact uploads.
   export GO_TEST_READS_DIR
@@ -439,35 +352,18 @@ if [ "$trace" = true ]; then
   echo "go-test.sh: each test binary runs under .github/scripts/go-test-trace.sh, which records what it reads of the repository under $GO_TEST_READS_DIR (GO_TEST_TRACE=${GO_TEST_TRACE:-}, GITHUB_ACTIONS=${GITHUB_ACTIONS:-})"
 fi
 
-retry_flags=()
-state=off
-path=$PATH
-if [ "$retry" = true ]; then
-  retry_flags=(--rerun-fails=1 --rerun-fails-run-root-test --rerun-fails-abort-on-data-race --rerun-fails-report "$rerun_report")
-  state=on
-  # gotestsum's go, a directory of its own first on gotestsum's PATH: it runs this script's
-  # --as-go under the caller's PATH, which runs the go found here.
-  real_go=$(command -v go) ||
-    { echo "::error::go-test.sh: go is not on PATH" >&2; exit 1; }
-  as_go=$(mktemp -d)
-  # shellcheck disable=SC2016 # "$@" is the arguments gotestsum gives that go, expanded there
-  printf '#!/usr/bin/env bash\nPATH=%q exec %q --as-go %q "$@"\n' "$PATH" "$here/${BASH_SOURCE[0]##*/}" "$real_go" >"$as_go/go"
-  chmod +x "$as_go/go"
-  path="$as_go:$PATH"
-fi
-why="the retry is $state (GITHUB_EVENT_NAME=${GITHUB_EVENT_NAME:-}, GO_TEST_RETRY=${GO_TEST_RETRY:-})"
-command=(gotestsum --format standard-verbose --jsonfile "$jsonfile" "${retry_flags[@]}" --packages "${packages[*]}" -- "${flags[@]}")
+command=(gotestsum --format standard-verbose --jsonfile "$jsonfile" --packages "${packages[*]}" -- "${flags[@]}")
 [ "$race_memory" = false ] || command=("$here/race_memory.py" "${command[@]}")
-echo "go-test.sh: $why${dir:+, from $dir}: ${command[*]}"
+echo "go-test.sh: the command${dir:+, from $dir}: ${command[*]}"
 if [ "$trace" = true ]; then
   start_tracer || { echo "::error::go-test.sh: the tracer did not start, so no test runs traced; the step fails" >&2; exit 1; }
 fi
 
 ran=0
 if [ -n "$dir" ]; then
-  (cd "$dir" && PATH=$path "${command[@]}") || ran=$?
+  (cd "$dir" && "${command[@]}") || ran=$?
 else
-  PATH=$path "${command[@]}" || ran=$?
+  "${command[@]}" || ran=$?
 fi
 status=$ran
 if [ "$trace" = true ]; then
@@ -476,21 +372,19 @@ if [ "$trace" = true ]; then
 fi
 
 if [ ! -s "$jsonfile" ]; then
-  echo "::error::go-test.sh: gotestsum wrote no jsonfile at $jsonfile (exit $ran), so no attempt of any package can be read" >&2
+  echo "::error::go-test.sh: gotestsum wrote no jsonfile at $jsonfile (exit $ran), so no package's result can be read" >&2
   [ "$status" -ne 0 ] || status=1
   exit "$status"
 fi
-lone=$(jq -n -r -L "$here" 'include "go-test"; no_test_failures(inputs) | "\(.package) \(.attempt)"' "$jsonfile") || {
+lone=$(jq -n -r -L "$here" 'include "go-test"; no_test_failures(inputs) | .package' "$jsonfile") || {
   echo "::error::go-test.sh: $jsonfile is not a go test -json stream jq can read" >&2
   [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
-while read -r package attempt; do
+while read -r package; do
   [ -n "$package" ] || continue
-  echo "::error::go-test.sh: $package failed in attempt $attempt with no test failing: a TestMain check after its tests passed, or a wrapper's own exit; a rerun runs no test of it, so it fails this step whatever a later attempt did" >&2
+  echo "::error::go-test.sh: $package failed with no test failing: a TestMain check after its tests passed, or a wrapper's own exit, which go test names no test for" >&2
   [ "$status" -ne 0 ] || status=1
 done <<<"$lone"
-reported=""
-[ ! -e "$rerun_report" ] || reported="; the rerun report is $rerun_report"
-echo "go-test.sh: $(basename "${command[0]}") exited $ran, this step exits $status; the jsonfile is $jsonfile$reported"
+echo "go-test.sh: $(basename "${command[0]}") exited $ran, this step exits $status; the jsonfile is $jsonfile"
 exit "$status"

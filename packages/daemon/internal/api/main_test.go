@@ -40,8 +40,8 @@ func TestMain(m *testing.M) {
 // name or a decode made a pair the request table does not name. A run of one test holds that
 // test's own pairs to the tables and no others, which reports no pair the run never made. A
 // census that fails prints a line that starts with `TestMain check failed: ` after its problems,
-// which keeps a merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test
-// alone.
+// which names in the log the check that failed the package, since go test names no test for such
+// a failure.
 func withRouteCensus(code int) int {
 	problems := append(routeAnswerProblems(), requestDecodedProblems()...)
 	for _, problem := range problems {

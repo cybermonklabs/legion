@@ -59,8 +59,8 @@ func EnvoyBinary(t testing.TB, command string) string {
 
 // Main runs a package's tests and removes the directory their binaries were built into, answering
 // run's code — 1 instead of 0 when the removal failed, so a directory left behind is a red run.
-// A removal that fails prints a line that starts with `TestMain check failed: `, which keeps a
-// merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
+// A removal that fails prints a line that starts with `TestMain check failed: `, which names in
+// the log the check that failed the package, since go test names no test for such a failure.
 //
 // It takes run rather than *testing.M so a package that has a TestMain of its own composes the
 // two:

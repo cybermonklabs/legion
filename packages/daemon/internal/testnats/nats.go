@@ -125,8 +125,8 @@ func init() {
 // (container.go), and returns the exit code; a run on an external server (external) started none
 // and removes nothing. A package whose tests use URL or JetStream calls it from TestMain:
 // os.Exit(testnats.Main(m)). A removal or an end that fails fails the run, with a line that starts
-// with `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh)
-// from rerunning a failed test alone.
+// with `TestMain check failed: `, which names in the log the check that failed the package, since
+// go test names no test for such a failure.
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()

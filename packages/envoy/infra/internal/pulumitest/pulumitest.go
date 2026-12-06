@@ -80,8 +80,8 @@ var (
 // Main runs the package's tests, then removes the PULUMI_HOME and the plugin build they shared,
 // and returns the exit code. A package whose tests use NewCLI or Plugin calls it from TestMain:
 // os.Exit(pulumitest.Main(m)). A removal that fails fails the run, with a line that starts with
-// `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh) from
-// rerunning a failed test alone.
+// `TestMain check failed: `, which names in the log the check that failed the package, since go
+// test names no test for such a failure.
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()

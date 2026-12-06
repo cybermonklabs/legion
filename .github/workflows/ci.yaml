@@ -1176,13 +1176,6 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: .github/scripts/ci-refuse.sh rerun ci-ok
 
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-reconcilesh-and
-      - name: Name each Go test that passed only on its retry
-        if: ${{ !cancelled() }}
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: ./.github/actions/ci-ok-retries
-
       # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
       - name: Read ci-ok's classes off each job's condition
         id: classes

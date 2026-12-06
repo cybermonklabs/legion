@@ -473,8 +473,8 @@ def go_test_runner(job, workflow=""):
     """What a job reads to run its go test commands under .github/scripts/go-test.sh: the install
     of the gotestsum it runs (install_gotestsum), the runner and the jsonfile reader it includes,
     the -exec program it runs each test binary under on a runner, and the upload of the job's go
-    test events (go_test_events), which carries each run's jsonfile, its rerun report and the
-    records of its traced reads, and checks those records. race_memory.py is read where a step
+    test events (go_test_events), which carries each run's jsonfile and the records of its
+    traced reads, and checks those records. race_memory.py is read where a step
     passes --race-memory, by that job's gate."""
     return install_gotestsum(job, workflow) + go_test_events(job, workflow) + reads(
         (".github/scripts/go-test.sh", f"{at(job, 'Install gotestsum', workflow)}: the job's go test "
@@ -885,8 +885,8 @@ AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # The detector goes to the test binary alone, as go test's -exec: `-exec 'env GODEBUG=...'` runs each
 # test binary under env. GODEBUG on the go command itself makes the go tool run the detector too,
 # and it prints its own `checkfinalizers: queue: ...` lines to its standard error, which gotestsum
-# lists under `=== Errors` and .github/scripts/go-test.sh reads as a reason not to retry a failed
-# test (go-test.test.sh's case "a line on go test's own standard error blocks the retry").
+# lists under `=== Errors` (go-test.test.sh's case "a line on go test's own standard error shows
+# under === Errors").
 CLEANUP_DETECTOR = "-exec 'env GODEBUG=checkfinalizers=1'"
 CLEANUP_DETECTOR_PACKAGES = ("internal/dispatch/docs",)
 # ---------------------------------------------------------------- a job whose steps run in legs

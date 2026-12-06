@@ -13,8 +13,7 @@ var leaked bool
 
 // TestMain fails the package after its tests whenever TestLeaks ran, printing why and then the
 // line that starts with `TestMain check failed: `, as internal/dispatch/docs' TestMain does for a
-// service a test left alive: a check of what the tests did, so a rerun of TestFlaky alone runs it
-// without TestLeaks and passes it.
+// service a test left alive.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if leaked {
