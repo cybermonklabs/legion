@@ -25,9 +25,9 @@ import {
   syncArchitectureSource,
   withOpenedAsk,
 } from "./api";
-import { connectedDot, documentEditor, indexedBlockAsk, openSpec, setSheet } from "./editor";
+import { connectedDot, documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { issueReferencedBy } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
@@ -45,6 +45,7 @@ import {
   SESSION_TITLE,
 } from "./reference-surfaces";
 import { MESSAGE_REFUSED, refusePosts } from "./sends";
+import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -101,6 +102,7 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
   "earlier-chosen-option": "Inline MarkdownBody in completion and activity",
   "event-line": "MarkdownPreview or inline MarkdownBody in SentenceParts",
   "inbox-ask-row": "MarkdownPreview draws a clamped question in the list row",
+  "inbox-phone-reply": "MarkdownPreview draws a clamped inline reply preview, not block tables",
   "inbox-thread-title": "MarkdownPreview inside the row's owner link",
   "issue-components-reason": "IssueComponentsLine draws the reason with inline MarkdownBody",
   "margin-suggestion-diff":
@@ -221,7 +223,20 @@ export async function visitTablePlaces(
       await page.goto(`/agents/${SESSION_ID}/live`);
       return frontLiveView(page);
     };
-    // Pin is visible on hover in a Conversation turn. On the phone the Pinned tab lives
+    // The review margin is a sheet below 1280 px, including the Inbox's 1024 px split width
+    // on a mouse. Open the sheet where it is drawn, not only on the iphone project.
+    const openReviewPanel = async () => {
+      const panel = page.getByTestId("margin-sheet");
+      const toggle = panel.getByRole("button", { name: /Open review panel/ });
+      const shown = await settledState("the review panel", [
+        ["open", panel.getByRole("tab", { name: "Comments" })],
+        ["shut", toggle],
+      ]);
+      if (shown === "shut") await toggle.click();
+      await expect(panel.getByRole("tab", { name: "Comments" })).toBeVisible();
+      return panel;
+    };
+    // Pin is visible on hover in a Conversation turn. Below 1280 px the Pinned tab lives
     // in the review sheet, not beside the page.
     const openPinned = async (target: Locator) => {
       await target.hover();
@@ -230,8 +245,7 @@ export async function visitTablePlaces(
         "aria-pressed",
         "true"
       );
-      await setSheet(page, project, true);
-      const margin = page.getByTestId("margin-sheet");
+      const margin = await openReviewPanel();
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
     };
@@ -409,8 +423,11 @@ export async function visitTablePlaces(
           text: "Run the smoke check first.",
         });
         const record = await openAskRecord(asked.id);
-        await record.getByText("Show 1 earlier answer").click();
-        return record.locator("details");
+        // Design 9.3 keeps earlier answers one press away. The card now draws that answer
+        // in the panel its button names, rather than under a native details disclosure.
+        const earlier = record.getByRole("button", { name: "Show 1 earlier answer" });
+        await earlier.click();
+        return record.locator(`[id="${await earlier.getAttribute("aria-controls")}"]`);
       }),
       "ask-card-question": inbox(
         async () => {
@@ -597,11 +614,12 @@ export async function visitTablePlaces(
         await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
         await expect(documentEditor(page)).toContainText(ANCHOR);
         await expect(connectedDot(page)).toHaveText("connected");
+        await openReviewPanel();
         return openMarginThread(page, project, root.id);
       }),
       "margin-decision-passage": documents(async () => {
         await openSpec(page, key, ANCHOR);
-        await setSheet(page, project, true);
+        await openReviewPanel();
         return page
           .getByRole("article", { name: `Decision: ${DECISION}` })
           .locator("[data-decision-text]");
@@ -651,7 +669,8 @@ export async function visitTablePlaces(
         await page.goto("/");
         await selectRow(page, replyRowId(asked.id));
         const record = inboxPane(page).getByTestId(`ask-${asked.id}`);
-        await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+        // CR-3 puts the settled state once in the frame's head, not in a second body badge.
+        await expect((await headControls(page)).locator("[data-ask-state]")).toHaveText("Resolved");
         return record;
       }),
     };

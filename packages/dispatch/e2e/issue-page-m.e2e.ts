@@ -4463,6 +4463,11 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterKey(browser, key, PHONE, { titles: titles.promise });
   try {
+    // The key focuses the Collaborators control before its read opens the list. That list
+    // stands above Blocked by now (design 11.2), so wait for it before measuring the wheel:
+    // its arrival otherwise changes the distance after the row has already read it.
+    await expect(collaboratorsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await detailsStandStill(page, "the collaborators' list");
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const view = await historyViewport(page);
     const blocked = await boxOf(blockedBy, "Blocked by");

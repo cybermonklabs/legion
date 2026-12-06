@@ -226,7 +226,7 @@ test("a closed issue's answered block in the narrowest reading pane draws its ca
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The pane shows from 1280 px (`SIDEBAR_BESIDE_BODY_QUERY`), where its narrowest is narrowest.
+    // The pane shows from 1024 px (`SPLIT_WIDTH`); at 1280 px the divider reaches its 480 px floor.
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/");
     const row = page.locator(`[data-inbox-row="${replyRowId(blockAsk.id)}"]`);

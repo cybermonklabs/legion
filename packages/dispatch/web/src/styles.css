@@ -1249,12 +1249,12 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    (#7039).
 
    A table wider than the document scrolls inside itself and says so, as every other wide block
-   does (`.dispatch-markdown pre` above): its bar is drawn thin rather than hidden and its
-   gutter is held, so a reader of a seven-column table on a phone sees that the table carries
-   more than its width shows rather than reading a cut one (the triage's item 22; the design's
-   Part 5, 21.2 rule 10). The rule covers every Markdown body - a comment, an ask, a message, a
-   node's words - as well as a document's reading: a table in a card was clipped at the card's
-   edge with nothing saying it had cut anything (step 9's review, fix 28). */
+   does (`.dispatch-markdown pre` above): its bar is drawn thin, not hidden (the triage's item 22;
+   the design's Part 5, 21.2 rule 10). Unlike a code block, a table keeps no stable vertical
+   scrollbar gutter: Chromium leaves the last column past the end of its horizontal scroll
+   range by that gutter's width. The rule covers every Markdown body - a comment, an ask, a
+   message, a node's words - as well as a document's reading: a table in a card was clipped at
+   the card's edge with nothing saying it had cut anything (step 9's review, fix 28). */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) table {
   display: block;
   width: max-content;
@@ -1262,7 +1262,6 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   overflow-x: auto;
   border-collapse: collapse;
   scrollbar-width: thin;
-  scrollbar-gutter: stable;
 }
 
 /* A cell breaks between its words, and inside a word only where one word is wider than the

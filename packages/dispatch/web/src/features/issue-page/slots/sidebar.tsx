@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -79,6 +79,14 @@ export interface SidebarPlace {
  */
 export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace }): ReactNode {
   const state = useQuery(userStateQuery()).data;
+  // A portal remounts its children when its container changes. Keep one container, as
+  // DocumentStage does for an editor, and move it between the page's sidebar boxes instead.
+  // Otherwise crossing the fold's breakpoint resets History's visit mark and its open list.
+  const [groupsBox] = useState(() => document.createElement("div"));
+  useLayoutEffect(() => {
+    place.box?.append(groupsBox);
+    return () => groupsBox.remove();
+  }, [groupsBox, place.box]);
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   // The one editor open in a row of the sidebar - the parent's, the route's or the issues this
   // one waits on - which the rows' own controls and the header's "⋯" open. The blocked-by
@@ -200,7 +208,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
   );
   return (
     <>
-      {place.box === null ? null : createPortal(groups, place.box)}
+      {createPortal(groups, groupsBox)}
       <MarginFill />
     </>
   );

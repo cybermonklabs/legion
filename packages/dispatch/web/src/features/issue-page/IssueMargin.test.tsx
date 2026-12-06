@@ -2093,6 +2093,75 @@ test("l is off while the sidebar is folded, and on again once it opens", async (
   }
 });
 
+// Crossing the sidebar's breakpoint changes its portal host, not the reader's visit. The
+// opened history and its original unread line must survive that move, even after a newer read
+// mark arrives from another tab.
+test("moving the sidebar into its fold keeps the opened history and its unread line", async () => {
+  const user = userEvent.setup();
+  const { getMyState, restore } = stubIssueApi();
+  const events = [3, 2, 1].map(
+    (seq) =>
+      ({
+        actor: { id: "planner", kind: "session" },
+        created_at: new Date(Date.now() - (4 - seq) * 1000).toISOString(),
+        id: seq,
+        issue_key: issue.key,
+        notify: false,
+        payload: {},
+        seq,
+        type: "issue.claimed",
+      }) as DispatchEvent
+  );
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, query) =>
+    events.filter((event) => query?.after === undefined || event.seq > query.after)
+  );
+  const client = detailsQueryClient();
+  const readTo = (seq: number): UserState => ({
+    [issue.key]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 3 },
+  });
+  getMyState.mockResolvedValue(readTo(1));
+  client.setQueryData(userStateQuery().queryKey, readTo(1));
+  const column = sidebarPlace().box;
+  const fold = sidebarPlace().box;
+  const draw = (box: HTMLElement, folded = false) => (
+    <MemoryRouter initialEntries={[`/issues/${issue.key}`]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <MarginSlotProvider drawsSlot>
+              <SidebarSlot
+                issue={issue}
+                place={{ box, folded }}
+                route={{ key: issue.key, kind: "issue" }}
+              />
+            </MarginSlotProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(column));
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.show_history }));
+    const history = await screen.findByTestId("issue-history");
+    await within(history).findByLabelText(CONTROL_LABELS.history_unread);
+    act(() => client.setQueryData(userStateQuery().queryKey, readTo(3)));
+    view.rerender(draw(fold, true));
+    fold.hidden = true;
+    view.rerender(draw(fold));
+    fold.hidden = false;
+    expect(fold.querySelector('[data-testid="issue-history"]')).toBe(history);
+    expect(within(history).getByLabelText(CONTROL_LABELS.history_unread)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: CONTROL_LABELS.show_history })).toBeNull();
+  } finally {
+    view.unmount();
+    column.remove();
+    fold.remove();
+    getIssueEvents.mockRestore();
+    restore();
+  }
+});
+
 /** The project's one architecture source, so the components line draws its picker
  *  (`shared-writes.test.ts`'s `architectureSource`). */
 const architectureSource: ArchitectureSource = {
