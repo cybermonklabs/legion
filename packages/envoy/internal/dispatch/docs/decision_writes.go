@@ -491,11 +491,15 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	if restore.work.Shape == graphcensus.RestoreMoves || source == nil {
 		source = restore.moved
 	}
+	typ, err := restoredAskType(restore)
+	if err != nil {
+		return nil, err
+	}
 	if source != nil {
 		content, _ := pmdoc.TypedContent(source)
 		// A block whose bytes the parse refuses, or that asks other words than the row's, is
 		// built from the row below instead.
-		if block, asks, err := askBlockFrom(attrs, content, readings, decided); err == nil && asks {
+		if block, asks, err := askBlockFrom(typ, attrs, content, readings, decided); err == nil && asks {
 			return kept(block), nil
 		}
 	}
@@ -509,7 +513,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	} else if list != nil {
 		content = append(content, list)
 	}
-	block, asks, err := askBlockFrom(attrs, content, readings, decided)
+	block, asks, err := askBlockFrom(typ, attrs, content, readings, decided)
 	if err != nil {
 		return nil, fmt.Errorf("write the block of ask %s: %w", restore.row.ID, err)
 	}
@@ -519,15 +523,32 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	return kept(block), nil
 }
 
-// askBlockFrom is the ask block of attrs holding content and then readings, as the document's own
-// markdown pipeline makes it (parsedTypedBlock), and whether it asks what decided does
-// (askBlock.asks).
+// restoredAskType is the block type of the block restore writes: the type of the block it returns
+// (held) or moves (moved), and for a block built from the row alone, the installed block schema's
+// first type that waits on a person (pmdoc.WaitingTypes).
 //
 // kept for one release: decisions-step
-func askBlockFrom(attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
+func restoredAskType(restore *restoredBlock) (string, error) {
+	for _, block := range []*pmdoc.Node{restore.held, restore.moved} {
+		if block != nil {
+			return block.Type, nil
+		}
+	}
+	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
+		return waiting[0], nil
+	}
+	return "", fmt.Errorf("the installed block schema names no type that waits on a person, so ask %s has no block type to restore", restore.row.ID)
+}
+
+// askBlockFrom is the block of type typ, a type that waits on a person, of attrs holding content
+// and then readings, as the document's own markdown pipeline makes it (parsedTypedBlock), and
+// whether it asks what decided does (askBlock.asks).
+//
+// kept for one release: decisions-step
+func askBlockFrom(typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: attrs, Children: children}, "ask")
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children}, typ)
 	if err != nil {
 		return nil, false, err
 	}
@@ -702,7 +723,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 	attrs := restore.moved.Attrs
 	attrs.Block = maps.Clone(attrs.Block)
 	attrs.BlockID = pmdoc.Some(restore.id)
-	node := &pmdoc.Node{Type: "ask", Attrs: attrs, Children: restore.moved.Children}
+	node := &pmdoc.Node{Type: restore.moved.Type, Attrs: attrs, Children: restore.moved.Children}
 	if held := shapedPointersOf(restore.moved); len(held) > 0 {
 		pointers, err := r.movedPointers(ctx, held)
 		if err != nil {
@@ -750,7 +771,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 //
 // kept for one release: decisions-step
 func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(node, "ask")
+	block, err := parsedTypedBlock(node, node.Type)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}

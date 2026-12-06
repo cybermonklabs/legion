@@ -1391,9 +1391,9 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
 		  and (not $2 or exists (
 			select 1 from document_blocks b
-			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = 'ask'))
+			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = any($3::text[])))
 		order by k.block_id
-	`, artifactID, standing)
+	`, artifactID, standing, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read answered ask blocks: %w", err)
 	}
