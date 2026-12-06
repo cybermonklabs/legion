@@ -144,7 +144,7 @@ test.each([
       if (arrived.has("reconnect replay")) expect(sides.get(reconnected.id), context).toBe(true);
       if (arrived.has("MID")) expect(sides.get(middle.id), context).toBe(true);
       // Every row that arrives before the echo is drawn above the waiting Send. Lost echo
-      // (`placeSendRows`): an answer that arrived before the echo moves below the Send at the echo.
+      // (`belowLostEcho`): an answer that arrived before the echo moves below the Send at the echo.
       const answerAbove = step < echoStep;
       if (arrived.has("answer")) expect(sides.get(answer.id), context).toBe(answerAbove);
       previousSides = sides;

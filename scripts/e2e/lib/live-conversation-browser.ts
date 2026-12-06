@@ -154,7 +154,7 @@ export class ConversationPage {
       host.__liveConversationSendWatch?.observer.disconnect();
       // Earlier Sends keep their local keys after the session takes them.
       const existing = new Set(
-        Array.from(viewport.querySelectorAll("[data-message-id]"), (row) =>
+        Array.from(viewport.querySelectorAll('[data-message-id^="send:"]'), (row) =>
           row.getAttribute("data-message-id")
         )
       );
@@ -174,13 +174,12 @@ export class ConversationPage {
           }
         }
         if (added.size === 0) return;
-        const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
-        const sendRow = rows.find((row) => {
-          const id = row.getAttribute("data-message-id") ?? "";
-          return record.sendId === null
-            ? id.startsWith("send:") && !existing.has(id)
-            : id === record.sendId;
-        });
+        const sendRow =
+          record.sendId === null
+            ? Array.from(viewport.querySelectorAll('[data-message-id^="send:"]')).find(
+                (row) => !existing.has(row.getAttribute("data-message-id"))
+              )
+            : viewport.querySelector(`[data-message-id="${CSS.escape(record.sendId)}"]`);
         if (!sendRow) return;
         if (state.sendRow === null) {
           state.sendRow = sendRow;

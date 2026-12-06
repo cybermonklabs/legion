@@ -341,12 +341,12 @@ function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null
 }
 
 /** Whether a newly drawn row goes below `send`. A stored row compares exact Dispatch times, as
- *  the replay after a reload orders it: it goes below only a Send with an earlier stored time. A
- *  Send that waits for its turn (`awaitsTurn`) stays the last row: each other row that arrives
- *  before the turn goes above it. A Send that has its turn's stream position, and from the press
- *  on a Send the session takes as no turn of its own (a BTW, a refused Send, or one of unknown
- *  mode), takes the press placement below. The one row that later crosses a Send is a lost
- *  echo's (`belowLostEcho`). */
+ *  the stored read after a reload orders it: it goes below only a Send with an earlier stored
+ *  time. Every other row stays above a Send that waits for its turn (`awaitsTurn`). Against a
+ *  Send that has its turn's stream position, a streamed row compares stream positions.
+ *  Otherwise, and for a Send the session takes as no turn (a BTW, a refused Send, or a write
+ *  that is no message to it), the press placement decides. Only `belowLostEcho` later moves a
+ *  drawn row across a Send. */
 function isAfterSend(
   row: TranscriptMessage,
   send: TranscriptSend,
@@ -375,10 +375,11 @@ function isAfterSend(
   );
 }
 
-/** Lost echo: a Send's turn frame lost live comes with the reconnect replay, so a row that
- *  followed the turn was drawn above the waiting Send. At the take (the Send was in `awaited`, the
- *  previous placement's waiting Sends), such a drawn row moves below that Send, and below each
- *  following Send whose stream position it also follows. */
+/** A drawn row above a waiting Send can follow that Send's turn in stream order, because the turn
+ *  reached the view after the row (a turn frame lost live and brought by the reconnect replay).
+ *  At the take (the Send was in `awaited`, the previous placement's waiting Sends), such a row
+ *  moves below that Send, and on below each next Send while it follows that Send's stream
+ *  position: it stops at the first next Send it does not follow or that has no stream position. */
 function belowLostEcho(
   row: TranscriptMessage,
   group: number,
@@ -407,11 +408,11 @@ function belowLostEcho(
  *
  *  A newly drawn stored row compares exact Dispatch times with every Send; it goes above a Send
  *  with no stored time. A Send with its turn's stream position, and from the press on a Send the
- *  session takes as no turn (a BTW, a refused Send, or one of unknown mode), places other new rows
- *  so: for a streamed row, the echo's host time and first sequence take precedence over the press
- *  anchor. Without an echo, a ready press uses its visible anchor (or goes first if none); before
- *  readiness, replay and the stream position seen at the press distinguish history from new
- *  frames. */
+ *  session takes as no turn (a BTW, a refused Send, or a write that is no message to it), places
+ *  other new rows so: for a streamed row, the echo's host time and first sequence take precedence
+ *  over the press anchor. Without an echo, a ready press uses its visible anchor (or goes first if
+ *  none); before readiness, replay and the stream position seen at the press distinguish history
+ *  from new frames. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],

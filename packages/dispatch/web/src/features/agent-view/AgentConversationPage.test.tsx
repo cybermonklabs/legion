@@ -2827,7 +2827,7 @@ test.each([
   }
 });
 
-test("a same-millisecond reply that arrives before a queued Send's turn stays above it despite a fast browser clock", async () => {
+test("a same-millisecond reply that arrives before a queued Send's turn stays above it", async () => {
   const at = Date.now();
   const { held: answers } = holdSends();
   const first = "First queued Send";
@@ -2842,7 +2842,6 @@ test("a same-millisecond reply that arrives before a queued Send's turn stays ab
   await modeSettled("steer");
 
   await onFakeClock(async () => {
-    jest.setSystemTime(at + 60 * 60_000);
     const user = userOnFakeClock();
     await sendFromLiveView(user, first);
     await sendFromLiveView(user, second);
@@ -2857,12 +2856,16 @@ test("a same-millisecond reply that arrives before a queued Send's turn stays ab
     await tick(0);
 
     view.frame(userFrame(2, at + 1, first, "queued-1"));
-    view.frame(assistantFrame(3, at, "The reply to the first Send"));
+    // In the echo's millisecond and after it by sequence, the reply goes below the Send it answers.
+    view.frame(assistantFrame(3, at + 1, "The reply to the first Send"));
     await tick(0);
     const reply = screen.getByText("The reply to the first Send");
     expect(screen.getByText(first)).toBe(firstText);
     expect(
       firstText.compareDocumentPosition(secondText) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      firstText.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     // The reply arrives before the second Send's turn, so it is drawn above that waiting Send.
     expect(

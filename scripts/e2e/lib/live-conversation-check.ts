@@ -814,6 +814,7 @@ export async function checkPhase({
     const scrollBaseline = watch?.baseline;
     const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
     const whileScrolled = aboveSend.filter((insertion) => insertion.scrollTop !== null);
+    if (watch && watch.sendId === null) failures.push("the pending Send row was never drawn");
     if (watch?.insertions.some((insertion) => !insertion.sameSend)) {
       failures.push("a row drawn while the Send was pending redrew the Send row");
     }
@@ -821,7 +822,6 @@ export async function checkPhase({
       failures.push("a row drawn above the pending Send moved the focus");
     }
     if (
-      watch?.canScroll &&
       scrollBaseline &&
       whileScrolled.some(
         (insertion) =>
