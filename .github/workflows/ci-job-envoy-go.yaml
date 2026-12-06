@@ -249,13 +249,12 @@ jobs:
       JOB_TIMEOUT_MINUTES: 185 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
-      # clean up, and its image would be one more registry pull a test could fail on.
-      TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No test image: no row this job runs starts a container.
+      # why: .github/ci-notes/ci.md#why-envoy-go-alone-pulls-no-test-image
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -298,12 +297,6 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # These untagged tests also run NATS in process.
-      - name: Pull test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/envoy/internal/tests3/seaweedfs.go Image
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
