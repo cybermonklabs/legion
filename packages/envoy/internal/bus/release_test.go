@@ -158,7 +158,7 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 			}
 			awaitHook(t, hooked)
 			// The restore that would bind the drained registration again runs before the reconnect
-			// hooks, on a reconnect in place (afterReconnect) and on a replacement connection
+			// hooks, on a reconnect in place (onReconnect) and on a replacement connection
 			// (recoverUntilHealthy) alike, and skips a registration with no handler, as every restore
 			// does (restoreSubscriptions): what SubOK reads once the hook has reported is final.
 			if client.SubOK() {
@@ -565,7 +565,7 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 			}
 			awaitHook(t, hooked)
 			// The restore that would bind the released registration runs before the reconnect hooks,
-			// on a reconnect in place (afterReconnect) and on a replacement connection
+			// on a reconnect in place (onReconnect) and on a replacement connection
 			// (recoverUntilHealthy) alike, and skips a registration with no handler, as every restore
 			// does (restoreSubscriptions): what SubOK reads once the hook has reported is final.
 			if client.SubOK() {
