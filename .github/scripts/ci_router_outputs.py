@@ -162,7 +162,6 @@ def load_yaml(path):
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from ci_ok_classes import classes  # noqa: E402
 
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
@@ -1120,17 +1119,12 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
     return started
 
 
-def held_back(document, read):
-    """The outputs of the changes job that a pull request holds back: the slow suites'. Each carries
-    the bare `github.event_name != 'pull_request'` hold term, found in its text rather than by
-    evaluating it, so a broken term elsewhere in the expression cannot drop it from the list. The
-    output of a job ci-ok reads as pull request only (`read`, the caller's reading of ci-ok's
-    classes through ci_ok_classes.py, off each job's own `if:`) is left out. --held-back prints
-    them, and lane-verdicts.py reads them."""
-    outputs = document["jobs"]["changes"]["outputs"]
-    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
-    return [name for name, expression in outputs.items()
-            if name not in pr_only and "github.event_name != 'pull_request'" in str(expression)]
+def held_back(document):
+    """Outputs carrying the bare pull-request hold, including the browser previews.
+    Read the term from the expression, not its evaluation, so a broken term elsewhere cannot
+    remove an output from its regression cases."""
+    return [name for name, expression in document["jobs"]["changes"]["outputs"].items()
+            if "github.event_name != 'pull_request'" in str(expression)]
 
 
 def main():
@@ -1177,7 +1171,7 @@ def main():
     document = load_yaml(args.workflow)
     outputs = document["jobs"]["changes"]["outputs"]
     if args.held_back:
-        for name in held_back(document, classes(document)):
+        for name in held_back(document):
             print(name)
         return 0
     if args.job and not args.concurrency:

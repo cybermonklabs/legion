@@ -135,8 +135,9 @@ def line(job, name, runs, event, every_job, scoped, wide, paths):
         return f"{job}: not selected: its paths did not match", False
     if event != "pull_request":
         return f"::error::{job}: {matched}, and output {name} is false on this {event} run", True
+    requested_job = "dispatch-browser" if name in ("dispatch_browser_pr", "dispatch_references") else job
     return (f"{job}: does not run on this head: {matched}, so changes holds it back on pull-request pushes "
-            f"(request it at this head with `gh workflow run ci.yaml --ref <branch> -f job={job} "
+            f"(request it at this head with `gh workflow run ci.yaml --ref <branch> -f job={requested_job} "
             f"-f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>`); the merge queue runs the "
             f"suites its own generator selects against its own base, which may be fewer than this head's "
             f"selection"), False
@@ -151,8 +152,8 @@ def main():
     if unknown:
         print(f"::error::lane-verdicts.py: {unknown}")
     document = yaml.safe_load(WORKFLOW.read_text())
-    # One reading of ci-ok's classes, for both the suites held back (a pull-request-only job's
-    # output holds nothing back) and the job each line names. Without it neither is known.
+    # ci-ok's classes name each judged job. An exempt preview's own positive output test below
+    # names its job without adding it to ci-ok's verdict.
     try:
         read = classes(document)
     except Unreadable as refusal:
@@ -169,7 +170,7 @@ def main():
                   "filter": {"outputs": filter_outputs}},
     }
     decided = {}
-    for name in held_back(document, read):
+    for name in held_back(document):
         try:
             decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
         except Refused as refusal:
@@ -179,6 +180,13 @@ def main():
           "matched):")
     errors = 1 if unknown else 0
     for name, runs in decided.items():
+        if name not in jobs_of:
+            jobs_of[name] = [job for job, spec in document["jobs"].items()
+                             if re.search(r"needs\.changes\.outputs\." + re.escape(name) + r"\s*==\s*'true'",
+                                          str(spec.get("if", "")))]
+        if name in ("dispatch_browser_pr", "dispatch_references") and decided.get("dispatch_browser"):
+            print(f"{', '.join(jobs_of[name])}: rows run in the full dispatch-browser lane on this {event} run")
+            continue
         text, error = line(", ".join(jobs_of.get(name, [name])), name, runs, event, every_job,
                            bool(scope_outputs.get(name)),
                            None if widened_names is None else ("*" in widened_names or name in widened_names),

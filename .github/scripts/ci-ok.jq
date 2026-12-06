@@ -28,6 +28,10 @@ def and_list: if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[
 # why and ci-ok.sh's not-run line both give it.
 def queue_runs:
   "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection";
+def request_job($job):
+  if $job == "dispatch-browser-pr" or $job == "dispatch-references" then "dispatch-browser" else $job end;
+def not_run($job):
+  "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and `gh workflow run ci.yaml --ref <branch> -f job=\(request_job($job)) -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)";
 def selection($job; $map; $out; $pr; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value

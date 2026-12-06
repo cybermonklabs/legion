@@ -178,6 +178,42 @@ check "and the unselected job's" \
 check "says why it passed" "$(contains "$out" 'changes and lint succeeded, every job changes selected succeeded')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 
+echo "case: intentionally unselected browser previews pass the ordinary PR verdict"
+saved_selected_by=$selected_by
+saved_pull_request_only=$pull_request_only
+selected_by='{"dispatch-browser": "dispatch_browser", "dispatch-browser-pr": "dispatch_browser_pr"}'
+pull_request_only='["dispatch-browser-pr"]'
+browser_held=$(with_verdicts \
+  '{"dispatch_browser": "false", "dispatch_browser_pr": "false", "dispatch_references": "false"}' \
+  '{"dispatch_browser": "true", "dispatch_browser_pr": "true", "dispatch_references": "true"}')
+run_ci_ok "$(needs success "$browser_held" success dispatch-browser=skipped dispatch-browser-pr=skipped)"
+check "the PR passes with both subsets intentionally held back" "$(is "$status" 0)"
+for job in dispatch-browser-pr dispatch-references; do
+  check "$job is named as held back in the log" \
+    "$(contains "$out" "^not run at this head: $job (selected by paths, held back on a pull request;")"
+  check "$job is also named in the job summary" \
+    "$(contains "$step_summary" "^- not run at this head: $job (selected by paths, held back on a pull request;")"
+done
+check "the notice requests the supported full browser job for these rows" \
+  "$(contains "$out" '-f job=dispatch-browser -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>')"
+check "it never suggests a request of a PR-only preview" \
+  "$(is "$(contains "$out" '-f job=dispatch-browser-pr ')" false)"
+check "the exempt references preview requires no NEEDS result" \
+  "$(is "$(contains "$out" 'dispatch-references is absent from NEEDS')" false)"
+
+echo "case: a failed full-lane leg fails the merge-candidate verdict"
+browser_full=$(with_verdicts \
+  '{"dispatch_browser": "true", "dispatch_browser_pr": "true", "dispatch_references": "true"}' \
+  '{"dispatch_browser": "true", "dispatch_browser_pr": "true", "dispatch_references": "true"}')
+run_ci_ok "$(needs success "$browser_full" success dispatch-browser=failure dispatch-browser-pr=skipped)" merge_group
+check "a failing full browser lane fails ci-ok" "$(is "$status" 1)"
+check "the error names the selected full lane" \
+  "$(contains "$out" '^::error::dispatch-browser ended failure, but changes selected it')"
+run_ci_ok "$(needs success "$browser_full" success dispatch-browser=success dispatch-browser-pr=skipped)" merge_group
+check "positive control: a successful full lane passes with the PR-only subset skipped" "$(is "$status" 0)"
+selected_by=$saved_selected_by
+pull_request_only=$saved_pull_request_only
+
 echo "case: a job changes did not select, skipped, beside a selected one that succeeded"
 run_ci_ok "$(needs success '{"typecheck": "true", "envoy_client": "false", "worker_image": "false", "docs": "false"}' success \
   typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)"

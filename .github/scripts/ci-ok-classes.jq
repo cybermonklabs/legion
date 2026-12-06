@@ -28,8 +28,8 @@
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
 # Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
-# .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,
-# check-ci-filters.sh): one reading, so no reader of the classes disagrees with another.
+# .github/scripts/ci_ok_classes.py (lane-verdicts.py, check-ci-filters.sh): one reading, so no
+# reader of the classes disagrees with another.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 

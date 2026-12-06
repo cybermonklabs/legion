@@ -134,14 +134,16 @@
 # <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
 # generator selects against its own base, which may be fewer than this head's selection, and
 # `gh workflow run ci.yaml --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha>
-# -f issue=<key> -f check=<id>` runs it here only for a check that names it)`, naming the job's
-# own id in the request that runs it, the job summary lists those lines apart from the jobs that
+# -f issue=<key> -f check=<id>` runs it here only for a check that names it)`, naming the requested
+# job's id, the job summary lists those lines apart from the jobs that
 # ran and passed, and one notice annotation carries them all, which GitHub shows on the pull
 # request's checks, so the pull request's page says what a green ci-ok did not run. No job runs in
 # part: each runs all its steps wherever it runs, or its own output skips it, so a success is the
 # whole job's. A run that held nothing back writes no summary and no notice: only a pull request
 # can hold a job back, so a request and ci-ok-report.sh's merge-group calls, inside other jobs,
 # never write one.
+# The browser previews name the full dispatch-browser request, which supplies their rows.
+# The exempt references preview is reported without judging or waiting for its result.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \
@@ -266,7 +268,7 @@ include "ci-ok";
       selection($job) as $s
       | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
         (select($s.gated and $result == "skipped")
-         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and `gh workflow run ci.yaml --ref <branch> -f job=\($job) -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)"]),
+         | ["not_run", not_run($job)]),
         if $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
@@ -293,7 +295,11 @@ include "ci-ok";
     else
       ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
       ($needs | to_entries[] | rows(.key; .value.result // "absent")),
-      ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent"))
+      ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
+      # References remains exempt: report held-back rows, without requiring or judging its result.
+      (select(($map | has("dispatch-references") | not)
+              and selection("dispatch-references"; {"dispatch-references": "dispatch_references"}; $out; []; $event).gated)
+       | ["not_run", not_run("dispatch-references")])
     end
 | @tsv
 JQ

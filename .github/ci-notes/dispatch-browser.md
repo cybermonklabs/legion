@@ -12,11 +12,11 @@ first sections below.
 ## The suite, its two lanes and the budget rule every job follows
 
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
-dispatch-browser with the full lane in the merge queue, on a trusted approval of a large pull
-request, on the daily run, and on a `workflow_dispatch` request naming `dispatch-browser`, and
-dispatch-references with the references lane on a pull request that changes what the reference rows
-test; the nightly workflow calls it with
+with a literal lane: dispatch-browser-pr retains `pull-request` and dispatch-references retains
+`references`, but neither starts on an ordinary pull-request push. dispatch-browser runs the
+full lane in the merge queue, on a trusted approval of a large pull request, on the daily run
+and on a `workflow_dispatch` request naming `dispatch-browser` at the exact head.
+The nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
@@ -28,10 +28,10 @@ Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual
-review and that same embedder job, over every row. No pull-request push selects `full`, so every
-pull request whose paths match runs its ordinary `pull-request` lane. The merge queue, a trusted
-approval of a large pull request, a `workflow_dispatch` request naming `dispatch-browser`, the
-daily run and the nightly run pay for the rest,
+review and that same embedder job, over every row. No ordinary pull-request push selects any
+browser caller. The merge queue, a trusted approval of a large pull request, an exact-head
+`workflow_dispatch` request naming `dispatch-browser`, the daily run and the nightly run supply
+all of these rows,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).
@@ -89,17 +89,16 @@ report step skips there and no check is posted.
 `references` runs the `chromium` project over every row of the eleven spec files the
 reference framework's Verification document names and the nine of the reading list's walk,
 with main's parse-count walk beside them, on the shard machines and the merge job alone,
-so a pull request that changes the reference framework gets those rows from CI at its head
-rather than from a run by hand. It runs only where its run does not run the full lane, whose
-`chromium` project already holds every one of those rows, and it gates nothing:
+and is retained as a preview lane. Ordinary pull-request pushes do not start that preview;
+an exact-head request of `dispatch-browser` runs every one of its rows in the full lane's
+`chromium` project. The preview itself gates nothing:
 .github/ci-notes/ci.md#the-reference-rows-preview-job
 says why. The lane's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the shard job's browser step runs.
 
-Its caller, ci.yaml's dispatch-references job, can share a workflow run with
-dispatch-browser-pr, on a pull request that selects both, and passes its own id as `job`, as
-every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
-and each merge job reads only its own caller's legs.
+Each caller passes its own id as `job`, so its artifacts are `dispatch-references-…`,
+`dispatch-browser-pr-…` or `dispatch-browser-…`, and each merge job reads only its own caller's
+legs.
 
 ## Why GOPROXY falls through to direct
 

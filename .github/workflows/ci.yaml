@@ -144,9 +144,9 @@ jobs:
       # why: ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.dispatch_browser && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_browser || 'false' }}
       # why: ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.dispatch_browser_pr && 'true' || steps.filter.outputs.dispatch_browser_pr }}
+      dispatch_browser_pr: ${{ steps.scope.outputs.dispatch_browser_pr && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_browser_pr || 'false' }}
       # why: ci.md#the-reference-rows-preview-job
-      dispatch_references: ${{ steps.scope.outputs.dispatch_references && 'true' || steps.filter.outputs.dispatch_references }}
+      dispatch_references: ${{ steps.scope.outputs.dispatch_references && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_references || 'false' }}
       claude_envoy: ${{ steps.scope.outputs.claude_envoy && 'true' || steps.filter.outputs.claude_envoy }}
       envoy_go: ${{ steps.scope.outputs.envoy_go && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go || 'false' }}
       # why: ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
