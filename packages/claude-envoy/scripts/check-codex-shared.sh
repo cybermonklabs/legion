@@ -124,19 +124,64 @@ elif [[ $case_name == single-mcp || $case_name == concurrent-start ]]; then
   versions=(0.172.0 0.173.0)
 fi
 
-# Run the case on $binary, writing its output to the log file $1.
+# Run the case's test $2 on $binary, writing its output to the log file $1.
 run_case() {
   (
     cd "$package_root"
-    LEGION_TEST_CODEX_SHARED_CASE=$case_name \
+    LEGION_TEST_CODEX_SHARED_CASE=$2 \
     LEGION_TEST_CODEX_SHARED_BINARY=$binary \
     LEGION_TEST_CODEX_SHARED_OLD_BINARY=$old_binary \
     LEGION_TEST_CODEX_SHARED_SOURCE=$source \
     LEGION_TEST_CODEX_SHARED_NO_TRUST=$no_trust \
       bun test --timeout=480000 --preload @legion/test-fixtures/row-deadline \
         tests/codex-shared-real.test.ts \
-        --test-name-pattern " $case_name$"
+        --test-name-pattern " $2$"
   ) >"$1" 2>&1
+}
+
+# Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL.
+judge() {
+  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
+    outcome=UNKNOWN
+  elif (( $2 == 0 )) && grep -qE '^[[:space:]]*1 pass[[:space:]]*$' "$1" && \
+    grep -qE '^[[:space:]]*0 fail[[:space:]]*$' "$1"; then
+    outcome=completed
+  else
+    outcome=FAIL
+  fi
+}
+
+# Run order $1 of the `stopped` case on Codex $version and judge it, setting $outcome.
+# after-owner starts B once A's first turn has ended and its owner entry is published;
+# together starts B before A's first prompt.
+# A run that fails on Codex's own daemon stop hang, or that cannot confirm its order, runs once
+# more, and only the last run is judged.
+run_stopped_order() {
+  local order=$1 test_name=stopped log=$scratch/$version-$1.log result=0 why=''
+  if [[ $order == together ]]; then test_name=stopped-together; fi
+  run_case "$log" "$test_name" || result=$?
+  sed "s/^/Codex $version | /" "$log"
+  if (( result != 0 )); then
+    # A shared app server still running ten seconds after `daemon stop` is Codex's own hang.
+    if grep -q CODEX_SHARED_STOP_HANG "$log"; then
+      why="Codex's own daemon stop hung"
+    elif grep -q CODEX_SHARED_ORDER_UNKNOWN "$log"; then
+      why='the run did not confirm its order'
+    fi
+  fi
+  if [[ -n $why ]]; then
+    echo "UNKNOWN Codex $version $order run 1: $why; running once more"
+    log=$scratch/$version-$order-2.log
+    result=0
+    run_case "$log" "$test_name" || result=$?
+    sed "s/^/Codex $version | /" "$log"
+  fi
+  judge "$log" "$result"
+  if [[ $outcome == completed ]]; then
+    echo "Codex $version completed stopped ($order)"
+  else
+    echo "$outcome Codex $version stopped ($order)"
+  fi
 }
 
 verdict=0
@@ -146,23 +191,30 @@ for version in "${versions[@]}"; do
     if (( verdict == 0 )); then verdict=2; fi
     continue
   fi
-  log=$scratch/$version.log
-  result=0
-  run_case "$log" || result=$?
-  sed "s/^/Codex $version | /" "$log"
-  # A shared app server still running ten seconds after `daemon stop` is Codex's own hang.
-  if [[ $case_name == stopped ]] && (( result != 0 )) && grep -q CODEX_SHARED_STOP_HANG "$log"; then
-    echo "UNKNOWN Codex $version stopped run 1: Codex's own daemon stop hung; running once more"
-    log=$scratch/$version-2.log
+  if [[ $case_name == stopped ]]; then
+    # Both orders run on every version: the version fails if either order fails, else it is
+    # UNKNOWN if either order is UNKNOWN.
+    version_outcome=completed
+    for order in after-owner together; do
+      run_stopped_order "$order"
+      if [[ $outcome == FAIL ]]; then
+        version_outcome=FAIL
+      elif [[ $outcome == UNKNOWN && $version_outcome == completed ]]; then
+        version_outcome=UNKNOWN
+      fi
+    done
+    outcome=$version_outcome
+  else
+    log=$scratch/$version.log
     result=0
-    run_case "$log" || result=$?
+    run_case "$log" "$case_name" || result=$?
     sed "s/^/Codex $version | /" "$log"
+    judge "$log" "$result"
   fi
-  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|^[[:space:]]*[1-9][0-9]* skip' "$log"; then
+  if [[ $outcome == UNKNOWN ]]; then
     echo "UNKNOWN Codex $version $case_name"
     if (( verdict == 0 )); then verdict=2; fi
-  elif (( result == 0 )) && grep -qE '^[[:space:]]*1 pass[[:space:]]*$' "$log" && \
-    grep -qE '^[[:space:]]*0 fail[[:space:]]*$' "$log"; then
+  elif [[ $outcome == completed ]]; then
     echo "Codex $version completed $case_name"
   else
     echo "FAIL Codex $version $case_name"

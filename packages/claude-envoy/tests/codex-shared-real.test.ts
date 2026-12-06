@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { type Server as ControlBridge, createServer } from "node:http"
 import { connect as connectSocket } from "node:net"
 import { basename, dirname, join, resolve } from "node:path"
@@ -1691,32 +1699,300 @@ scenario("ephemeral-first", () =>
 
 // `codex app-server daemon stop` ends every thread of the shared app server at once. Each thread
 // must leave both rosters, and every plugin process, standbys included, must exit before teardown.
+async function stopAndCheck(home: Home, appServer: number, threads: readonly string[]) {
+  const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
+  console.log(`live plugin processes before daemon stop: ${JSON.stringify(livePlugins())}`)
+  const before = hookCalls().length
+  const stop = await stopAppServer(home, appServer)
+  await Promise.all(threads.map((id) => absent(id, stop.exitedAt)))
+  await until(
+    "every plugin process of the case to exit",
+    stop.exitedAt + bound,
+    () => livePlugins().length === 0 || undefined,
+  )
+  expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
+  console.log(
+    `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
+  )
+  const sessionEnds = hookCalls()
+    .slice(before)
+    .filter(({ event }) => event === "session-end")
+  if (sessionEnds.length === 0) console.log("SessionEnd hooks after daemon stop: none")
+  for (const { at } of sessionEnds) {
+    console.log(
+      `SessionEnd hook started at ${at}, ${elapsed(stop.startedAt, at)} s after daemon stop`,
+    )
+  }
+}
+
+/** A plugin server's entry in `codex-servers/<app server pid>/`, as the case read it. */
+interface ServerEntryRead {
+  readonly seq: number
+  readonly pid: number
+  readonly started: string | null
+  /** Its process runs now with the start the entry names; with any start when it names none. */
+  readonly live: boolean
+  /** The launch log names its pid as a standby. */
+  readonly standby: boolean
+  /** The launch log names its pid as a plugin server this app server started. */
+  readonly pluginServer: boolean
+  /** An upper bound of when the entry was in place: `link` and the unlink of the temporary file
+   *  it was linked from both set it. */
+  readonly ctimeNs: bigint
+  readonly mtimeNs: bigint
+}
+
+/** A thread's record in `codex-sessions/<app server pid>/`. Its mtime is a lower bound of when it
+ *  could be read: the record is written to a temporary file, which is then renamed into place. */
+interface ThreadRecordRead {
+  readonly thread: string
+  readonly mtimeNs: bigint
+}
+
+interface ServerRecords {
+  readonly entries: readonly ServerEntryRead[]
+  readonly records: readonly ThreadRecordRead[]
+  /** The mtime of the first thread record; undefined when no thread has a record. */
+  readonly firstRecordNs: bigint | undefined
+}
+
+const SERVER_ENTRY = /^(\d+)\.json$/
+
+/** A file time in ISO 8601, to the millisecond, followed by the nanoseconds below it. */
+function isoNs(ns: bigint) {
+  const milliseconds = new Date(Number(ns / 1_000_000n)).toISOString().slice(0, -1)
+  return `${milliseconds}${String(ns % 1_000_000n).padStart(6, "0")}Z`
+}
+
+const offsetMs = (ns: bigint, from: bigint) => (Number(ns - from) / 1e6).toFixed(3)
+
+/** The entries in `codex-servers/<appServer>/` now, and each numbered file that names no server. */
+function serverEntries(
+  home: Home,
+  appServer: number,
+): { entries: ServerEntryRead[]; unreadable: string[] } {
+  const directory = codexServersDirectory(home.pluginData, appServer)
+  let names: string[]
+  try {
+    names = readdirSync(directory)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], unreadable: [] }
+    throw error
+  }
+  const servers = launches()
+  const standbys = launches(true)
+  const entries: ServerEntryRead[] = []
+  const unreadable: string[] = []
+  for (const name of names) {
+    const seq = SERVER_ENTRY.exec(name)?.[1]
+    if (seq === undefined) continue
+    const path = join(directory, name)
+    let text: string
+    let times: { ctimeNs: bigint; mtimeNs: bigint }
+    try {
+      const { ctimeNs, mtimeNs } = statSync(path, { bigint: true })
+      times = { ctimeNs, mtimeNs }
+      text = readFileSync(path, "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue // Removed meanwhile.
+      throw error
+    }
+    let fields: { pid?: unknown; started?: unknown }
+    try {
+      fields = (JSON.parse(text) as typeof fields | null) ?? {}
+    } catch {
+      fields = {}
+    }
+    const { pid } = fields
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+      unreadable.push(`${name} ${JSON.stringify(text)}`)
+      continue
+    }
+    const started = typeof fields.started === "string" ? fields.started : null
+    const running = teardownProcess(pid)
+    entries.push({
+      seq: Number(seq),
+      pid,
+      started,
+      live: started === null ? running !== undefined : running?.started === started,
+      standby: standbys.some((launch) => launch.pid === pid),
+      pluginServer: servers.some((launch) => launch.pid === pid && launch.parent === appServer),
+      ...times,
+    })
+  }
+  entries.sort((a, b) => a.seq - b.seq)
+  return { entries, unreadable }
+}
+
+/** Reads, before the stop, the server entries of app server `appServer` and the records of
+ *  `threads`, each with the time it was written, and prints one line for each. */
+async function serverRecords(
+  home: Home,
+  appServer: number,
+  threads: readonly string[],
+): Promise<ServerRecords> {
+  const { entries, unreadable } = serverEntries(home, appServer)
+  const records: ThreadRecordRead[] = []
+  const missing: string[] = []
+  let firstRecordNs: bigint | undefined
+  for (const thread of threads) {
+    const file = sharedCodexRecordFile(home.pluginData, appServer, thread)
+    let mtimeNs: bigint
+    try {
+      mtimeNs = statSync(file, { bigint: true }).mtimeNs
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      missing.push(thread)
+      continue
+    }
+    records.push({ thread, mtimeNs })
+    if (firstRecordNs === undefined || mtimeNs < firstRecordNs) firstRecordNs = mtimeNs
+  }
+  const first = firstRecordNs
+  const from = (ns: bigint) =>
+    first === undefined
+      ? "no thread record to measure from"
+      : `${offsetMs(ns, first)} ms from the first thread record`
+  console.log(
+    `before daemon stop: ${entries.length} server entries in codex-servers/${appServer}/, ` +
+      `${records.length} thread records in codex-sessions/${appServer}/`,
+  )
+  for (const entry of entries) {
+    const launch = entry.standby
+      ? "a standby"
+      : entry.pluginServer
+        ? `a plugin server of app server ${appServer}`
+        : "no launch of this app server"
+    console.log(
+      `server entry ${entry.seq}.json: pid ${entry.pid}, started ${entry.started}, ` +
+        `${entry.live ? "live" : "not live"}, ${launch}, mtime ${isoNs(entry.mtimeNs)}, ` +
+        `placed by ctime ${isoNs(entry.ctimeNs)}, ${from(entry.ctimeNs)}`,
+    )
+  }
+  for (const name of unreadable) console.log(`server entry ${name}: names no server`)
+  for (const { thread, mtimeNs } of records) {
+    console.log(
+      `thread record ${thread}.json: written by mtime ${isoNs(mtimeNs)}, ${from(mtimeNs)}`,
+    )
+  }
+  for (const thread of missing) console.log(`thread record ${thread}.json: none`)
+  return { entries, records, firstRecordNs }
+}
+
+// The Together order is confirmed from the published entries, not from which processes run: the
+// owner first looks for a standby when it reads the first thread record, and that look
+// (`hasStandbyServer`) reads the entries in `codex-servers/<app server pid>/`. So the order holds
+// when two live plugin servers of this app server, one per thread, had their entries in place
+// before the first thread record was written: each entry's ctime is before that record's mtime.
+// A standby is never one of the two; a plugin may start a separate standby after that boundary.
+// On 0.164.0 to 0.171.0, `threadServers` names each thread's own plugin server, and the two
+// entries must be theirs.
+function togetherConfirmed(
+  read: ServerRecords,
+  appServer: number,
+  threadServers?: readonly [number, number],
+): { readonly confirmed: boolean; readonly reason: string } {
+  const { firstRecordNs } = read
+  if (firstRecordNs === undefined) {
+    return {
+      confirmed: false,
+      reason: `no thread record of the case in codex-sessions/${appServer}/`,
+    }
+  }
+  const inPlace = read.entries.filter(
+    (entry) => entry.pluginServer && !entry.standby && entry.live && entry.ctimeNs < firstRecordNs,
+  )
+  const pids = [...new Set(inPlace.map(({ pid }) => pid))]
+  const entries = inPlace.map(({ seq, pid }) => `${seq}.json of pid ${pid}`).join(", ")
+  const before = `before the first thread record, written at ${isoNs(firstRecordNs)}`
+  if (threadServers !== undefined) {
+    const [aPid, bPid] = threadServers
+    if (aPid === bPid) {
+      return { confirmed: false, reason: `threads A and B name one plugin server, pid ${aPid}` }
+    }
+    const missing = threadServers.filter((pid) => !pids.includes(pid)).join(" and ")
+    if (missing !== "") {
+      return { confirmed: false, reason: `thread server ${missing} had no live entry ${before}` }
+    }
+    return {
+      confirmed: true,
+      reason: `thread servers ${aPid} (A) and ${bPid} (B) had live entries ${before}: ${entries}`,
+    }
+  }
+  if (pids.length < 2) {
+    return {
+      confirmed: false,
+      reason: `only ${pids.length} plugin servers had live entries ${before}`,
+    }
+  }
+  return {
+    confirmed: true,
+    reason: `plugin servers of app server ${appServer} had live entries ${before}: ${entries}`,
+  }
+}
+
+// The Together order: B starts before A's first prompt, and both first prompts go at the same
+// moment. On 0.164.0 to 0.171.0 each thread starts its own plugin server at `thread/start`, and the
+// case waits for both servers' entries before the prompts; on 0.172.0 and 0.173.0 no plugin server
+// need start before a first prompt.
+async function togetherThreads(home: Home) {
+  const a = await startThread(home)
+  const b = await startThread(home)
+  let threadServers: readonly [number, number] | undefined
+  if (!sharedMcp) {
+    const aServer = await a.server()
+    const servers = [aServer.pid, (await b.server()).pid] as const
+    threadServers = servers
+    const published = () => {
+      const { entries } = serverEntries(home, aServer.parent)
+      return servers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
+    }
+    // Real plugin servers write these files, so the wait polls them. Past the bound the prompts go
+    // all the same: the order check reads what was in place.
+    const waitedAt = Date.now()
+    let both = published()
+    while (!both && Date.now() < waitedAt + bound) {
+      await Bun.sleep(75)
+      both = published()
+    }
+    const which = `thread servers ${servers.join(" and ")}`
+    console.log(
+      both
+        ? `live entries of ${which} after ${elapsed(waitedAt)} s`
+        : `no live entries of both ${which} after ${elapsed(waitedAt)} s; prompting all the same`,
+    )
+  }
+  const [aTurn, bTurn] = await Promise.all([idle(a), idle(b)])
+  await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
+  const appServer = (await a.server()).parent
+  expect((await b.server()).parent, `the shared app server of thread B ${b.id}`).toBe(appServer)
+  return { a, b, appServer, threadServers }
+}
+
+// After the owner: B starts only after A's first turn has ended and an owner entry is published.
 scenario("stopped", () =>
   viaDaemon(async (home) => {
     const { a, aServer, b } = await ownerThenSecondThread(home)
-    const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
-    console.log(`live plugin processes before daemon stop: ${JSON.stringify(livePlugins())}`)
-    const before = hookCalls().length
-    const stop = await stopAppServer(home, aServer.parent)
-    await Promise.all([absent(a.id, stop.exitedAt), absent(b.id, stop.exitedAt)])
-    await until(
-      "every plugin process of the case to exit",
-      stop.exitedAt + bound,
-      () => livePlugins().length === 0 || undefined,
-    )
-    expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
-    console.log(
-      `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
-    )
-    const sessionEnds = hookCalls()
-      .slice(before)
-      .filter(({ event }) => event === "session-end")
-    if (sessionEnds.length === 0) console.log("SessionEnd hooks after daemon stop: none")
-    for (const { at } of sessionEnds) {
-      console.log(
-        `SessionEnd hook started at ${at}, ${elapsed(stop.startedAt, at)} s after daemon stop`,
+    await serverRecords(home, aServer.parent, [a.id, b.id])
+    await stopAndCheck(home, aServer.parent, [a.id, b.id])
+  }),
+)
+
+// Together: a run that cannot confirm its order from what it read before the stop prints
+// CODEX_SHARED_ORDER_UNKNOWN and fails; the check reads that run as UNKNOWN and runs once more.
+scenario("stopped-together", () =>
+  viaDaemon(async (home) => {
+    const { a, b, appServer, threadServers } = await togetherThreads(home)
+    const read = await serverRecords(home, appServer, [a.id, b.id])
+    const order = togetherConfirmed(read, appServer, threadServers)
+    if (!order.confirmed) {
+      console.error(`CODEX_SHARED_ORDER_UNKNOWN: ${order.reason}`)
+      throw new Error(
+        `the Together order was not confirmed, so this run is UNKNOWN: ${order.reason}`,
       )
     }
+    console.log(`Together order confirmed: ${order.reason}`)
+    await stopAndCheck(home, appServer, [a.id, b.id])
   }),
 )
 

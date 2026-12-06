@@ -438,11 +438,17 @@ It checks that E never appears in either roster, including during E's initial tu
 When E unloads and its MCP server exits, A must stay listed once in both rosters and receive its nonce.
 After A unloads, every observed plugin process, including standbys, must exit within ten seconds of
 its `SessionEnd` hook, before teardown stops any process.
-The `stopped` case starts B only after A's first turn ends and an owner entry is published, then runs `codex app-server daemon stop`.
+The `stopped` case runs in two orders on each version, and both orders must pass.
+The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
+The Together order starts B before A's first prompt on 0.164.0, 0.170.0 and 0.171.0, and gives both first prompts at once on 0.172.0 and 0.173.0.
+Each order then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
+Before the stop, each run prints the server entries in `codex-servers/<app server pid>/` and the thread records in `codex-sessions/<app server pid>/` it read, each with the time it was written.
 It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each thread had left both rosters.
+A Together run confirms its order when two entries of the case's plugin servers, one per thread and both live, were in place before the first thread record was written.
+A Together run that cannot confirm its order is UNKNOWN and runs once more.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that run as UNKNOWN and runs once more.
-A second hang leaves that version UNKNOWN, so the case does not pass.
+A version fails if either order fails; otherwise a second UNKNOWN run of either order leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
