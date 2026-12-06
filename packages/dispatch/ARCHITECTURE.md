@@ -11,6 +11,9 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 - The document editor is `@legion/proof-editor`.
   Never write a class into editor DOM (ProseMirror reads it as an edit); use `ProofEditorHandle` decorations.
   Fix editor gaps in `packages/proof-editor`.
+  The editor stack is `prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*` and `@hocuspocus/*`.
+  It comes only through `@legion/proof-editor` and its entries; tests use `@legion/proof-editor/testing`.
+  This package declares none of that stack.
 
 - A document's live edits go through the Dispatch server's collaborative room, over the Hocuspocus provider (`.dispatch/architecture/dispatch-docs.md`).
 
