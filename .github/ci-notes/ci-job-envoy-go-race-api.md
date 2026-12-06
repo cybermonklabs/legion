@@ -59,3 +59,35 @@ fail these legs: every leg warns, and envoy-go's last leg runs the package, once
 that removes or renames a package the entry still names does fail them: `go_legs.py` refuses a
 name `go list ./...` no longer prints, in every leg of every job that reads the entry, until the
 line goes with the package.
+
+## Why the legs install Bun, and the limits of those two steps
+
+`packages/envoy/internal/dispatch/api/decision_entries_test.go#TestAReadingIsAChildNodeOfTheDecisionItReads`
+uses `packages/envoy/internal/dispatch/api/decision_entries_test.go#runDispatchCLI` to start this
+tree's Dispatch command with Bun.
+The job installs Bun and the workspace dependencies after restoring go-envoy-race.
+The install writes node_modules, outside that Go cache's paths
+([ci.md](ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names)).
+
+The frozen install uses `.github/scripts/install-frozen-bun.sh`.
+Its explicit name stays `Run bun install --frozen-lockfile`, the name
+`.github/scripts/ci_job_reads.py#bun_job` cites by default.
+The same helper declares the setup action's inputs and the Dispatch command's sources in
+`.github/ci-gates/envoy-go-race-api.py#GATE`.
+
+Both limits use this site's own runs in the seven days before T0, 2026-12-04T17:00:00Z
+([step-limits.md](step-limits.md#the-reading)).
+`.github/scripts/step-limits.py#ALIASES` maps this job's old bare install to the wrapper.
+That preserves its historical durations and successful installs when
+`.github/scripts/step-limits.py#cmd_limits` computes the two rows.
+
+- setup-bun's second source has one ladder: 120 s of new attempts, 10 s past that window,
+  and one last attempt of 60 s, from `.github/ci-tools.yaml#max_time`.
+  Its limit adds 1.5 times this step's longest successful run to those 190 s.
+- The frozen install runs its bounded command alone.
+  Its limit is `2 × (B + 5) + 10` seconds, rounded up to whole minutes.
+  `.github/scripts/step-limits.py#frozen_bun_b` computes B from this site's successful installs:
+  at least 90 s, or 1.5 times their 99th percentile, rounded up to 5 s.
+
+Each step's arithmetic stays beside its `timeout-minutes`.
+Both limits stay at least 1 minute below the job's unchanged 90-minute limit.

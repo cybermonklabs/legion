@@ -117,6 +117,46 @@ That is not a passing check: only its complete new rows supplement the full read
 The final TSV must have a computed row for every current acquisition step and pass `check --limits`.
 The job and clone notes describe their current behavior: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries and .github/ci-notes/ci-job-dispatch-ui.md#the-clone-gates-merge-group-base-and-step-limit.
 
+### The race-api Bun steps
+
+`step-limits-entry8.tsv.gz` accounts for all 752 current acquisition steps: the 750 rows of `step-limits-entry7.tsv.gz` plus the two Bun steps of `.github/workflows/ci-job-envoy-go-race-api.yaml#envoy-go-race-api-legs`.
+Both steps have 474 successful observations in the same 7-day window, from 2026-11-27T17:00:00Z to T0 = 2026-12-04T17:00:00Z.
+`.github/scripts/step-limits.py#ALIASES` maps this site's old `bun install --frozen-lockfile` to `.github/scripts/install-frozen-bun.sh 90`, preserving its historical successful durations.
+Both rows use their own site's measurements, with no fallback; their limits do not depend on a merge date.
+
+- setup-bun's longest successful run was 4 s (run 46936515150, job 143668979894, runner step 6, leg 1).
+  Its ladder plus other work gives `190 s + 1.5 × 4 s = 196 s`, 4 minutes.
+- The frozen install's longest successful run was 68 s (run 46999410500, job 143893162848, runner step 7, leg 1).
+  Its 99th percentile was 15 s over 474 successful installs, so B stays 90 s; none took longer than B.
+  Its bound alone gives `2 × (90 + 5) + 10 = 200 s`, 4 minutes.
+
+The wrapper, step name and unchanged 90-minute job limit are described in [ci-job-envoy-go-race-api.md](ci-job-envoy-go-race-api.md#why-the-legs-install-bun-and-the-limits-of-those-two-steps).
+
+`select-race-api-runs.py` checked all 15,958 kept run listings at 14,629 revisions and read 118 distinct blobs.
+It conservatively included one unresolved revision, yielding the 211 candidate ids in `step-limits-entry8-runs.txt`.
+The reader completed all 211 candidates: 206 heads, 23,142 check runs and 281,006 steps, with none gone, unread or uncompleted.
+
+To reproduce, download `step-limits-entry7.tsv.gz`, `step-limits-entry8-runs.txt` and `read-one-call.py` from the linked issue into `$TMPDIR`.
+These commands use the attached ids and can populate an empty cache.
+The bootstrap changes only API concurrency to one call at a time for `read`; `limits` and `rebound` use the plain repository CLI.
+The restricted TSV is `step-limits-entry8-added.tsv.gz`; `rebound --add` keeps the earlier TSV's own rows and `#` lines, adding only the two missing keys.
+
+```sh
+gunzip "$TMPDIR/step-limits-entry7.tsv.gz"
+python3 "$TMPDIR/read-one-call.py" .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go-race-api.yaml --runs "$TMPDIR/step-limits-entry8-runs.txt"
+python3 .github/scripts/step-limits.py limits --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go-race-api.yaml --runs "$TMPDIR/step-limits-entry8-runs.txt" > "$TMPDIR/step-limits-entry8-added.tsv"
+python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-entry7.tsv" --add "$TMPDIR/step-limits-entry8-added.tsv" > "$TMPDIR/step-limits-entry8.tsv"
+python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-entry8.tsv"
+```
+
+To reuse the attached rows without another API read, decompress `step-limits-entry7.tsv.gz` and `step-limits-entry8-added.tsv.gz` into `$TMPDIR` and run only `rebound` and `check` above.
+
+To regenerate the candidate ids after `read` populates the cache's listings, download `select-race-api-runs.py` from the linked issue and run:
+
+```sh
+python3 "$TMPDIR/select-race-api-runs.py" . "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" 2026-11-27T17:00:00Z 2026-12-04T17:00:00Z "$TMPDIR/step-limits-entry7.tsv" "$TMPDIR/step-limits-entry8-runs.txt" ci-job-envoy-go-race-api.yaml
+```
+
 ### The mirror-chain correction
 
 A `ghcr-mirror` second source takes three independent ladders: the token, the blob request and its redirected store request (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`).
@@ -196,16 +236,16 @@ Steps that one YAML anchor shares between two jobs of `.github/workflows/release
 
 ### The steps that run their bounded command alone
 
-Of the 45 steps that run their bounded command alone, two run `.github/scripts/ci-filters-generate.sh` and `.github/scripts/ci-ok-hold.sh`, named above.
-Each of the other 43 runs `.github/scripts/install-frozen-bun.sh` with its bound B, the seconds of one attempt: two attempts, each B and a 5-s kill grace, and 10 s for the wrapper, `2 × (B + 5) + 10` seconds.
+Of the 46 current steps that run their bounded command alone, two run `.github/scripts/ci-filters-generate.sh` and `.github/scripts/ci-ok-hold.sh`, named above.
+Each of the other 44 runs `.github/scripts/install-frozen-bun.sh` with its bound B, the seconds of one attempt: two attempts, each B and a 5-s kill grace, and 10 s for the wrapper, `2 × (B + 5) + 10` seconds.
 B is the larger of 90 s and 1.5 times the site's 99th-percentile successful install in the reading, rounded up to 5 s; #6900's 90 at `.github/workflows/ci-job-claude-envoy.yaml` and 105 at the `dashboard` job of `.github/workflows/dispatch-browser.yaml` stay.
 
-- `install-frozen-bun.sh 90`: 2 × (90 + 5) + 10 = 200 s, 4 minutes; 39 steps.
+- `install-frozen-bun.sh 90`: 2 × (90 + 5) + 10 = 200 s, 4 minutes; 40 steps.
 - `install-frozen-bun.sh 95`: 210 s, 4 minutes; the `fill` job of `.github/workflows/ci-caches-changes.yaml`, 1.5 × 61 s.
 - `install-frozen-bun.sh 100`: 220 s, 4 minutes; the `docker` job of `.github/workflows/release-envoy-listener.yaml`, 1.5 × 65 s.
 - `install-frozen-bun.sh 105`: 230 s, 4 minutes; the `re-record` job of `.github/workflows/dispatch-browser-nightly.yaml` (1.5 × 69 s), and the `dashboard` job of `.github/workflows/dispatch-browser.yaml` (#6900's).
 
-Each of the 43 fits below its job's limit less 1 minute, so none takes a smaller B.
+Each of the 44 fits below its job's limit less 1 minute, so none takes a smaller B.
 The least room is in the `merge` job of `.github/workflows/dispatch-browser.yaml`: a 4-minute install in a 5-minute job.
 In `.github/workflows/ci.yaml`, the `changes` job's "Install dependencies" runs `install-frozen-bun.sh 90`, so its limit is 4 minutes.
 Its limit was 3 minutes, 180 s, which cut its second attempt before that attempt's 95 s could end.
