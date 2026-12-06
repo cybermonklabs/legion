@@ -9,12 +9,12 @@
 // skills, rules, context files, extensions and language servers off, under
 // OMP_SESSION_EXCLUSIVE=1, in a configuration directory of the engine's own that holds the model
 // routes and settings that load no project's MCP servers, and nothing else of the engine's, with
-// settings of the answer's own that carry the asking agent's model fallback chains and its
-// assignment of each model role their keys name (Request.FallbackChains), in an empty working
-// directory, under an environment the engine builds from nothing (command.go). It starts on the
-// session's own model and thinking level: the engine gives no --model, --max-cost or --max-time. A
-// model call that fails moves the answer to the next model of those chains, as the agent's own run
-// moves, and the engine prices each model call at the price of the model that made it
+// settings of the answer's own that carry the asking agent's configured fallback chains and
+// raw merged modelRoles record, both in order (Request.FallbackChains), in an empty working
+// directory, under an environment the engine builds from nothing (command.go). It starts
+// on the session's own model and thinking level: the engine gives no --model, --max-cost or
+// --max-time. A failed model call follows those chains as the agent's own run does, and the engine
+// prices each model call at the price of the model that made it
 // (run.count). The engine offers the model its tools with set_host_tools (reply, and gh, dispatch
 // and web_search where the request offers each) and refuses to ask anything when get_state lists
 // any other tool (tools.go); it sends one prompt, the loop's short system prompt, what changed on
@@ -260,22 +260,24 @@ type Request struct {
 	// after them, and each tool's bound counts its own among them; the next prompt gives the model
 	// every one of them, with what the daemon recorded of it (recordedCallsText).
 	Earlier []store.AnswerToolCall
-	// FallbackChains are the asking agent's model fallback chains and its assignment of each model
-	// role their keys name, parsed by ParseFallbackChains from Oh My Pi's resolved
-	// retry.fallbackChains JSON object (cfgRetryFallbackChains in session/settings.ts at the pin)
-	// and the agent's resolved modelRoles: each key a model role, a model selector
-	// (`<provider>/<model>`) or a provider wildcard (`<provider>/*`), and each value the selectors
-	// Oh My Pi moves the answer to when a model call fails, as it moves the agent's own run. Oh My
-	// Pi resolves a role key through modelRoles, so the engine writes the agent's assignment of
-	// each role a key names under modelRoles in the answer's own settings (settings), and no other
-	// role's assignment; its own judge assignment stays over any the agent's carry. The engine
-	// preserves the object's key order, which decides between equally matching keys, and each
-	// chain's selector order, with judge's chain empty whatever the request holds. The answer still
-	// starts on the session's own model. The daemon's wiring fills them from the asking agent's
-	// role's Oh My Pi settings; nothing in this tree fills them yet. The zero value carries no
-	// request chains and no role assignments. A project chain whose key the request does not name
-	// can still apply when Oh My Pi resumes into the agent's working copy; with no applicable chain,
-	// a call the provider refuses ends the answer (ProviderError).
+	// FallbackChains are the asking agent's configured retry.fallbackChains and raw merged
+	// modelRoles record, as omp config list --json prints both from one settings snapshot,
+	// parsed by ParseFallbackChains from two ordered JSON objects. A chain key is a role, model
+	// selector (`<provider>/<model>`) or provider wildcard (`<provider>/*`); its values are the
+	// fallback selectors. The engine writes both objects into the answer's own settings in key
+	// order, each role entry unchanged, null included (settings). The answering Oh My Pi
+	// normalizes roles (Settings.getModelRoles and modelRoleValueFromUnknown in config/settings.ts
+	// at the pin): it keeps a string, joins an all-string array with commas and drops other values.
+	// A dropped value still replaces the same project-layer key below the answer's overlay, as
+	// in the agent's run. Oh My Pi expands default chains onto assigned roles without their own
+	// chain (getRetryFallbackChains in session/retry-fallback-chains.ts at the pin). Callers need
+	// not expand chains or normalize roles in Go. Each chain keeps its selector order.
+	// The engine's judge assignment replaces the request's, and judge's chain stays empty.
+	// The answer starts on the session's recorded model. The daemon's wiring fills these objects
+	// from the agent's settings; nothing in this tree fills them yet. The zero value carries
+	// neither. A project chain whose key the overlay does not name can still apply when Oh My Pi
+	// resumes into the agent's working copy; with no applicable chain, a refused call ends the
+	// answer (ProviderError).
 	FallbackChains FallbackChains
 	// GH runs the gh tool's calls.
 	GH GH

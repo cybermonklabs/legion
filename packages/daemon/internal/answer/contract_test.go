@@ -2,17 +2,21 @@ package answer
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
@@ -337,7 +341,7 @@ func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	req := r.request()
-	req.FallbackChains = parsedFallbackChains(t, fallbackChain, nil)
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain, "{}")
 	reply := r.answer(req)
 	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 || reply.Model != "openai/gpt-5.2" {
 		t.Fatalf("reply = %+v; want the first reply after two model calls, on the session's model openai/gpt-5.2", reply)
@@ -392,7 +396,7 @@ func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
 			r.stand.then(refusal())
 			r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 			req := r.request()
-			req.FallbackChains = parsedFallbackChains(t, tc.chains, nil)
+			req.FallbackChains = parsedFallbackChains(t, tc.chains, "{}")
 			reply := r.answer(req)
 			if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 {
 				t.Fatalf("reply = %+v; want the fallback model's reply after two model calls", reply)
@@ -440,7 +444,7 @@ func TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment(t *test
 	session := openaiResponses.provider + "/" + openaiResponses.model
 	req := r.request()
 	req.FallbackChains = parsedFallbackChains(t, fmt.Sprintf(`{"vision":[%q]}`, anthropicMessages.provider+"/"+anthropicMessages.model),
-		map[string]string{"vision": session})
+		fmt.Sprintf(`{"vision":%q}`, session))
 	reply := r.answer(req)
 	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 || reply.Model != session {
 		t.Fatalf("reply = %+v; want the second model's first reply after two model calls, on the session's model %s", reply, session)
@@ -456,11 +460,11 @@ func TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment(t *test
 // TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel gives the answer, through its request,
 // a chain under default and the asking agent's assignment of default: the second provider's
 // anthropic/claude-sonnet-5-5, which the engine's routes and answers.prices hold. The engine writes
-// that assignment into the answer's own settings, and Oh My Pi still resumes the session on the
-// model the session recorded, taking modelRoles.default only where it restores none
-// (createAgentSession in sdk.ts at the pin): the answer's one model call reaches the first
-// stand-in, for the session's own openai/gpt-5.2, which replies in form, and the second stand-in
-// gets none.
+// that assignment into the answer's own settings, and Oh My Pi still resumes the session on its
+// recorded model, never on modelRoles.default (createAgentSession in sdk.ts at the pin). Where it
+// cannot restore the model, RPC has no UI and exits with SessionModelRestoreError, reported as
+// OmpFailed. Here the first stand-in, for the session's own openai/gpt-5.2, replies in form after
+// one model call, and the second stand-in gets none.
 func TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel(t *testing.T) {
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice))
 	before := len(r.stand.requests())
@@ -468,7 +472,7 @@ func TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel(t *testing.T) {
 	session := openaiResponses.provider + "/" + openaiResponses.model
 	req := r.request()
 	req.FallbackChains = parsedFallbackChains(t, fmt.Sprintf(`{"default":[%q]}`, session),
-		map[string]string{"default": anthropicMessages.provider + "/" + anthropicMessages.model})
+		fmt.Sprintf(`{"default":%q}`, anthropicMessages.provider+"/"+anthropicMessages.model))
 	reply := r.answer(req)
 	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 || reply.Model != session {
 		t.Fatalf("reply = %+v; want the first reply after one model call, on the session's model %s", reply, session)
@@ -491,6 +495,353 @@ func TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel(t *testing.T) {
 	}
 }
 
+// TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole keeps plan ahead of default in the
+// answer's own settings. Oh My Pi gives plan the configured default chain (getRetryFallbackChains
+// at the pin), so the session's model matches plan's assignment rather than starting a chain on
+// default's different primary. The refused call has no routed fallback and ends ProviderError.
+func TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
+		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+	before := len(r.stand.requests())
+	held, release := make(chan struct{}), make(chan struct{})
+	refused := refusal()
+	refused.during = func() { close(held); <-release }
+	r.stand.then(refused)
+	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	req := r.request()
+	req.FallbackChains = parsedFallbackChains(t, `{"default":["openai/no-route-model"]}`,
+		`{"plan":"openai/gpt-5.2","default":"anthropic/claude-sonnet-5-5"}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	replies := make(chan Reply, 1)
+	go func() {
+		reply, err := r.engine.Answer(ctx, req)
+		if err != nil {
+			t.Error(err)
+		}
+		replies <- reply
+	}()
+	func() {
+		defer close(release)
+		select {
+		case <-held:
+		case <-time.After(time.Minute):
+			t.Fatal("the inherited-default answer never reached its first model call")
+		}
+		documents := readAnswerSettings(t, r.engine)
+		if len(documents) != 1 {
+			t.Fatalf("the running answer has %d settings files; want one", len(documents))
+		}
+		assertSettingsKeyOrder(t, "modelRoles", documents[0].ModelRoles, "plan", "default", "judge")
+		assertSettingsKeyOrder(t, "retry.fallbackChains", documents[0].Retry.FallbackChains, "default", "judge")
+	}()
+	reply := <-replies
+	if reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 {
+		t.Errorf("reply = %+v; want provider_error after the one refused call, not an answer on default's primary", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the first stand-in got %d model requests; want the refused one alone", got)
+	}
+	if got := len(r.second.requests()); got != 0 {
+		t.Errorf("the second stand-in got %d model requests; want none for the inherited default chain", got)
+	}
+}
+
+// TestAnExplicitEmptyRoleChainDoesNotInheritTheDefaultChain keeps plan's empty chain distinct from
+// an absent chain. Oh My Pi leaves it empty rather than copying default's Sonnet fallback.
+func TestAnExplicitEmptyRoleChainDoesNotInheritTheDefaultChain(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
+		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+	before := len(r.stand.requests())
+	r.stand.then(refusal())
+	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	req := r.request()
+	req.FallbackChains = parsedFallbackChains(t, `{"default":["anthropic/claude-sonnet-5-5"],"plan":[]}`,
+		`{"plan":"openai/gpt-5.2","default":"anthropic/claude-sonnet-5-5"}`)
+	reply := r.answer(req)
+	if reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 {
+		t.Errorf("reply = %+v; want provider_error after the one refused call, with plan's explicit empty chain", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the first stand-in got %d model requests; want the refused one alone", got)
+	}
+	if got := len(r.second.requests()); got != 0 {
+		t.Errorf("the second stand-in got %d model requests; want none with plan's explicit empty chain", got)
+	}
+}
+
+// TestAnArrayRoleMatchesTheAgentsReferenceRun keeps plan as an array in the answer's overlay.
+// The session recorded plan as its live role. Oh My Pi resolves that array's first model as the
+// live role hint (TurnRecovery.#liveRetryRoleHint at the pin), then selects plan's inherited
+// default chain (resolveRetryFallbackChainKey). Omitting plan instead permits default's Sonnet
+// primary. The answer and an independent agent run must make the same model calls.
+func TestAnArrayRoleMatchesTheAgentsReferenceRun(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
+		withAgentRole("plan"), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+	compareFallbackWithReference(t, r, `{"default":["openai/no-route-model"]}`,
+		`{"plan":["openai/gpt-5.2","anthropic/claude-sonnet-5-5"],"default":"anthropic/claude-sonnet-5-5"}`,
+		func(document settingsDocument) {
+			assertSettingsKeyOrder(t, "modelRoles", document.ModelRoles, "plan", "default", "judge")
+			var roles struct {
+				Plan yaml.Node `yaml:"plan"`
+			}
+			if err := document.ModelRoles.Decode(&roles); err != nil {
+				t.Fatal(err)
+			}
+			var selectors []string
+			if roles.Plan.Kind == yaml.SequenceNode {
+				if err := roles.Plan.Decode(&selectors); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if roles.Plan.Kind != yaml.SequenceNode ||
+				!slices.Equal(selectors, []string{"openai/gpt-5.2", "anthropic/claude-sonnet-5-5"}) {
+				t.Errorf("modelRoles.plan kind = %v, selectors = %q; want a YAML sequence of both selectors",
+					roles.Plan.Kind, selectors)
+			}
+		})
+}
+
+// TestANullRoleMatchesTheAgentsReferenceRun replaces the project's plan assignment with null.
+// Oh My Pi drops that role when normalizing the merged record, so its explicit Sonnet chain is
+// unreachable. Omitting null would restore the project's assignment and make that chain match.
+func TestANullRoleMatchesTheAgentsReferenceRun(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
+		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+	writeFile(t, filepath.Join(r.dir, "agent-work", ".omp", "config.yml"), "modelRoles:\n  plan: openai/gpt-5.2\n")
+	compareFallbackWithReference(t, r, `{"plan":["anthropic/claude-sonnet-5-5"]}`, `{"plan":null}`, nil)
+}
+
+// compareFallbackWithReference gives both runs the original input objects. The reference resumes
+// a byte-for-byte copy made before the answer, so even a broken answer that switches models cannot
+// change its starting model or role. The reference overlay never passes through the engine writer.
+func compareFallbackWithReference(t *testing.T, r *rig, chains, roles string, observe func(settingsDocument)) {
+	t.Helper()
+	original, err := os.ReadFile(r.sessionFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	referenceSessions := t.TempDir()
+	if err := os.WriteFile(filepath.Join(referenceSessions, filepath.Base(r.sessionFile)), original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := `{"modelRoles":` + roles + `,"retry":{"fallbackChains":` + chains + `}}`
+	beforeFirst, beforeSecond := len(r.stand.requests()), len(r.second.requests())
+	held, release := make(chan struct{}), make(chan struct{})
+	refused := refusal()
+	refused.during = func() { close(held); <-release }
+	r.stand.then(refused)
+	r.second.then(step{body: anthropicMessages.text("The fallback answered.", standInUsage)})
+	req := r.request()
+	req.FallbackChains = parsedFallbackChains(t, chains, roles)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	replies := make(chan Reply, 1)
+	go func() {
+		reply, err := r.engine.Answer(ctx, req)
+		if err != nil {
+			t.Error(err)
+		}
+		replies <- reply
+	}()
+	func() {
+		defer close(release)
+		select {
+		case <-held:
+		case <-time.After(time.Minute):
+			t.Fatal("the answer never reached its first model call for reference comparison")
+		}
+		if observe != nil {
+			documents := readAnswerSettings(t, r.engine)
+			if len(documents) != 1 {
+				t.Fatalf("the running answer has %d settings files; want one", len(documents))
+			}
+			observe(documents[0])
+		}
+	}()
+	reply := <-replies
+	answerModels := modelCallSequence(t, r, beforeFirst, beforeSecond)
+	beforeFirst, beforeSecond = len(r.stand.requests()), len(r.second.requests())
+	r.stand.then(refusal())
+	r.second.then(step{body: anthropicMessages.text("The fallback answered.", standInUsage)})
+	reference := r.referenceFallback(referenceSessions, overlay, req.Question.Text)
+	referenceModels := modelCallSequence(t, r, beforeFirst, beforeSecond)
+	t.Logf("answer model calls = %q; reference model calls = %q", answerModels, referenceModels)
+	if !slices.Equal(answerModels, referenceModels) {
+		t.Errorf("answer model calls = %q; reference model calls = %q; want the same sequence", answerModels, referenceModels)
+	}
+	if !slices.Equal(referenceModels, []string{"openai/gpt-5.2"}) || reference.Status != omprpc.PromptFailed {
+		t.Errorf("reference = %+v, models = %q; want the refused OpenAI call alone", reference, referenceModels)
+	}
+	if reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Calls != 1 {
+		t.Errorf("answer = %+v; want provider_error after one call, as in the reference", reply)
+	}
+}
+
+// modelCallSequence merges both stand-ins' new requests by arrival time and reads each model id.
+func modelCallSequence(t *testing.T, r *rig, beforeFirst, beforeSecond int) []string {
+	t.Helper()
+	type call struct {
+		at    time.Time
+		model string
+	}
+	var calls []call
+	for _, endpoint := range []struct {
+		provider string
+		requests []*captured
+	}{
+		{r.stand.api.provider, r.stand.requests()[beforeFirst:]},
+		{r.second.api.provider, r.second.requests()[beforeSecond:]},
+	} {
+		for _, request := range endpoint.requests {
+			var body struct {
+				Model string `json:"model"`
+			}
+			if err := json.Unmarshal(request.body, &body); err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, call{at: request.at, model: endpoint.provider + "/" + body.Model})
+		}
+	}
+	slices.SortFunc(calls, func(a, b call) int { return a.at.Compare(b.at) })
+	var models []string
+	for _, call := range calls {
+		models = append(models, call.model)
+	}
+	return models
+}
+
+// TestOverlappingAnswersKeepTheirOwnFallbackSettings runs two sessions through the same engine.
+// Both first model calls stay open while their settings are read. The first request disables its
+// role's fallbacks; the second sends its role to Sonnet. Neither file holds the other's settings,
+// and the answers follow their own chains after both OpenAI calls are refused.
+func TestOverlappingAnswersKeepTheirOwnFallbackSettings(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
+		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+	secondSession, _ := r.anotherAgentSession()
+	if secondSession == r.session {
+		t.Fatal("the rig did not create a second session")
+	}
+	first := r.request()
+	first.FallbackChains = parsedFallbackChains(t, `{"plan":[]}`,
+		`{"plan":"openai/gpt-5.2","vision":"anthropic/claude-sonnet-5-5"}`)
+	second := r.request()
+	second.Agent.Session = secondSession
+	second.Question.ID = "q-2"
+	second.FallbackChains = parsedFallbackChains(t, `{"build":["anthropic/claude-sonnet-5-5"]}`,
+		`{"build":"openai/gpt-5.2","smol":"anthropic/claude-sonnet-5-5"}`)
+	before := len(r.stand.requests())
+	release := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	replies := []chan Reply{make(chan Reply, 1), make(chan Reply, 1)}
+	func() {
+		defer close(release)
+		for i, req := range []Request{first, second} {
+			held := make(chan struct{})
+			refused := refusal()
+			refused.during = func() { close(held); <-release }
+			r.stand.then(refused)
+			go func() {
+				reply, err := r.engine.Answer(ctx, req)
+				if err != nil {
+					t.Error(err)
+				}
+				replies[i] <- reply
+			}()
+			select {
+			case <-held:
+			case <-time.After(time.Minute):
+				t.Fatalf("overlapping answer %d never reached its first model call", i+1)
+			}
+		}
+		documents := readAnswerSettings(t, r.engine)
+		if len(documents) != 2 {
+			t.Fatalf("the overlapping answers have %d settings files; want two", len(documents))
+		}
+		seen := make(map[string]bool)
+		judge := strings.Join(judgeModels(r.answers.Prices), ", ")
+		for _, document := range documents {
+			var roles map[string]string
+			var chains map[string][]string
+			if err := document.ModelRoles.Decode(&roles); err != nil {
+				t.Fatal(err)
+			}
+			if err := document.Retry.FallbackChains.Decode(&chains); err != nil {
+				t.Fatal(err)
+			}
+			role, otherRole := "plan", "vision"
+			fallbacks := []string{}
+			if _, ok := roles["build"]; ok {
+				role, otherRole = "build", "smol"
+				fallbacks = []string{"anthropic/claude-sonnet-5-5"}
+			}
+			seen[role] = true
+			wantRoles := map[string]string{role: "openai/gpt-5.2", otherRole: "anthropic/claude-sonnet-5-5", "judge": judge}
+			wantChains := map[string][]string{role: fallbacks, "judge": {}}
+			if !reflect.DeepEqual(roles, wantRoles) || !reflect.DeepEqual(chains, wantChains) {
+				t.Errorf("%s answer's settings: modelRoles = %q, fallbackChains = %q; want %q and %q",
+					role, roles, chains, wantRoles, wantChains)
+			}
+			assertSettingsKeyOrder(t, "modelRoles", document.ModelRoles, role, otherRole, "judge")
+			assertSettingsKeyOrder(t, "retry.fallbackChains", document.Retry.FallbackChains, role, "judge")
+		}
+		if !seen["plan"] || !seen["build"] {
+			t.Errorf("the overlapping settings identify roles %v; want plan and build", seen)
+		}
+		r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	}()
+	if reply := <-replies[0]; reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Calls != 1 {
+		t.Errorf("the plan answer = %+v; want provider_error after one call", reply)
+	}
+	if reply := <-replies[1]; reply.Fault != "" || reply.Kind != Answered || reply.Calls != 2 || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Errorf("the build answer = %+v; want Sonnet's answer after two calls", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 2 {
+		t.Errorf("the first stand-in got %d model requests; want each answer's refused call", got)
+	}
+	if got := len(r.second.requests()); got != 1 {
+		t.Errorf("the second stand-in got %d model requests; want the build answer's call alone", got)
+	}
+}
+
+// readAnswerSettings reads the per-answer overlays while their model calls are held open.
+func readAnswerSettings(t *testing.T, engine *Engine) []settingsDocument {
+	t.Helper()
+	files, err := os.ReadDir(engine.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documents []settingsDocument
+	for _, file := range files {
+		if filepath.Ext(file.Name()) != ".yml" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(engine.work, file.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document settingsDocument
+		if err := yaml.Unmarshal(raw, &document); err != nil {
+			t.Fatal(err)
+		}
+		documents = append(documents, document)
+	}
+	return documents
+}
+
+// assertSettingsKeyOrder checks the YAML mapping itself, before Oh My Pi reads or expands it.
+func assertSettingsKeyOrder(t *testing.T, name string, mapping yaml.Node, want ...string) {
+	t.Helper()
+	var keys []string
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		keys = append(keys, mapping.Content[i].Value)
+	}
+	if mapping.Kind != yaml.MappingNode || !slices.Equal(keys, want) {
+		t.Errorf("%s key order = %q; want %q", name, keys, want)
+	}
+}
+
 // TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice gives the answer, through its request alone,
 // the chain from the session's model to a second provider's model that answers.prices does not
 // price. The first stand-in refuses the answer's first model call, and Oh My Pi starts the second
@@ -502,7 +853,7 @@ func TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice(t *testing.T) {
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	req := r.request()
-	req.FallbackChains = parsedFallbackChains(t, fallbackChain, nil)
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain, "{}")
 	reply := r.answer(req)
 	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 2 ||
 		!strings.Contains(reply.Detail, "model call 2 on anthropic/claude-sonnet-5-5, which answers.prices does not price") {
