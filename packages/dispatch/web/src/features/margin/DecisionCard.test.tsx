@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
@@ -12,9 +12,12 @@ import { settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
+  ArtifactText,
   AskRead,
   DecisionEntry,
   DecisionKeep,
@@ -27,6 +30,7 @@ import type {
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -596,5 +600,92 @@ test("a refused read of the statements' names is told after the decisions' regio
   } finally {
     view.unmount();
     names.mockRestore();
+  }
+});
+
+// A kept Change stays kept in the tab until the Change that takes its place is kept: while the
+// card's Send reads the decision's document again, a reload of the tab still finds a record of it,
+// so the reader's words are never in no place (the root's R3).
+test("a kept Change stays kept in the tab while the card's Send reads the document again", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const answerText = (): ArtifactText => ({
+    markdown: words,
+    markdown_tree: displayTree(words),
+    token: "token",
+    unsettled: false,
+    version: 1,
+  });
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () => answerText());
+  const card = item({});
+  // Every record of a Change of this decision the tab keeps, which a reload takes up.
+  const keptChanges = () =>
+    Object.keys(window.sessionStorage)
+      .filter((name) => name.startsWith("dispatch.write:"))
+      .map(
+        (name) => JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as { subject?: string }
+      )
+      .filter((record) => record.subject === `change:${card.decision.ref}`);
+  const drawn = (client: QueryClient) =>
+    renderPlain(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <DecisionCard
+            isClosed={false}
+            issueKey="CORE-1"
+            item={card}
+            onSelect={() => {}}
+            selected={false}
+            statementExcerpt={NO_EXCERPT}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  try {
+    // Page 1: the card's Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    const first = drawn(before);
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Change" }));
+      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep one table.");
+      await user.click(screen.getByRole("button", { name: "Send change" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the kept Change's Send pressed while the document's text read is
+    // held.
+    const { client, writes } = reloadWith(key, kept);
+    const second = drawn(client);
+    try {
+      const user = userEvent.setup();
+      const send = await screen.findByRole("button", { name: "Send change" });
+      expect(keptChanges()).toHaveLength(1);
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      await user.click(send);
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      expect(posted.mock.calls[1]).toBeUndefined();
+      expect(
+        keptChanges(),
+        "while the kept Change's Send reads the document, a reload finds no record of the Change"
+      ).toHaveLength(1);
+
+      await act(async () => reread.resolve(answerText()));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(keptChanges()).toHaveLength(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
   }
 });

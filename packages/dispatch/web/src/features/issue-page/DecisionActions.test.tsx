@@ -1081,6 +1081,70 @@ test("unknown outcome: a kept Change's Send reads the decision's anchor again ov
   }
 });
 
+// A kept Change stays kept in the tab until the Change that takes its place is kept: while its
+// Send reads the document again, a reload of the tab still finds a record of it, and Pending
+// changes still names it, so the reader's words are never in no place (the root's R3).
+test("unknown outcome: a kept Change stays kept in the tab while its Send reads the document again", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  // Every record of a Change of this decision the tab keeps, which a reload takes up.
+  const keptChanges = () =>
+    Object.keys(window.sessionStorage)
+      .filter((name) => name.startsWith("dispatch.write:"))
+      .map(
+        (name) => JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as { subject?: string }
+      )
+      .filter((record) => record.subject === `change:${decision.ref}`);
+  try {
+    // Page 1: the Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange(CHANGE_INPUT.body);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the kept Change's Send pressed while the spec's text read is held.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const line = note.parentElement as HTMLElement;
+      expect(keptChanges()).toHaveLength(1);
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(documentText).toHaveBeenCalled());
+      expect(posted.mock.calls[1]).toBeUndefined();
+      expect(
+        keptChanges(),
+        "while the kept Change's Send reads the document, a reload finds no record of the Change"
+      ).toHaveLength(1);
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(keptChanges()).toHaveLength(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
 // The form's Send reads the document before its comment goes out, and a kept Change's Send holds
 // while it does, as every Send of the decision holds while any of them is out: the reader cannot
 // post the kept Change beside the form's, and only the form's words go out.
