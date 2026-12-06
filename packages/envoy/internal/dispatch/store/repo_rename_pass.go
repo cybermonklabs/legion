@@ -62,7 +62,9 @@ import (
 // then written. A read owed the merge window (pull_request_link_reads) is the one exception: the
 // pass folds the row under the old name into the row under the new name, which stays with a new
 // generation and the sooner due time of the two, and counts the row among those it wrote, not
-// those it deleted.
+// those it deleted. A pull request's head row it deletes first gives the row that stays its open
+// lifetime's bounds and the former heads still in that lifetime (rekeyFormerHeads), which the
+// delete would otherwise take with it through their foreign key.
 
 // repoRenameLockNamespace is the first key of the transaction advisory lock each line of the pass
 // takes ("RNAM"), with 0 as its second key. Two processes that boot at once take turns on each
@@ -544,8 +546,40 @@ func collisionsOn(r repoRename, table, repository string, keys, nullableKeys []s
 			where ` + r.named("d."+repository) + `
 			  and exists (
 				select 1 from ` + table + ` t
-				where (lower(t.` + repository + `) = ` + r.to() + ` or (` + r.named("t."+repository) + ` and t.` + repository + ` < d.` + repository + `))` + same + `)
+				where ` + survivesCollision(r, repository) + same + `)
 			returning jsonb_build_object(` + key + `)::text`,
+	}
+}
+
+// survivesCollision is collisions' predicate, over a row t of the table that another row d under
+// the old name collides with, whose repository column is repository: t is under the new name in
+// any case, or under the old name with a repository that sorts before d's. Where it holds of a row
+// with d's key, collisions deletes d and t stays.
+func survivesCollision(r repoRename, repository string) string {
+	return `(lower(t.` + repository + `) = ` + r.to() + ` or (` + r.named("t."+repository) + ` and t.` + repository + ` < d.` + repository + `))`
+}
+
+// rekeyFormerHeads moves each pull_request_heads row's open lifetime and former heads onto the row
+// that survives it, for every row the collisions step after it deletes, in the line's transaction
+// (check_states_rekey_former_heads, 20261206090016): the row d under the old name, and its
+// survivor by collisions' own predicate (survivesCollision), the first row under the new name in
+// any case where one exists, else the first row under the old name. So the delete's cascade takes
+// only the former heads the surviving row's lifetime no longer admits, both where a row under the
+// new name exists and where two spellings of the old name meet. It writes no field of its own and
+// deletes nothing: the line's steps after it count what changes.
+func rekeyFormerHeads(r repoRename) repoRenameStep {
+	return repoRenameStep{
+		table: "pull_request_heads",
+		where: r.named("repo"),
+		sql: `select check_states_rekey_former_heads(d.repo, survivor.repo, d.number)
+			from pull_request_heads d
+			cross join lateral (
+				select t.repo from pull_request_heads t
+				where t.number = d.number and ` + survivesCollision(r, "repo") + `
+				order by lower(t.repo) = ` + r.to() + ` desc, t.repo
+				limit 1
+			) survivor
+			where ` + r.named("d.repo"),
 	}
 }
 
@@ -688,10 +722,12 @@ var repoRenameLines = []repoRenameLine{
 		// foreign key on (repo, number) with on update cascade and on delete cascade
 		// (20261130131125_pull_request_texts, 20261206090015_pull_request_former_heads), so each
 		// of their rows follows its head row's new name, and goes with a head row this line
-		// deletes.
+		// deletes; a former head still in its pull request's open lifetime moves to the row that
+		// stays first (rekeyFormerHeads).
 		fields: "pull_request_heads.repo, .url",
 		steps: func(r repoRename) []repoRenameStep {
 			return []repoRenameStep{
+				rekeyFormerHeads(r),
 				collisions(r, "pull_request_heads", "number"),
 				nameWrite(r, "pull_request_heads", "repo"),
 				urlWrite(r, "pull_request_heads", "url"),

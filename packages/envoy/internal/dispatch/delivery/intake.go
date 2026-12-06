@@ -677,7 +677,9 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,
 // synchronize, reopened, edited and closed — records the pull request's head first
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
-// check result is measured against that head. A head write that could not be made at all is
+// check result is measured against that head. A `synchronize` also records the head its push
+// replaced, and a `reopened` starts a new open lifetime of the pull request (envelopeHeadMove).
+// A head write that could not be made at all is
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
 // write left unread, and both statements behind that write are `on conflict … do update`, so the
@@ -775,6 +777,28 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, err
 	}
 	return true, nil
+}
+
+// pushBefore is the form of a `synchronize` push's `before` that names a head: a whole commit,
+// in the lower-case hex GitHub writes it in.
+var pushBefore = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// envelopeHeadMove is what a `pull_request` envelope's payload says of how the pull request
+// reached the head it carries, for its head write (PullRequestHead.Before, Reopened): before is
+// the head a `synchronize` push replaced, the envelope's `before`, which the listener copies from
+// the webhook on that action alone (contracts' githubPayload); and reopened is whether the action
+// is `reopened`. Every other action says neither, and so does a `synchronize` whose `before` is no
+// whole commit, or GitHub's zero commit, which names no head.
+func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
+	switch payload["action"] {
+	case "synchronize":
+		if given := payload["before"]; pushBefore.MatchString(given) && given != deletedRef {
+			return given, false
+		}
+	case "reopened":
+		return "", true
+	}
+	return "", false
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session

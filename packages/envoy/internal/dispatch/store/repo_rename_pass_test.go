@@ -374,7 +374,8 @@ func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
 // renameCollisionsSeed holds, for each table whose key holds a repository, a row under the old
 // name and a twin under the new name with the same key, and beside some a row under the old name
 // with no twin. The twin of the delivery pull request is in mixed case. Two pull request heads
-// and two links are each under the old name in two spellings.
+// and two links are each under the old name in two spellings; each of the two heads holds a former
+// head of its own, of the open lifetime both rows leave unbounded.
 const renameCollisionsSeed = `
 	insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice');
 	insert into repo_projects (repo, project, created_by, renamed_to) values
@@ -392,6 +393,9 @@ const renameCollisionsSeed = `
 		('cybermonklabs/legion', 7, 'new', 'merged', 'https://github.com/cybermonklabs/legion/pull/7'),
 		('SJawhar/Legion', 9, 'one', 'open', ''),
 		('sjawhar/legion', 9, 'two', 'open', '');
+	insert into pull_request_former_heads (repo, number, head_sha, event_at) values
+		('SJawhar/Legion', 9, 'left-one', '2026-01-01T00:00:00Z'),
+		('sjawhar/legion', 9, 'left-two', '2026-01-01T00:00:00Z');
 	insert into branch_commits (repo, branch, sha, on_branch) values
 		('sjawhar/legion', 'main', 'c1', false),
 		('cybermonklabs/legion', 'main', 'c1', true);
@@ -443,7 +447,9 @@ const renameCollisionsSeed = `
 // whatever case it is, and the row under the old name is deleted and logged with its table and
 // key. A run with a twin goes with its jobs while the twin keeps its own, and a run with no twin
 // is moved with its jobs. A source with a twin goes with its components. Of two rows under the
-// old name with one key, one stays and takes the new name.
+// old name with one key, one stays and takes the new name, and the former head of the one deleted
+// is a former head of the one that stays, as its own is (rekeyFormerHeads): without the rekey, the
+// delete's cascade takes it.
 func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renameCollisionsSeed)
@@ -459,6 +465,7 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 		`select string_agg(url, ' | ') from issue_external_links where url ilike '%/pull/9'`:                                   "https://github.com/cybermonklabs/legion/pull/9",
 		`select string_agg(repo || ' ' || head_sha, ' | ' order by number) from pull_request_heads where number = 7`:           "cybermonklabs/legion new",
 		`select string_agg(repo, ' | ') from pull_request_heads where number = 9`:                                              "cybermonklabs/legion",
+		`select string_agg(repo || ' ' || head_sha, ' | ' order by head_sha) from pull_request_former_heads where number = 9`:  "cybermonklabs/legion left-one | cybermonklabs/legion left-two",
 		`select string_agg(repo || ' ' || on_branch, ' | ') from branch_commits`:                                               "cybermonklabs/legion true",
 		`select string_agg(repo || ' ' || reads, ' | ') from pull_request_reads_owed`:                                          "cybermonklabs/legion 2",
 		`select string_agg(repo || ' ' || source, ' | ') from pull_request_attribution_moves`:                                  "cybermonklabs/legion new",
@@ -498,6 +505,50 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	for table, count := range want {
 		if deleted[table] != count {
 			t.Errorf("logged %d deletions of %s, want %d (every table: %v)", deleted[table], table, count, deleted)
+		}
+	}
+}
+
+// formerHeadsWhereBothNamesHoldARowSeed holds acme/widgets#70 and acme/tools#70, acme/widgets
+// renamed to acme/tools, both open; the canonical row reopened at 01-02. The row under the old name
+// holds two former heads: one pushed at 01-03, after the reopen, and one pushed at 01-01, before it.
+const formerHeadsWhereBothNamesHoldARowSeed = `
+	insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
+	insert into repo_projects (repo, project, created_by, renamed_to) values
+		('acme/widgets', 'ACME', '{"kind":"user","id":"alice"}', 'acme/tools');
+	insert into pull_request_heads (repo, number, head_sha, state, event_at, opened_at) values
+		('acme/widgets', 70, repeat('2', 40), 'open', '2026-01-03T00:00:00Z', null),
+		('acme/tools', 70, repeat('3', 40), 'open', '2026-01-04T00:00:00Z', '2026-01-02T00:00:00Z');
+	insert into pull_request_former_heads (repo, number, head_sha, event_at) values
+		('acme/widgets', 70, repeat('1', 40), '2026-01-03T00:00:00Z'),
+		('acme/widgets', 70, repeat('0', 40), '2026-01-01T00:00:00Z');
+`
+
+// A pull request stored under both names of a renamed repository, whose row under the old name
+// alone holds a former head that the pull request's open lifetime still admits: the pass deletes
+// the old row as a collision, and first moves its former heads onto the row under the new name
+// (rekeyFormerHeads, check_states_rekey_former_heads). The one pushed after the canonical row's
+// reopen is a former head of acme/tools#70 after the pass, and none stays under the old name; the
+// one pushed before the reopen is no longer of the lifetime and goes with the old row. The
+// negative control is the line without rekeyFormerHeads: the collisions delete cascades every
+// former head of the old row away.
+func TestARenamePassKeepsAnEligibleFormerHeadWhereBothNamesHoldARow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, formerHeadsWhereBothNamesHoldARowSeed)
+
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+
+	if pass.Deleted != 1 || pass.Failures != 0 || pass.Left != noneLeft {
+		t.Fatalf("the pass = %+v, want the old row deleted, no failure and nothing left", pass)
+	}
+	for query, want := range map[string]string{
+		`select string_agg(repo, ' | ') from pull_request_heads where number = 70`: "acme/tools",
+		`select string_agg(repo || ' ' || left(head_sha, 7) || ' ' || to_char(event_at at time zone 'UTC', 'MM-DD'), ' | ' order by head_sha)
+			from pull_request_former_heads where number = 70`: "acme/tools 1111111 01-03",
+	} {
+		if got := readText(t, store, query); got != want {
+			t.Errorf("%s\n= %s\nwant %s", query, got, want)
 		}
 	}
 }
