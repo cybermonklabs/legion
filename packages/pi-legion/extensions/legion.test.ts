@@ -930,7 +930,10 @@ interface ClaimPane {
   readonly exits: number[];
   /** What `console.error` printed while `start()` ran. */
   readonly errors: string[];
-  readonly intervals: (() => void)[];
+  /** Every managed interval the pane armed on its session context, in order. A callback returns
+   * `unknown` here, since a test reads what the activity reading's callback returns: the promise
+   * of the work that reading started. */
+  readonly intervals: (() => unknown)[];
   /** Every one-shot timer the pane armed on its session context, in order: the phase reminder's
    * and the model fallback's return. This repository's `SessionContext` slice keeps no handle to
    * clear one by, so a test fires one by calling its callback, exactly as the host does when the
@@ -1100,7 +1103,7 @@ async function claimPane(options: {
   // The pane measures its six capability rows through this host, never the production one, which
   // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`.
   setLegionCapabilityHostForTests(options.capabilityHost ?? (() => fakeCapabilityHost()));
-  const intervals: (() => void)[] = [];
+  const intervals: (() => unknown)[] = [];
   const timers: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
   const fixture = await createPi({
     bindEnvoy: options.order === "legion.ts" ? false : options.bindEnvoy,
@@ -4413,21 +4416,31 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const measurements = (calls: readonly string[]): number =>
       calls.filter((name) => name === "loadMCPConfigs").length;
 
-    /** What each interval callback returned at the readings of the last `ticks` call: this
-     * plugin's settles once the work its reading started has ended. */
-    let lastTicks: unknown[] = [];
+    /** The promises the pane's interval callbacks returned at the readings of the last `ticks`
+     * call: the activity reading's, each of which settles once the work that reading started has
+     * ended. */
+    let lastTicks: Promise<unknown>[] = [];
 
     /** `count` readings of the pane's managed interval: every callback it armed, as the host runs
-     * them when the period is up — the Envoy heartbeat's and this plugin's. As the host does, it
-     * awaits none of what a reading starts, so a measurement held open holds no reading; what
-     * each callback returned is kept for `drain`. */
+     * them when the period is up — the Envoy heartbeat's, the stall watch's sweep and this
+     * plugin's activity reading. As the host does, it awaits none of what a reading starts, so a
+     * measurement held open holds no reading. Of those callbacks only the activity reading's
+     * returns anything: the promise of the work it started, which is kept for `drain`. A reading
+     * at which no callback returned a promise fails the row, since `drain` would then end before
+     * that work does, and a check that nothing happened would pass without waiting for it. */
     const ticks = async (pane: ClaimPane, count: number): Promise<void> => {
       lastTicks = [];
       for (let reading = 0; reading < count; reading += 1) {
+        const before = lastTicks.length;
         for (const tick of pane.intervals) {
-          lastTicks.push(tick());
+          const returned = tick();
+          if (returned instanceof Promise) lastTicks.push(returned);
           await Promise.resolve();
         }
+        expect(
+          lastTicks.length - before,
+          "the promises the interval callbacks returned at one reading: the activity reading's, which `drain` waits on"
+        ).toBeGreaterThan(0);
       }
     };
 
@@ -4602,12 +4615,21 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     test("a tick that finds this session's measurement still running starts no second one", async () => {
       const searching = Promise.withResolvers<void>();
       const answer = Promise.withResolvers<SearchQueryResult>();
+      /** Resolves when a second measurement starts: it reads the MCP configuration, as every
+       * measurement does once (`measurements`). */
+      const secondMeasurement = Promise.withResolvers<void>();
+      let configReads = 0;
       const session = await capabilitySession({
         sessionId: "ses_capability_running",
         host: {
           runSearchQuery: () => {
             searching.resolve();
             return answer.promise;
+          },
+          loadMCPConfigs: async () => {
+            configReads += 1;
+            if (configReads === 2) secondMeasurement.resolve();
+            return { configs: {}, sources: {} };
           },
         },
       });
@@ -4618,7 +4640,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(measurements(session.calls)).toBe(1);
 
       await ticks(session.pane, 1);
-      await drain();
+      // A second measurement would wait on the search held open above until its check budget runs
+      // out, and its tick, which `drain` waits on, with it: the wait ends at a second
+      // measurement's start too, which the count below then reads.
+      await Promise.race([drain(), secondMeasurement.promise]);
       expect(measurements(session.calls)).toBe(1);
       expect(session.reports).toEqual([]);
 

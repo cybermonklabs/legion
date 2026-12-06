@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -23,6 +23,15 @@ import type { SessionContext } from "../test/stand-in-host";
 // `envoy.test.ts` uses. They live in a file of their own, which holds the rows of this subject
 // and stays under 1,000 lines. Each row of a path the stop overtakes has a control row after it:
 // the same stand-in with no stop begun, which shows what the row finds absent.
+
+// Each row on the fake clock turns the real one back on in its `finally`; this also covers a row
+// whose set-up threw before its `try`, so no later row or file starts on a held clock. It is
+// registered above the harness's hooks: Bun 1.4.4 runs a file's `afterEach` hooks in the order
+// they were registered and none after one that fails, and the harness's own teardown awaits the
+// row's timers before it puts the real clock back.
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 useExtensionHarness();
 
