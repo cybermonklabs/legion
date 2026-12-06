@@ -22,6 +22,10 @@
 #   * the matcher reports a call of Bun.sleep or Bun.sleepSync, or of the setTimeout of
 #     node:timers/promises, that a test reaches through a binding: a name destructured from Bun or
 #     given Bun.sleep, a require of node:timers/promises and a destructured dynamic import of it;
+#   * the matcher reports a new Promise whose executor only gives its resolver to setTimeout in
+#     shapes the formatter keeps: a block body returning `void setTimeout(...)`, the resolver in an
+#     angle-bracket assertion, in `satisfies`, in two `as` or in `as` under `!`, and a callback
+#     that voids the resolver's call;
 #   * the matcher reports a call of the setTimeout of node:timers/promises made as a member of a
 #     require or an `await import` of it, Bun.sleepSync called as `Bun?.sleepSync` and
 #     `Bun["sleepSync"]`, as Bun.sleep is, and Bun.sleep given to a let after its declaration;
@@ -617,6 +621,26 @@ git -C "$root" add .
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check_marked packages/bindings/bindings.test.ts
+
+# A new Promise whose executor only gives its resolver to setTimeout, written in shapes the
+# formatter keeps: a block body that returns `void setTimeout(...)`, the resolver in a type
+# assertion of the angle-bracket form, in `satisfies`, in two `as` or in `as` under `!`, and a
+# callback that voids the resolver's call.
+echo "case: the matcher reports a promise that only waits for setTimeout through a returned void, any type wrapper of the resolver, and a callback that voids its call"
+root=$(marker_fixture executors)
+cat > "$root/packages/executors/executors.test.ts" <<'TS'
+await new Promise((r) => { return void setTimeout(r, 10); }); // reports
+await new Promise(function (r) { return void setTimeout(r, 10); }); // reports
+await new Promise((resolve) => setTimeout(<() => void>resolve, 10)); // reports
+await new Promise((resolve) => setTimeout(resolve satisfies unknown, 10)); // reports
+await new Promise((resolve) => setTimeout(resolve as unknown as () => void, 10)); // reports
+await new Promise((resolve) => setTimeout((resolve as () => void)!, 10)); // reports
+await new Promise<void>((resolve) => setTimeout(() => void resolve(), 10)); // reports
+TS
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check_marked packages/executors/executors.test.ts
 
 # Calls through a require or an `await import` of node:timers/promises as a member, optional and
 # bracket members of Bun.sleepSync, and a let given Bun.sleep after its declaration.
