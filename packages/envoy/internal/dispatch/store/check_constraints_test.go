@@ -67,27 +67,17 @@ var checkKinds = map[string]checkClass{
 		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
 		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
 	},
-	"artifact_reviews.artifact_reviews_kind_check": words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
-	"artifacts.artifacts_role_check": {
-		kind: enumeration, reason: "model.ArtifactRoles names the document roles this build writes",
-		values: goWords(&model.ArtifactRoles), allowsNull: true,
-		reserved:       []string{"decisions"},
-		reservedReason: "Earlier builds write decisions documents. Their stored role remains until retirement.",
-	},
-	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
-	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
-	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
-	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
-	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
-	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
-	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
-	"design_gates.design_gates_step_check": {
-		kind: enumeration, reason: "model.GatedStepsKnown names the design-gate steps this build writes",
-		values:         goWords(&model.GatedStepsKnown),
-		reserved:       []string{"decisions"},
-		reservedReason: "Earlier builds store the decisions gate. The database admits it during the rolling release.",
-	},
+	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
+	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
+	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
+	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                             words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
+	"design_gates.design_gates_step_check":                                     reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
 	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
@@ -102,25 +92,20 @@ var checkKinds = map[string]checkClass{
 	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_reason_check": words("model.RoleUndeliveredReasons", goWords(&model.RoleUndeliveredReasons), false),
 	"people.people_member_kind_check":                                          words("model.MemberKinds", goWords(&model.MemberKinds), false),
 	"project_access.project_access_principal_kind_check":                       words("access.PrincipalKinds", goWords(&access.PrincipalKinds), false),
-	"projects.projects_gated_steps_check": {
-		kind: enumeration, reason: "model.GatedStepsKnown names the design-gate steps this build writes",
-		values:         goWords(&model.GatedStepsKnown),
-		reserved:       []string{"decisions"},
-		reservedReason: "Earlier builds store the decisions gate. The database admits it during the rolling release.",
-	},
-	"projects.projects_visibility_check":                        words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
-	"pull_request_closes.pull_request_closes_rule_check":        words("prclose.Rules", goWords(&prclose.Rules), false),
-	"pull_request_heads.pull_request_heads_state_check":         words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
-	"related_checks.related_checks_outcome_check":               words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
-	"related_checks.related_checks_reason_check":                words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
-	"related_checks.related_checks_search_check":                words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
-	"search_items.search_items_kind_check":                      words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
-	"search_records.search_records_fallback_reason_check":       words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
-	"search_records.search_records_source_check":                words("searchorigin.Sources", searchorigin.Sources, false),
-	"search_records.search_records_status_check":                words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
-	"search_text_versions.search_text_versions_body_from_check": words("textversions.BodySources", goWords(&textversions.BodySources), false),
-	"search_text_versions.search_text_versions_kind_check":      words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
-	"spec_check_run_reads.spec_check_run_reads_outcome_check":   words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
+	"projects.projects_gated_steps_check":                                      reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "Project lists can retain 'decisions' until the decisions step rewrites them.", "decisions"), // kept for one release: check-narrowings
+	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
+	"pull_request_closes.pull_request_closes_rule_check":                       words("prclose.Rules", goWords(&prclose.Rules), false),
+	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
+	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
+	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
+	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
+	"search_items.search_items_kind_check":                                     words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
+	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
+	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
+	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
+	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
+	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
+	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                        testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -259,10 +244,10 @@ var checkKinds = map[string]checkClass{
 	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                    onlySQL("the reconciliation statements write their own reason literals"),
 	"pull_request_reviews.pull_request_reviews_state_check":                           onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
 	"question_owner_revisions.question_owner_revisions_one_owner":                     rowInvariant,
-	"refs_decisions_forms_owed.refs_decisions_forms_owed_kind_check":                  onlySQL("migrations and their triggers supply the kinds. Go drains the queue"),
+	"refs_decisions_forms_owed.refs_decisions_forms_owed_kind_check":                  sourceQueueKinds,
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
-	"refs_forms_owed.refs_forms_owed_kind_check":                                      onlySQL("migrations and their triggers supply the kinds; Go drains the queue"),
-	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  onlySQL("migrations and their triggers supply the kinds; Go drains the queue"),
+	"refs_forms_owed.refs_forms_owed_kind_check":                                      sourceQueueKinds,
+	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  sourceQueueKinds,
 	"related_checks.related_checks_check":                                             rowInvariant,
 	"related_checks.related_checks_check1":                                            rowInvariant,
 	"related_checks.related_checks_check2":                                            rowInvariant,
@@ -311,17 +296,23 @@ var (
 	canonicalText    = onlySQL("the check rejects noncanonical or empty stored text; no Go predicate checks the same storage rule")
 	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
+	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 )
 
 func onlySQL(reason string) checkClass {
 	return checkClass{kind: unmirrored, reason: reason}
 }
 
-func changeWords(goCode string, values *[]string) checkClass {
-	class := words(goCode, goWords(values), false)
-	class.reserved = []string{"eval_readings", "eval_versions", "eval_days"}
-	class.reservedReason = "migration 20261117100001 reserves these kinds for a writer that does not yet exist"
+func reserving(class checkClass, reason string, values ...string) checkClass {
+	class.reserved = values
+	class.reservedReason = reason
 	return class
+}
+
+func changeWords(goCode string, values *[]string) checkClass {
+	return reserving(words(goCode, goWords(values), false),
+		"migration 20261117100001 reserves these kinds for a writer that does not yet exist",
+		"eval_readings", "eval_versions", "eval_days")
 }
 
 func goWords[S ~string](values *[]S) func() []string {
