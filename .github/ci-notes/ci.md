@@ -1021,8 +1021,10 @@ through the composite action .github/actions/spec-check. The vet of the module a
 compiles it runs in the darwin-vet job beside this one
 (.github/ci-notes/ci.md#the-darwin-vet-job-beside-envoy-go-build). gofmt -l . walks every .go
 file under packages/envoy, and
-`go build ./cmd/dispatch ./cmd/listener` compiles packages of that
-module alone, as the two actions' builds of their commands do.
+the build step (`go build ./cmd/dispatch ./cmd/listener` and listenerwire's four envoy client
+packages, built before the listenerwire step so its clients test reads their export data from the
+build cache) compiles packages of that module alone, as the two actions' builds of their commands
+do.
 
 The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
