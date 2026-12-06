@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -325,7 +326,10 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // the contract floor; E24, a notice whose architect's start is queued), makes its row wait for
 // that event's key on the capped backoff, and the event makes the row due at once, at its first
 // outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff
-// (dispatch://INFRA-4131/spec#b-r-wait-event).
+// (dispatch://INFRA-4131/spec#b-r-wait-event). E1, a start behind its claim's pending delivery,
+// which waits for that delivery's change alone (record.WaitForPendingDelivery) rather than for any
+// change of the claim, and E2 to E4, the design gate's waits, are no rows here: each has tests of
+// its own (the TestEventWaitPendingDelivery and TestEventWaitDesignGate tests).
 func TestEventWaitListed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1688,36 +1692,97 @@ func pendingDeliveryRig(t *testing.T, role claim.Role, inTurn bool, pending supe
 	return h, machine, h.queue("LEGION-208", payload, h.clock.Now())
 }
 
-// R6 (E1): a start whose task the claim's machine refuses behind the claim's pending task, which
-// no turn has confirmed (refuseBehindPending, supervise.ErrDeliveryPending), waits for the
-// claim's change on the capped backoff, at most 12 runs an hour once at the cap; the turn that
-// confirms the pending task makes the start due at once, and the start's run then queues its task
-// in the confirmed one's place.
-func TestEventWaitPendingDeliveryRunsWhenTheTurnTakesIt(t *testing.T) {
-	t.Parallel()
-	const task = "Take the review into account."
-	h, machine, start := pendingDeliveryRig(t, claim.RoleImplementer, false,
-		supervise.RequestDeliver{Task: "Implement the plan.", ID: "outbox:900", Phase: phase.Implementing, Generation: 1, Entry: 1},
-		record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Task: task})
+// takenByTheTurn starts the turn that confirms machine's pending task, a change of that delivery
+// (supervise.PendingChanged), which makes the start row due at once (dueAtItsEvent), and fails the
+// test unless the start's run at that moment finished it, task queued in the confirmed one's place.
+func (d *eventWaitRow) takenByTheTurn(machine *supervise.Machine, task string) {
+	d.t.Helper()
 	token := machine.Claim().Token
-
-	start.waitsOnToTheCap(record.WaitForClaim(token))
-	start.dueAtItsEvent(func() {
-		if err := machine.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-			t.Fatalf("the turn that takes the pending task: %v", err)
+	d.dueAtItsEvent(func() {
+		if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: token}); err != nil {
+			d.t.Fatalf("the turn that takes the pending task: %v", err)
 		}
 	})
-	if got := start.state(); got.queued {
-		t.Fatalf("the start still waits at step %d for %q after the turn took the pending task, want it run and finished", got.step, got.key)
+	if got := d.state(); got.queued {
+		d.t.Fatalf("the start still waits at step %d for %q after the turn took the pending task, want it run and finished", got.step, got.key)
 	}
 	if held := machine.Claim().Pending; held == nil || held.Task != task {
-		t.Fatalf("the claim holds %+v pending, want the start's task in the confirmed one's place", held)
+		d.t.Fatalf("the claim holds %+v pending, want the start's task in the confirmed one's place", held)
 	}
 }
 
-// R6 (E1): a start refused behind the claim's pending task waits for the claim's change, and the
-// end of that task's hold — its retirement (supervise.Machine.RetireStoppedTask), or its drop for
-// a newer task that supersedes it (supervise's dropPending) — makes the start due at once.
+// waitsOut makes change, a change of machine's claim that its machine tells the daemon's hook
+// (supervise.Deps.ClaimChanged, workflowRuntime.claimChanged), and releases what the hook recorded
+// of it as one pass of the daemon's loop does (outbox.releaseChanged, record.Store.ExpediteWaits).
+// It fails the test unless the change left the claim's pending delivery as it was
+// (supervise.PendingChanged), the hook recorded each key of told and not key, and the row, which
+// waits for key, kept what its backoff gave it: due when it was, at its step and its attempts.
+func (d *eventWaitRow) waitsOut(machine *supervise.Machine, key, change string, act func(), told ...string) {
+	d.t.Helper()
+	was := d.state()
+	pending := machine.Claim().Pending
+	if pending == nil {
+		d.t.Fatalf("before %s the claim holds no pending delivery, want the one the start waits behind", change)
+	}
+	held := *pending
+	d.forget()
+	act()
+	if after := machine.Claim().Pending; supervise.PendingChanged(&held, after) {
+		d.t.Fatalf("%s changed the claim's pending delivery from %+v to %+v, want it as it was", change, held, after)
+	}
+	if d.w.changed.waiting() == 0 {
+		d.t.Fatalf("%s told the claim-change hook nothing, want it told as a change of the claim", change)
+	}
+	keys, _ := d.w.changed.take(context.Background())
+	for _, want := range told {
+		if !slices.Contains(keys, want) {
+			d.t.Fatalf("%s made the hook record %v, want %q among them", change, keys, want)
+		}
+	}
+	if slices.Contains(keys, key) {
+		d.t.Fatalf("%s made the hook record %v, want no %q: the pending delivery did not change", change, keys, key)
+	}
+	if err := d.w.outbox.releaseChanged(context.Background(), keys); err != nil {
+		d.t.Fatalf("release the rows waiting for %v: %v", keys, err)
+	}
+	if got := d.state(); !got.queued || got.attempts != was.attempts || !got.due.Equal(was.due) || got.step != was.step || got.key != was.key {
+		d.t.Fatalf("after %s the start is %+v, want it still %+v: only a change of its pending delivery makes it due", change, got, was)
+	}
+}
+
+// readySentAgain is the ready that machine's session sends again for the launch it runs, as the
+// plugin sends it at each regain of its Envoy role (supervise's reready): a ready of the claim,
+// which moves its count (supervise.ClaimView.Readies) and leaves its launch and its pending task as
+// they were.
+func readySentAgain(t *testing.T, machine *supervise.Machine) {
+	t.Helper()
+	c := machine.Claim()
+	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session}); err != nil {
+		t.Fatalf("the ready %s's session sends again for launch %d: %v", c.Token, c.Generation, err)
+	}
+	machine.Wait()
+}
+
+// R6 (E1): a start whose task the claim's machine refuses behind the claim's pending task, which
+// no turn has confirmed (refuseBehindPending, supervise.ErrDeliveryPending), waits for that
+// delivery's change (record.WaitForPendingDelivery) on the capped backoff, at most 12 runs an hour
+// once at the cap; the turn that confirms the pending task makes the start due at once, and the
+// start's run then queues its task in the confirmed one's place.
+func TestEventWaitPendingDeliveryRunsWhenTheTurnTakesIt(t *testing.T) {
+	t.Parallel()
+	const task = "Take the review into account."
+	_, machine, start := pendingDeliveryRig(t, claim.RoleImplementer, false,
+		supervise.RequestDeliver{Task: "Implement the plan.", ID: "outbox:900", Phase: phase.Implementing, Generation: 1, Entry: 1},
+		record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Task: task})
+
+	start.waitsOnToTheCap(record.WaitForPendingDelivery(machine.Claim().Token))
+	start.takenByTheTurn(machine, task)
+}
+
+// R6 (E1): a start refused behind the claim's pending task waits for that delivery's change
+// (record.WaitForPendingDelivery), and the end of that task's hold — its retirement
+// (supervise.Machine.RetireStoppedTask), or its drop for a newer task that supersedes it
+// (supervise's dropPending) — makes the start due at once.
 func TestEventWaitPendingDeliveryRunsWhenItIsRetiredOrDropped(t *testing.T) {
 	t.Parallel()
 	t.Run("retired", func(t *testing.T) {
@@ -1728,7 +1793,7 @@ func TestEventWaitPendingDeliveryRunsWhenItIsRetiredOrDropped(t *testing.T) {
 				Task: "Take the review into account."})
 		token := machine.Claim().Token
 
-		start.waitsOnToTheCap(record.WaitForClaim(token))
+		start.waitsOnToTheCap(record.WaitForPendingDelivery(token))
 		start.dueAtItsEvent(func() {
 			if retired, err := machine.RetireStoppedTask(h.ctx, phase.Implementing, 1, 1); err != nil || !retired {
 				t.Fatalf("retire the pending task = %t, %v; want it retired", retired, err)
@@ -1749,7 +1814,7 @@ func TestEventWaitPendingDeliveryRunsWhenItIsRetiredOrDropped(t *testing.T) {
 			record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, Task: "Read the board."})
 		token := machine.Claim().Token
 
-		start.waitsOnToTheCap(record.WaitForClaim(token))
+		start.waitsOnToTheCap(record.WaitForPendingDelivery(token))
 		start.dueAtItsEvent(func() {
 			if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "Plan the next entry.", ID: "outbox:901",
 				Generation: 1, Entry: 2}); err != nil {
@@ -1760,6 +1825,163 @@ func TestEventWaitPendingDeliveryRunsWhenItIsRetiredOrDropped(t *testing.T) {
 			}
 		})
 	})
+}
+
+// R6 (E1): a start refused behind its claim's pending task waits for that delivery alone
+// (record.WaitForPendingDelivery, dispatch://INFRA-4131/spec#b-r-wait-event). Once its backoff
+// has reached the cap, each other change of the claim leaves it where its backoff put it, due no
+// earlier and its step not back at 0:
+//   - the death of the claim's process, which charges one death against the claim, and the
+//     relaunch that death raises at launch 2;
+//   - that relaunch's registration and ready;
+//   - a ready its session sends again;
+//   - a second death of its process, which spends the claim's budget of deaths (supervise's
+//     chargeDeath, bounded by Limits.LaunchFailures, 2 here) and fails the claim at launch 2;
+//   - the operator's retry of the failed claim, its launch at launch 3 and that launch's ready.
+//
+// Each is a change the claim's machine tells the daemon's hook (workflowRuntime.claimChanged),
+// which records the claim's key and, at a ready, the ready's, and whose release makes due in the
+// store every row waiting for them (outbox.releaseChanged, record.Store.ExpediteWaits); none of
+// them changes the pending task (supervise.PendingChanged), so none records the start's key. The
+// turn that confirms the pending task then makes the start due at once, and the start's run queues
+// its task in the confirmed one's place.
+//
+// A row whose earlier wait was for any change of its claim (record.WaitForClaim, the key of a hold
+// or of a task on its way) takes the pending delivery's key at its first run behind the pending
+// task, so a ready its session sends again no longer makes it due either.
+func TestEventWaitPendingDeliveryWaitsOutEveryOtherChangeOfItsClaim(t *testing.T) {
+	t.Parallel()
+	const task = "Take the review into account."
+	rig := func(t *testing.T) (*eventWaitHarness, *supervise.Machine, *eventWaitRow, claim.Token) {
+		t.Helper()
+		h, machine, start := pendingDeliveryRig(t, claim.RoleImplementer, false,
+			supervise.RequestDeliver{Task: "Implement the plan.", ID: "outbox:900", Phase: phase.Implementing, Generation: 1, Entry: 1},
+			record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Task: task})
+		return h, machine, start, machine.Claim().Token
+	}
+	t.Run("the pending delivery's key", func(t *testing.T) {
+		t.Parallel()
+		h, machine, start, token := rig(t)
+		key, claimKey, readyKey := record.WaitForPendingDelivery(token), record.WaitForClaim(token), record.WaitForReady(token)
+		// dies is the runtime's report that the claim's process is gone, and the machine's answer
+		// to it once the decision and every goroutine it started are done.
+		dies := func() error {
+			err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: h.clock.Now(),
+			}})
+			machine.Wait()
+			return err
+		}
+
+		start.waitsOnToTheCap(key)
+		start.waitsOut(machine, key, "the death of the claim's process and the relaunch it raises", func() {
+			if err := dies(); err != nil {
+				t.Fatalf("the death of %s's process: %v", token, err)
+			}
+			if got := machine.Claim(); got.Generation != 2 || !supervise.Unregistered(got.State) || got.Budgets.Deaths != 1 {
+				t.Fatalf("after its process died the claim is %s at launch %d with %d deaths charged, want the death charged and its relaunch at launch 2 coming up",
+					got.State, got.Generation, got.Budgets.Deaths)
+			}
+		}, claimKey)
+		start.waitsOut(machine, key, "the relaunch's registration and ready", func() { comesUp(t, machine, true) }, claimKey, readyKey)
+		start.waitsOut(machine, key, "a ready the session sends again", func() { readySentAgain(t, machine) }, claimKey, readyKey)
+		start.waitsOut(machine, key, "a second death of its process, which fails the claim", func() {
+			// The death may answer the failure it ended in; what the claim records is the check.
+			err := dies()
+			if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != 2 || got.Budgets.Deaths != 2 {
+				t.Fatalf("after its relaunched process died the claim is %s at launch %d with %d deaths charged (the death answered %v), want it failed at launch 2 with its second death charged",
+					got.State, got.Generation, got.Budgets.Deaths, err)
+			}
+		}, claimKey)
+		start.waitsOut(machine, key, "the operator's retry of the failed claim and its launch's ready", func() {
+			if err := relaunched(machine); err != nil {
+				t.Fatal(err)
+			}
+			if got := machine.Claim(); got.Generation != 3 || !supervise.SaidReady(got.State) {
+				t.Fatalf("after the operator's retry the claim is %s at launch %d, want it ready at launch 3", got.State, got.Generation)
+			}
+		}, claimKey, readyKey)
+		start.takenByTheTurn(machine, task)
+	})
+	t.Run("a row that waited for its claim's key", func(t *testing.T) {
+		t.Parallel()
+		h, machine, start, token := rig(t)
+		key, claimKey, readyKey := record.WaitForPendingDelivery(token), record.WaitForClaim(token), record.WaitForReady(token)
+		if _, err := h.pool.Exec(h.ctx, "update outbox set wait_for = $2 where id = $1", start.id, claimKey); err != nil {
+			t.Fatalf("make the start wait for its claim's key, as an earlier wait of its row for the claim left it: %v", err)
+		}
+
+		if got := start.run(); !got.queued || got.key != key {
+			t.Fatalf("after its run behind the pending task the start waits for %q (queued %t), want it waiting for %q", got.key, got.queued, key)
+		}
+		start.waitsOut(machine, key, "a ready the session sends again", func() { readySentAgain(t, machine) }, claimKey, readyKey)
+		start.takenByTheTurn(machine, task)
+	})
+}
+
+// R6 (E1): a start refused behind its claim's pending task, the task of a production check's look
+// that ended while that task's prompt is on its way to the agent, waits for the send's end rather
+// than for a change of the pending delivery: the machine would retire the ended look's task and
+// queue the start's in its place, but finds that task on its way (supervise.ErrTaskSending, which
+// the refusal carries beside supervise.ErrDeliveryPending), so the start waits for any change of
+// the claim (record.WaitForClaim, claimWait) on the capped backoff, at most 12 runs an hour once
+// at the cap. The send's end is such a change, and none of the pending delivery's: it makes the
+// start due at once, and the start's run then retires the ended look's task and queues its own in
+// that task's place. The send is held at the connection (gatedPrompt), and the look's end is the
+// answer of the daemon's read of it (supervise.Deps.LookHolds), as E16's look retirement holds
+// them.
+func TestEventWaitPendingDeliveryBehindAnEndedLookRunsWhenItsSendEnds(t *testing.T) {
+	t.Parallel()
+	const task = "Take the review into account."
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.sup.deps.Timeouts.RPC = time.Minute
+	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+	look := supervise.CheckLook{Look: 1, OpenedAt: h.clock.Now()}
+	var lookHolds atomic.Bool
+	lookHolds.Store(true)
+	h.sup.deps.LookHolds = func(context.Context, string, supervise.CheckLook, string) (bool, error) {
+		return lookHolds.Load(), nil
+	}
+	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create %s: %v", implementer, err)
+	}
+	conn := newGatedPrompt()
+	h.sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: implementer}); err != nil {
+		t.Fatalf("spawn %s: %v", implementer, err)
+	}
+	readyClaimAs(t, h.sup, implementer, claim.RoleImplementer, "ses-implementer")
+	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: implementer, Task: "Look at production.", ID: "outbox:1",
+		CheckLook: look, LookID: "look-1"}); err != nil {
+		t.Fatalf("deliver the look's task: %v", err)
+	}
+	testwait.Receive(t, "the look's task's prompt to leave", conn.entered)
+	// The look ends while its task's prompt is still on its way to the agent.
+	lookHolds.Store(false)
+	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing, Task: task}, h.clock.Now())
+
+	start.waitsOnToTheCap(record.WaitForClaim(implementer))
+	if held := machine.Claim().Pending; held == nil || held.ID != "outbox:1" || !machine.View().SendInFlight {
+		t.Fatalf("while the look's task was on its way the claim holds %+v pending (send in flight %t), want the look's task kept and its send in flight",
+			held, machine.View().SendInFlight)
+	}
+	start.dueAtItsEvent(func() {
+		close(conn.release)
+		machine.Wait()
+		if machine.View().SendInFlight {
+			t.Fatal("the look's task's send is still in flight once its prompt was let through, want it ended")
+		}
+	})
+	if got := start.state(); got.queued {
+		t.Fatalf("the start still waits at step %d for %q after the look's task's send ended, want it run and finished", got.step, got.key)
+	}
+	if held := machine.Claim().Pending; held == nil || held.Task != task {
+		t.Fatalf("the claim holds %+v pending, want the start's task in the ended look's task's place", held)
+	}
 }
 
 // designGateOpening records gate, closed, as the design gate of its issue, gated on the spec step

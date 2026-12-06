@@ -368,8 +368,8 @@ type workflowRuntime struct {
 	// the fact the failed callback lost.
 	failed chan error
 	// changed is the keys of the waits that a change of a claim made happen (claimChanged:
-	// record.WaitForClaim, WaitForTreeClaims and WaitForReady), whose rows releaseChanged has not
-	// released yet.
+	// record.WaitForClaim, WaitForTreeClaims, WaitForReady and WaitForPendingDelivery), whose rows
+	// releaseChanged has not released yet.
 	changed *wakeSet[string]
 	// handedOff is each read of a task's pull request an agent's handoff the API recorded asked
 	// for (handoffCompleted) that readHandedOff has not made yet, taken in the order of their issues
@@ -3713,10 +3713,16 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 // at once the outbox rows that wait for them (supervise's Deps.ClaimChanged, which says which
 // changes it tells, and a machine this daemon makes while it runs, supervisor.Create): the claim's
 // own key (record.WaitForClaim), the key of each tree the claim is of before and after the change
-// (record.WaitForTreeClaims), and, where the change moved the count of the claim's readies the
-// store took (supervise.ClaimView.Readies) and left it in a state that said it is ready
-// (supervise.SaidReady), its ready's key (record.WaitForReady), which no other change makes
-// happen (dispatch://INFRA-4131/spec#b-r-wait-event).
+// (record.WaitForTreeClaims), where the change moved the count of the claim's readies the store
+// took (supervise.ClaimView.Readies) and left it in a state that said it is ready
+// (supervise.SaidReady), its ready's key (record.WaitForReady), and, where the change queued,
+// retired, dropped or replaced the claim's pending delivery, or gave or took back its confirmation
+// (supervise.PendingChanged), that delivery's key (record.WaitForPendingDelivery). No other change
+// makes either of those two happen (dispatch://INFRA-4131/spec#b-r-wait-event): a start refused
+// behind the pending delivery waits for that delivery alone (claimWait), so a relaunch, a failure,
+// a ready or a turn start that leaves it as it was keeps the start on its backoff. The one such
+// refusal that waits for a send, behind an ended look's or retro's task on its way to the agent,
+// waits for the claim's own key instead, which the send's end makes happen.
 //
 // It is the one way a ready of any role releases the rows that wait for it
 // (dispatch://INFRA-4131/spec#b-r-wait-ready), and the ready route's own hook releases nothing
@@ -3739,6 +3745,9 @@ func (w *workflowRuntime) claimChanged(before, after supervise.ClaimView) {
 	}
 	if after.Readies != before.Readies && supervise.SaidReady(after.State) {
 		w.changed.add(record.WaitForReady(after.Token))
+	}
+	if supervise.PendingChanged(before.Pending, after.Pending) {
+		w.changed.add(record.WaitForPendingDelivery(after.Token))
 	}
 }
 

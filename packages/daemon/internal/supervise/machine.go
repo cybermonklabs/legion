@@ -1689,7 +1689,8 @@ type Deps struct {
 	// The two views are the machine's published views themselves, shared rather than copied, as
 	// Published shares one: publish stores a view built fresh and nothing writes a stored one again.
 	// They are read-only: a callback that would write either copies it first. The daemon's hook
-	// reads the token, the trees, the state and the count of readies.
+	// reads the token, the trees, the state, the count of readies and the pending delivery
+	// (PendingChanged).
 	ClaimChanged func(before, after ClaimView)
 	// Worker is the context a goroutine the machine starts applies its decision on: a timer that
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
@@ -3799,14 +3800,16 @@ func (m *Machine) tellChanged(before, after *publishedView) {
 func claimChanged(before, after ClaimView) bool {
 	return before.State != after.State || before.Generation != after.Generation ||
 		before.Readies != after.Readies || !before.LastTurnStart.Equal(after.LastTurnStart) ||
-		pendingChanged(before.Pending, after.Pending) ||
+		PendingChanged(before.Pending, after.Pending) ||
 		before.SendInFlight && !after.SendInFlight || before.RuleHolds() && !after.RuleHolds()
 }
 
-// pendingChanged is whether the pending delivery after is another than before, or the same with
+// PendingChanged is whether the pending delivery after is another than before, or the same with
 // its confirmation changed: a task queued, retired or replaced, confirmed by a turn, or its
-// confirmation taken back.
-func pendingChanged(before, after *Delivery) bool {
+// confirmation taken back. It is the one reading of such a change: claimChanged reads it as a
+// change of the claim, and the daemon's claim-change hook (Deps.ClaimChanged) as the one event a
+// start refused behind the pending delivery (ErrDeliveryPending) waits for.
+func PendingChanged(before, after *Delivery) bool {
 	if before == nil || after == nil {
 		return (before == nil) != (after == nil)
 	}

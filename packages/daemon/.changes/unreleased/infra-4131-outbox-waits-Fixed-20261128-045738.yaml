@@ -24,13 +24,16 @@ body: |-
   there with no publish, as before.
 
   A row that waits for another event of the daemon's own runs at that event. A start behind a
-  pending delivery runs when a turn confirms that task, or the task is retired or dropped. A
-  merger's start, or a held message, behind a closed design gate runs when the gate opens. The
-  other waits the daemon records run at their events too: a claim that stops, a tree that runs
-  again, a role stop or a workspace check that finishes, an earlier notice to the same architect
-  that ends. Between events such a row waits on the same capped backoff. A wait whose end the
-  daemon does not record, such as a Dispatch that does not serve a route yet, keeps its backoff of
-  at most 64 seconds.
+  pending delivery waits for that delivery alone: it runs when a turn confirms that task, or the
+  task is retired, dropped or replaced. A relaunch, a failure or a ready of the claim that leaves
+  the task as it was does not run the start early or restart its backoff. A start behind an ended
+  production-check or retro task whose send is in flight runs when that send ends. A merger's
+  start, or a held message, behind a closed design gate runs when the gate opens. The other waits
+  the daemon records run at their events too: a claim that stops, a tree that runs again, a role
+  stop or a workspace check that finishes, an earlier notice to the same architect that ends.
+  Between events such a row waits on the same capped backoff. A wait whose end the daemon does not
+  record, such as a Dispatch that does not serve a route yet, keeps its backoff of at most 64
+  seconds.
 
   A notice is never given up while its architect's claim stands. A notice that the listener
   answers `receipt_timeout` keeps its row and is sent again on the capped backoff until its

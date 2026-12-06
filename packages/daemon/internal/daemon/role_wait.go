@@ -340,30 +340,40 @@ func eventWait(key string, waiting error) error {
 // claimWait is err, the answer of token's claim's machine to what an outbox row asked of it, as
 // the row's event wait where that answer is a wait whose end the daemon records itself
 // (dispatch://INFRA-4131/spec#b-r-wait-event). Each of these the machine ends with a change of the
-// claim it tells (supervise.Deps.ClaimChanged), so the row waits for any change of the claim
+// claim it tells (supervise.Deps.ClaimChanged). For most the row waits for any change of the claim
 // (record.WaitForClaim): a task on its way to the agent (supervise.ErrTaskSending), which the
-// send's end settles; a delivery behind the claim's pending one (supervise.ErrDeliveryPending),
-// which a turn's confirmation of that one, its retirement or its drop ends; a suspension held for
-// a turn, a launch or a compaction (supervise.ErrSuspendHeld), which lands at its end; and a
-// suspension that holds (supervise.ErrHeldByOperator, supervise.ErrHeldByController), which a
-// resume lifts. A tree's reserved cleanup that the claim's admission or launch met
-// (treelifecycle.ErrCleanupReserved) ends only at the next epoch of tree, the claim's tree, which
-// admission opens (record.WaitForEpoch); so does the tree's confirmed cleanup
-// (treelifecycle.ErrLifecycleClosed), which the admission or launch of a start meets between the
-// confirmation and the promotion that opens that next epoch, and which is no failure of the row
-// but the same wait, made one here. Every other answer is err as it is: a failure, or a wait whose
-// end the daemon does not record, such as the Envoy listener's freeing of a role
-// (supervise.ErrForgetWaitsForRole), which keeps the outbox's backoff.
+// send's end settles; a suspension held for a turn, a launch or a compaction
+// (supervise.ErrSuspendHeld), which lands at its end; and a suspension that holds
+// (supervise.ErrHeldByOperator, supervise.ErrHeldByController), which a resume lifts. A delivery
+// behind the claim's pending one (supervise.ErrDeliveryPending) ends only when that pending
+// delivery changes: a turn confirms it, or it is retired, dropped or replaced
+// (supervise.PendingChanged). So the row waits for that change alone
+// (record.WaitForPendingDelivery), whatever key it held before, and a relaunch, a failure, a ready
+// or a turn start that leaves the pending delivery as it was does not cut its backoff short. The
+// one such refusal that waits for a send carries supervise.ErrTaskSending as well: a delivery
+// behind a pending task whose production check look or retro has ended while that task's send is
+// in flight, which the machine would retire but finds on its way. ErrTaskSending is read first, so
+// that refusal waits for the send's end through the claim's key (the send's end is no change of
+// the pending delivery), and its next run retires the ended task and gives its own. A tree's
+// reserved cleanup that the claim's admission or launch met (treelifecycle.ErrCleanupReserved)
+// ends only at the next epoch of tree, the claim's tree, which admission opens
+// (record.WaitForEpoch); so does the tree's confirmed cleanup (treelifecycle.ErrLifecycleClosed),
+// which the admission or launch of a start meets between the confirmation and the promotion that
+// opens that next epoch, and which is no failure of the row but the same wait, made one here.
+// Every other answer is err as it is: a failure, or a wait whose end the daemon does not record,
+// such as the Envoy listener's freeing of a role (supervise.ErrForgetWaitsForRole), which keeps
+// the outbox's backoff.
 func claimWait(token claim.Token, tree string, err error) error {
 	switch {
 	case errors.Is(err, treelifecycle.ErrCleanupReserved):
 		return eventWait(record.WaitForEpoch(tree), err)
 	case errors.Is(err, treelifecycle.ErrLifecycleClosed):
 		return eventWait(record.WaitForEpoch(tree), wait.Errorf("%s waits for the next epoch of tree %s: %w", token, tree, err))
-	case errors.Is(err, supervise.ErrTaskSending), errors.Is(err, supervise.ErrDeliveryPending),
-		errors.Is(err, supervise.ErrSuspendHeld), errors.Is(err, supervise.ErrHeldByOperator),
-		errors.Is(err, supervise.ErrHeldByController):
+	case errors.Is(err, supervise.ErrTaskSending), errors.Is(err, supervise.ErrSuspendHeld),
+		errors.Is(err, supervise.ErrHeldByOperator), errors.Is(err, supervise.ErrHeldByController):
 		return eventWait(record.WaitForClaim(token), err)
+	case errors.Is(err, supervise.ErrDeliveryPending):
+		return eventWait(record.WaitForPendingDelivery(token), err)
 	}
 	return err
 }
@@ -459,16 +469,19 @@ const readyReleasedLine = "outbox rows released: their role is ready"
 
 // releaseChanged makes due at once, in a transaction of its own, every row that waits for one of
 // keys, which changes of this daemon's claims made happen (workflow's claimChanged): each claim's
-// own key (record.WaitForClaim), its tree's (record.WaitForTreeClaims), and its ready's where the
-// change was the claim's ready (record.WaitForReady, dispatch://INFRA-4131/spec#b-r-wait-ready and
-// #b-r-wait-event). A ready makes due every row that waits for its claim: a row the gate holds, that
-// waits for the role's launch (launchWait) or for the role's name (record.WaitForClaim), and a row
-// on the capped waits of a refusal while the claim said it was ready (record.WaitForReady), which
-// only a ready makes due. Each row's step goes back to 0, a row a lane holds is marked woken so
-// that its retry makes it due at once, and a catch-up the wake pacing holds to a moment still
-// ahead of now keeps that moment, since its wait is the turn the operator's rate gave it and not
-// the architect being away (record.Store.ExpediteWaits). The transaction owns the commit hooks the
-// expedite registers (projectRecords), so each row's lane is woken once the rows are due.
+// own key (record.WaitForClaim), its tree's (record.WaitForTreeClaims), its ready's where the
+// change was the claim's ready (record.WaitForReady), and its pending delivery's where the change
+// was of that delivery (record.WaitForPendingDelivery, dispatch://INFRA-4131/spec#b-r-wait-ready
+// and #b-r-wait-event). A ready makes due every row that waits for its claim: a row the gate
+// holds, that waits for the role's launch (launchWait) or for the role's name
+// (record.WaitForClaim), and a row on the capped waits of a refusal while the claim said it was
+// ready (record.WaitForReady), which only a ready makes due. A start behind the claim's pending
+// delivery (record.WaitForPendingDelivery) is made due by a change of that delivery alone, never by
+// a ready. Each row's step goes back to 0, a row a lane holds is marked woken so that its retry
+// makes it due at once, and a catch-up the wake pacing holds to a moment still ahead of now keeps
+// that moment, since its wait is the turn the operator's rate gave it and not the architect being
+// away (record.Store.ExpediteWaits). The transaction owns the commit hooks the expedite registers
+// (projectRecords), so each row's lane is woken once the rows are due.
 //
 // This is the one release of a ready: the end of the ready's decision tells the claim-change hook,
 // and the ready route releases nothing of its own (claimReadyHook), so one ready makes a row due

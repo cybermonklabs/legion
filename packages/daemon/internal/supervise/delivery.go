@@ -778,7 +778,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			}
 		}
 		if (ended || endedRetro) && m.send != nil {
-			return m.refuseBehindPending(ctx)
+			// The ended task is retired below, but its send is in flight, so the request waits for
+			// that send's end (errPendingTaskSending) and is asked again then.
+			return m.refuseBehindPending(ctx, errPendingTaskSending)
 		}
 		if ended {
 			m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
@@ -800,7 +802,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			// A task of news alone waits behind every task that holds work, confirmed or owed
 			// again after a provider error (RequestDeliver.NewsOnly). An untaken task is sent first,
 			// as below; a confirmed one is not sent, since its turn is running.
-			return m.refuseBehindPending(ctx)
+			return m.refuseBehindPending(ctx, ErrDeliveryPending)
 		case pending.ConfirmedAt.IsZero():
 			owed, attempt := pending.ID, pending.ProviderErrorRetries
 			replaced, err := m.replaceOwedTask(ctx)
@@ -827,7 +829,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 					return err
 				}
 			default:
-				return m.refuseBehindPending(ctx)
+				return m.refuseBehindPending(ctx, ErrDeliveryPending)
 			}
 		default:
 			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
@@ -876,14 +878,25 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 }
 
 // refuseBehindPending is queue's refusal of a task that waits behind the claim's pending one: the
-// pending task is sent where a send can go now (sendPending), and the request is refused
-// ErrDeliveryPending, which keeps a start's row on its backoff until the claim can take its task.
-func (m *Machine) refuseBehindPending(ctx context.Context) error {
+// pending task is sent where a send can go now (sendPending), and the request is refused with
+// why, which keeps a start's row on its backoff until the claim can take its task. why is
+// ErrDeliveryPending, which ends when the pending delivery changes, or, for a pending task whose
+// look or retro has ended while its send is in flight, errPendingTaskSending, which ends when that
+// send ends.
+func (m *Machine) refuseBehindPending(ctx context.Context, why error) error {
 	if err := m.sendPending(ctx); err != nil {
 		return err
 	}
-	return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
+	return &RefusedError{State: m.claim.State, Request: "deliver", Err: why}
 }
+
+// errPendingTaskSending is queue's refusal of a task behind the claim's pending task whose
+// production check look or retro has ended while that task's send is in flight: queue would retire
+// the ended task and take its place, but finds it on its way to the agent. It is ErrDeliveryPending,
+// so every reader of a refusal behind the pending delivery reads it as one, and ErrTaskSending, so
+// the caller waits for the send's end, which settles the task either way, and asks again, when
+// queue retires the ended task. One line, as every refusal's text is.
+var errPendingTaskSending = fmt.Errorf("%w; %w", ErrDeliveryPending, ErrTaskSending)
 
 // given is whether the claim has already been given the work request carries, so queue queues
 // nothing for it. A request that carries an entry of its own is decided by that entry, and one
@@ -1817,10 +1830,12 @@ func (m *Machine) dropPending(ctx context.Context) error {
 	return m.answerAskFirstAfterDrop(ctx)
 }
 
-// ErrTaskSending is RetireStoppedTask finding the task it would retire on its way to the agent
-// (Machine.send): the prompt is already leaving, so the retirement waits for the send to settle
-// and is asked again, when the task is either confirmed by the turn it started or back as
-// unsent, and either way retired then.
+// ErrTaskSending is a retirement finding the task it would retire on its way to the agent
+// (Machine.send): RetireStoppedTask's and RetireLookTask's, and queue's of a pending task whose
+// look or retro has ended, which a newer task would take the place of (errPendingTaskSending, which
+// is ErrDeliveryPending too). The prompt is already leaving, so the retirement, or the newer task,
+// waits for the send to settle and is asked again, when the task is either confirmed by the turn
+// it started or back as unsent, and either way retired then.
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
 // RetireStoppedTask retires the task this claim holds for phase p of run generation, at an entry

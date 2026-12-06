@@ -3439,6 +3439,12 @@ func WaitForClaim(token claim.Token) string { return "claim:" + string(token) }
 // other change of the claim makes it due.
 func WaitForReady(token claim.Token) string { return "ready:" + string(token) }
 
+// WaitForPendingDelivery is the key of a row that waits for claim token's pending delivery alone
+// to change: a task queued, retired, dropped or replaced, or its confirmation by a turn given or
+// taken back (supervise.PendingChanged). No other change of the claim makes it due: a relaunch, a
+// failure, a ready or a turn start that leaves that delivery as it was does not.
+func WaitForPendingDelivery(token claim.Token) string { return "pending-delivery:" + string(token) }
+
 // WaitForTreeClaims is the key of a row that waits for a change of any claim of tree.
 func WaitForTreeClaims(tree string) string { return "tree-claims:" + tree }
 
