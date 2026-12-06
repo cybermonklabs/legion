@@ -142,12 +142,13 @@ if (strayFiles.length > 0) {
 
 // Every committed recording belongs to a row the listing still names and expects to run.
 // Nothing else on a pull request checks this: record mode writes the path of the row it is
-// running and deletes nothing, so a row that is renamed or removed leaves its `.har` and
-// `.scene.json` behind, the contract test goes on reading them because they are still valid
-// bodies, and the pull request merges green. The first nightly on `main` then re-records,
-// finds a committed file no row wrote, and fails - with the full lane in that same run red
-// beside it. This is the one-way half of that comparison, and it needs no harness: the
-// listing names the rows, and `recordingFor` is the same rule the fixture writes by.
+// running and deletes nothing, so a row that is renamed or removed leaves its `.har`, its
+// `.scene.json`, its `.live.json` and a layout row's `.sockets.json` behind, the contract test
+// goes on reading them because they are still valid bodies, and the pull request merges green.
+// The first nightly on `main` then re-records, finds a committed file no row wrote, and fails -
+// with the full lane in that same run red beside it. This is the one-way half of that
+// comparison, and it needs no harness: the listing names the rows, and `recordingFor` is the same
+// rule the fixture writes by.
 //
 // A row the listing marks `skipped` owns nothing, because it will not run: that is a row
 // skipped where it is declared - `test.fixme`, which is how a flaky row is parked,
@@ -170,9 +171,9 @@ if (unowned.length > 0) {
   throw new Error(
     "These committed recordings belong to no row that the listing names and expects to run, " +
       "so the next re-record run would report each of them as written by no row any more. " +
-      "Delete each, with the `.scene.json` beside it, or restore the row that wrote it - a " +
-      "row the listing marks skipped, `test.fixme` among them, writes nothing while it stays " +
-      `so:\n  ${unowned.join("\n  ")}`
+      "Delete each, with the `.scene.json`, the `.live.json` and any `.sockets.json` beside " +
+      "it, or restore the row that wrote it - a row the listing marks skipped, `test.fixme` " +
+      `among them, writes nothing while it stays so:\n  ${unowned.join("\n  ")}`
   );
 }
 

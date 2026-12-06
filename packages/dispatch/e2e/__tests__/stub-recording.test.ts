@@ -8,9 +8,18 @@
  *  answers differently is found, and two recordings that differ only in what a run decides are
  *  not. `e2e/tools/compare-recordings.ts` calls that same function, so what is read here is
  *  what the job runs.
+ *
+ *  And what the live socket's recording keeps and its replay answers (e2e/stub/live-frames.ts).
+ *  A stubbed page reads its Inbox, the reader's credential requests and the agents of each scope
+ *  over `/ws/live`, so a replay that answered a view with a fixture's rows, another view's or an
+ *  empty list would hand the row a scene its HAR never recorded; one that reached a server would
+ *  no longer be a replay; and a row whose page still holds a view its recording never answered
+ *  would pass on a page that drew a loading view in place of the scene.
  */
 import { describe, expect, test } from "bun:test";
+import type { WebSocketRoute } from "@playwright/test";
 
+import { liveRecorder, liveRecordingOf, liveReplay } from "../stub/live-frames";
 import { recordedOrigin } from "../stub/origin";
 import {
   type Har,
@@ -269,5 +278,282 @@ describe("the drift the nightly judges", () => {
       normalise(recorded({ url: "/api/v1/artifacts/42017c43-4482-482a-8604-f183face92e3" }), from)
     );
     expect([...one.keys()]).toEqual(["GET /api/v1/artifacts/<uuid>"]);
+  });
+});
+
+/** A live socket as `page.routeWebSocket` hands it over: what the page sends it, its close and
+ *  what the server sends it are driven by the row, and what reached each side is read back.
+ *  `connections` counts the connections made to the server, which a replay makes none of, and
+ *  `closes` each close of the page's side the route made. */
+function liveSocket() {
+  const toPage: string[] = [];
+  const toServer: string[] = [];
+  const closed: unknown[] = [];
+  let connections = 0;
+  let fromPage: (message: string | Buffer) => unknown = () => undefined;
+  let fromServer: (message: string | Buffer) => unknown = () => undefined;
+  let pageClosed: (code?: number) => unknown = () => undefined;
+  const server = {
+    onMessage: (handler: (message: string | Buffer) => unknown) => {
+      fromServer = handler;
+    },
+    send: (message: string | Buffer) => {
+      toServer.push(String(message));
+    },
+  };
+  const socket = {
+    close: (options?: object) => {
+      closed.push(options);
+      return Promise.resolve();
+    },
+    connectToServer: () => {
+      connections += 1;
+      return server;
+    },
+    onClose: (handler: (code?: number) => unknown) => {
+      pageClosed = handler;
+    },
+    onMessage: (handler: (message: string | Buffer) => unknown) => {
+      fromPage = handler;
+    },
+    send: (message: string | Buffer) => {
+      toPage.push(String(message));
+    },
+  } as unknown as WebSocketRoute;
+  return {
+    closes: () => closed,
+    connections: () => connections,
+    pageCloses: (code: number) => pageClosed(code),
+    pageSends: (frame: object) => fromPage(JSON.stringify(frame)),
+    serverSends: (frame: object) => fromServer(JSON.stringify(frame)),
+    socket,
+    toPage: () => toPage.map((text) => JSON.parse(text) as unknown),
+    toServer: () => toServer.map((text) => JSON.parse(text) as unknown),
+  };
+}
+
+describe("the live socket's recording and replay", () => {
+  const credentials = { kind: "credential_requests" };
+  const inbox = { kind: "inbox" };
+  const one = { kind: "agents", query: "id=a" };
+  const pair = { kind: "agents", query: "id=a&id=b" };
+  const revs = { items: { agents: { a: "00000000000000a1" } }, maps: {} };
+  const resume = { seq: "1", revs };
+
+  test("a recording run passes every frame on and keeps each view's frames without sub", () => {
+    const recorder = liveRecorder();
+    const wire = liveSocket();
+    recorder.route(wire.socket);
+    wire.pageSends({ type: "subscribe", sub: "s1", view: credentials });
+    wire.pageSends({ type: "subscribe", sub: "s2", view: inbox });
+    const requests = { type: "snapshot", seq: "1", body: { broker: "answered" } };
+    const asks = { type: "snapshot", seq: "1", body: { asks: [{ id: "q1" }] } };
+    const less = { type: "delta", seq: "2", items: { asks: { remove: ["q1"] } } };
+    const sent = [
+      { ...requests, sub: "s1" },
+      { type: "heartbeat" },
+      { ...asks, sub: "s2" },
+      { ...less, sub: "s2" },
+    ];
+    for (const frame of sent) wire.serverSends(frame);
+
+    expect(wire.toServer()).toEqual([
+      { type: "subscribe", sub: "s1", view: credentials },
+      { type: "subscribe", sub: "s2", view: inbox },
+    ]);
+    expect(wire.toPage()).toEqual(sent);
+    // The server's heartbeat names no subscription, so no answer keeps it.
+    expect(recorder.recording()).toEqual({
+      subscriptions: [
+        { frames: [requests], view: credentials },
+        { frames: [asks, less], view: inbox },
+      ],
+    });
+  });
+
+  test("a resume of a view with no fresh answer is asked again without it, unseen", () => {
+    const recorder = liveRecorder();
+    const wire = liveSocket();
+    recorder.route(wire.socket);
+    const rows = { type: "snapshot", seq: "1", revs, body: { agents: [{ id: "a" }] } };
+    wire.pageSends({ type: "subscribe", sub: "s1", view: one });
+    wire.serverSends({ ...rows, sub: "s1" });
+    // The chunk's next set takes its place with a resume of the rows it holds.
+    const moved = { type: "subscribe", sub: "s2", view: pair, resume };
+    wire.pageSends(moved);
+    wire.pageSends({ type: "unsubscribe", sub: "s1" });
+    const delta = { type: "delta", seq: "2", items: { agents: { upsert: [{ id: "b" }] } } };
+    const fresh = { type: "snapshot", seq: "1", body: { agents: [{ id: "a" }, { id: "b" }] } };
+    wire.serverSends({ ...delta, sub: "s2" });
+    wire.serverSends({ ...fresh, sub: "stub-recording-1" });
+    // A resume of a view the run holds a fresh answer of asks for nothing more.
+    const back = { type: "subscribe", sub: "s3", view: one, resume };
+    wire.pageSends(back);
+    wire.pageSends({ type: "unsubscribe", sub: "s2" });
+
+    expect(wire.toServer()).toEqual([
+      { type: "subscribe", sub: "s1", view: one },
+      moved,
+      { type: "subscribe", sub: "stub-recording-1", view: pair },
+      { type: "unsubscribe", sub: "s1" },
+      back,
+      { type: "unsubscribe", sub: "s2" },
+      { type: "unsubscribe", sub: "stub-recording-1" },
+    ]);
+    // The recorder's own answer never reaches the page.
+    expect(wire.toPage()).toEqual([
+      { ...rows, sub: "s1" },
+      { ...delta, sub: "s2" },
+    ]);
+    expect(recorder.recording().subscriptions).toEqual([
+      { frames: [rows], view: one },
+      { frames: [], resume, view: one },
+      { frames: [fresh], view: pair },
+      { frames: [delta], resume, view: pair },
+    ]);
+  });
+
+  test("of one view's repeated subscriptions, the first Dispatch answered is kept", () => {
+    const recorder = liveRecorder();
+    const wire = liveSocket();
+    recorder.route(wire.socket);
+    wire.pageSends({ type: "subscribe", sub: "s1", view: inbox });
+    wire.pageSends({ type: "unsubscribe", sub: "s1" });
+    // Dispatch's answer to the subscription the page let go was in flight; the page drops it.
+    wire.serverSends({ type: "snapshot", sub: "s1", seq: "1", body: { asks: [] } });
+    const asks = { type: "snapshot", seq: "1", body: { asks: [{ id: "q1" }] } };
+    wire.pageSends({ type: "subscribe", sub: "s2", view: inbox });
+    wire.serverSends({ ...asks, sub: "s2" });
+    wire.pageSends({ type: "subscribe", sub: "s3", view: inbox });
+    wire.serverSends({ type: "snapshot", sub: "s3", seq: "1", body: { asks: [] } });
+
+    expect(recorder.recording()).toEqual({ subscriptions: [{ frames: [asks], view: inbox }] });
+  });
+
+  test("a replay answers each view and scope with its own frames, reaching no server", () => {
+    const all = { kind: "agents", all: true };
+    const seen = { kind: "agents", all: true, seen: true };
+    const pairRows = { type: "snapshot", seq: "1", body: { agents: [{ id: "a" }, { id: "b" }] } };
+    const allRows = { type: "snapshot", seq: "1", body: { agents: [{ id: "a" }, { id: "c" }] } };
+    const seenRows = { type: "snapshot", seq: "1", body: { last_seen: { a: 1 } } };
+    const refused = { type: "error", code: "OAUTH_SCOPE_REQUIRED", message: "no scope" };
+    const asks = { type: "snapshot", seq: "1", body: { asks: [{ id: "q1" }], total: 3 } };
+    const less = { type: "delta", seq: "2", items: { asks: { remove: ["q1"] } } };
+    const replay = liveReplay({
+      subscriptions: [
+        { frames: [pairRows], view: pair },
+        { frames: [allRows], view: all },
+        { frames: [seenRows], view: seen },
+        { frames: [refused], view: credentials },
+        { frames: [asks, less], view: inbox },
+      ],
+    });
+    const wire = liveSocket();
+    replay.route(wire.socket);
+    // The pair's members, and the sessions its query names, in the other order.
+    wire.pageSends({ type: "subscribe", sub: "s1", view: { query: "id=b&id=a", kind: "agents" } });
+    wire.pageSends({ type: "subscribe", sub: "s2", view: { all: true, kind: "agents" } });
+    wire.pageSends({ type: "subscribe", sub: "s3", view: seen });
+    wire.pageSends({ type: "subscribe", sub: "s4", view: credentials });
+    wire.pageSends({ type: "subscribe", sub: "s5", view: inbox });
+    wire.pageSends({ type: "unsubscribe", sub: "s5" });
+
+    expect(wire.toPage()).toEqual([
+      { ...pairRows, sub: "s1" },
+      { ...allRows, sub: "s2" },
+      { ...seenRows, sub: "s3" },
+      { ...refused, sub: "s4" },
+      { ...asks, sub: "s5" },
+      { ...less, sub: "s5" },
+    ]);
+    expect(wire.connections()).toBe(0);
+    expect(() => replay.refuseUnrecordedHeld("row.live.json")).not.toThrow();
+  });
+
+  test("a resume not recorded gets its view's fresh answer, and no end is replayed", () => {
+    const rows = { type: "snapshot", seq: "1", revs, body: { agents: [{ id: "a" }] } };
+    const delta = { type: "delta", seq: "2", items: { agents: { upsert: [{ id: "b" }] } } };
+    const replay = liveReplay({
+      subscriptions: [
+        { frames: [rows, { type: "ended", reason: "behind" }], view: pair },
+        { frames: [delta], resume, view: pair },
+      ],
+    });
+    const wire = liveSocket();
+    replay.route(wire.socket);
+    wire.pageSends({ type: "subscribe", sub: "s1", view: pair });
+    wire.pageSends({ type: "subscribe", sub: "s2", view: pair, resume });
+    wire.pageSends({ type: "subscribe", sub: "s3", view: pair, resume: { seq: "2", revs } });
+
+    // The page sends a subscription Dispatch ended again, so a replayed end would be answered
+    // by the same end for as long as the row runs.
+    expect(wire.toPage()).toEqual([
+      { ...rows, sub: "s1" },
+      { ...delta, sub: "s2" },
+      { ...rows, sub: "s3" },
+    ]);
+  });
+
+  test("an unrecorded view the page still holds after the row fails it, by file and view", () => {
+    const replay = liveReplay({
+      subscriptions: [
+        { frames: [{ type: "snapshot", seq: "1", body: { agents: [{ id: "a" }] } }], view: one },
+        // A subscription Dispatch had not answered when the recording run's row ended.
+        { frames: [], view: credentials },
+      ],
+    });
+    const wire = liveSocket();
+    replay.route(wire.socket);
+    wire.pageSends({ type: "subscribe", sub: "s1", view: inbox });
+    wire.pageSends({ type: "subscribe", sub: "s2", view: pair });
+    wire.pageSends({ type: "subscribe", sub: "s3", view: credentials });
+
+    // Not the rows of another scope of its kind, and no empty list: what a server that has not
+    // answered yet sends. The known answer of no frame is answered alike, and fails nothing.
+    expect(wire.toPage()).toEqual([]);
+    expect(() => replay.refuseUnrecordedHeld("row.live.json")).toThrow(
+      'row.live.json holds no answer for {"kind":"agents","query":"id=a&id=b"}, {"kind":"inbox"},'
+    );
+  });
+
+  test("an unrecorded view the page let go, or whose socket closed, fails nothing", () => {
+    const replay = liveReplay({ subscriptions: [] });
+    const first = liveSocket();
+    replay.route(first.socket);
+    // A chunk of the agents set the page moved past while its reads answered, let go.
+    first.pageSends({ type: "subscribe", sub: "s1", view: one });
+    first.pageSends({ type: "unsubscribe", sub: "s1" });
+    first.pageSends({ type: "subscribe", sub: "s2", view: pair });
+    expect(() => replay.refuseUnrecordedHeld("row.live.json")).toThrow(
+      'for {"kind":"agents","query":"id=a&id=b"}, which'
+    );
+    // The page replaces its socket, closing the one that held the set, and the next holds nothing.
+    first.pageCloses(4000);
+    replay.route(liveSocket().socket);
+
+    expect(() => replay.refuseUnrecordedHeld("row.live.json")).not.toThrow();
+    // Its close reaches the page's side with its code, as Playwright's own handler passes it on.
+    expect(first.closes()).toEqual([{ code: 4000 }]);
+    expect(first.toPage()).toEqual([]);
+  });
+
+  test("a live recording of another shape is refused, naming the file and the entry", () => {
+    const path = "stub/inbox-view/row.live.json";
+    const answer = { frames: [{ type: "snapshot", seq: "1" }], view: inbox };
+    const read = liveRecordingOf(JSON.stringify({ subscriptions: [answer] }), path);
+    expect(read).toEqual({ subscriptions: [answer] });
+
+    expect(() => liveRecordingOf("{", path)).toThrow(`${path} is no JSON`);
+    expect(() => liveRecordingOf('{"live":{}}', path)).toThrow(`${path} holds no list`);
+    const second = `${path}: subscription 1 is no answer`;
+    for (const entry of [
+      { frames: [], view: "inbox" },
+      { frames: {}, view: inbox },
+      { frames: [{ seq: "1" }], view: inbox },
+      { frames: [], resume: "1", view: inbox },
+    ]) {
+      const text = JSON.stringify({ subscriptions: [answer, entry] });
+      expect(() => liveRecordingOf(text, path)).toThrow(second);
+    }
   });
 });

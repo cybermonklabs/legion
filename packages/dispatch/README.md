@@ -198,9 +198,10 @@ Each direct child of a `data-layout-group` element is one entry, except the one 
 which is marked `data-layout-more`; so each child must be one chip, since a child that draws
 several chips still counts as one and its group can show more chips than its cap and pass. The
 rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
-recorded as every stubbed row's are, and the document and live sockets beside the HAR
-(`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
+`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers and
+their live socket's frames are recorded as every stubbed row's are (the HAR, and `<row>.live.json`
+from `e2e/stub/live-frames.ts`), and their document sockets beside them (`<row>.sockets.json`,
+`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
 a change to the stress layer. The rows draw the app's font stacks in faces committed under
 `e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
