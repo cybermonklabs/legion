@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -430,11 +431,26 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // routes are asked. The routes read the registry's copies and the session registry, which reads on
 // a connection of its own, so a hold changes what they answer only by where the read stands. An ask
 // landed during the read when no completed read of the bucket is recorded once it was answered
-// (store.Registry.RoleClaimRepair), and the row fails when none did. The registry's role claim
-// watcher arms no stream probe (kvwatch.WithStreamProbeInterval): a probe finds a recreated bucket
-// within 2 s and reads it by itself, and such a read completed before the Rewatch would take
-// planner's claim out of the copy before the read under test began. So the one read of the new
-// bucket is the one the Rewatch begins.
+// (store.Registry.RoleClaimRepair), and the row fails when none did, unless nats.go replaced the
+// old watcher's held consumer (below).
+//
+// The registry's role claim watcher as it runs before the Rewatch, the old watcher, must not read
+// the new bucket by itself: such a read, completed, would take planner's claim out of the copy
+// before the read under test began. So the old watcher's ordered consumer is deleted and held lost
+// before the bucket is deleted (testnats.HoldConsumerLost): the old watcher is delivered nothing
+// of the new bucket, and it reads that bucket by itself only where nats.go's heartbeat check
+// replaces its lost consumer, which the hold's idle heartbeats keep the check from doing. Those
+// heartbeats are the test's own timers, so a stall of the test past a whole check can still let
+// nats.go replace it; ConsumerHold.Replaced says whether it did, and the row requires an ask
+// during the read only where it did not. The watcher arms no stream probe
+// (kvwatch.WithStreamProbeInterval), which would find the recreated bucket within 2 s and read it,
+// and its scheduled read, due a minute after each read that completed (kvwatch.WithScheduledRead),
+// is kept on kvwatchtest.Waits and never fired (kvwatch.WithAfterFunc). Waits hands the watcher's
+// shorter waits, a re-read's and a scan's idle wait, to time.AfterFunc, and the old watcher arms
+// neither once its read has completed and nothing more is delivered to it. setupSessionsTest's own
+// registry is ended first (store.Registry.EndWatch), which unsubscribes its watchers and deletes
+// their consumers, so nats.go makes no consumer again for its role claim watcher once the bucket
+// is deleted, and the role stream carries no consumer but the old watcher's for the hold to take.
 //
 // The server may send the read's records before its answer to the watch's create, and a record
 // the connection read before the watch was installed is applied at once from nats.go's buffer,
@@ -463,20 +479,24 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		flowControlWindow = natsserver.JsFlowControlMaxPending / 16
 	)
 	client := setupPublishTestClient(t)
-	// The session rows and the interest rows are setupSessionsTest's. The routes read a registry
-	// of the test's own on the same account, whose role claim watcher arms no stream probe, and
-	// whose first read of the interest bucket takes both rows into its copy.
-	_, sessions := setupSessionsTest(t,
+	// The session rows and the interest rows are setupSessionsTest's. Its registry's watchers are
+	// ended at once (store.Registry.EndWatch), and nothing reads that registry again. The routes
+	// read a registry of the test's own on the same account, whose role claim watcher arms no
+	// stream probe and keeps its scheduled read on reads, never fired, and whose first read of the
+	// interest bucket takes both rows into its copy.
+	seeding, sessions := setupSessionsTest(t,
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
+	seeding.EndWatch(testwait.Context(t))
 	holds := &readHolds{}
 	held, err := natsgo.Connect(testnats.URL(t), natsgo.SetCustomDialer(holds), natsgo.NoReconnect())
 	if err != nil {
 		t.Fatalf("connect the connection the registry is rewatched onto: %v", err)
 	}
 	t.Cleanup(held.Close)
+	reads := &kvwatchtest.Waits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
-		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
+		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -497,6 +517,45 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	if err != nil {
 		t.Fatalf("read architect's claim: %v", err)
 	}
+	// The old watcher's consumer is held lost from here (testnats.HoldConsumerLost), before the
+	// bucket is deleted, since the hold reads the consumer and deletes it on the live stream. The
+	// hold's idle heartbeats carry the sequences the consumer reports delivered, so the watcher's
+	// subscription must have taken every record the consumer delivered before the hold reads them,
+	// and the view does not show that: claimRoles applies each claim it writes to the view itself.
+	// So the row waits until the consumer reports every record of the stream delivered, then
+	// flushes the registry's connection, the one the watcher reads on: nats.go has read every record
+	// the server wrote to that connection before the flush's answer, and the server writes a record
+	// there as soon as its stream's send loop takes it from the consumer (nats-server consumer.go,
+	// deliverMsg, which counts it delivered as it queues it). The writes after the hold land on the
+	// recreated bucket's stream, which the deleted consumer does not read.
+	admin := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(admin.Close)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("admin JetStream: %v", err)
+	}
+	roleStream := "KV_" + bus.RoleClaimBucket
+	watcherConsumer := cacheWatcherConsumer(t, adminJS, roleStream)
+	lookups := testwait.Context(t)
+	testwait.Until(t, "the role claim watcher's consumer "+watcherConsumer+" to report every record of "+roleStream+" delivered", func() (string, bool) {
+		stream, err := adminJS.Stream(lookups, roleStream)
+		if err != nil {
+			t.Fatalf("read stream %s: %v", roleStream, err)
+		}
+		last := stream.CachedInfo().State.LastSeq
+		for _, consumer := range consumerInfos(t, stream) {
+			if consumer.Name == watcherConsumer {
+				return fmt.Sprintf("delivered through stream sequence %d of %d, %d pending", consumer.Delivered.Stream, last, consumer.NumPending),
+					consumer.Delivered.Stream == last && consumer.NumPending == 0
+			}
+		}
+		t.Fatalf("%s no longer carries the role claim watcher's consumer %s", roleStream, watcherConsumer)
+		return "", false
+	})
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the registry's connection: %v", err)
+	}
+	hold := testnats.HoldConsumerLost(t, admin, roleStream, watcherConsumer)
 	if err := js.DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
@@ -571,10 +630,13 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	// Rewatch runs on a goroutine of its own, since a hold can stop a reply it waits for. The read
 	// of the new bucket has begun once the role view's epoch has risen (store.Registry.RoleViewEpoch),
 	// which the watch onto the recreated bucket raises before it applies that read's first record,
-	// so a hold is counted without waiting for the Rewatch's goroutine to return. A watch that
-	// raised the epoch before the Rewatch, the old watcher's own repair onto the new bucket, leaves
-	// the Rewatch's return as the sign. The read's completion is the first completed read the
-	// registry records after it, and the Rewatch's error is read once the holds are done.
+	// so a hold is counted without waiting for the Rewatch's goroutine to return. The Rewatch's
+	// return is a sign too, since it returns once its watch has installed the read: where nats.go
+	// replaced the old watcher's held consumer and the old watcher began a read of the new bucket
+	// before the epoch below was taken, the Rewatch's watch finds the stream the watcher already
+	// reads and raises no epoch, and the loop ends on that return instead. The read's completion is
+	// the first completed read the registry records after it, and the Rewatch's error is read once
+	// the holds are done.
 	completed := registry.RoleClaimRepair().Completed
 	epoch := registry.RoleViewEpoch()
 	holds.arm(claims * len(fillerClaim) / holdPoints)
@@ -623,7 +685,10 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	testwait.Eventually(t, "both session routes to answer "+holder+" with its roles once the read of the new bucket completed", ask)
 	t.Logf("the read of the new bucket stopped at %d holds; at %d of them, with the read still under way, the session routes answered the copy the view had, or the bus-unavailable 503", stops, refilling)
-	if refilling == 0 {
+	switch {
+	case hold.Replaced(t):
+		t.Logf("nats.go replaced the old watcher's held consumer, so the old watcher may have read the new bucket before the Rewatch: the row does not judge how many holds landed during the read")
+	case refilling == 0:
 		t.Fatalf("none of the %d holds landed while the read of the new bucket was under way: the session routes were never asked during the read", stops)
 	}
 	if got := decodeSessionInfo(t, sessionEntryRoute(t, state, target)).Roles; !slices.Equal(got, []string{"architect"}) {
