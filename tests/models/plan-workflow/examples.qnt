@@ -1,0 +1,305 @@
+module examples {
+  import plan_form.* from "./plan_form"
+
+  pure def td(needs: Set[int]): TaskDef = {
+    parent: -1, sub: false, subAgent: -1, needs: needs, merges: false,
+    attests: Set(), hasAttests: false, added: false
+  }
+  pure def sd(t: int, g: int, role: Role, a: int): StepDef = { task: t, pos: g, role: role, agent: a }
+  pure def example(name: str, tasks: int -> TaskDef, steps: int -> StepDef): Plan = {
+    name: name, tasks: tasks, steps: steps
+  }
+
+  // Root Design, "An example with five tasks": A, B, C, D, E.
+  pure val fiveTasks = example("five-tasks",
+    Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set(1)), 3 -> td(Set(0, 2)), 4 -> td(Set(3))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2), 2 -> sd(1, 0, Impl, 3),
+        3 -> sd(1, 1, Review, 4), 4 -> sd(2, 0, Impl, 5), 5 -> sd(2, 1, Review, 6),
+        6 -> sd(3, 0, Impl, 5), 7 -> sd(3, 1, Review, 6), 8 -> sd(4, 0, Test, 7)))
+  pure val fiveTasksSeparate = fiveTasks.with("name", "five-tasks-B-merges")
+    .with("tasks", fiveTasks.tasks.setBy(1, t => t.with("merges", true)))
+
+  // Root Design, "An example of attestation": A, B, T, R, C.
+  pure val attestation = example("attestation",
+    Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set(0, 1)), 3 -> td(Set(0, 1)), 4 -> td(Set(2, 3))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Test, 3),
+        3 -> sd(3, 0, Review, 4), 4 -> sd(4, 0, Impl, 5), 5 -> sd(4, 1, Review, 6)))
+
+  // R5 default; also first/cases/default{,0}.json (the bound is not a plan field).
+  pure val defaultPlan = example("default", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(0, 1, Impl, 2), 2 -> sd(0, 2, Test, 3),
+        3 -> sd(0, 2, Review, 4), 4 -> sd(0, 3, Other, 0)))
+
+  // Root Design F and F1; F2 depends on F1. F2's review is by its owner.
+  pure val nested = example("nested",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
+        1 -> td(Set()).with("parent", 0), 2 -> td(Set(1)).with("parent", 0)),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2),
+        2 -> sd(2, 0, Impl, 3), 3 -> sd(2, 1, Review, 7)))
+  // Two reserved parts, each used only if the sub-owner receives a return.
+  pure val nestedRepair = example("nested-repair",
+    nested.tasks.put(3, td(Set()).with("parent", 0).with("added", true))
+      .put(4, td(Set(3)).with("parent", 0).with("added", true)),
+    nested.steps.put(4, sd(3, 0, Impl, 8)).put(5, sd(3, 1, Review, 9))
+      .put(6, sd(4, 0, Impl, 8)).put(7, sd(4, 1, Review, 9)))
+
+  // Small plans from first/cases. Bound-only duplicates share a value.
+  pure val afterAttester = example("after-attester", Map(0 -> td(Set()), 1 -> td(Set(0)), 2 -> td(Set(1))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Other, 3)))
+  pure val bothAuthor = example("both-author", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 1)))
+  pure val earlyMergeCycle = example("early-merge-cycle",
+    Map(0 -> td(Set()), 1 -> td(Set(0)).with("merges", true),
+        2 -> td(Set(0, 1)).with("attests", Set(0)).with("hasAttests", true)),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Other, 2), 2 -> sd(2, 0, Test, 3)))
+  pure val earlyPlan = example("early", Map(0 -> td(Set()), 1 -> td(Set(0)), 2 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Other, 3)))
+  pure val independent = example("independent", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2))) // also sole-review.json
+  pure val ineligible = example("ineligible", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 1), 2 -> sd(0, 1, Review, 2)))
+  pure val joinedWrite = example("joined-write", Map(0 -> td(Set()), 1 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 0, Other, 2), 2 -> sd(1, 0, Test, 3)))
+  pure val lateReturn = example("late-return", Map(0 -> td(Set()).with("merges", true), 1 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(1, 1, Other, 3)))
+  pure val mergeCycle = example("merge-cycle",
+    Map(0 -> td(Set()).with("merges", true), 1 -> td(Set()).with("merges", true),
+        2 -> td(Set(0, 1)).with("attests", Set(0)).with("hasAttests", true),
+        3 -> td(Set(0, 1)).with("attests", Set(1)).with("hasAttests", true)),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Test, 3), 3 -> sd(3, 0, Review, 4)))
+  pure val multitarget = example("multitarget", Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set(0, 1))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Test, 3)))
+  pure val noAttester = example("no-attester", Map(0 -> td(Set())), Map(0 -> sd(0, 0, Impl, 1)))
+  pure val oldinput = example("oldinput", Map(0 -> td(Set()), 1 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(1, 0, Impl, 3), 3 -> sd(1, 1, Review, 1)))
+  pure val plainCycle = example("plain-cycle", Map(0 -> td(Set(1)), 1 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(1, 0, Other, 2)))
+  pure val refusedMerge = earlyMergeCycle.with("name", "refused-merge").with("tasks", earlyMergeCycle.tasks
+    .setBy(0, t => t.with("merges", true)).setBy(1, t => t.with("merges", false)))
+  pure val serialClean = example("serial-clean", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(0, 0, Other, 1)))
+  pure val serial = example("serial", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(0, 0, Review, 1)))
+  pure val stale = example("stale", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(0, 1, Impl, 2))) // also forward-ret.json
+  pure val stopped = example("stopped", Map(0 -> td(Set())), Map(0 -> sd(0, 0, Test, 1)))
+  pure val twowatch = example("twowatch", Map(0 -> td(Set()), 1 -> td(Set(0)), 2 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Review, 3)))
+
+  // Small controls for parent/step validation and session occupancy.
+  pure val needsPart = nested.with("name", "needs-part").with("tasks", nested.tasks.setBy(0, t => t.with("needs", Set(1))))
+  pure val stepsAndOwner = stopped.with("name", "steps-and-owner").with("tasks", stopped.tasks
+    .setBy(0, t => t.with("sub", true).with("subAgent", 7)))
+  pure val ownerAndImplementation = independent.with("name", "owner-and-implementation").with("tasks",
+    independent.tasks.setBy(0, t => t.with("sub", true).with("subAgent", 7)))
+  pure val shared = example("shared", Map(0 -> td(Set()), 1 -> td(Set())),
+    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(1, 0, Other, 1)))
+  // A is attested by T; Z needs A's work only transitively through U.
+  pure val earlyChain = example("early-chain", earlyPlan.tasks.put(3, td(Set(2))),
+    earlyPlan.steps.put(3, sd(3, 0, Other, 4)))
+  // The implementer also reviews, after an independent test: its review waits while its own fix
+  // runs, so a step can be ready when the fix ends. The first half of rule fix-step-order keeps it
+  // waiting until Legion acts on that end, which in the reduction's scope `chains+uncoded` Legion
+  // does first anyway (README.md, "Reductions").
+  pure val reviewByImplementer = example("review-by-implementer", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Review, 1)))
+  // A second implementation step, by another agent, after a test: a failed CI result once the first
+  // passed starts its fix while the test runs, and the second waits while the fix waits or runs
+  // (fault fix-step-order, in both scopes of the reduction).
+  pure val laterImplementation = example("later-implementation", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Impl, 3), 3 -> sd(0, 3, Review, 4)))
+  // One implementer for two tasks: one task's fix waits while the other is implemented
+  // (fault no-open-fix).
+  pure val sharedImplementer = example("shared-implementer", Map(0 -> td(Set()), 1 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2), 2 -> sd(1, 0, Impl, 1), 3 -> sd(1, 1, Review, 3)))
+  // Finding 7 (README.md, "Findings"): two implementation tasks, and a task with one testing step
+  // that needs both and so attests both; multitarget's tasks and steps under the finding's name.
+  pure val doneTargetRestart = multitarget.with("name", "done-target-restart")
+  // One implementer shared across two parts of a sub-owner: part 1's fix waits while part 2 runs,
+  // and part 1 finishes without merging while part 0 keeps the issue open (fault no-open-fix).
+  pure val sharedPart = example("shared-part",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
+        1 -> td(Set()).with("parent", 0), 2 -> td(Set()).with("parent", 0)),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Other, 1)))
+
+  pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
+    afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
+    mergeCycle, multitarget, noAttester, oldinput, plainCycle, refusedMerge, serialClean, serial, stale, stopped,
+    twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain, reviewByImplementer,
+    laterImplementation, sharedImplementer)
+
+  // No failed report, CI failure, cleanup, refused merge, stop, later version or defect.
+  pure val noBounds: Bounds = {
+    k: 0, ciFails: 0, ciTasks: Set(), cleanups: 0, mergeRefusals: 0, stops: 0, versions: 0, defects: 0
+  }
+  // One failed report per step, and one stop and one later version of the owner (finding 7).
+  pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
+  // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
+  // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
+  // fault test reduced and unreduced; `stopped`, `stopped-defect` and `shared-part` run every interleaving.
+  // Its name is what a fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts).
+  // It drops no fault: faults_ci.qnt sets `drop` of the fixture of each fault.
+  pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
+    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, drop: "" }
+
+  // The setup of each fault test of faults_test.qnt: its plan and text, and the bounds that its
+  // counterexample uses, without a stop, a later version or a defect that only spends the owner's
+  // way out of a dead end. `twins` names the property whose twin (workflow.qnt, `onFixtures`) the
+  // fault breaks on this setup; without a fault the setup keeps that property. The comment names
+  // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
+  // says what the setup adds, and where the test runs another plan, which. The setups at the end are
+  // no fault's: they hold finding 7.
+  pure val FIXTURES: List[Setup] = [
+    // start-needs, merge-needs
+    fixture("early", earlyPlan, "approved", noBounds, Set()),
+    // part-parent, parts-done, action-subReport
+    fixture("nested", nested, "approved", noBounds, Set("completion")),
+    // part-added
+    fixture("nested-repair", nestedRepair, "approved", noBounds, Set()),
+    // agent-free
+    fixture("shared", shared, "approved", noBounds, Set()),
+    // fix-step-order
+    fixture("later-implementation", laterImplementation, "approved",
+      noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("onlyAllowedStarts")),
+    // fix-only-push, fix-eligible, fix-once, fix-drained
+    fixture("independent", independent, "approved",
+      noBounds.with("ciFails", 2).with("ciTasks", Set(0)).with("cleanups", 1), Set("onlyAllowedStarts")),
+    // own-pass
+    fixture("ineligible", ineligible, "approved", noBounds, Set()),
+    // return-destination, group-reported, default-common-head
+    fixture("default", defaultPlan, "approved", noBounds.with("k", 1).with("cleanups", 1),
+      Set("onlyAllowedStarts")),
+    // current-ci, merge-retro, close-done: every interleaving, since under reduction R1 (`ciPassOnly`)
+    // settling task 0 to `Last` nondeterministically sets its CI pass on half of runs, where dropping
+    // `current-ci` breaks nothing so a fixed-action test (faults_deep_test.qnt) cannot force the break.
+    fixture("stopped", stopped, "approved", noBounds, Set("completion", "oneRetroPerMerge"))
+      .with("reduce", false),
+    // preserve-done: one task keeps the issue open while the owner stops the other, Done one; two
+    // stops, since random runs often spend one on a task that is not Done yet.
+    fixture("shared-stops", shared, "approved", noBounds.with("stops", 2), Set()),
+    // close-no-defect: every interleaving, since the deeper run's TLC reads the reduction with the scope
+    // `chains+uncoded` (deep.qnt), where `nextChange` runs to quiescence and `close` does not: once the
+    // task is done, the next change consumes the waiting defect before the issue can close, so a reduced
+    // run that drops the rule breaks nothing.
+    fixture("stopped-defect", stopped, "approved", noBounds.with("defects", 1), Set())
+      .with("reduce", false),
+    // restart-stopped: two tasks and three later versions, so that one task can be Done while the
+    // owner still has a version left to restart it with.
+    fixture("shared-versions", shared, "approved", noBounds.with("versions", 3), Set()),
+    // rejoin-repaired
+    fixture("late-return", lateReturn, "approved", noBounds.with("k", 1), Set("completion")),
+    // all-attesters
+    fixture("after-attester", afterAttester, "approved", noBounds, Set()),
+    // early-inputs, separate-merge
+    fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
+    // no-open-fix: every interleaving, so the review's cleanup commit can run while the fix waits
+    // and part 1 finishes without merging while part 0 keeps the issue open; with two CI failures
+    // on part 1, faults_ci reaches the fault.
+    fixture("shared-part", sharedPart, "approved",
+      noBounds.with("ciFails", 2).with("ciTasks", Set(1)).with("cleanups", 1), Set())
+      .with("reduce", false),
+    // v-confirm-stale
+    fixture("stale-variant", stale, "variant", noBounds, Set("completion")),
+    // v-substitute
+    fixture("oldinput-variant", oldinput, "variant", noBounds.with("k", 1), Set("completion")),
+    // v-late-defect
+    fixture("multitarget-variant", multitarget, "variant",
+      noBounds.with("k", 1).with("ciFails", 1).with("ciTasks", Set(1)), Set("completion")),
+    // v-serialize-joined
+    fixture("serial-variant", serial, "variant", noBounds, Set()),
+    // v-notify-head
+    fixture("early-variant", earlyPlan, "variant", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
+      Set("completion")),
+    // v-adopt-head: a failed test of A keeps A unattested while Z finishes.
+    fixture("early-chain-variant", earlyChain, "variant", noBounds.with("k", 1), Set("attestedMerge")),
+    // v-targets-done
+    fixture("after-attester-variant", afterAttester, "variant",
+      noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
+    // Findings 1, 2 and 6 (README.md, "Findings") in variant2, each on the plan of the finding's test of
+    // workflow_test.qnt, and the faults of their candidate rules. v2-return-earlier: the failed test before the
+    // implementation step (the plan of the witness forward-return, with its bounds).
+    fixture("stale-variant2", stale, "variant2", noBounds.with("k", 1), Set("onlyAllowedStarts")),
+    // v2-retro-once: GitHub refuses the merge once.
+    fixture("independent-variant2", independent, "variant2", noBounds.with("mergeRefusals", 1),
+      Set("oneRetroPerMerge")),
+    // v2-ci-stop: a failed CI result on the task with no implementation step.
+    fixture("stopped-variant2", stopped, "variant2", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
+      Set("completion")),
+    // refuse-cycle
+    fixture("plain-cycle", plainCycle, "approved", noBounds, Set("completion")),
+    // refuse-needs-part
+    fixture("needs-part", needsPart, "approved", noBounds, Set("completion")),
+    // refuse-steps-and-owner
+    fixture("owner-and-implementation", ownerAndImplementation, "approved", noBounds, Set("completion")),
+    // refuse-unattested
+    fixture("no-attester", noAttester, "approved", noBounds, Set()),
+    // refuse-attester-keyed
+    fixture("both-author", bothAuthor, "approved", noBounds.with("k", 1), Set("completion")),
+    // refuse-merge-wait
+    fixture("refused-merge", refusedMerge, "approved", noBounds, Set("completion")),
+    // refuse-wait-cycle
+    fixture("merge-cycle-variant", mergeCycle, "variant", noBounds, Set("completion")),
+    // Finding 7 (README.md, "Findings"; workflow_test.qnt, doneTargetRestartFindingTest): the tester
+    // passes both, task 0 becomes done, the owner stops task 2 and a later version starts it again,
+    // the tester fails both, task 0 stays done and loses the tester's pass, task 1 returns and its
+    // implementer pushes, the tester passes task 1, task 2 merges and puts task 0's commit on main.
+    // The approved text breaks attestedMerge there. The variant keeps a done task's verdicts (F-C),
+    // and its setup names attestedMerge, whose twin checks that it holds.
+    fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set()),
+    fixture("done-target-restart-variant", doneTargetRestart, "variant", restartOnce, Set("attestedMerge"))
+  ]
+
+  // late-return with one more step after the test: either later step can send the test back to run
+  // again after A merged, when its failure of A is a late defect (variant, witness didLateDefect).
+  pure val lateReturnTwice = example("late-return-twice", lateReturn.tasks,
+    lateReturn.steps.put(3, sd(1, 2, Other, 4)))
+
+  // Finding 7 (README.md, "Findings") with fewer choices for the ci simulator: one implementation
+  // task (0), one tester (1) that attests it, a sub-owner (3) that reports after 0 reaches Last so
+  // the merging sub-owner (2, needing 0 and 3) usually starts after 1 attested 0 (empty `early`),
+  // and no owner stops: a refused merge stops 1 (no implementation step), a later version restarts
+  // it while keeping its pass on Done task 0, the restarted tester fails 0 and drops its pass, and
+  // task 2 merges task 0's commit with no current pass.
+  pure val doneTargetRefused = example("done-target-refused",
+    Map(0 -> td(Set()), 1 -> td(Set(0)),
+        2 -> td(Set(0, 3)).with("sub", true).with("subAgent", 4),
+        3 -> td(Set(0)).with("sub", true).with("subAgent", 3)),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2)))
+  // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
+  // reach, and that the ci exhaustive check (plan_workflow.qnt) reaches no other way. They run every
+  // interleaving. A setup that appears more than once, under other names, is drawn that much more
+  // often (workflow.qnt, `init`). The comment names the witnesses of each setup.
+  pure def witness(name: str, p: Plan, text: str, bounds: Bounds): Setup =
+    fixture(name, p, text, bounds, Set()).with("reduce", false)
+  pure val WITNESSES: List[Setup] = [
+    // didAddPart, didMergeRefused: a refused merge returns the sub-owner task, which adds its part.
+    witness("add-part", nestedRepair, "approved", noBounds.with("mergeRefusals", 1)),
+    // didStopAndRestart, didRestartedDone: the owner stops the task and a later version restarts it.
+    witness("stop-and-restart", independent, "approved", noBounds.with("stops", 1).with("versions", 1)),
+    // didDefect: a defect that the retro or the merger reports once the task's last step passed.
+    witness("defect", stopped, "approved", noBounds.with("defects", 1)),
+    // The approved text's return of a failed test to the later implementation step breaks
+    // onlyAllowedStarts (workflow_test.qnt, forwardReturnFindingTest).
+    witness("forward-return", stale, "approved", noBounds.with("k", 1)),
+    // didLateDefect, the rarest witness: about 1 random run in 20 of late-return-twice reaches it,
+    // so that setup appears eight times.
+    witness("late-defect", lateReturn, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-1", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-2", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-3", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-4", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-5", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-6", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-7", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect-twice-8", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    // didSubstitute
+    witness("substitute", oldinput, "variant", noBounds),
+    // Finding 2 (oneRetroPerMerge) in approved and variant, reduced like independent-variant2:
+    // GitHub refuses the merge once, so the second pass of the last step starts a second retro.
+    fixture("retro-refused", independent, "approved", noBounds.with("mergeRefusals", 1), Set()),
+    fixture("retro-refused-variant", independent, "variant", noBounds.with("mergeRefusals", 1), Set()),
+    // Finding 7 (attestedMerge) in approved, reduced with no owner stops (doneTargetRefused above).
+    fixture("done-target-refused", doneTargetRefused, "approved",
+      noBounds.with("k", 1).with("mergeRefusals", 1).with("versions", 2), Set())
+  ]
+}

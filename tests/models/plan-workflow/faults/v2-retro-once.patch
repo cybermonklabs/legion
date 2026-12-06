@@ -1,0 +1,10 @@
+# v2-retro-once (finding 2, INFRA-6542 R5, variant2): a task's retro starts once: a later pass of its last step, after GitHub refused the merge, starts the merger alone. Dropping it breaks oneRetroPerMergeOnFixtures. Its runs start from the fixture independent-variant2.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -6,4 +6,4 @@
+ module drop {
+-  pure val DROP = ""
+-  pure val FOCUS = ""
++  pure val DROP = "v2-retro-once"
++  pure val FOCUS = "independent-variant2"
+ }

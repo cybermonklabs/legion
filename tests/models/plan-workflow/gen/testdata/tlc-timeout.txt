@@ -1,0 +1,55 @@
+[TLC] Compiling to TLA+ (via Apalache)...
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /scratch/legion-models-vnwp2p5s/tree-rc93tok3/tests/models/plan-workflow/_apalache-out/server/2026-11-30T17-52-30_8087737625905984875
+# APALACHE version: 0.62.4 | build: 7954daf                       I@17:52:30.761
+Starting checker server on port 8822...                           I@17:52:30.765
+The Apalache server is running on port 8822. Press Ctrl-C to stop.
+Nov 30, 2026 5:52:34 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@17:52:35.994
+[TLC] Running TLC model checker...
+
+TLC2 Version 2026.11.30.175240
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 95 and seed 7175953196107100275 with 4 workers on 4 cores with 12288MB heap and 64MB offheap memory [pid: 15916] (Linux 4.19.0-gvisor amd64, Eclipse Adoptium 21.0.13.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /scratch/quint-tlc-7IfxKd/deep.tla
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/Integers.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/Sequences.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/FiniteSets.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/TLC.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/Apalache.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/Variants.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/_TLCTrace.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/Naturals.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /scratch/quint-tlc-7IfxKd/tlc-15276736390580031736/TLCExt.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module deep
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module deep
+Starting... (2026-11-30 17:52:40)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 45 states generated, with 38 of them distinct at 2026-11-30 17:52:41.
+Progress(12) at 2026-11-30 17:52:44: 23,793 states generated (23,793 s/min), 3,648 distinct states found (3,648 ds/min), 1,018 states left on queue.
+Progress(26) at 2026-11-30 17:53:44: 846,282 states generated (822,489 s/min), 100,502 distinct states found (96,854 ds/min), 13,309 states left on queue.
+Progress(32) at 2026-11-30 17:54:44: 1,667,450 states generated (821,168 s/min), 182,453 distinct states found (81,951 ds/min), 12,427 states left on queue.
+Progress(39) at 2026-11-30 17:55:44: 2,358,252 states generated (690,802 s/min), 253,007 distinct states found (70,554 ds/min), 8,254 states left on queue.
