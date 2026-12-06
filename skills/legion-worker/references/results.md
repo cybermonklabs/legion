@@ -55,7 +55,9 @@ A gap that a result lists, and that its author could close with the data and too
   A carried pass names it too: `--observed 'carried from <the commit it last ran on>, base <that base commit>: <why nothing between them reaches what it drives>'`.
   A `ci_check` check is read at the head, and nobody records it.
   The tester asks for no forward merge (`skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`).
-  Where the implementer runs the checks, as with no tester step, it does the same; a tester that runs no check itself fails the round at once on each check that needs a child's merge and whose pass names no base commit that carries it, naming those checks.
+  Where the implementer runs the checks, as with no tester step, it does the same.
+  A tester that runs no check itself fails the round at once on each pass whose observed line names no base commit, or one without a child merge that check needs.
+  It names each such check.
 
 ## Never waiting on CI
 

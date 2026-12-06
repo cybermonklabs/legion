@@ -1,14 +1,14 @@
 kind: Changed
 body: |-
-  The Legion role skills say what the daemon does for a view, a parent's wait and a class root
-  (dispatch://INFRA-8266, which takes over #4941). The architect skill writes a root under an
-  approved ancestor as a view registered on the ancestor's approval (`references/view.md`), sends a
+  The Legion role skills describe views, parents waiting on children, and class roots.
+  The architect skill writes a root under an approved ancestor as a view registered on the
+  ancestor's approval (`references/view.md`). It sends a
   requirement the ancestor lacks up to it (`references/route.md`), accepts a parent on its own head
   once each check passed on that head merged with a base that carries its children's merges, and
   no longer runs a "last round". The worker skill says that a worker whose phase the parent's wait
   ended pushes what it has and then nothing more, and that the tester of a parent tests the head
   merged with the tip of its base in a checkout of its own and never pushes that merge. The
-  controller and worker skills file an issue of an approved class under its class root.
+  controller skill files an issue of an approved class under its class root.
 time: 2026-12-06T19:15:18Z
 custom:
-  Issue: INFRA-8266
+  Issue: skills-guide-takeover

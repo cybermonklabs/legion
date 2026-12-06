@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   `dispatch-writing-specs` sends a Legion root architect who writes a view on an approved ancestor
-  to `skill://legion-architect/references/view.md` (dispatch://INFRA-8266).
+  to `skill://legion-architect/references/view.md`.
 time: 2026-12-06T19:15:18Z
 custom:
-  Issue: INFRA-8266
+  Issue: skills-guide-takeover
