@@ -168,7 +168,7 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ciRepo(t, tc.catalog)
 			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
-			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci.yaml's formal-models job at depth deep, which pull request #7284 adds; no workflow runs them before it merges\n")
+			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in the CI deep leg (dispatch ci.yaml with formal-models-deep)\n")
 			var stdout, stderr bytes.Buffer
 			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
 				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)

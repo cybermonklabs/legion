@@ -75,7 +75,7 @@ func FuzzApplies(test manifest.GoTest, duration string) bool {
 	return test.Fuzz != "" && duration != ""
 }
 
-const FamilyCIRoute = "ci.yaml's formal-models job at depth deep, which pull request #7284 adds; no workflow runs them before it merges"
+const FamilyCIRoute = "the CI deep leg (dispatch ci.yaml with formal-models-deep)"
 
 // HasFamilyAt reports whether the model declares a family for this depth.
 func HasFamilyAt(m manifest.Model, depth string) bool {
