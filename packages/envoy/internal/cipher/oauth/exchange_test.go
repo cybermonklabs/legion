@@ -2101,34 +2101,45 @@ func TestDispatchRefusingTheBrokersTokenRefusesTheTrade(t *testing.T) {
 // the entry's principal. An entry's token naming a project is refused temporarily_unavailable
 // instead, and logs no such line; so is a person's machine login's trade naming no project, which
 // waits on what kind of member Dispatch calls the person (TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt).
+// The two halves run beside each other once the test's own body has returned, under the capture
+// the test's own t holds, and each reads only the log lines that name its own trades' principals
+// and sessions.
 func TestAnUncheckedMintLogsItsEntry(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
-	access := newFakeAccess()
-	access.down = true
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
-	key := newKey(t)
-	f.registers(t, account, "pod-uid-1", "implementer-g1")
-	status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
-	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
-	if got := logs.lines("unchecked", account, "implementer-g1"); len(got) != 0 {
-		t.Fatalf("the refused entry logged %d lines of an unchecked mint naming %s, want none:\n%s", len(got), account, strings.Join(got, "\n"))
-	}
+	t.Run("a named entry's and a person's machine trades are refused and log no unchecked mint", func(t *testing.T) {
+		t.Parallel()
+		access := newFakeAccess()
+		access.down = true
+		f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+		key := newKey(t)
+		f.registers(t, account, "pod-uid-1", "implementer-g1")
+		status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+		refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
+		if got := logs.lines("unchecked", account, "implementer-g1"); len(got) != 0 {
+			t.Fatalf("the refused entry logged %d lines of an unchecked mint naming %s, want none:\n%s", len(got), account, strings.Join(got, "\n"))
+		}
 
-	public := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Projects = access
-	}, listing([]kubernetes.AccountEntry{{Account: otherAccount, Person: person}}, nil))
-	public.registers(t, otherAccount, "pod-uid-2", "public-session-1")
-	public.exchanged(t, exchangeForm(public.podTokenOf(t, otherAccount, "pod-uid-2"), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), key)
-	if got := logs.lines("unchecked", otherAccount, "public-session-1"); len(got) != 1 {
-		t.Fatalf("the no-project entry's unchecked mint logged %d lines naming %s, want 1:\n%s", len(got), otherAccount, strings.Join(logs.lines(), "\n"))
-	}
-
-	status, body = f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
-	if got := logs.lines("unchecked", person, "ada-devbox"); len(got) != 0 {
-		t.Fatalf("the person's refused machine trade logged %d lines of an unchecked mint naming %s, want none:\n%s", len(got), person, strings.Join(got, "\n"))
-	}
+		status, body = f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
+		refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
+		if got := logs.lines("unchecked", person, "ada-devbox"); len(got) != 0 {
+			t.Fatalf("the person's refused machine trade logged %d lines of an unchecked mint naming %s, want none:\n%s", len(got), person, strings.Join(got, "\n"))
+		}
+	})
+	t.Run("an entry naming no project mints and logs its unchecked mint", func(t *testing.T) {
+		t.Parallel()
+		access := newFakeAccess()
+		access.down = true
+		public := newExchangeFixture(t, func(c *oauth.Config) {
+			c.Exchange.Projects = access
+		}, listing([]kubernetes.AccountEntry{{Account: otherAccount, Person: person}}, nil))
+		key := newKey(t)
+		public.registers(t, otherAccount, "pod-uid-2", "public-session-1")
+		public.exchanged(t, exchangeForm(public.podTokenOf(t, otherAccount, "pod-uid-2"), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), key)
+		if got := logs.lines("unchecked", otherAccount, "public-session-1"); len(got) != 1 {
+			t.Fatalf("the no-project entry's unchecked mint logged %d lines naming %s, want 1:\n%s", len(got), otherAccount, strings.Join(logs.lines(), "\n"))
+		}
+	})
 }
 
 // The job entries the job tests list, one of each setting that writes one: a pod account of
