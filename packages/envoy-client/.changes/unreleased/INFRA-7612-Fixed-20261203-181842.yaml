@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `dispatch` refuses a call that gives stdin to two flags when a `-file` flag names stdin as
+  `/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0`, or when the path `dispatch artifact` uploads
+  (given by `--path`, or read by `--path-file`), or a picture `--image` names in `dispatch ask`,
+  `comment` or `message`, is one of them, as it already refused two `-file` flags given `-`.
+  Before, on a pipe, a second `-file` flag or the upload read nothing and the call sent an empty
+  value, such as an empty `--observed` reading of `dispatch result` or an empty uploaded file.
+time: 2026-12-03T18:18:42Z
+custom:
+    Issue: INFRA-7612

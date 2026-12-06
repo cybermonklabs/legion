@@ -27,10 +27,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-/**
- * A person's removal of this session's subscriptions, as its own consumer's relay delivers it:
- * every frame, a live removal included, reaches the session that way now.
- */
 function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], seq = 1): void {
   nats.emitRelay("ses_claude", {
     subject: directSubject,
@@ -126,7 +122,6 @@ test("a resumed server rebuilds the interests its session id already registered 
 
 test("a registration in flight when a topic is unsubscribed cannot write it back into the entry", async () => {
   const stateDirectory = scratchState()
-  // The listener merges registered topics into the entry and only an unsubscribe removes one.
   const entry = new Set<string>()
   let held: PromiseWithResolvers<void> | undefined
   let registrationHeld = false
@@ -155,7 +150,6 @@ test("a registration in flight when a topic is unsubscribed cannot write it back
     expect(entry.has(dropped)).toBe(true)
     const release = Promise.withResolvers<void>()
     held = release
-    // This registration reads its topics, `dropped` among them, then waits on the listener.
     const following = session.follow([kept])
     await waitFor(async () => registrationHeld, "the registration to reach the listener")
     held = undefined
@@ -206,7 +200,6 @@ test("a registration in flight when Dispatch removes a subscription cannot write
     const following = session.follow([kept])
     await waitFor(async () => registrationHeld, "the registration to reach the listener")
     held = undefined
-    // Dispatch removes the topic from the entry itself, then tells the session.
     entry.delete(removed)
     relayRemoval(nats, "remove-2", [removed])
     await waitFor(async () => !session.topics().includes(removed), "the removal to be taken")
@@ -425,8 +418,6 @@ test("a registration that times out is retried once inside forty seconds, and a 
   )
 
   try {
-    // Startup registers, and so does the tick its handoff pid asks for: the ticks this test
-    // drives come after both.
     await waitFor(
       async () => registered >= 2,
       "the registrations startup and the tick it asks for make",
@@ -444,15 +435,12 @@ test("a registration that times out is retried once inside forty seconds, and a 
     expect(delayMs).toBeGreaterThanOrEqual(20_000)
     expect(delayMs).toBeLessThanOrEqual(40_000)
 
-    // It is a registration of its own, and the only one: a retry that fails waits for the next
-    // heartbeat rather than asking again.
     const beforeRetry = attempted
     scheduled[0]?.run()
     await waitFor(async () => attempted > beforeRetry, "the extra call to reach the listener")
     await settled()
     expect(scheduled).toHaveLength(1)
 
-    // The next heartbeat lands...
     registryDown = false
     const beforeHealthy = registered
     await writeSessionHandoff(handoff, "ses_claude")
@@ -461,7 +449,6 @@ test("a registration that times out is retried once inside forty seconds, and a 
       "the next heartbeat to register the session",
     )
 
-    // ...and the success restored the budget: the failure after it buys an extra call of its own.
     registryDown = true
     await writeSessionHandoff(handoff, "ses_claude")
     await waitFor(async () => scheduled.length === 2, "a fresh extra call after the success")
@@ -612,9 +599,6 @@ test("a shutdown landing before the heartbeat's registry read leaves the registr
     holdRegistration = true
     await waitFor(async () => registrationHeld, "a heartbeat to reach the listener")
     holdRegistration = false
-    // The tick is held in `register()`, so shutdown lands before the sync is
-    // entered at all: this pins the window the entry check covers. The window
-    // after the read is the test below.
     const shuttingDown = session.shutdown()
     await waitFor(async () => session.topics().length === 0, "the forwarder to close")
     release.resolve()

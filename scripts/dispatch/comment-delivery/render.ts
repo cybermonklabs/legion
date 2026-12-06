@@ -7,9 +7,6 @@ import {
 } from "./classes.ts";
 import type { Pair } from "./inputs.ts";
 
-// The comment delivery audit's two outputs (#2366): the Markdown document and the TSV file of
-// its pairs. Both are deterministic: the same report gives the same bytes.
-
 function cell(value: string): string {
   return value === ""
     ? ""
@@ -46,8 +43,6 @@ function idText(value: string, span: (value: string) => string): string {
   return /^[0-9A-Fa-f-]+$/.test(value) ? value : span(value);
 }
 
-/** The class, with the evidence of a delivered verdict or the why of an unknown one as `span`
- *  writes it: as it is for the pairs file, a code span for the document. */
 function verdictText(verdict: Verdict, span = (value: string) => value): string {
   if (verdict.class === "delivered") {
     return verdict.evidence === undefined ? "delivered" : `delivered (${span(verdict.evidence)})`;
@@ -64,8 +59,6 @@ function fence(text: string): string {
   return `${marks}text\n${text}${text.endsWith("\n") || text === "" ? "" : "\n"}${marks}`;
 }
 
-/** `<n> <mode> <envelope id or "no envelope">` for each attempt, then the newest attempt's state
- *  and error. Empty when no mention named the target. */
 function mentionText(pair: Pair): string {
   if (pair.mentionModes.length === 0) return "";
   const each = pair.mentionModes.map(
@@ -75,12 +68,10 @@ function mentionText(pair: Pair): string {
   return `${each.join(", ")}; newest ${pair.mentionState}${error}`;
 }
 
-/** Why the pair was owed the comment, for the document. */
 function owedText(pair: Pair): string {
   return pair.reasons.length === 0 ? "not owed, only sent" : pair.reasons.join(", ");
 }
 
-/** The columns of the pairs file, in order. */
 const PAIR_COLUMNS = [
   "comment_id",
   "target",
@@ -93,8 +84,6 @@ const PAIR_COLUMNS = [
   "cause",
 ] as const;
 
-/** A value as one TSV field: a backslash, a tab, a carriage return and a newline as `\\`, `\t`,
- *  `\r` and `\n`. */
 function tsvField(value: string): string {
   return value.replace(
     /[\\\t\r\n]/g,
@@ -102,9 +91,6 @@ function tsvField(value: string): string {
   );
 }
 
-/** The pairs file: a header, then one row for each pair in the order of the comments, and a
- *  comment with no pair as one row with an empty target. Deterministic: the same files give the
- *  same bytes. */
 export function renderPairs(report: Report): { readonly text: string; readonly rows: number } {
   const rows: (readonly string[])[] = [];
   for (const judged of report.comments) {
@@ -131,19 +117,16 @@ export function renderPairs(report: Report): { readonly text: string; readonly r
   return { text: `${lines.join("\n")}\n`, rows: rows.length };
 }
 
-/** A file named on the command line: its name and its text. */
 export interface NamedText {
   readonly name: string;
   readonly text: string;
 }
 
-/** The pairs file as the document names it: its base name and its number of rows. */
 interface PairsFile {
   readonly name: string;
   readonly rows: number;
 }
 
-/** The markdown document. Deterministic: the same files give the same bytes. */
 export function renderReport(
   report: Report,
   findings: readonly NamedText[],
@@ -235,8 +218,6 @@ export function renderReport(
   out.push("");
   out.push("## Findings", "");
   if (findings.length === 0) out.push("No findings file was given.", "");
-  // Each findings file is Markdown, put in as it is; only its last newline gives way to the
-  // blank line that ends it.
   for (const finding of findings) out.push(finding.text.replace(/\n$/, ""), "");
   out.push("## What tq receipts counted", "");
   out.push(

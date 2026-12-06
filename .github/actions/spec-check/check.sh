@@ -38,7 +38,6 @@ refuse() {
   exit 2
 }
 
-# require refuses unless each variable it names is set and not empty.
 require() {
   local name
   for name in "$@"; do

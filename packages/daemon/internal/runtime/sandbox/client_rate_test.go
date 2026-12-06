@@ -593,7 +593,7 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 	informerDyn, informerKube := newDynamic(t), kubefake.NewClientset()
 	requestDyn, requestKube := newDynamic(t), kubefake.NewClientset()
 	opts := testOptions()
-	opts.MarkClient = markClientOver(t, newMarkTransport(t, requestDyn))
+	opts.MarkClient = markClientOver(t, newMarkTransport(requestDyn))
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)

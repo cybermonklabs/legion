@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    OpenAI's `cyber_policy` refusal no longer fails the claim. A prompt's result or an
+    unprompted turn's report with the code `cyber_policy` now clears whatever its status, a 400 or
+    a 503 among them: the task goes again to the same session on the provider-error ladder (30 s,
+    doubling to 10 minutes), behind a sentence that names the refusal, as for every other error
+    that clears. Oh My Pi's router has already cooled the refused model, and serves the session's
+    next run on the next model of its chain that is not cooling; that cooldown, which no prompt of
+    the daemon's ends, decides when the session goes back to it. Before, the claim failed under
+    cause `cyber_policy` and the issue waited for its architect. A claim an earlier daemon failed
+    under that cause keeps its hold: only a retry someone decides launches its agent again, in a
+    new session. The daemon no longer passes `LEGION_REFUSAL_COOLDOWN_MS` or
+    `LEGION_REFUSAL_COOLDOWN_MAX_MS` to the roles it launches, since no plugin reads them.
+time: 2026-12-02T18:10:00Z
+custom:
+    Issue: LINUX-2309

@@ -25,8 +25,10 @@ import (
 	"testing"
 	"time"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -653,9 +655,8 @@ func (a action) String() string {
 }
 
 // rig is a runtime over client-go's dynamic and typed fakes, with a stand-in for the Agent
-// Sandbox controller: while a Sandbox is Running and holds no pod it creates one it owns, and
-// while it is Suspended it deletes the pod it owns — the two behaviours of v1.0.3's reconcilePod
-// the runtime depends on (sandbox_controller.go:1256-1287, 1380-1453).
+// Sandbox v1.0.3 controller. It creates a pod in Running mode, deletes its own pod in Suspended
+// mode, and reports Suspended=True for the generation it reconciled without a pod.
 type rig struct {
 	t             *testing.T
 	ctx           context.Context
@@ -693,6 +694,13 @@ type rig struct {
 	suspendDelay atomic.Int64
 	// noController leaves every object as the test wrote it.
 	noController bool
+	// beforePodCreate runs after the controller has chosen to create a pod but before the API write.
+	beforePodCreate func(*sandbox)
+	// trackerEdits serializes the edits of a Sandbox that bypass the fake client, each a read, a
+	// change and a write of the whole object: the controller stand-in's status report
+	// (reportSuspended) and a test's own write of a template's mark (writeTemplateMark). Either
+	// landing between the other's read and its write would be lost under the other's write.
+	trackerEdits sync.Mutex
 	// hooks, when set, sees the runtime's Sandbox gets and deletes (withSandboxHooks).
 	hooks *sandboxHooks
 	// podReads, when set, runs before each pod Get the runtime sends (withPodReads).
@@ -1113,7 +1121,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.autoStart.Store(true)
 	start := rigNow
 	g.now.Store(&start)
-	g.dyn.PrependReactor("patch", "sandboxes", k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()}))
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
@@ -1316,6 +1324,22 @@ var rigVersions atomic.Int64
 // gives each write.
 func nextRigVersion() string { return fmt.Sprintf("rig-rv-%d", rigVersions.Add(1)) }
 
+// applySandboxPatches applies a Sandbox patch to tracker as the fake does
+// (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
+// server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
+// as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
+// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
+	apply := k8stesting.ObjectReaction(tracker)
+	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		handled, object, err := apply(a)
+		if patch, ok := a.(k8stesting.PatchAction); ok && errors.Is(err, jsonpatch.ErrTestFailed) {
+			return handled, nil, fenceRefused(patch.GetName())
+		}
+		return handled, object, err
+	}
+}
+
 // advance moves the present the runtime reads ages against (now, Options.Now), not the clock its
 // waits run on (Runtime.clock), which a test that sets a clocktest.Fake there moves with step.
 func (g *rig) advance(d time.Duration) {
@@ -1458,9 +1482,7 @@ func (g *rig) control() {
 	}
 }
 
-// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set. It
-// makes or ends a pod only while the Sandbox the pass listed is still in the mode its list read
-// (stillMode).
+// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set.
 func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
@@ -1506,7 +1528,15 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				terminating[pod.UID] = time.Now()
 				g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 			}
+		case s.mode() == modeSuspended && pod == nil:
+			g.reportSuspended(s, items.GetResourceVersion())
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
+			if g.beforePodCreate != nil {
+				g.beforePodCreate(s)
+				if g.ctx.Err() != nil {
+					return
+				}
+			}
 			g.createPod(s)
 		}
 	}
@@ -1518,12 +1548,67 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 	}
 }
 
-// stillMode is whether the Sandbox the pass listed as s is, as the API holds it now, still that
-// Sandbox in mode: the pass decides to make or to end a pod on the Sandbox as it stands, not as its
-// list found it a pass earlier, which a launch may since have suspended or set Running.
+// stillMode rereads the Sandbox before the controller changes a pod. The mode can change again
+// before the pod write, as with the real controller's separate API requests.
 func (g *rig) stillMode(s *sandbox, mode string) bool {
 	current := g.sandbox(s.Name)
 	return current != nil && current.UID == s.UID && current.DeletionTimestamp == nil && current.mode() == mode
+}
+
+// reportSuspended publishes the controller's acknowledgement after a Suspended pass found no pod.
+// The fake tracker replaces whole objects, so take the fake client's lock before editing status
+// to avoid overwriting a simultaneous spec patch, and trackerEdits to avoid overwriting a test's
+// own edit of the tracker. A reactor can hold the client's lock while it waits for a pod action;
+// leave the status write for the next pass rather than blocking the controller.
+func (g *rig) reportSuspended(s *sandbox, listVersion string) {
+	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
+		return
+	}
+	if !g.dyn.TryLock() {
+		return
+	}
+	defer g.dyn.Unlock()
+	g.trackerEdits.Lock()
+	defer g.trackerEdits.Unlock()
+	tracker := g.dyn.Tracker()
+	object, err := tracker.Get(sandboxGVR, testNamespace, s.Name)
+	if err != nil {
+		return
+	}
+	u := object.(*unstructured.Unstructured)
+	if u.GetUID() != s.UID || u.GetGeneration() != s.Generation || u.GetDeletionTimestamp() != nil {
+		return
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	if mode != modeSuspended {
+		return
+	}
+	var status sandboxStatus
+	if fields, ok := u.Object["status"].(map[string]any); ok {
+		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(fields, &status); err != nil {
+			g.t.Errorf("read Sandbox %s status: %v", s.Name, err)
+			return
+		}
+	}
+	if !meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: s.Generation,
+		LastTransitionTime: metav1.NewTime(*g.now.Load()), Reason: "PodTerminated",
+		Message: "Pod has been terminated. Sandbox is suspended",
+	}) {
+		return
+	}
+	fields, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(&status)
+	if err != nil {
+		g.t.Errorf("encode Sandbox %s status: %v", s.Name, err)
+		return
+	}
+	u.Object["status"] = fields
+	// The tracker versions lists but not objects. Give the status event a different version
+	// so the informer delivers the update to waiters instead of treating it as a resync.
+	u.SetResourceVersion(listVersion)
+	if err := tracker.Update(sandboxGVR, u, testNamespace); err != nil && !apierrors.IsNotFound(err) {
+		g.t.Errorf("report Sandbox %s suspended: %v", s.Name, err)
+	}
 }
 
 // setHold has the controller stand-in create no pod while on is set, and returns once a pass of
@@ -2320,15 +2405,13 @@ func (g *rig) refuseFeeds(refusal error) int {
 // as New builds one (markClient over requestConfig), whose transport is the rig's (markTransport),
 // so each read and write of the mark reaches the rig's dynamic fake.
 func (g *rig) rigMarkClient() rest.Interface {
-	g.marks = newMarkTransport(g.t, g.dyn)
+	g.marks = newMarkTransport(g.dyn)
 	return markClientOver(g.t, g.marks)
 }
 
-// newMarkTransport is a mark transport (markTransport) that applies each request through dyn. It
-// reads the captured failed-test answer here, on the test's goroutine, since the transport runs on
-// the goroutine of the launch that sent a request, where a Fatal would end that goroutine alone.
-func newMarkTransport(t testing.TB, dyn *dynamicfake.FakeDynamicClient) *markTransport {
-	return &markTransport{t: t, dyn: dyn, mutations: map[string][]string{}, failedTest: capturedAnswer(t, "test-failed-seq")}
+// newMarkTransport is a mark transport (markTransport) that applies each request through dyn.
+func newMarkTransport(dyn *dynamicfake.FakeDynamicClient) *markTransport {
+	return &markTransport{dyn: dyn, mutations: map[string][]string{}}
 }
 
 // markClientOver is a mark client built as New builds one (markClient over requestConfig), whose
@@ -2347,24 +2430,21 @@ func markClientOver(t testing.TB, marks *markTransport) rest.Interface {
 // the rig's dynamic fake, so the tracker, the action log (record) and every reactor a test installs
 // see it as they see the runtime's other requests. It answers as the API server does: the object
 // as JSON, or the Status of the fake's error at its code (with Retry-After where the Status asks
-// for one). A JSON patch whose test the fake's tracker failed is answered with the API server's
-// own 422 for it (testdata/patch-answers/test-failed-seq.json), which the fake does not give. An
-// error that is no Status is a request that got no answer, which the client returns as its error.
+// for one). A JSON patch whose test failed is answered with the 422 Invalid the rig's patch
+// reactions give for it, as the API server does (applySandboxPatches). An error that is no Status
+// is a request that got no answer, which the client returns as its error.
 //
 // A hold stops a named create or patch before it enters g.dyn and lets it go when the test says
 // (holdMarkWrite): a reactor that blocked would hold g.dyn's lock, which client-go's fake keeps
 // while it calls a reactor (testing/fake.go, Fake.Invokes), and every other request of the rig with
 // it.
 type markTransport struct {
-	t   testing.TB
 	dyn *dynamicfake.FakeDynamicClient
 	mu  sync.Mutex
 	// mutations are the bodies of the creates and patches sent, in order, by Sandbox name, every
 	// one the transport was sent whatever became of it; holds are the ones to hold.
 	mutations map[string][]string
 	holds     []*markHold
-	// failedTest is the captured answer to a JSON patch whose test failed (test-failed-seq.json).
-	failedTest patchAnswer
 }
 
 // markWrites are the bodies of the creates and patches the runtime's mark client sent for the
@@ -2480,33 +2560,25 @@ func (m *markTransport) hold(ctx context.Context, name string, body []byte) erro
 	}
 }
 
-// refusal is the API server's answer to a request the fake answered with err (markTransport).
+// refusal is the API server's answer to a request the fake answered with err (markTransport): the
+// Status err holds, at its code. A failed test of a JSON patch is one, the 422 Invalid
+// applySandboxPatches gives for it.
 func (m *markTransport) refusal(req *http.Request, err error) (*http.Response, error) {
 	var status apierrors.APIStatus
-	switch {
-	case errors.As(err, &status):
-		answer := status.Status()
-		answer.Kind, answer.APIVersion = "Status", "v1"
-		header := http.Header{}
-		if answer.Details != nil && answer.Details.RetryAfterSeconds > 0 {
-			header.Set("Retry-After", strconv.Itoa(int(answer.Details.RetryAfterSeconds)))
-		}
-		raw, err := json.Marshal(answer)
-		if err != nil {
-			return nil, err
-		}
-		return markResponse(req, cmp.Or(int(answer.Code), http.StatusInternalServerError), header, raw), nil
-	case failedPatchTest(err):
-		return m.failedTest.response(req), nil
+	if !errors.As(err, &status) {
+		return nil, err
 	}
-	return nil, err
-}
-
-// failedPatchTest is whether err is the fake's own error for a JSON patch whose test failed: the
-// words of gopkg.in/evanphx/json-patch.v4, which client-go's fake applies a JSON patch with, for a
-// test of another value and for a test of a path the object does not hold.
-func failedPatchTest(err error) bool {
-	return strings.Contains(err.Error(), "testing value ") || strings.Contains(err.Error(), "test operation does not apply")
+	answer := status.Status()
+	answer.Kind, answer.APIVersion = "Status", "v1"
+	header := http.Header{}
+	if answer.Details != nil && answer.Details.RetryAfterSeconds > 0 {
+		header.Set("Retry-After", strconv.Itoa(int(answer.Details.RetryAfterSeconds)))
+	}
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	return markResponse(req, cmp.Or(int(answer.Code), http.StatusInternalServerError), header, raw), nil
 }
 
 // markResponse is an HTTP answer to req of code, header (Content-Type application/json unless it
@@ -2565,11 +2637,6 @@ func (a patchAnswer) payload() []byte {
 		return []byte(text)
 	}
 	return a.Body
-}
-
-// response is the answer as the API server sent it, to req.
-func (a patchAnswer) response(req *http.Request) *http.Response {
-	return markResponse(req, a.Code, a.header(), a.payload())
 }
 
 // statusError is the error client-go makes of the answer, a Kubernetes Status, at its code

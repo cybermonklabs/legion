@@ -6,6 +6,7 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, type RefObject, useRef, useState } from "react";
@@ -325,24 +326,23 @@ test("below sm the compact bar stands under the header and publishes no band whi
   }
 });
 
-// A page the shell draws no header over - the Inbox on a phone (#6159), whose own bar scrolls away
-// with its list - asks for the foot (`foot`): its bar stands at the foot below `sm` too, clear of
-// the list's first rows and of an opened item's strip, and is a foot element there, as it is from
-// `sm` up. It publishes its band at the Inbox's comfortable size too, the room the page keeps at
-// its list's end, here under the default property (`SELECTION_BAR_TOP_PROPERTY`), and the band
-// goes with the bar.
-test("a bar that asks for the foot stands at the foot below sm too, and publishes its band there at any size until it goes", () => {
-  const restoreWidth = windowWidth(390);
-  // One line, laid out 16 px above the screen's bottom edge: happy-dom lays nothing out.
-  const own = Element.prototype.getBoundingClientRect;
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    if (this.getAttribute("role") !== "toolbar") return own.call(this);
-    return new DOMRect(8, window.innerHeight - 16 - 44, 374, 44);
-  });
+// The phone Inbox replaces its own bar with a sticky 44 px line and gives the list no foot
+// room. This remains true at 700 px, where other bars already sit at the foot.
+test("the phone bar stays at the top across sm, publishes no foot band and puts Select all in More", async () => {
+  const restoreWidth = windowWidth(700);
+  const user = userEvent.setup();
+  let selectedAll = false;
+  const selectAll = () => {
+    selectedAll = true;
+  };
   const bar = (count: number) => (
-    <SelectionBar count={count} foot label="Selected rows" marked={tickedRows} size="comfortable">
+    <SelectionBar
+      count={count}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{ overflowAction: { label: "Select all", run: selectAll } }}
+      size="comfortable"
+    >
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -350,16 +350,76 @@ test("a bar that asks for the foot stands at the foot below sm too, and publishe
     document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY);
   const view = render(bar(2));
   try {
-    const place = placeUnder(screen.getByRole("toolbar", { name: "Selected rows" }), PLACE_CSS);
-    expect(place).toContain("bottom 16px");
-    expect(place).not.toContain("top 56px");
-    expect(property()).toBe("60px");
+    const toolbar = screen.getByRole("toolbar", { name: "Selected rows" });
+    withCss(
+      `${PLACE_CSS}${SM_PLACE_CSS}.sticky{position:sticky}.top-0{top:0}.h-11{height:44px}`,
+      () => {
+        const style = getComputedStyle(toolbar);
+        expect([style.position, style.top, style.height]).toEqual(["sticky", "0px", "44px"]);
+        expect(style.bottom).not.toBe("16px");
+      }
+    );
+    expect(property()).toBe("");
+    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More selection actions" }));
+    await user.click(screen.getByRole("button", { name: "Select all" }));
+    expect(selectedAll).toBe(true);
     view.rerender(bar(0));
+    expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
     expect(property()).toBe("");
   } finally {
     view.unmount();
-    rect.mockRestore();
     restoreWidth();
+  }
+});
+
+test("phone overflow actions are only in More selection actions, and running one closes it", async () => {
+  const user = userEvent.setup();
+  let presses = 0;
+  const view = render(
+    <SelectionBar
+      count={1}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{
+        overflowActions: [
+          {
+            id: "dismiss",
+            draw: (close) => (
+              <button
+                onClick={() => {
+                  close();
+                  presses++;
+                }}
+                type="button"
+              >
+                Dismiss selected threads
+              </button>
+            ),
+          },
+        ],
+      }}
+    >
+      <button type="button">Clear selection</button>
+    </SelectionBar>
+  );
+  try {
+    const bar = within(screen.getByRole("toolbar", { name: "Selected rows" }));
+    const more = bar.getByRole("button", { name: "More selection actions" });
+    const menu = () => screen.queryByRole("dialog", { name: "More selection actions" });
+    expect(menu()).toBeNull();
+    await user.click(more);
+    expect(bar.queryByRole("button", { name: "Dismiss selected threads" })).toBeNull();
+    await user.click(
+      within(screen.getByRole("dialog", { name: "More selection actions" })).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
+    );
+    expect(presses).toBe(1);
+    expect(menu()).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1240,21 +1300,23 @@ const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`
  *  offers **Select all** after its count, as the project List's offers **Select all N matching**
  *  while fewer rows are marked than match (`countAction`). `head` is the list's sticky head, as
  *  the List names its table's, and the bar is named to the hand-off as the one over the list
- *  (`MarkedList`'s `bar`). Its `returnFocus` ends at the list's own stop where the hand-off
- *  moves nothing, as the Inbox's does. */
+ *  (`MarkedList`'s `bar`). `to` names the row the page's press hands the reader on to, the target
+ *  its `land` is given (`MarkedPlace`'s `land`), as the Inbox names R8's row. Its `returnFocus`
+ *  ends at the list's own stop where the hand-off moves nothing, as the Inbox's does. */
 function PlacedList({
   cards = false,
   count,
   dismissals = false,
   drawRow,
   fit,
-  foot = false,
   head = null,
   headings = [],
   last,
   leaving = [],
   listed,
+  phone = false,
   selectAll = false,
+  to,
   undrawn = [],
 }: {
   cards?: boolean;
@@ -1263,14 +1325,14 @@ function PlacedList({
   /** Draws a listed, undrawn row and lands on its mark once drawn (`MarkedList`'s `drawRow`). */
   drawRow?: (id: string, onLand?: (mark: HTMLElement) => void) => () => void;
   fit?: () => void;
-  /** The bar stands at the foot at every width, as the phone Inbox's does (`foot`). */
-  foot?: boolean;
   head?: Element | null;
   headings?: readonly string[];
+  phone?: boolean;
   last: string | null;
   leaving?: readonly string[];
   listed: readonly string[];
   selectAll?: boolean;
+  to?: string;
   undrawn?: readonly string[];
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
@@ -1301,7 +1363,9 @@ function PlacedList({
                     Group
                   </li>
                 ) : null,
-                <li data-row={key} key={key}>
+                // The row a press hands the reader on to takes the focus itself, as an Inbox row
+                // does: it is a focus stop of its own.
+                <li data-row={key} key={key} tabIndex={key === to ? -1 : undefined}>
                   <input aria-label={`Select ${key}`} type="checkbox" />
                   {dismissals ? <button aria-label={`Dismiss ${key}`} type="button" /> : null}
                   {cards ? <article aria-label={`Card of ${key}`} /> : null}
@@ -1312,12 +1376,21 @@ function PlacedList({
       <SelectionBar
         barRef={barRef}
         count={count}
-        countAction={selectAll ? <button type="button">Select all</button> : undefined}
-        foot={foot}
+        countAction={!phone && selectAll ? <button type="button">Select all</button> : undefined}
         label="Selected rows"
         marked={tickedRows}
-        returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
+        phone={phone ? {} : undefined}
+        returnFocus={() =>
+          landAtPlace.land(
+            to === undefined
+              ? undefined
+              : () => list.current?.querySelector<HTMLElement>(`[data-row="${to}"]`) ?? null
+          )
+            ? null
+            : focusListStop(list.current)
+        }
       >
+        {phone && selectAll ? <button type="button">Select all</button> : null}
         <button type="button">Dismiss</button>
       </SelectionBar>
     </>
@@ -1332,6 +1405,143 @@ function without(keys: readonly string[], ...taken: string[]): string[] {
 function focusedName(): string | null {
   return document.activeElement?.getAttribute("aria-label") ?? null;
 }
+
+// Keep the last marked row mounted to verify that it does not take focus while the
+// explicit target is absent. The target is already in view when it appears.
+test("a landing on a row the list draws a frame later holds the focus on the list's own stop with no scroll, and gives that row the focus once it is drawn", async () => {
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList count={1} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" undrawn={["CORE-14"]} />
+  );
+  const moves = watchMoves();
+  const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
+  try {
+    pressInBar("Dismiss");
+    const from = moves.focused.length;
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        listed={PLACED_KEYS}
+        to="CORE-14"
+        undrawn={["CORE-14"]}
+      />
+    );
+    expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
+    await nextFrame();
+    view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" />);
+    const landing = document.querySelector<HTMLElement>('[data-row="CORE-14"]');
+    expect(landing).not.toBeNull();
+    expect(landing).toHaveFocus();
+    // The stop, then the row, each with no scroll of the engine's own; and no scroll of the page's.
+    expect(
+      moves.focused
+        .slice(from)
+        .map(({ options, target }) => [
+          target.dataset.row ?? target.getAttribute("aria-label"),
+          options?.preventScroll,
+        ])
+    ).toEqual([
+      ["Rows", true],
+      ["CORE-14", true],
+    ]);
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([]);
+    expect(moves.scrolled).toEqual([]);
+  } finally {
+    scroll.mockRestore();
+    moves.restore();
+    view.unmount();
+    laidOut();
+  }
+});
+
+// The park is the hand-off's own move of the focus, so the landing still comes after it, from the
+// mark the park put the focus on. Here the press moves the row marked last, as the Inbox's Snooze
+// moves an ask into an open Later band, rather than taking it away, so that mark is still drawn
+// once the press's rows have gone, and the target the page names (`land`'s `to`, R8's row of the
+// Inbox) takes the focus then.
+test("a landing on the page's named target, with the focus parked on the row marked last, which the press then moves, is made on that target once the rows have gone", () => {
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList
+      count={2}
+      last="CORE-13"
+      leaving={["CORE-12", "CORE-13"]}
+      listed={PLACED_KEYS}
+      to="CORE-14"
+    />
+  );
+  let answered: () => void = () => undefined;
+  try {
+    pressInBar("Dismiss");
+    answered = holdHandOff();
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        leaving={["CORE-12", "CORE-13"]}
+        listed={PLACED_KEYS}
+        to="CORE-14"
+      />
+    );
+    expect(rowBox("CORE-13")).toHaveFocus();
+    view.rerender(
+      <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12")} to="CORE-14" />
+    );
+    expect(document.querySelector('[data-row="CORE-14"]')).toHaveFocus();
+  } finally {
+    answered();
+    disarm();
+    view.unmount();
+    laidOut();
+  }
+});
+
+// The reader's own key is read by the Cancelled rule, not as the page moving the focus on: `k`
+// from the parked mark into another leaving row ends what is owed as it comes, and the read once it
+// has been answered owes the landing again from where the key left the focus. Here the press moves
+// both rows rather than taking them away, so the mark the key moved to is still drawn once they
+// stop leaving, and the landing is made then, on the target the page names (`land`'s `to`).
+test("k from the parked mark into another leaving row owes the landing again from that mark, and it is made on the page's named target once the rows stop leaving", async () => {
+  const user = userEvent.setup();
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList
+      count={2}
+      last="CORE-13"
+      leaving={["CORE-12", "CORE-13"]}
+      listed={PLACED_KEYS}
+      to="CORE-14"
+    />
+  );
+  const keys = stepKeys();
+  let answered: () => void = () => undefined;
+  try {
+    pressInBar("Dismiss");
+    answered = holdHandOff();
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        leaving={["CORE-12", "CORE-13"]}
+        listed={PLACED_KEYS}
+        to="CORE-14"
+      />
+    );
+    expect(focusedName()).toBe("Select CORE-13");
+    await user.keyboard("k");
+    await act(afterTask);
+    expect(focusedName()).toBe("Select CORE-12");
+    view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" />);
+    expect(document.querySelector('[data-row="CORE-14"]')).toHaveFocus();
+  } finally {
+    keys();
+    answered();
+    disarm();
+    view.unmount();
+    laidOut();
+  }
+});
 
 // A press deep in a long list takes away the two rows marked, the row marked last among them.
 // The row after them moves up into its place, where the reader can see it, and takes the focus
@@ -3111,30 +3321,24 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
   });
 });
 
-// A bar at the foot - every bar from `sm` up, and the phone Inbox's at every width (`foot`) -
-// stands fixed over the window's foot, and a landing of its hand-off counts it as a cover there,
-// as the bar under the header is one at the window's top: a press that takes its own control out
-// of the bar while the bar stays hands the focus to the checkbox of the row marked last, and a
-// checkbox the bar's top edge cuts is shown wholly above that edge by the least scroll of the
-// window.
-test("a landing while a bar at the foot stays shows a checkbox the bar cuts wholly above it by the least scroll, from sm up and on a page that asks for the foot below it", async () => {
-  /** Where the landing on the checkbox of CORE-11, the row marked last and laid out from 600 to
-   *  700 px (`layRowsOut`), leaves it on a window `width` px wide, under a bar that asks for the
-   *  foot or not (`foot`), one line of 60 px at the foot, and every scroll of the window. */
-  const landAt = async (width: number, foot: boolean) => {
+// A press takes its own control out of a bar that stays. The checkbox the bar cuts must be
+// shown whole by the least scroll: above the ordinary bar at the foot, below the phone bar.
+test("a landing while the bar stays scrolls a cut mark wholly above the desktop bar or wholly below the phone bar", async () => {
+  const landAt = async (width: number, phone: boolean) => {
     const restoreWidth = windowWidth(width);
-    const scroll = layRowsOutWithScroll("[data-row]", 4);
+    const scroll = layRowsOutWithScroll("[data-row]", phone ? 9.875 : 4);
     const view = render(
-      <PlacedList count={1} foot={foot} last="CORE-11" listed={PLACED_KEYS} selectAll />
+      <PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} phone={phone} selectAll />
     );
     const moves = watchMoves();
     try {
       const bar = screen.getByRole("toolbar", { name: "Selected rows" });
-      // At the foot, 16 px above the window's 768 px bottom edge, one line of 60 px: from 692 to
-      // 752 px, over the checkbox's last 8 px. happy-dom lays nothing out.
-      bar.getBoundingClientRect = () => new DOMRect(8, window.innerHeight - 16 - 60, 374, 60);
+      // At the foot the bar cuts the checkbox's last 8 px. At the top the checkbox starts
+      // at 12.5 px, under the bar's first 44 px. Happy-dom lays neither out.
+      bar.getBoundingClientRect = () =>
+        phone ? new DOMRect(8, 0, 374, 44) : new DOMRect(8, window.innerHeight - 76, 374, 60);
       pressInBar("Select all");
-      view.rerender(<PlacedList count={20} foot={foot} last="CORE-11" listed={PLACED_KEYS} />);
+      view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} phone={phone} />);
       // The landing looks again in a microtask, once the commit it landed in is done.
       await Promise.resolve();
       const mark = rowBox("CORE-11");
@@ -3153,11 +3357,13 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
       restoreWidth();
     }
   };
-  const wholeAbove = { mark: [592, 692], scrolls: [[0, 8]] };
-  expect({
-    "at 390 with foot": await landAt(390, true),
-    "at 640 without": await landAt(640, false),
-  }).toEqual({ "at 390 with foot": wholeAbove, "at 640 without": wholeAbove });
+  expect(await landAt(640, false)).toEqual({ mark: [592, 692], scrolls: [[0, 8]] });
+  for (const width of [390, 700]) {
+    const landed = await landAt(width, true);
+    expect(landed.scrolls).toEqual([[0, -32]]);
+    expect(landed.mark[0]).toBeCloseTo(44.5);
+    expect(landed.mark[1]).toBeCloseTo(144.5);
+  }
 });
 
 // A landing reads only the host's own bar (`MarkedList`'s `bar`): its top edge where it stays

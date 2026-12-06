@@ -43,7 +43,6 @@ import {
 /** An arrival: the record Oh My Pi writes when an Envoy message reaches the session. */
 const ARRIVAL_TYPE = "custom_message";
 const ARRIVAL_CUSTOM_TYPE = "envoy-message";
-/** The answer: the session's next assistant message. */
 const ASSISTANT_ROLE = "assistant";
 /** A call opens with this record and closes with the `toolResult` message of the same id. */
 const TOOL_START_CUSTOM_TYPE = "tool_execution_start";
@@ -151,18 +150,15 @@ interface Arrival {
   /** The role the session had claimed, the session's id, and a subagent's name. */
   readonly session: string;
   readonly at: number;
-  /** The wait to the session's next assistant message, or null when none followed. */
   readonly waitMs: number | null;
   /** How long the session went on after the arrival; the wait itself once one answered. */
   readonly openMs: number;
-  /** The tool calls open at the arrival, in the order they opened. */
   readonly open: readonly string[];
   /**
    * The call that ran for the longest part of the wait, which is what the wait went on, and how
    * much of the wait it took. None when no call ran at all: the session sat idle.
    */
   readonly longest?: { readonly toolName: string; readonly ms: number };
-  /** The host state when the plugin handed the card over, printed in the shape above. */
   readonly handOver: string;
 }
 
@@ -196,7 +192,6 @@ interface SessionRecord {
   };
 }
 
-/** The flags as `parseArgs` reads them, before their rules are checked. */
 interface Flags {
   readonly since?: string;
   readonly threshold?: string;
@@ -226,7 +221,6 @@ function readFlags(argv: readonly string[]): Flags {
   }
 }
 
-/** A whole number of seconds, minutes, hours or days, in milliseconds. */
 function parseDuration(value: string): number {
   const match = DURATION.exec(value);
   const unit = match === null ? undefined : DURATION_MS[match[2] as string];
@@ -261,7 +255,6 @@ function launchedAt(path: string): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-/** The sessions to measure: launched inside the window, and named as the options ask. */
 function sessionsInScope(
   paths: readonly string[],
   options: Options,
@@ -276,7 +269,6 @@ function sessionsInScope(
   });
 }
 
-/** What the reader calls a session: the role it claimed, its own id, and a subagent's name. */
 function sessionLabel(path: string, role: string | undefined): string {
   const id = SESSION_ID.exec(path)?.[1] ?? "unknown-session";
   const name = path.slice(path.lastIndexOf("/") + 1, -SUFFIX.length);
@@ -289,25 +281,18 @@ interface SessionMeasurement {
   readonly unparsed: number;
 }
 
-/** A tool call's own span, from its start record to the `toolResult` message that closed it. */
 interface ToolCall {
   readonly toolName: string;
   readonly from: number;
-  /** The result's instant, or `Infinity` while the text shows the call still running. */
   to: number;
 }
 
-/**
- * An arrival as the walk holds it: its instant, the host state the card was handed over in, and
- * the wait once an assistant message lands.
- */
 interface PendingArrival {
   readonly at: number;
   readonly handOver: string;
   waitMs: number | null;
 }
 
-/** The host state the card carries, in the shape above, or `UNSTAMPED` when it carries none. */
 function handOverState(details: SessionRecord["details"]): string {
   const state = details?.handOver;
   return typeof state === "string" && SAFE_STATE.test(state) ? state : UNSTAMPED;
@@ -337,7 +322,6 @@ function measureSession(path: string, text: string): SessionMeasurement {
     if (line === "") continue;
     let record: SessionRecord;
     try {
-      // The store's own JSONL, read field by field below: every field is checked before use.
       record = JSON.parse(line) as SessionRecord;
     } catch {
       unparsed += 1;
@@ -417,7 +401,6 @@ function measureSession(path: string, text: string): SessionMeasurement {
   return { arrivals, unparsed };
 }
 
-/** The store, read one session at a time: every statement is scoped by `path`. */
 interface SessionStore {
   /** Every session path the measurement can read, sorted by UTF-16 code unit: the store's own
    *  rows, and the archived sessions of the window the store holds no row of, where the run reads
@@ -448,7 +431,6 @@ function formatDuration(ms: number): string {
   return hours > 0 ? `${hours}h${rest}` : rest;
 }
 
-/** What a wait line says held it: the calls open at the arrival, then what the wait went on. */
 function describe(arrival: Arrival): string {
   const open = arrival.open.length === 0 ? "none" : arrival.open.join(" + ");
   const longest =
@@ -525,10 +507,8 @@ interface LiveStore extends SessionStore {
   close(): Promise<void>;
 }
 
-/** A read the store refused to run, because the transaction it was to run in was not read-only. */
 class NotReadOnlyError extends Error {}
 
-/** The transaction options every read is begun with, so the server holds it read-only. */
 const READ_ONLY = "read only";
 
 /**

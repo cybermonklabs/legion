@@ -971,7 +971,7 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		t.Parallel()
 		a := newAttempts(t, func(g *rig, nth int, action k8stesting.Action) (bool, error) {
 			if nth == 1 {
-				if _, _, err := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})(action); err != nil {
+				if _, _, err := applySandboxPatches(generationTracker{g.dyn.Tracker()})(action); err != nil {
 					t.Errorf("apply the patch: %v", err)
 				}
 				return true, timedOut()
@@ -987,7 +987,7 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		t.Parallel()
 		a := newAttempts(t, func(g *rig, nth int, action k8stesting.Action) (bool, error) {
 			if nth == 1 {
-				if _, _, err := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})(action); err != nil {
+				if _, _, err := applySandboxPatches(generationTracker{g.dyn.Tracker()})(action); err != nil {
 					t.Errorf("apply the patch: %v", err)
 				}
 				g.store.setGatewayClass("LEGION-300", p0(4))
@@ -1705,8 +1705,11 @@ func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 }
 
 // writeTemplateMark is setTemplateMark answering its error: a reactor answers a launch's request on
-// the launch's goroutine, off the test's, where a test cannot be failed with Fatal.
+// the launch's goroutine, off the test's, where a test cannot be failed with Fatal. It holds
+// trackerEdits, so the controller stand-in's status report writes no stale copy over it.
 func (g *rig) writeTemplateMark(name, label, counter string) error {
+	g.trackerEdits.Lock()
+	defer g.trackerEdits.Unlock()
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 	if err != nil {
 		return err

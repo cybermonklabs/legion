@@ -244,6 +244,12 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 		if err := g.r.Release(g.ctx, runtime.Known{Claim: controllerToken, Locator: &loc}); err != nil {
 			t.Fatal(err)
 		}
+		// The rig has no garbage collector. Finish the foreground delete's removal of the old
+		// pod before recreating the Sandbox: a pod owned by the old UID at this name prevents
+		// the controller from acknowledging the new Sandbox's suspension.
+		if err := g.kube.Tracker().Delete(podsGVR, testNamespace, loc.Sandbox.Name); err != nil {
+			t.Fatalf("collect the released controller's pod: %v", err)
+		}
 		// Seed a fresh Suspended controller Sandbox at counter 7, then clear boot id and try again.
 		g.r.gatewayClassBoot.Store(7)
 		l := launchOf(t, g.r, controllerSpec(t))
@@ -251,9 +257,11 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.eventually("the seeded Suspended controller Sandbox to reach the store", func() bool {
-			stored, _ := g.r.storedSandbox(created.Name)
-			return stored != nil && stored.UID == created.UID
+		g.eventually("the seeded controller's suspension acknowledgement to reach the store", func() bool {
+			stored, err := g.r.storedObject(created.Name)
+			return err == nil && stored != nil && stored.GetUID() == created.UID &&
+				stored.GetResourceVersion() != created.ResourceVersion &&
+				suspensionObserved(stored, created.Generation) && g.r.storedPod(created.Name) == nil
 		})
 		g.r.gatewayClassBoot.Store(0)
 		g.launcher(controllerToken)

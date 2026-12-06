@@ -17,20 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// thisReleasesNewMigrations are the two versions this release adds that the census reads
-// (20261201223437 and 20261201223438): the merge snapshot's columns (done_by_checks) and the
-// never-merged confirmation with the merge-read outbox kind (merged_new_work). Leaving them out
-// yields a database of every embedded migration below 20261201223437.
-var thisReleasesNewMigrations = map[int]bool{
-	20261201223437: true,
-	20261201223438: true,
-}
+// firstVersionTheCensusReads is 20261201223437_done_by_checks, the first migration whose schema
+// the census reads: it adds the merge snapshot's columns, and 20261201223438_merged_new_work above
+// it the never-merged confirmation. The schema of every embedded migration below it holds neither,
+// which is the older schema the census must read too.
+const firstVersionTheCensusReads = 20261201223437
 
 // mergeHistoryDatabase is a database of its own, as a URL a daemon's postgres_dsn takes, and a
 // store open on it. When main is true it holds the schema of every embedded migration below
-// 20261201223437 (every embedded migration but thisReleasesNewMigrations), each applied and its
-// version recorded as Migrate records it, so a Migrate of it would apply thisReleasesNewMigrations
-// alone; when false, every migration, as a clone of the package's migrated template holds it.
+// firstVersionTheCensusReads, each applied and its version recorded as Migrate records it, so a
+// Migrate of it would apply every embedded migration from that version on; when false, every
+// migration, as a clone of the package's migrated template holds it.
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -54,25 +51,25 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	var versions []int64
-	skipped := 0
+	first := 0 // the first embedded version the database does not hold
 	for _, migration := range all {
-		if thisReleasesNewMigrations[migration.Version] {
-			skipped++
-			continue
+		if migration.Version >= firstVersionTheCensusReads {
+			first = migration.Version
+			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, migration.SQL)
 			return err
 		}); err != nil {
-			t.Fatalf("apply %s to a database of every migration below 20261201223437: %v", migration.Name, err)
+			t.Fatalf("apply %s to a database of every migration below %d: %v", migration.Name, firstVersionTheCensusReads, err)
 		}
 		versions = append(versions, int64(migration.Version))
 	}
-	if skipped != len(thisReleasesNewMigrations) {
-		t.Fatalf("thisReleasesNewMigrations names %d versions, %d of them embedded", len(thisReleasesNewMigrations), skipped)
+	if first != firstVersionTheCensusReads {
+		t.Fatalf("firstVersionTheCensusReads, %d, names no embedded migration: the first embedded version at or above it is %d (0 for none)", firstVersionTheCensusReads, first)
 	}
 	if len(versions) == 0 {
-		t.Fatalf("every embedded migration is in thisReleasesNewMigrations, so no migration below 20261201223437 was applied")
+		t.Fatalf("no embedded migration stands below %d, so none was applied", firstVersionTheCensusReads)
 	}
 	// A timestamp version is past int4, so Migrate widens the column at the first one it records.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -82,7 +79,7 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		_, err := tx.Exec(ctx, "insert into schema_version (version) select unnest($1::bigint[])", versions)
 		return err
 	}); err != nil {
-		t.Fatalf("record the versions below 20261201223437: %v", err)
+		t.Fatalf("record the versions below %d: %v", firstVersionTheCensusReads, err)
 	}
 	return dsn, st
 }

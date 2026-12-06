@@ -58,6 +58,7 @@ export const PHASE_OPS = [
   "request_backward_move",
   "ready_for_update",
   "read_build",
+  "report_defect",
 ] as const;
 export type PhaseOp = (typeof PHASE_OPS)[number];
 
@@ -110,6 +111,21 @@ const checkOpening = rfc3339String(
   "check_opened_at",
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
 );
+
+/** The refusal of a `head` that is not the 40 lower-case hex characters of a full commit. */
+const DEFECT_HEAD_REFUSAL =
+  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+
+/** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the
+ * daemon takes it (`DEFECT_HEAD_REQUIRED`): a full commit in lower-case hex. A blank one is
+ * refused as missing alone (requiredString). */
+const defectHead = requiredString("report_defect", "head").refine(
+  (value) => value.trim() === "" || /^[0-9a-f]{40}$/.test(value),
+  { error: DEFECT_HEAD_REFUSAL }
+);
+
+/** The refusal of a `check` that is blank or no string. */
+const DEFECT_CHECK_REFUSAL = "report_defect's check is the block id of one of the issue's checks";
 
 /** `handoff_complete`'s `look_id`: the secret id of the look a report is of, which only that look's
  * task gives (`LegionHandoffCompleteRequest`'s `lookId`, which goes on the wire). A blank one is
@@ -164,6 +180,10 @@ const returnTo = z
   .number({ error: RETURN_TO_REFUSAL })
   .int({ error: RETURN_TO_REFUSAL })
   .min(1, { error: RETURN_TO_REFUSAL });
+
+/** The refusal of a `task` on `request_backward_move` that is no task id: not a string, or blank. */
+const BACKWARD_TASK_REFUSAL =
+  "request_backward_move's task must be the non-blank id of a task of the issue's plan";
 
 /** The refusal of the fields `refused` that `op` does not take: each named, then once the fields
  * `op` takes (`takes`), so the agent's next call can be right. The one wording every `legion`
@@ -259,6 +279,14 @@ export const PhaseOpArguments = z.discriminatedUnion(
             : "request_backward_move requires to",
       }),
       reason: requiredString("request_backward_move", "reason"),
+      // The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
+      // architect names the task it returns from accepting where two or more stand there, and a
+      // phase worker may name the task of its own step. The daemon judges it (TASK_REQUIRED,
+      // TASK_NOT_AT_PHASE, TASK_NOT_GRANTS); a blank one is refused here.
+      task: z
+        .string({ error: BACKWARD_TASK_REFUSAL })
+        .refine((value) => value.trim() !== "", { error: BACKWARD_TASK_REFUSAL })
+        .optional(),
     }),
     // The signal carries one field of the agent's: the round its update message named, which the
     // daemon takes the answer for and no other. The claim says who answers, and the plugin
@@ -267,6 +295,19 @@ export const PhaseOpArguments = z.discriminatedUnion(
     // `read_build` takes no field: it reports this process's own build and asks the daemon for
     // the contract it states, and names no issue.
     operation("read_build", {}),
+    // A defect of the change of `issue`, found once its task's last step passed: what is wrong
+    // with its evidence, the head the pull request stood at when the role saw it, and the check it
+    // is about where it is about one. Which roles may report on which issue is the daemon's to
+    // hold (DEFECT_CALLER_NOT_ALLOWED), so the issue is sent as named.
+    operation("report_defect", {
+      issue: requiredString("report_defect", "issue"),
+      defect: requiredString("report_defect", "defect"),
+      head: defectHead,
+      check: z
+        .string({ error: DEFECT_CHECK_REFUSAL })
+        .refine((value) => value.trim() !== "", { error: DEFECT_CHECK_REFUSAL })
+        .optional(),
+    }),
   ],
   {
     error: (issue) =>
@@ -320,14 +361,14 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
 }
 
 /** The `legion` tool's sentences on `read_record`, `read_release_records`,
- * `request_backward_move` and `read_build`, which a host whose tool states them passes as
- * `before` and `after` (`legionToolDescription`). */
+ * `request_backward_move`, `report_defect` and `read_build`, which a host whose tool states them
+ * passes as `before` and `after` (`legionToolDescription`). */
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
     "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task) or `children` (it " +
-    "waits, before its retro, for the issues beneath it, the roots that rest on its approval or its open Dispatch children). A failed claim carries `failure`: the " +
+    "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
     "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
     "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
@@ -341,9 +382,20 @@ export const PHASE_OP_SENTENCES = {
     "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
+    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `task`). A phase worker moves its own issue. " +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task when two or more stand at accepting. " +
     "That move counts no review round: only a review that requests changes counts one. ",
+  reportDefect:
+    "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
+    "`defect` says what is wrong, with its evidence, `head` is the 40-character lower-case commit the pull request's head stood at when you saw it, " +
+    "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
+    "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
+    "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
+    "(DEFECT_CALLER_NOT_ALLOWED), with no text, one too long or one holding a decision block (DEFECT_TEXT_REQUIRED, DEFECT_TEXT_TOO_LONG, " +
+    "DEFECT_TEXT_DECISION_BLOCK), with no head or one that is no full lower-case commit (DEFECT_HEAD_REQUIRED), with a check that is no block id " +
+    "(DEFECT_CHECK_INVALID), on an issue that closed (DEFECT_ISSUE_CLOSED), in a tree that lingers after it left the workflow (TREE_LINGERING), " +
+    "on an issue that already holds twenty open reported defects (DEFECT_LIMIT_REACHED: withdraw one or fold this into one that stands), " +
+    "for a key that is no issue key (INVALID_ISSUE) and for an issue it has not recorded (ISSUE_NOT_FOUND); each refusal records nothing. ",
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
@@ -387,10 +439,10 @@ export function legionToolDescription(host: {
     "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off; " +
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
-    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
+    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
     "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
+    "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
     "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
@@ -400,7 +452,7 @@ export function legionToolDescription(host: {
     "calling. This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
-    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; retro, the merger's completion and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
+    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; the merger's completion, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
     "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
@@ -421,7 +473,7 @@ export function legionToolDescription(host: {
     `The completion that ends the retro carries \`plan_rating\` (${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, as ` +
     "skill://legion-retro says, and the daemon refuses a completion that breaks that skill's rating rule " +
     "(PLAN_RATING_REQUIRED, PLAN_RATING_UNEXPECTED or PLAN_RATING_INPUT). " +
-    "The report of a retro that Legion runs after the issue's close carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
@@ -595,8 +647,8 @@ export async function readBuild(runtime: {
 /**
  * Runs one phase op and answers its JSON result: `{ record }` for `read_record`, of the issue it
  * names or of the claim's own when it names none, the window's records and their counts for
- * `read_release_records`, the daemon's answer for `handoff_complete`, `{}` for
- * `request_backward_move`, this process's build and the daemon's stated contract for
+ * `read_release_records`, the daemon's answer for `handoff_complete` and for `report_defect`,
+ * `{}` for `request_backward_move`, this process's build and the daemon's stated contract for
  * `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
  * failed. A refusal throws before any write, minting nothing and posting nothing: each problem
  * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
@@ -606,13 +658,16 @@ export async function readBuild(runtime: {
  * report's return_to, the issue a completion or move names, or a refused handoff report.
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
- * none. Without it, the tool reads the issue's phase: on a `done` issue, a completion carrying a
- * plan rating and no verdict is posted as the report of the retro Legion runs after the close with
- * no handoff or commit lookup (the daemon decides from the claim's own assignment whether it
- * serves that retro); every other call without check_opened_at follows the step completion path
- * and reads the issue's phase to find its handoff, never to decide the call's meaning. The daemon
- * decides the check's state, its role, whether the look id is the current look's and the
- * last-look wake rules; a plan rating is sent as given.
+ * none. Without it, the tool reads the issue's phase: a completion carrying a plan rating and no
+ * verdict, on a `done` issue or from the implementer while the issue stands in `merging` or is
+ * `held` from it (`heldFrom: merging`) by any hold but a parent's for its children, is posted as
+ * the report of the retro Legion runs as a task of no phase, after the close or beside the merge,
+ * with no handoff or commit lookup (the daemon decides from the claim's own assignment whether it
+ * serves that retro); every other call without
+ * check_opened_at follows the step
+ * completion path and reads the issue's phase to find its handoff, never to decide the call's
+ * meaning. The daemon decides the check's state, its role, whether the look id is the current
+ * look's and the last-look wake rules; a plan rating is sent as given.
  */
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,
@@ -718,6 +773,7 @@ export async function executePhaseOp(
         to: args.to,
         reason: args.reason,
         ...(issue === undefined ? {} : { issue }),
+        ...(args.task === undefined ? {} : { task: args.task.trim() }),
       });
       return {};
     }
@@ -758,6 +814,17 @@ export async function executePhaseOp(
               `command. The lookup said: ${failure}`,
           };
     }
+    case "report_defect":
+      // A report moves no phase, so it answers the daemon's answer and nothing closes the
+      // session's phase input. The claim's grant serves its own issue, an architect's its whole
+      // tree; which issue a role may report on is the daemon's to hold.
+      return daemon.reportDefect({
+        grantId: await mintClaimGrant(daemon, claim),
+        issue: args.issue,
+        defect: args.defect,
+        head: args.head,
+        ...(args.check === undefined ? {} : { check: args.check }),
+      });
     case "read_build":
       // The one read of this operation, and it asks for no project state: the health route,
       // read for its `Legion-Daemon-Contract` header alone (`LegionDaemonClient.daemonContract`
@@ -970,11 +1037,19 @@ async function completeHandoff(
     );
   }
   const record = await recordFrom(daemon, claim.issue);
-  // A completion on a done issue carrying a rating of the plan and no verdict is the report of the
-  // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
-  // so no record or commit is looked up, and the daemon decides from the claim's own assignment
-  // whether it serves that retro.
-  if (record.phase === "done" && rating !== undefined && args.verdict === undefined) {
+  // A completion carrying a rating of the plan and no verdict is the report of a retro Legion runs
+  // as a task of no phase: on a done issue, the retro after the close, and, from the implementer
+  // while the issue stands in merging or is held from it, the retro beside the merge, which goes on
+  // while a failed merger's claim holds the issue there. A parent held for its children (holdReason
+  // children) is not at its merge, whatever its hold is from: its completion takes a step's path, as
+  // the same parent's does where its hold is from retro. Neither retro writes a handoff or pushes
+  // anything, so no record or commit is looked up, and the daemon decides from the claim's own
+  // assignment whether it serves that retro.
+  const atMerge =
+    record.phase === "merging" ||
+    (record.phase === "held" && record.heldFrom === "merging" && record.holdReason !== "children");
+  const reportsRetro = record.phase === "done" || (atMerge && claim.role === "implementer");
+  if (reportsRetro && rating !== undefined && args.verdict === undefined) {
     return daemon.handoffComplete({
       grantId: await mintClaimGrant(daemon, claim),
       summary: args.summary,

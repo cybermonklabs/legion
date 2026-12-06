@@ -41,8 +41,6 @@ on:
         type: number
         default: 0
 
-# One build at a time per ref; a newer push replaces the waiting run, never the running one. Each
-# workflow_dispatch is a group of its own and is never replaced.
 # why: .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
 concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
@@ -70,7 +68,6 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # Says whether the run is on main, for release_build's and release_publish's `if:`.
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
     runs-on: ubuntu-24.04
@@ -187,7 +184,6 @@ jobs:
       OCI_ARCHIVE: envoy
       OCI_ARTIFACT: envoy-image-oci
       IMAGE_ARTIFACT: envoy-image-digest
-      # The listener image the smoke test runs against, built by the step below.
       ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image (testcontainers/ryuk, on Docker Hub) would be one more registry
@@ -268,8 +264,6 @@ jobs:
           # Dockerfile refuses anything but a full sha.
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
-      # The digest of the archive's one manifest goes to its push job and its index job as the name
-      # of an empty file, which each validates before any command reads it.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
       - &record_archive_digest
         name: Record the archive's digest
@@ -318,8 +312,6 @@ jobs:
         arch: [amd64, arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # actions: read downloads the leg's artifacts and packages: write pushes the image; nothing
-    # here writes to the repository.
     permissions:
       actions: read
       packages: write
@@ -441,7 +433,6 @@ jobs:
     needs: [docker_push, targets]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Pushes the index and its tag to ghcr.io; nothing here writes to the repository.
     permissions:
       packages: write
     # No cache is restored in a job that holds a credential.
@@ -673,7 +664,6 @@ jobs:
           artifact: envoy-release-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # Moves `latest` and publishes the release. It runs no Go, no bun and no built binary.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-does-and-what-it-runs
   release_publish:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
@@ -943,8 +933,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      # Asks ci-caches.yaml on main to fill the Dispatch builds with this release; a refusal only
-      # warns.
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
       - name: Fill the cache of the earlier Dispatch builds with this release
         if: steps.confirm.outputs.release == 'true'
